@@ -22,7 +22,7 @@ export type ProjectRendererCheck =
 
 /** Supplied by the transport/tool adapter, never deserialized from request data. */
 export type ProjectInfoAuthorization =
-  | { kind: 'host'; assertCurrent?: () => void }
+  | { kind: 'host'; assertCurrent?: () => void; preSend?: () => void }
   | {
       kind: 'renderer';
       assertCurrent?: () => void;

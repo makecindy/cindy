@@ -7,7 +7,7 @@ import {
 } from './invokePolicy.js';
 import { InvokeScheduler } from './invokeScheduler.js';
 import { RemoteListingReadCoalescer, type ListingUnderlyingControls } from './listingReadCoalescer.js';
-import { StallDiagnostics, diagnosticChannel, diagnosticOperation, diagnosticRef, shortDeviceRef } from './stallDiagnostics.js';
+import { RelayHeartbeatMeasurements, StallDiagnostics, diagnosticChannel, diagnosticOperation, diagnosticRef, shortDeviceRef } from './stallDiagnostics.js';
 import { SessionMessageReuse } from './sessionMessageReuse.js';
 import { HistoryViewDeltaCache, isHistoryViewDeltaMiss, type HistoryViewDeltaMiss } from './historyViewDelta.js';
 import {
@@ -1067,10 +1067,8 @@ export class DeviceLinkClient {
   private handshakeTimeoutStreak = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pongMisses = 0;
-  /** 最近一次写出 ping 的单调时刻；收到 pong 或断线后清空。只用于展示 relay 往返。 */
-  private lastPingSentAt: number | null = null;
-  /** 当前 socket 上最近一次心跳往返样本；断线清零。只用于展示，不参与任何超时判定。 */
-  private lastRelayRttMs: number | null = null;
+  /** Measurement state belongs to one online relay socket. */
+  private relayHeartbeat: RelayHeartbeatMeasurements | null = null;
   /** 最近一次收到任何有效 relay 帧的时刻；避免把有业务流量的 socket 误判为僵死。 */
   private lastInboundAt = 0;
   /**
@@ -1499,8 +1497,7 @@ export class DeviceLinkClient {
         this.restartConnection('network-probe-timeout');
       }, Math.max(DEFAULT_TIMING.handshakeTimeoutMs, this.timing.handshakeTimeoutMs));
       try {
-        this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
-        this.lastPingSentAt = this.monotonicNow();
+        this.sendHeartbeatPing(startedAt);
       } catch {
         // A full send buffer is not proof of a dead relay. Allow inbound traffic
         // to settle the same bounded probe rather than tearing down immediately.
@@ -1693,6 +1690,7 @@ export class DeviceLinkClient {
    * 的入站请求不在其中,所以不会把「纯被控端方向」误判成可重开。
    */
   hasPendingRequestsTo(dst: string): boolean {
+    if (this.invokeScheduler.hasQueued(dst)) return true;
     for (const request of this.pending.values()) {
       if (request.dst === dst && request.expectKind === 'invoke-result') return true;
     }
@@ -2031,7 +2029,7 @@ export class DeviceLinkClient {
 
   /** 当前 socket 上最近一次心跳往返；离线或还没测到为 null。只供展示。 */
   getRelayRttMs(): number | null {
-    return this.status === 'online' ? this.lastRelayRttMs : null;
+    return this.relayHeartbeat?.lastRelayRttMs ?? null;
   }
 
   /**
@@ -2348,7 +2346,13 @@ export class DeviceLinkClient {
     dst: string,
     payload: InvokePayload,
     timeoutMs?: number,
-    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile' },
+    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+      /**
+       * Local-only write receipt: runs once, at the first socket write of this call's own invoke request (the same point that
+       * marks its failure `inFlight`), before the call settles. A call that settles without it never wrote its request:
+       * refused by `preSend`, the queue or the route, or expired before writing. A handshake's writes never count.
+       */
+      onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload> {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
@@ -2386,6 +2390,12 @@ export class DeviceLinkClient {
       // reads may have filled the existing cache while this one was waiting.
       let decodeStarted = 0;
       let sentId = requestId;
+      let requestWritten = false;
+      const noteRequestWritten = () => {
+        if (requestWritten) return;
+        requestWritten = true;
+        try { options?.onRequestWritten?.(); } catch (error) { this.log.debug('device-link onRequestWritten callback failed', error); }
+      };
       const sentAt = this.monotonicNow();
       const attempt = async (id: string, fullHistory: boolean, timeout: number | undefined): Promise<InvokeAttempt> => {
         const reuse = this.messageReuse.prepare(dst, wirePayload);
@@ -2406,7 +2416,10 @@ export class DeviceLinkClient {
           timeout, true, { id, admissionMs, source: options?.diagnosticSource ?? 'client', operation: diagnosticOperation(wirePayload) },
           id === requestId ? hooks.canRerouteBeforeWrite : undefined,
           {
-            onFirstWrite: retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
+            onFirstWrite: (retired && retired.length > 0) || options?.onRequestWritten ? () => {
+              if (retired && retired.length > 0) this.retiredReadInvokes.acknowledge(dst, retired);
+              noteRequestWritten();
+            } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
           },
         );
@@ -2746,6 +2759,7 @@ export class DeviceLinkClient {
     allowPeerResetRetry = true,
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
+    /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
     lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
@@ -3288,9 +3302,6 @@ export class DeviceLinkClient {
     this.trackShortLivedConnection(onlineForMs, code, reason);
     this.onlineSinceAt = null;
     this.clearTimers();
-    // 新 socket 要重新测；旧样本不能挂在下一条连接上。
-    this.lastPingSentAt = null;
-    this.lastRelayRttMs = null;
     this.ws = null;
     const kind = classifyConnectionIssue(code, reason, this.lastSocketErrorMessage);
     this.resetLinkStateForReconnect(kind !== 'auth-failed' && kind !== 'device-removed'
@@ -3469,7 +3480,6 @@ export class DeviceLinkClient {
       this.pingTimer = null;
     }
     this.pongMisses = 0;
-    this.lastPingSentAt = null;
     this.lastInboundAt = this.monotonicNow();
     this.pingTimer = setInterval(() => {
       if (this.status !== 'online') return;
@@ -3499,12 +3509,24 @@ export class DeviceLinkClient {
         return;
       }
       try {
-        this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
-        this.lastPingSentAt = now;
+        this.sendHeartbeatPing(now);
       } catch {
         // 发送失败交给 close 流程
       }
     }, this.timing.pingIntervalMs);
+  }
+
+  private sendHeartbeatPing(sentAt: number): void {
+    // Register before writing: Agent-Net's PortableSocket answers inside send(),
+    // so a later registration would pair every pong with the previous ping.
+    const measurement = this.relayHeartbeat;
+    measurement?.sentPing(sentAt);
+    let written = false;
+    try {
+      written = this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
+    } finally {
+      if (!written) measurement?.cancelPing(sentAt);
+    }
   }
 
   private clearTimers(): void {
@@ -3629,6 +3651,7 @@ export class DeviceLinkClient {
     }
     if (validForHeartbeat) {
       this.lastInboundAt = this.monotonicNow();
+      if (env.kind === 'pong') this.relayHeartbeat?.receivedPong(this.lastInboundAt);
       if (env.src && ROUTED_KINDS.has(env.kind)) {
         this.lastPeerInboundAt = this.lastInboundAt;
         // 对端发来的任何路由帧都证明它在线，上线后第一笔调用不再等退避窗口。
@@ -3843,11 +3866,6 @@ export class DeviceLinkClient {
         return true;
       }
       case 'pong':
-        if (this.lastPingSentAt !== null) {
-          this.lastRelayRttMs = Math.max(0, Math.round(this.monotonicNow() - this.lastPingSentAt));
-          // 重复的 pong 不再出第二个样本。
-          this.lastPingSentAt = null;
-        }
         this.pongMisses = 0;
         return true;
       case 'presence-changed': {
@@ -4698,6 +4716,7 @@ export class DeviceLinkClient {
       if (decoded !== push.payload) env = { ...env, payload: { ...push, payload: decoded } };
       this.messageReuse.receive(env.src!, push.channel, decoded);
       this.historyViewDelta.receive(env.src!, push.channel, decoded);
+      this.listingReadCoalescer.onSourcePush(env.src!, push.channel);
     }
     let ok = true;
     let chain: Promise<void> | null = null;
@@ -7431,7 +7450,7 @@ export class DeviceLinkClient {
       .map(([id, p]) => ({ peer: diagnosticRef(id), pending: p.pending.size, bytes: p.pendingBytes,
         relayBytes: [...p.pending.values()].reduce((sum, frame) => sum + (frame.path === 'direct' ? 0 : frame.bytes), 0) }))
       .sort((a, b) => b.relayBytes - a.relayBytes || b.bytes - a.bytes);
-    return { stream: diagnosticRef(peer?.streamId), relay: this.status, socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
+    return { stream: diagnosticRef(peer?.streamId), relay: this.status, relayRttMs: this.getRelayRttMs(), socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
       sendPhase: peer?.sendPhase ?? 'absent', ack: peer?.highestAckSeq ?? null, next: peer?.nextSeq ?? null,
       pending: peer?.pending.size ?? 0, bytes: peer?.pendingBytes ?? 0,
       head: [...(peer?.pending.values() ?? [])].slice(0, 3).map(p => ({ seq: p.seq, request: diagnosticRef(p.envelope.id),
@@ -7579,6 +7598,8 @@ export class DeviceLinkClient {
   private setStatus(s: DeviceLinkStatus): void {
     if (this.status === s) return;
     this.status = s;
+    this.relayHeartbeat?.stop();
+    this.relayHeartbeat = s === 'online' ? new RelayHeartbeatMeasurements(this.stallDiagnostics) : null;
     for (const cb of this.statusHandlers) {
       try {
         cb(s);

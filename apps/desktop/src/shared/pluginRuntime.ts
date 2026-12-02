@@ -1,11 +1,12 @@
-import { isGhostControlPointId, type GhostControlPointFailureAction, type GhostControlPointId } from './ghost.js';
+import { GHOST_CONTROL_POINTS, isGhostControlPointId, type GhostControlPointFailureAction, type GhostControlPointId, type GhostOptimizingFailureAction } from './ghost.js';
 
 /** Task-local opt-in. An installed capability alone never selects a provider. */
 export const RUNTIME_PLUGIN_POINTS = ['will-start-turn', 'will-model-request', 'will-compose-context', 'will-search-memory', 'system-prompt', 'will-tool-call', 'did-tool-result'] as const;
 export type RuntimePluginPoint = (typeof RUNTIME_PLUGIN_POINTS)[number];
 export interface RuntimePluginTarget {
   pluginId: string;
-  onFailure: GhostControlPointFailureAction;
+  /** 优化节点(`did-tool-result` / `will-model-request`)额外允许 `skip-optimization`,逐点校验见下。 */
+  onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction;
 }
 export type RuntimePluginSettings = Partial<Record<RuntimePluginPoint, RuntimePluginTarget[]>>;
 
@@ -46,16 +47,19 @@ export function parseRuntimePluginSettings(value: unknown): RuntimePluginSetting
   const result: RuntimePluginSettings = {};
   for (const [point, targets] of Object.entries(value)) {
     if (!isRuntimePluginPoint(point) || !Array.isArray(targets)) return null;
+    // 失败策略按控制点自己的目录校验:只有声明了的档位才能落到这份任务设置里。
+    const failureActions = GHOST_CONTROL_POINTS[point].failureActions as readonly string[];
     const seen = new Set<string>();
     const parsed: RuntimePluginTarget[] = [];
     for (const target of targets) {
       if (!target || typeof target !== 'object' || Array.isArray(target)
         || typeof target.pluginId !== 'string' || !target.pluginId || target.pluginId.length > 256
-        || !['allow', 'skip', 'block'].includes(target.onFailure) || seen.has(target.pluginId)) return null;
+        || typeof target.onFailure !== 'string' || !failureActions.includes(target.onFailure)
+        || seen.has(target.pluginId)) return null;
       seen.add(target.pluginId);
       if (point === 'will-search-memory' && target.onFailure !== 'allow') return null;
       if ((point === 'will-tool-call' || point === 'did-tool-result') && target.onFailure === 'skip') return null;
-      parsed.push({ pluginId: target.pluginId, onFailure: target.onFailure });
+      parsed.push({ pluginId: target.pluginId, onFailure: target.onFailure as GhostControlPointFailureAction | GhostOptimizingFailureAction });
     }
     if (parsed.length) result[point] = parsed;
   }

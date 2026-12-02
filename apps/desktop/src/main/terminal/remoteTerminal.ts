@@ -123,7 +123,7 @@ export function remoteShellScript(cwd: string): string {
 /** Launch OpenSSH directly, including on Windows controllers; never via cmd/PowerShell. */
 export function remoteLaunch(connection: InternalRemoteTerminalConnection, cwd: string, platform: NodeJS.Platform = process.platform): Pick<CreateOptions, 'launch' | 'cwd'> {
   const validated = parseStoredRemoteConnection(connection);
-  const args = ['-tt', '-o', 'StrictHostKeyChecking=ask', '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes', '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
+  const args = ['-tt', '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes', '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
   if (validated.user) args.push('-l', validated.user);
   if (validated.port) args.push('-p', String(validated.port));
   if (validated.identityFile) args.push('-i', validated.identityFile);

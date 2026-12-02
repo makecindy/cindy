@@ -71,6 +71,7 @@ describe('remote connection and launch validation', () => {
     expect(result.launch?.command).toBe('ssh.exe');
     expect(result.launch?.args).toContain('-l');
     expect(result.launch?.args).toContain('2222');
+    expect(result.launch?.args.some(arg => /^StrictHostKeyChecking=/i.test(arg))).toBe(false);
     expect(result.cwd).not.toBe('/remote/work');
     expect(result.launch?.args.slice(-3, -1)).toEqual(['--', 'alias']);
     expect(() => remoteLaunch({ host: 'alias' }, 'C:\\work', 'win32')).toThrow(/Windows targets are unsupported/);

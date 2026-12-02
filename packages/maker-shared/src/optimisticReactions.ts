@@ -14,8 +14,10 @@ export type ReactionRequestResult = { ok: true } | { ok: false; errorCode: strin
 /** Sends one reaction change; a thrown error counts as a failure without a code. */
 export type ReactionRequest = (input: { groupId: string; messageId: string; emoji: string; present: boolean }) => Promise<ReactionRequestResult>;
 export interface ReactionCallbacks {
-  /** The server accepted the last intent: re-read the authoritative message. */
+  /** Re-read the authoritative message after the final write settles. */
   onChanged(messageId: string): void;
+  /** Called once when the server accepts the final intent for this emoji. */
+  onAccepted?(): void;
   /** The last intent failed and its local change was removed; `null` when no code is known. */
   onFailed(errorCode: string | null): void;
 }
@@ -140,6 +142,7 @@ export function createOptimisticReactionStore<Owner>(owners: { current(): Owner;
       }
       entry.settled = true;
       entry.expiry = setTimeout(() => { if (pending.get(key)?.get(emoji) === entry) drop(key, emoji); }, SETTLED_REACTION_TTL_MS);
+      entry.callbacks.onAccepted?.();
       entry.callbacks.onChanged(messageId);
       return;
     }

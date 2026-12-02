@@ -2428,11 +2428,14 @@ export interface ModelRequestRoute {
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Oversized string fields externalized by Pi bridge; `file` is stripped before plugins see it. */
+  retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   /** Host transport failed before plugin delivery; no partial request is exposed. */
   failure?: 'request-too-large';
 }
 export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   skip?: true;
+  degraded?: true;
   route?: ModelRequestRoute;
   request?: Record<string, unknown>;
 }>;
@@ -2894,6 +2897,9 @@ export interface AgentSessionHandle {
 
   /** 事件流（streaming + 翻译后的统一事件） */
   events(): AsyncIterable<AgentEvent>;
+
+  /** Optional redacted diagnostics explaining why the handle's event stream ended (for crash triage). */
+  getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
   /** 当前 usage 快照 */
   getUsageSnapshot(): UsageSnapshot;

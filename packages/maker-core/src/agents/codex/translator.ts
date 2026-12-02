@@ -57,6 +57,10 @@ import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
 } from '../shared/context-overflow-error.js';
+import {
+  UPSTREAM_STREAM_INTERRUPTED_REASON,
+  isStreamInterruptedErrorMessage,
+} from '../shared/stream-interrupt-error.js';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
 import { annotateSandboxInitFailure } from './sandbox-init-failure.js';
@@ -1084,6 +1088,12 @@ export function classifyCodexError(
           : rawMessage === 'stream disconnected before completion' && errorInfoTag === 'responseTooManyFailedAttempts' && gatewayStatus === 529
             && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
             ? 'UPSTREAM_OVERLOADED'
+          // Codex Responses 客户端在收到 response.completed 等终态事件前遭遇提前闭流、
+          // 耗尽内部重试后报出的精确终态文案。沿用展示专用 reason，不触发宿主自动续跑，
+          // 且仍保留可重试与可读历史恢复入口；带 HTTP 状态码或限流/鉴权信号时留给原路径。
+          : isStreamInterruptedErrorMessage(message)
+            && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
+            ? UPSTREAM_STREAM_INTERRUPTED_REASON
             : undefined;
   return {
     message,

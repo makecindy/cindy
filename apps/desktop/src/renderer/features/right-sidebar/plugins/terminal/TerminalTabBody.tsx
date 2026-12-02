@@ -27,7 +27,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { extractIpcError } from '@/utils/ipcError';
 import { RemoteTerminalSetup } from './RemoteTerminalSetup';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, getXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, needsXtermAttach, attachXterm, restartXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, getXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
 import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
@@ -98,6 +98,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
   // create rejects an exited session so the error overlay offers restart.
   const attachedEntryRef = useRef<XtermEntry | null>(null);
   const exitRevisionRef = useRef(0);
+  const attachWhenVisibleRef = useRef<(() => void) | null>(null);
   const fontControllerRef = useRef<ReturnType<typeof createTerminalFontController> | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -108,13 +109,16 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
   const shellVisibleRef = useRef(shellVisible);
   shellVisibleRef.current = shellVisible;
   const [exited, setRuntimeExit] = useState(() => getXtermExit(tabId) ?? state.exited);
-  const [attachmentPending, setAttachmentPending] = useState(() => needsXtermAttach(tabId));
+  const [attachmentPending, setAttachmentPending] = useState(false);
 
   const [runtimeError, setRuntimeError] = useState<RuntimeError | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const restartingRef = useRef(restarting);
+  restartingRef.current = restarting;
   const [creating, setCreating] = useState(false);
+  const visible = shellVisible && active !== false;
   // SSH setup owns the entry while mounted; unmount still snapshots exited SSH tabs.
-  const suspended = !isRemote && exited !== null && !restarting && !attachmentPending && (active === false || !shellVisible);
+  const suspended = !isRemote && exited !== null && !restarting && !attachmentPending && !visible;
 
   // The initiating view can unmount before restart fails. The pool's rollback
   // must reach whichever view now owns the tab, even if its DOM is suspended.
@@ -213,50 +217,51 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
   //      ptyManager.create 是幂等 attach、可换 owner —— 再调一次把 sink 切到本窗口,
   //      输入输出即恢复(xterm scrollback 是 per-renderer 的,迁移后丢失可接受)。
   useEffect(() => {
-    if (restarting || suspended) return;
     const entry = entryRef.current;
     if (!entry) return;
     let cancelled = false;
-    let pending = false;
-    let needsAttach = true;
+    let pending: { revision: XtermEntry['ptyAttachmentRevision'] } | null = null;
+    let settled: { revision: XtermEntry['ptyAttachmentRevision'] } | null = null;
     const attach = () => {
-      if (cancelled || entry.closing || pending || !needsAttach) return;
+      if (cancelled || entry.closing || restartingRef.current) return;
+      const revision = entry.ptyAttachmentRevision;
+      const hidden = activeRef.current === false || !shellVisibleRef.current;
+      if (hidden && (!isRemote || revision !== undefined)) return;
+      if ((pending && pending.revision === revision) || (settled && settled.revision === revision)) return;
       if (entry.ptyAttached && attachedEntryRef.current === entry) {
         setAttachmentPending(false);
         if (isRemote) setCreating(false);
         return;
       }
+      const request = { revision };
+      pending = request;
       const isReattach = state.created;
-      pending = true;
       setAttachmentPending(true);
       const previousExit = getXtermExit(tabId);
-      // A result skipped during close is not a completed attachment, even when
-      // this body attached the same pooled entry before an earlier invalidation.
       attachedEntryRef.current = null;
       const { cols, rows } = entry.lastSize;
       if (isRemote) setCreating(true);
       const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
-      // For SSH, discard hydrated exit state, then reconcile on completion: a late
-      // canonical snapshot can restore it while the IPC is pending. A real exit
-      // delivered during this request always wins over that cleanup.
       const exitRevision = exitRevisionRef.current;
       if (isRemote && state.exited != null) patchState({ exited: null });
-      // Keep the launch identity in the pool across task/window unmounts. A mirror
-      // index may disappear before close; never retain a short-lived ticket here.
       if (remote) entry.remoteContext = { sessionId: remote.sessionId, deviceId: remote.deviceId ?? null };
-      // Layout subscriptions above are installed before this ownership handoff.
-      const request = attachXterm({
+      const finish = () => {
+        if (pending !== request) return false;
+        pending = null;
+        if (cancelled || !aliveRef.current || entryRef.current !== entry || entry.closing) return false;
+        setAttachmentPending(false);
+        if (isRemote) setCreating(false);
+        if (entry.ptyAttachmentRevision !== revision) return false;
+        settled = request;
+        return true;
+      };
+      void attachXterm({
         id: tabId, cwd: fallbackCwd, cols, rows,
         ...(remote ? { remote } : {}),
-      });
-      void request.then((result) => {
-        pending = false;
-        if (cancelled || !aliveRef.current || entry.closing) return;
-        needsAttach = false;
-        if (isRemote) setCreating(false);
+      }).then((result) => {
+        if (!finish()) return;
         entry.ptyAttached = true;
         attachedEntryRef.current = entry;
-        setAttachmentPending(false);
         const clearStaleExit = exitRevisionRef.current === exitRevision;
         if (clearStaleExit) {
           setXtermExit(tabId, null);
@@ -265,8 +270,6 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         if (remote && entry.remoteDraft?.submitted && entry.remoteDraft.contextKey === JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId])) {
           entry.remoteDraft = undefined;
         }
-        // A hidden view has no measured size yet. Keep the old PTY dimensions
-        // until this view becomes visible, then synchronize its first fit.
         const slot = slotRef.current;
         if (isRemote) {
           if (activeRef.current !== false && shellVisibleRef.current && slot) fitAndPushSize(entry, tabId, slot, true);
@@ -286,11 +289,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         }
         setRuntimeError(null);
       }).catch((err: unknown) => {
-        pending = false;
-        if (cancelled || !aliveRef.current || entry.closing) return;
-        needsAttach = false;
-        setAttachmentPending(false);
-        if (isRemote) setCreating(false);
+        if (!finish()) return;
         if (previousExit && /terminal session already exists \(exited\)/.test(String(err))) {
           entry.ptyAttached = true;
           attachedEntryRef.current = entry;
@@ -304,15 +303,19 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         }
       });
     };
-    // Subscribe even when mounting during close. Rollback resumes skipped work;
-    // an in-flight request finishes normally without a duplicate create/restart.
     entry.closeCancelledListeners.add(attach);
+    attachWhenVisibleRef.current = attach;
     attach();
     return () => {
       cancelled = true;
+      attachWhenVisibleRef.current = null;
       entry.closeCancelledListeners.delete(attach);
     };
   }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, onPrepare]);
+
+  useEffect(() => {
+    if (visible && !restarting) attachWhenVisibleRef.current?.();
+  }, [visible, restarting]);
 
   // ─── 3. ResizeObserver → fit → IPC resize ───
   useEffect(() => {
@@ -352,6 +355,8 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       return;
     }
     const entry = entryRef.current;
+    const revision = entry?.ptyAttachmentRevision;
+    const isCurrent = () => aliveRef.current && entryRef.current === entry && entry?.ptyAttachmentRevision === revision;
     setRestarting(true);
     setRuntimeError(null);
     try {
@@ -360,8 +365,8 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         cwd: workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/',
         ...entry?.lastSize,
         ...(remote ? { remote } : {}),
-      }, () => aliveRef.current && entryRef.current === entry);
-      if (!aliveRef.current || !entry || entry.closing || entryRef.current !== entry) return;
+      }, isCurrent);
+      if (!isCurrent() || !entry || entry.closing) return;
       setRuntimeExit(getXtermExit(tabId));
       // The exited PTY ignored font-driven resizes. Restart uses its old grid,
       // so resend the latest usable size even when the renderer has not changed.
@@ -383,7 +388,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       });
       // xterm 自身的 scrollback 保留;新 PTY 输出会继续 append
     } catch (err) {
-      if (!aliveRef.current) return;
+      if (!isCurrent()) return;
       if (remote && extractIpcError(err)?.code === 'TERMINAL_NOT_FOUND') {
         if (entry) entry.ptyAttached = false;
         patchState({ created: false, exited: null });
@@ -400,13 +405,14 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
     if (!onEditConnection || restarting) return;
     const entry = entryRef.current;
     if (!entry || entry.closing) return;
+    const revision = entry.ptyAttachmentRevision;
     setRestarting(true);
     try {
       // Even an exited PTY remains registered in main until explicitly disposed.
       // The pool commits intent on the original nonclosing entry, even if this
       // body unmounts; rejected release retains the old connection and exit.
       await releaseXtermConnection(tabId, () => onConnectionDisposed?.());
-      if (!aliveRef.current || getXterm(tabId) !== entry || entry.closing) return;
+      if (!aliveRef.current || getXterm(tabId) !== entry || entry.closing || entry.ptyAttachmentRevision !== revision) return;
       onEditConnection();
       patchState({ created: false, exited: null });
     } catch (err) {

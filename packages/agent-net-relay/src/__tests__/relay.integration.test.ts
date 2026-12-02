@@ -10,6 +10,7 @@
  *   中转给出的不安全存储请求被客户端拒绝；存储不可达时（含经中转下载）返回可重试的 503 MEDIA_STORAGE_UNAVAILABLE；
  *   删除前签发、删除后才到达的写入由过期清理在授权失效后删除；客户端连不上存储时上传下载回退到中转。
  *   最小失败输入：1 MiB + 5311 字节附件，跨 AEAD 块边界 seek；删除后再用旧地址写入第一块。
+ *   Nara #25：整读只取一次密文并报告收到的字节；缺长度的对象按 Range 回退，直存 6 秒无响应头改从中转取件。
  * - 分享限流（2026-11-26 cooker02 生成分享链接 429）：中转不读回环 ingress 追加的客户端，自建中转的所有访客共用一个
  *   180 次/分钟的桶。最小失败输入：同一设备第 181 次请求（旧实现返回 200）；同时断言 Retry-After、按来源 1200 次与脱敏日志。
  * - tier：integration，必须经真实本地 socket 与临时磁盘，禁止用 handler mock 代替。
@@ -26,7 +27,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { createHmac } from 'node:crypto';
-import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
+import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
 import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
 import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
@@ -123,6 +124,53 @@ it('streams authenticated attachments to both endpoints, supports seeks and reje
   await expect(corrupted.arrayBuffer()).rejects.toThrow();
 });
 
+it('rejects truncated or trailing ciphertext and preserves the cause when cancelling a single read', async () => {
+  const f = await fixture(), member = await f.join();
+  const uploaded = await uploadEncryptedMedia(f.client, 'member', member.identity.transportKey, 1, async () => Buffer.from('x'));
+  const stored = await readFile(path.join(f.dataDir, 'media', uploaded.id));
+  const headers = { 'content-length': String(stored.length) };
+  const serve = vi.spyOn(member.client, 'mediaResponse');
+  const open = (options?: Parameters<typeof openEncryptedMedia>[5]) =>
+    openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'text/plain', options);
+  for (const [chunks, error] of [
+    [[stored.subarray(0, -1)], 'MEDIA_INCOMPLETE'],
+    [[stored, Uint8Array.of(0)], 'MEDIA_STREAM_OVERFLOW'],
+  ] as const) {
+    serve.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    }), { headers }));
+    await expect((await open()).arrayBuffer()).rejects.toThrow(error);
+  }
+  const reason = new Error('progress observer failed');
+  const cancel = vi.fn().mockRejectedValue(new Error('cleanup failed'));
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(stored.subarray(0, MEDIA_ENCRYPTED_HEADER_BYTES));
+      controller.enqueue(stored.subarray(MEDIA_ENCRYPTED_HEADER_BYTES));
+    },
+    cancel,
+  });
+  serve.mockResolvedValueOnce(new Response(stream, { headers }));
+  const response = await open({ onByteProgress(bytes) { if (bytes !== MEDIA_ENCRYPTED_HEADER_BYTES) throw reason; } });
+  await expect(response.arrayBuffer()).rejects.toBe(reason);
+  expect(cancel).toHaveBeenCalledWith(reason);
+  expect(stream.locked).toBe(false);
+
+  const caller = new AbortController();
+  const stalled = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(stored.subarray(0, MEDIA_ENCRYPTED_HEADER_BYTES)); },
+    cancel,
+  });
+  serve.mockResolvedValueOnce(new Response(stalled, { headers }));
+  const waiting = await open({ signal: caller.signal });
+  caller.abort();
+  await expect(waiting.arrayBuffer()).rejects.toBe(caller.signal.reason);
+  expect(cancel).toHaveBeenCalledWith(caller.signal.reason);
+});
+
 it('authenticates binary uploads before accepting bytes and cleans up a changing source', async () => {
   const f = await fixture(), member = await f.join();
   const created = await f.client.request<{ id: string }>('POST', '/media', { recipient: 'member', size: 5, chunkFormat: 'binary-v1' });
@@ -153,8 +201,17 @@ describe('direct media transfer', () => {
     expect(direct.counts).toMatchObject({ relayAppends: 0 });
     expect(direct.counts.storageAppends).toBeGreaterThan(0);
     expect(direct.objects.get(uploaded.id)!.includes(plain.subarray(100, 200))).toBe(false);
-    const whole = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4');
+    let received = 0;
+    const whole = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4', {
+      onByteProgress(bytes) { received += bytes; },
+    });
     expect(Buffer.from(await whole.arrayBuffer())).toEqual(plain);
+    expect(direct.counts.storageReads).toBe(1);
+    expect(received).toBe(direct.objects.get(uploaded.id)!.length);
+    direct.flags.chunkedFullRead = true;
+    const chunked = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4');
+    expect(Buffer.from(await chunked.arrayBuffer()).equals(plain)).toBe(true);
+    expect(direct.counts.storageReads).toBe(4);
     const start = 1024 * 1024 - 13, end = start + 35;
     const seek = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, `bytes=${start}-${end}`, 'video/mp4');
     expect(seek.status).toBe(206);
@@ -271,7 +328,14 @@ describe('direct media transfer', () => {
     // A firewall that lets the relay through but not the storage.
     let blocked = 0;
     const transport = { fetch: (async (input, init) => {
-      if (String(input).startsWith(direct.base)) { blocked++; throw new TypeError('fetch failed'); }
+      if (String(input).startsWith(direct.base)) {
+        blocked++;
+        if (init?.method === 'GET') {
+          vi.advanceTimersByTime(6_000);
+          return fetch(input, init);
+        }
+        throw new TypeError('fetch failed');
+      }
       return fetch(input, init);
     }) as typeof fetch };
     const owner = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.rootPublicKey, undefined, transport);
@@ -284,8 +348,11 @@ describe('direct media transfer', () => {
     expect(blocked).toBe(1);
     const reader = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, transport);
     const read = async () => Buffer.from(await (await openEncryptedMedia(reader, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4')).arrayBuffer());
-    expect(await read()).toEqual(plain);
-    expect(await read()).toEqual(plain);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await read()).toEqual(plain);
+      expect(await read()).toEqual(plain);
+    } finally { vi.useRealTimers(); }
     expect(blocked).toBe(2);
     expect(direct.counts.storageReads).toBe(0); expect(direct.counts.relayReads).toBeGreaterThan(0);
   });
@@ -323,6 +390,7 @@ async function directStorage() {
     if (!object) return done(404);
     counts.storageReads++;
     const match = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    if (!match && flags.chunkedFullRead) return done(200, { 'transfer-encoding': 'chunked' }, object);
     if (!match) return done(200, { 'content-length': object.length }, object);
     const start = Number(match[1]), end = Math.min(object.length - 1, match[2] ? Number(match[2]) : object.length - 1);
     if (start >= object.length) return done(416);
@@ -331,7 +399,7 @@ async function directStorage() {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   cleanups.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/objects/`;
-  const flags = { unsafeReads: false, broken: false, refuseReads: false };
+  const flags = { unsafeReads: false, broken: false, refuseReads: false, chunkedFullRead: false };
   return {
     objects, counts, base, flags,
     rotate() { generation++; },
@@ -470,6 +538,9 @@ describe('independent V2 relay', () => {
     expect(limited).toBe(true); expect(accepted).toBeGreaterThan(0);
     const directory = await f.client.request<{ delegations: unknown[] }>('GET', '/directory');
     expect(directory.delegations).toHaveLength(accepted);
+    const snapshot = await f.client.directorySnapshot();
+    expect(snapshot.delegations).toHaveLength(accepted);
+    expect(snapshot.devices.length).toBeGreaterThan(0);
     expect(Buffer.byteLength(JSON.stringify(directory))).toBeLessThan(MAX_CONTROL_BYTES);
     await f.restart();
     expect((await f.client.request<{ delegations: unknown[] }>('GET', '/directory')).delegations).toHaveLength(accepted);

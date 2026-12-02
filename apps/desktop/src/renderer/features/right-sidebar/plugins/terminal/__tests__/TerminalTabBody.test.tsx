@@ -28,6 +28,7 @@ const entry = {
   fitAddon: { fit, proposeDimensions },
   lastSize: { cols: 80, rows: 24 },
   ptyAttached: true,
+  ptyAttachmentRevision: undefined as XtermEntry['ptyAttachmentRevision'],
   closing: false,
   pendingTransitions: 0,
   closeCancelledListeners: new Set<() => void>(),
@@ -88,13 +89,12 @@ vi.mock('../lib/xtermPool', async (importOriginal) => {
 import { TerminalTabBody, TerminalSessionBody } from '../TerminalTabBody';
 import { _resetStore, closeTab, ensureHydrated, getTabSnapshot, importTabSnapshot } from '../../../store';
 import { getXterm, detachXterm, getXtermExit, onXtermExit, __resetPoolForTesting, type XtermEntry } from '../lib/xtermPool';
-import { xtermEntries } from '../lib/xtermEntries';
+import { markPtyDetached, xtermEntries } from '../lib/xtermEntries';
 import { TERMINAL_RENDERER_INSTANCE_ID } from '../index';
 import { toast } from '@/lib/toast';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from '../../../registry';
 import { commitClosing, finishClosing, markClosing, registerClosing, unregisterClosing } from '../../../lib/tabClosingSignal';
-
 
 class TestResizeObserver {
   static callback: ResizeObserverCallback | null = null;
@@ -179,6 +179,8 @@ afterEach(() => {
   _resetStore();
   finishClosing('terminal-1');
   unregisterClosing('terminal-1');
+  xtermEntries.clear();
+  entry.ptyAttachmentRevision = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -398,6 +400,77 @@ describe('TerminalTabBody sidebar visibility', () => {
 
     expect(fit).toHaveBeenCalled();
     expect(resize).toHaveBeenCalledWith('terminal-1', 100, 24);
+  });
+
+  // Unit for PR #14291: both sidebar hosts retain the terminal on hide.
+  // Exercise the production detach marker and the retained body's PTY IPC.
+  it('reattaches a yielded terminal only when its retained body becomes visible', async () => {
+    const ctx = makeContext();
+    const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const create = window.electronAPI.terminal.create;
+    xtermEntries.set(ctx.tabId, entry as unknown as XtermEntry);
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+    await act(async () => {});
+    expect(create).toHaveBeenCalledOnce();
+    vi.mocked(create).mockClear();
+
+    markPtyDetached(ctx.tabId);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active={false} />);
+    expect(create).not.toHaveBeenCalled();
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    await waitFor(() => expect(entry.ptyAttached).toBe(true));
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: ctx.tabId }));
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
+    expect(entry.terminal.open).toHaveBeenCalledOnce();
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  // Unit: an ordinary collapse can happen before the native create reply.
+  it('keeps a pending attach through an ordinary collapse and reopen', async () => {
+    const ctx = makeContext();
+    const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42 };
+    let resolveAttach!: (value: typeof result) => void;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockReturnValueOnce(new Promise(resolve => { resolveAttach = resolve; }));
+    entry.ptyAttached = false;
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    expect(create).toHaveBeenCalledOnce();
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    await act(async () => resolveAttach(result));
+    expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({
+      created: true, shellDisplayName: 'zsh',
+    }));
+  });
+
+  it('ignores the yielded attach reply after the retained body reattaches', async () => {
+    const ctx = makeContext();
+    const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const result = { shellId: 'zsh' as const, shellDisplayName: 'current shell', pid: 42 };
+    let resolveYieldedAttach!: (value: typeof result) => void;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockReturnValueOnce(new Promise(resolve => { resolveYieldedAttach = resolve; })).mockResolvedValueOnce(result);
+    entry.ptyAttached = false;
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+
+    markPtyDetached(ctx.tabId);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    expect(create).toHaveBeenCalledOnce();
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    await waitFor(() => expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'current shell' })));
+
+    await act(async () => resolveYieldedAttach({ ...result, shellDisplayName: 'yielded shell' }));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(ctx.patchState).not.toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'yielded shell' }));
   });
 
   it('releases an exited hidden view and restores it without creating a new PTY', async () => {

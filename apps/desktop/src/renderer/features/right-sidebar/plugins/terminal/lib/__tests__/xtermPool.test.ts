@@ -448,6 +448,30 @@ describe('openTerminalExternalLink', () => {
     expect(getXtermExit(params.id)).toBeNull();
   });
 
+  // Unit for PR #14291: the old window may receive its native reply after yielding.
+  it('keeps the PTY detached when a pre-handoff attach completes late', async () => {
+    const params = { id: 'yield-while-attaching', cwd: '/workspace' };
+    const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42 };
+    let resolveAttach!: (value: typeof result) => void;
+    const create = vi.fn()
+      .mockImplementationOnce(() => new Promise<typeof result>((resolve) => { resolveAttach = resolve; }))
+      .mockResolvedValue(result);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { terminal: { create } },
+    });
+    const entry = getOrCreateXterm(params.id);
+    const attaching = attachXterm(params);
+    markPtyDetached(params.id);
+    resolveAttach(result);
+    await attaching;
+    expect(entry.ptyAttached).toBe(false);
+
+    await attachXterm(params);
+    expect(entry.ptyAttached).toBe(true);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   // Unit: #9815 discussion_r4528102349. The old exit must not release a
   // restarted shell whose IPC reply is still pending after the tab unmounts.
   it.each([
