@@ -42,10 +42,10 @@
 
 | 组 | 服务 | 用途 |
 | --- | --- | --- |
-| `history` | `cindy_helper` | 任务列表、历史与搜索 |
-| `control` | `cindy_helper` | 任务运行与管理 |
+| `history` | `cindy_helper` | 任务列表、历史、搜索与标签读取 |
+| `control` | `cindy_helper` | 任务运行、改名、移动、标签写入与项目管理 |
 | `handoff` | `cindy_helper` | 工具目录中归属此组的协作能力 |
-| `settings` | `cindy_helper` | 应用设置与运行配置 |
+| `settings` | `cindy_helper` | 应用设置与运行配置，包括普通任务的应用默认模型 |
 | `usage` | `cindy_helper` | 本机订阅配额、任务额度、已记录用量与供应商组状态，只读；任务额度可包含已授权的同账号电脑与分享供应商 |
 | `scheduler` | `cindy_scheduler` | 定时任务管理 |
 | `terminal` | `cindy_helper` | 宿主管理的命令、交互终端与后台作业 |
@@ -75,7 +75,7 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 返回值是原始 MCP 工具结果，包括 `content`、`isError` 和工具提供的其它字段；不添加 `data` 包装。可解析文本内容中的 JSON，但须先检查错误。接口不存在时提示宿主不支持；不要改用插件读写宿主文件。
 
-依赖当前任务的工具必须显式传其目标参数（例如 `session_id` 或 `target_session_id`，以工具参数定义为准）。省略时保留 `NO_SESSION_CONTEXT` 等原工具错误；宿主不会替插件挑选任务。参数、设备寻址与返回结构均沿用对应 Agent 工具，可查该版本的 `list_tools` / `tool_schema`。插件能见的范围与普通用户任务一致，包含工具本身支持的跨设备范围。
+需要目标任务的工具必须显式传目标参数（例如 `session_id` 或 `target_session_id`，以工具定义为准）。缺少目标时按工具返回参数错误或 `NO_SESSION_CONTEXT`，宿主不会替插件挑选任务。参数、设备寻址与返回结构均沿用对应 Agent 工具，可查该版本的 `list_tools` / `tool_schema`。插件能见的范围与普通用户任务一致，包含工具本身支持的跨设备范围。
 
 整体安装批准有效、已启用且 manifest 声明对应组时，插件直接进入同一个 Host 工具处理器，不套用 Agent 的 MCP Full/Auto/Ask 逐次策略，也不自动弹出确认框或权限卡。真实 Agent 执行继续使用它自己的权限机制。调用仍核对账号、安装目录与批准版本、启用状态和声明组；停用、卸载、撤销安装批准或账号变化使旧请求失效，Host 原有业务准入与写入检查继续执行。
 
@@ -98,6 +98,14 @@ const page = await cindy.host.call('lifecycle', 'original', {
 仍选中该插件时可调用；每页最多 20 000 字符，越界、跨账号或已淘汰的句柄返回空串 + `nextOffset: null`
 （不是错误）。原文由宿主私有受控目录保存并按会话隔离，不暴露宿主机路径，退出最近一次模型请求、触及全宿主磁盘限额跳过、任务关闭、切号或宿主重启后失效。
 完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
+
+## 项目、任务和应用默认模型
+
+- 已声明 `control` 的插件用 `list_projects`、`create_project`、`get_project_info`、`get_project_icon`、`update_project_info` 管理当前账号项目。需要时用 `device` 选择同账号已授权电脑，能力以目标宿主的版本为准。`rename_project` 和 `remove_project` 管理本机项目，使用 `list_projects` 返回的 `working_dir`。移除只改变项目的可见性。
+- `move_session` 接收本机目标 `session_id` 和已登记项目的 `working_dir`，用 `null` 移出项目。`rename_sessions` 接收 `changes[].session_id`，先预览，再用同一批变更和返回的 `confirmation_token` 确认写入。
+- `history` 读取标签，`control` 写入标签。`get_task_tags`、`add_task_tags`、`remove_task_tags` 必须提供非空 `session_ids`，省略返回 `INVALID_ARGS`。`find_tasks_by_tag` 与指定任务的标签操作沿用 Agent 的普通任务范围，排除伙伴任务。全局删除标签沿用预览与确认流程，换插件或账号后需要重新预览。
+- `get_app_default_model` 与 `set_app_default_model` 使用 `settings` 组。先读取可用的模型 ID，再修改执行电脑的普通任务默认值。已有任务覆盖和伙伴模型配置保持原样。
+- `set_current_session_title`、`create_task_worktree`、`get_shared_task_state`、`create_shared_task_invitation` 只作用于调用任务。插件调用返回 `UNSUPPORTED_CAPABILITY`。例如调用 `set_current_session_title` 时，合法的 `{ title: '计划' }` 也会得到该错误。
 
 ## 查询执行宿主的能力
 
@@ -320,7 +328,12 @@ const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', {
 `scheduler` 组直接复用 `cindy_scheduler` 的完整管理工具：`schedule_create`、`schedule_update`、
 `schedule_pause`、`schedule_resume`、`schedule_delete`、`schedule_run_now` 与 `schedule_list_runs`。
 参数和执行位置沿用原工具；插件没有当前任务，不能用 `bindToCurrentSession:true`，
-需要绑定时显式传 `targetSessionId`。运行记录由 `schedule_list_runs({scheduleId})` 读取。
+需要绑定已有任务时显式传 `targetSessionId`。需要为新自动化原子建一条独立专属任务并直接绑定时，
+传 `dedicatedSession:{sourceSessionId,title?,useWorktree?:"auto"|true|false,workingDir?,baseRef?}`
+（插件必须显式传 `sourceSessionId`；宿主沿用来源任务的项目、工作目录、默认模型路由与权限档且绝不提权，
+不耗 LLM token；需要 worktree 时，宿主等检出就绪再注册调度，检出失败不创建调度，调度创建失败则回滚新任务与 worktree；
+旧宿主不支持时返回 `UNSUPPORTED_CAPABILITY` 或 `INVALID_ARGS`）。
+运行记录由 `schedule_list_runs({scheduleId})` 读取。
 调用使用整体安装授予的 `scheduler` 声明和 Host 业务准入；回执不明时先查询，不自动重试写操作。
 在工具调用处理函数（`tool-call`）内收尾调用 `schedule_delete` / `schedule_pause` 时，可传第 4 个参数 `{ callId }` 精确绑定当前在途调用，让宿主仅豁免发起方这一轮 run 不被中断；卡片或面板的手动停止不要传 `callId`。
 

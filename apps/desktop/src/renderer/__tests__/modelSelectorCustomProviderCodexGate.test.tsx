@@ -208,6 +208,7 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
   it('keeps custom-provider codex/ models selectable without a saved gateway key', async () => {
     renderSelector();
     await openDropdown();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
     const popover = screen.getByTestId('model-options-popover');
     const options = within(popover).getAllByRole('option');
     const customRow = options.find((row) =>

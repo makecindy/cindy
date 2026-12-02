@@ -1,3 +1,4 @@
+import { usePluginPickerEngines } from "./usePluginPickerEngines";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -27,7 +28,6 @@ import {
 import {
   isPluginEngineEffort,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  usePluginEngines,
   type MobilePluginEngineSelection,
 } from "@/session/pluginEngines";
 
@@ -62,8 +62,9 @@ export function PluginModelPicker({
   );
   const [pluginEngineSelection, setPluginEngineSelection] =
     useState<MobilePluginEngineSelection | null>(() =>
-      request.initial?.agentKind === "acp" && !request.initial.agentDeviceId
+      request.initial?.agentKind === "acp" && (!request.initial.agentDeviceId || request.allowRemote)
         ? {
+            deviceId: request.initial.agentDeviceId ?? null,
             providerId: request.initial.providerId,
             modelId: request.initial.model || PLUGIN_ENGINE_DEFAULT_MODEL,
             ...(isPluginEngineEffort(request.initial.effort)
@@ -72,7 +73,6 @@ export function PluginModelPicker({
           }
         : null,
     );
-  const pluginEngines = usePluginEngines(maker, deviceId, true, pushRefreshActive);
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(
     request.initial?.agentKind === "acp" ? null : (request.initial?.agentDeviceId ?? null),
   );
@@ -82,6 +82,11 @@ export function PluginModelPicker({
   const hostModelGroupsPayload = useHostModelGroupsPayload(deviceId, maker, true);
   const remoteCatalogs = useRemoteAgentCatalogs({ enabled: request.allowRemote === true, controlledDeviceId: deviceId,
     keepDeviceIds: agentDeviceId ? [agentDeviceId] : [] });
+  const pluginEngines = usePluginPickerEngines({
+    maker, deviceId, pickerOpen: true, activePlugin: !!pluginEngineSelection,
+    activeDeviceId: pluginEngineSelection?.deviceId ?? null,
+    allowRemote: request.allowRemote === true, pushRefreshActive, remoteCatalogs,
+  });
   const remoteSupported = request.allowRemote
     ? { catalogs: remoteCatalogs, selectedDeviceId: agentDeviceId, hostDeviceId: deviceId }
     : undefined;
@@ -224,6 +229,7 @@ export function PluginModelPicker({
                   setSelectedModelGroup(null);
                   setPluginEngineSelection(next);
                   return answer({
+                    ...(request.allowRemote && next.deviceId ? { agentDeviceId: next.deviceId } : {}),
                     agentKind: "acp",
                     providerId: next.providerId,
                     model: next.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,

@@ -592,35 +592,59 @@ describe('model group session bindings', () => {
     expect(await readModelGroupBindingForDispatch('other')).toBeNull();
   });
 
-  // 2026-11-29「只改这一个任务」：新建时调过的推理强度记在绑定上。每轮换来源、出错接替都会重绑同一条路由
-  // (不带标记)，标记要留着；改选别的路由时随之清掉。最小失败输入：带标记绑定后同路由重绑。tier: unit(临时目录)。
-  it('keeps the task-effort mark when the same route rebinds and drops it for another route', () => {
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true });
-    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true });
+  // 2026-11-29 / 2026-12-02「只改这一个任务」：记住用户手动选的目标档位（taskEffortLevel），
+  // 同路由重绑（发前重选、出错接替）保留原目标档；显式重选路由（taskEffort: false）或换路由时清掉。
+  it('keeps taskEffortLevel across same-route rebinds, clears on explicit reset or route change', () => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true, taskEffortLevel: 'xhigh' });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true, taskEffortLevel: 'xhigh' });
     bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 6);
-    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
-    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
-    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true, taskEffortLevel: 'xhigh' });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 7, { taskEffort: false });
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: 7 });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 8, { taskEffort: true, taskEffortLevel: 'max' });
+    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 9);
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 9 });
   });
 
-  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
-  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
-    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记与目标档位；没有托管绑定时不建绑定。
+  it('marks a managed task and remembers its target effort level, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none', 'high')).toBe(false);
     expect(readModelGroupSessionBinding('none')).toBeNull();
     bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
-    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
-    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
+    expect(markModelGroupSessionTaskEffort('s2', 'xhigh')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true, taskEffortLevel: 'xhigh' });
+    // 投影带出 taskEffort / taskEffortLevel / deferredEffort。
+    expect(projectModelGroupSessionBinding({
+      binding: readModelGroupSessionBinding('s2'),
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+    });
+    expect(projectModelGroupSessionBinding({
+      binding: null,
+      deferredRoute: { type: 'route', id: 'r1' },
+      deferredEffort: 'max',
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    });
   });
 
-  // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。
-  it.each([true, false])('passes the task effort to the next turn only for a marked binding (marked=%s)', async (marked) => {
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true } : {});
+  // 多跳换源恢复原目标档位：即使上一跳因模型上限被钳位到 high，发前重选仍按记住的 taskEffortLevel='xhigh' 传给选路。
+  it.each([true, false])('passes stored taskEffortLevel (or current effort) to the next turn only for a marked binding (marked=%s)', async (marked) => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true, taskEffortLevel: 'xhigh' } : {});
     const contexts: unknown[] = [];
     await evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch, config: () => ({ routes: [route('expiring')] }), now: () => NOW,
       candidateFacts: async (_route, context) => { contexts.push(context); return FACTS; },
     }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', effort: 'high' });
-    expect(contexts[0]).toEqual(marked ? { effort: 'high', taskEffort: true } : { effort: 'high' });
+    expect(contexts[0]).toEqual(marked ? { effort: 'xhigh', taskEffort: true } : { effort: 'high' });
   });
 
   it('neither reads nor writes before an account is signed in', () => {
@@ -1071,6 +1095,50 @@ describe('model group session bindings', () => {
     // Explicitly re-binding clears the detached tombstone.
     bindModelGroupSession('bot-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
     expect(await isModelGroupSessionDetachedForDispatch('bot-s1')).toBe(false);
+  });
+
+  // 2026-12-01 回归(model-groups.md §6.3)：定时任务发到已有任务且未覆盖模型时，runModelGroupBeforeSend
+  // 不应因 scheduled=true 被整体跳过，并须向候选事实透传 scheduled: true；若 readSession 返回 null
+  // (如存在 scheduledModelBaseline 临时覆盖)，仍安全跳过。tier: unit。
+  it('evaluates and switches bound model group before send on scheduled runs without model override', async () => {
+    bindModelGroupSession('sched-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
+    const evaluateTurnRouting = vi.fn(async () => ({
+      action: 'switch' as const,
+      cause: 'preflight-unavailable' as const,
+      crossEngine: false,
+      crossLocation: false,
+      selection: { type: 'route' as const, id: 'r1' },
+      groupName: '主力',
+      fromLabel: 'GPT · A',
+      toLabel: 'GPT · B',
+      target: { ...CANDIDATES[3], agentDeviceId: null },
+    }));
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const switched = await runModelGroupBeforeSend({
+      readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'sched-s1', { scheduled: true });
+
+    expect(switched).toMatchObject({ switched: true });
+    expect(evaluateTurnRouting).toHaveBeenCalledWith(
+      'sched-s1',
+      expect.anything(),
+      expect.objectContaining({ scheduled: true }),
+    );
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'acct-b' }));
+
+    // When readSession returns null (e.g. active scheduledModelBaseline override), pre-send stays skipped.
+    evaluateTurnRouting.mockClear();
+    const skipped = await runModelGroupBeforeSend({
+      readSession: async () => null,
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'sched-s1', { scheduled: true });
+    expect(skipped).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
   });
 });
 

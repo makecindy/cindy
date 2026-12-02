@@ -33,6 +33,26 @@ describe('isStreamInterruptedErrorMessage', () => {
       ),
     ).toBe(true);
   });
+
+  it('matches Codex premature SSE close for legacy rows without stealing reconnect progress', () => {
+    expect(
+      isStreamInterruptedErrorMessage(
+        'stream disconnected before completion: stream closed before response.completed',
+      ),
+    ).toBe(true);
+    expect(
+      isStreamInterruptedErrorMessage(
+        'Reconnecting... 2/5 (stream disconnected before completion: stream closed before response.completed)',
+      ),
+    ).toBe(false);
+    expect(isStreamInterruptedErrorMessage('stream disconnected before completion: timeout')).toBe(false);
+  });
+
+  it.each([502, 503, 504])('does not classify the HTTP %i suffix as Codex premature close', status => {
+    const message = 'stream disconnected before completion: stream closed before response.completed';
+    expect(isStreamInterruptedErrorMessage(`  ${message}  \n`)).toBe(true);
+    expect(isStreamInterruptedErrorMessage(`${message} (HTTP ${status})`)).toBe(false);
+  });
 });
 
 /**
