@@ -126,7 +126,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 任务包 | `export_session` 原生 `.cshare` 导出、`import_session` 原生任务包导入；插件按安装授权调用，Agent 运行时遵循自身权限流程；Agent 导出存到用户在「设置 → 存储空间」用原生选择器设定的导出位置（宿主命名、不覆盖同名文件、导出到私有临时目录后再落盘；位置失效返回 `EXPORT_DIRECTORY_UNAVAILABLE`，不改弹窗），未设定时由用户在原生保存对话框中选择位置，再返回最终路径，不接受 `output_path`。导入用本机路径，插件用本实例 handoff；加密或需要目录时交原生向导，`awaiting_user` 不算导入完成 | 有（history / control 组；复用原生服务，默认不覆盖） | 暂不支持；沿用已有跨电脑迁移链 |
 | 任务     | 获取可直接引用的任务链接（列表、搜索、聊天记录、摘要与 `send_to_session` 回执返回 `sessionUrl`） | 有 | 有（链接携带所属电脑；旧远端查询结果由调用端补齐） |
 | 任务     | 读摘要（状态、最后的要求与回答、模型路线与供应电脑 `provider_device_id`/脱敏设备名、最近路由切换归因 `last_route_change`、`runtime_generation`、PR、排队数与队列暂停态）     | 有   | 有（2026-10-17；2026-11-28 补充 `provider_device_id`、`source_kind`、`provider_device_name`（分享来源固定 `null`）、`last_route_change`、`runtime_generation`（均复用既有 `local-db:sessions:get`）与 `queued_count`／`queue_paused`（复用既有 `maker:input:get-projection` 的轻量摘要响应；旧端可返回完整投影）；共享任务不暴露宿主来源、切换历史与队列暂停态） |
-| GitHub | 查询明确 PR 的 CI、评审和变化；明确关联、移除、恢复、固定、排序 | 有（桌面与手机关联管理） | 有：helper `github` 类目，同账号跨电脑；脚本 `github.read` |
+| GitHub | 查询明确 PR 的 CI、评审和变化，按 PR 查找任务，明确关联、移除、恢复、固定与排序 | 有（桌面与手机关联管理） | Agent 与获整包批准的 `github` 插件共用 helper，支持同账号跨电脑。脚本 `github.read` 提供原有 PR 读取 |
 | 机器     | 看账号下的电脑与 SSH 主机及实时资源（`list_machines`，[规则](cindy-machines.md)） | 有（含 SSH 普通任务） | 有（2026-11-02） |
 | 终端与后台进程 | `terminal_start/list/read/write/resize/stop/forget`，复用界面 PTY 与宿主作业注册表，当前调用方归属及独立游标 | 有（仅执行电脑本机；SSH 工作区明确拒绝本机代跑） | 尚无独立指定另一台电脑的参数；重连执行电脑后可续读同一作业 |
 | 授权目录文件操作 | `file_request`，复用文件浏览器与 FsSlot；普通任务使用真实工作目录，插件使用亲选引用 | 有（仅执行电脑本机；SSH 目录不在控制端代操作） | 原生选择器授权插件目录；手机、远程页与 Node Host 当前不能建立新引用，watcher 以执行宿主实际装配为准 |
@@ -134,7 +134,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 任务     | 给既有任务发消息（隐藏群专线不是群聊收件地址，返回不支持且说明未送达） | 有 | 有（2026-10-14；接收电脑执行同一判定，隐藏目标仍优先遵守可见性检查） |
 | 任务     | 新建任务（继承项目、选择已有项目或不绑项目；来源不绑项目时按执行目录所在的已登记可见项目归属，2026-11-10） | 有 | 有（2026-11-11，`device` 指定任务电脑；项目与默认模型在目标解析，不继承本机路径）               |
 | 任务     | 新建任务时选择 Agent 所在电脑（`send_to_session` create 的 `provider_device_id`（兼容 `agent_device_id`），取 `list_available_models` 的 `locations[]`；只换 Agent 用的远程或分享供应商，任务与文件仍在 `device` 指定的电脑） | 有 | 有（2026-11-07；SSH 任务不支持；那台没有所需模型或连不上返回 `PROVIDER_ROUTE_UNAVAILABLE`，不自动换电脑） |
-| 任务 | 新建普通任务时选择供应商连接或插件引擎（`send_to_session` create 的可选 `provider_id` 与 `agent_kind="acp"`；内置引擎取 `list_available_models` 对应模型的 `providers[].provider_id`，插件引擎取 `plugin_engines[].provider_id`） | 有。指定连接或插件引擎从首轮生效，省略时沿用原选路。连接或插件引擎不可用、模型关闭／不在目录、或显式 `effort` 不支持时在创建任务与 worktree 前拒绝（`PROVIDER_ROUTE_UNAVAILABLE` / `INVALID_ARGS`） | 内置引擎的 `provider_id` 仍仅支持本机连接（跨电脑／远程供应商／SSH 返回 `INVALID_ARGS`）；插件引擎（`agent_kind="acp"` + `provider_id="acp-plugin:..."`）支持本机、远程／分享供应商（`provider_device_id`）与跨电脑新建（`device`，经 `ordinaryCreatePluginEngine: 1` 协商，旧端或 Node Host 返回不支持；SSH 不支持） |
+| 任务 | 新建普通任务时选择供应商连接、模型组或插件引擎（`send_to_session` create 的可选 `provider_id`、`model_group` 与 `agent_kind="acp"`；内置引擎取 `list_available_models` 对应模型的 `providers[].provider_id`，模型组取 `model_groups[].id`，插件引擎取 `plugin_engines[].provider_id`） | 有。指定连接、模型组或插件引擎从首轮生效并持续托管；省略且未覆盖路线时自动继承来源任务的本机模型组。连接、模型组或插件引擎不可用、模型关闭／不在目录、或显式 `effort` 不支持时在创建任务与 worktree 前拒绝（`PROVIDER_ROUTE_UNAVAILABLE` / `INVALID_ARGS`） | 内置引擎的 `provider_id` 与 `model_group` 仅支持本机新建（跨电脑传 `model_group` 返回 `UNSUPPORTED_CAPABILITY`，`provider_id` 跨电脑／远程供应商／SSH 返回 `INVALID_ARGS`）；插件引擎（`agent_kind="acp"` + `provider_id="acp-plugin:..."`）支持本机、远程／分享供应商（`provider_device_id`）与跨电脑新建（`device`，经 `ordinaryCreatePluginEngine: 1` 协商，旧端或 Node Host 返回不支持；SSH 不支持） |
 | 任务     | 归档 / 取消归档                                             | 有   | 有（2026-10-16） |
 | 任务     | 置顶 / 取消置顶（`pin_sessions` / `unpin_sessions`）；列表和摘要查回 `pinned` | 有（保留已有置顶顺序） | 有（每批限一台电脑，沿用任务权限及远控授权） |
 | 任务     | 稍后处理（指定时间 / 无限期）与提前取回，与收件箱同一字段和唤回规则（`snooze_sessions`，与归档同在 control 类） | 有（2026-11-22） | 有（2026-11-22，既有 patch-meta，按顺序写，结果不明不重发） |
@@ -157,7 +157,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 协同 / Worker | 单个 / 批量创建、指定已有目录、查询实际目录与自有 worktree | 有 | 有（运行设备；新建 worktree 仅本机） |
 | 协同 / Worker | Lead 使用远程供应商时派发跨设备 Worker；独立选择工作电脑与模型电脑 | 有 | 有（`execution_device_id` + `agent_device_id`；目录查询支持同一工作电脑范围） |
 | 协同 / Worker | 为 Worker 新建 worktree、指定源分支、归档时回收 | 有 | 无 |
-| 协同 / Worker | 给已开始的本机 Worker 换供应电脑（`provider_device_id`／兼容 `agent_device_id`）、引擎、模型、来源、推理强度与 Fast（Lead 用 `set_worker_runtime`，也可对 Worker 任务用 `set_session_runtime`；下一条 `send_to_worker` 时生效；已有待生效选择时省略 agent 与 `provider_device_id` 即修改那次选择；`get_session_runtime` 能看到用户在面板里登记的选择） | 有（2026-11-17：撞用量上限的休眠 Worker 派活时先落地新路线，不再先按旧路线唤醒；2026-11-28 支持 `provider_device_id` 切换供应电脑；起不来时回执说明原因与下一步） | 无（运行设备 Worker 不适用） |
+| 协同 / Worker | 给已开始的本机 Worker 换模型组（`model_group`）、供应电脑（`provider_device_id`／兼容 `agent_device_id`）、引擎、模型、来源、推理强度与 Fast（Lead 用 `set_worker_runtime`，也可对 Worker 任务用 `set_session_runtime`；`create_worker` / `create_workers` 同样支持 `model_group`，由 `list_available_models` 的 `model_groups[]` 发现；仅调推理强度或 Fast 保留模型组持续托管；下一条 `send_to_worker` 时生效；已有待生效选择时省略 agent 与 `provider_device_id` 即修改那次选择；`get_session_runtime` 能看到用户在面板里登记的选择） | 有（2026-11-17：撞用量上限的休眠 Worker 派活时先落地新路线，不再先按旧路线唤醒；2026-11-28 支持 `provider_device_id` 切换供应电脑；2026-12-01 支持 `model_group` 透传与仅改推理强度/Fast 防误脱管；起不来时回执说明原因与下一步） | 无（运行设备 Worker 不适用） |
 | 协同 / Worker | 单个／批量创建默认跟随本机手动面板已提交路线，返回实际路线与回退原因 | 有（按当前账号本机 scope；旧逐 Agent 偏好不算选择） | 运行设备与 SSH 保持原策略；远程供应商路线可记忆 |
 | 协同 / Worker | 其他仓库的新 worktree 默认使用主任务记住的源分支，失效回退当前分支 | 有（返回实际源分支与原因；显式参数优先） | 无 |
 | 定时任务 | 列出、详情、运行记录、修改、暂停、恢复、删除、立即运行     | 有   | 有（V1 / V2 各自实时名册判断可用；仅加密连接不依赖 V1 在线状态） |
@@ -351,7 +351,7 @@ Webhook 跨电脑配置（2026-11-06）：`schedule_create` / `schedule_update` 
 
 伙伴例行任务送达与发现（2026-10-30；2026-11-08 起 V2 不再适用：`routine_save`、`routine_delivery_targets` 与 `routineTools` 已移除）：Pi 直接 `routine_save` 与 helper 同时提供 `modelOverride`、`sessionMode`、`delivery`；伙伴 essential tools 提供 `schedule_list_models` 和 `routine_delivery_targets`。价格与能力来自实际连接来源，保留 unknown；本机位置 `local` 保存为 null。桌面、Agent 和另一电脑上的设置共用 `routineTools`，默认结果直接显示在发起伙伴主任务；显式处理才唤醒模型，IM 只使用已连接机器人的已知收件人。执行和送达失败分开记录，静默检查仍静默。
 
-可见消息提及自动关联，用户和 Agent 仍可显式添加、移除与恢复；查询工具不关联，展示与后台跟进独立。GitHub 查询与关联的独立语义、缓存和游标合同见 [GitHub 状态与关联](github-status-and-associations.md)。
+可见消息提及自动关联，用户、Agent 和已批准的 `github` 插件可显式添加、移除与恢复。Agent 与插件也可按 PR 查找所选电脑上的关联任务。插件管理关联须明确指定任务，写入由目标宿主保存插件来源。查询工具不创建关联，展示与后台跟进独立。缓存、游标与跨端兼容见 [GitHub 状态与关联](github-status-and-associations.md)。
 
 ### 普通提问入口（2026-11-08）
 

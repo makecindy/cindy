@@ -2031,6 +2031,15 @@ Mobile 伙伴任务卡的列表外补读由 `companionTaskReads.ts` 按账号、
   不依赖队列达到 48 条才触发。直连接上、把仍未确认的中继帧改走直连之前也记录一次同样的
   队头现场（`send` / `moved-to-direct`，独立分桶，不占撤链证据的采样名额）；否则撤链时
   只能看到「已搬走、还没写出」，无法判断原本哪条中继帧挡住了后续直连帧的累计 ACK。
+- `heartbeat` / `heartbeat-summary`：中转心跳由中转直接回复，不经过对端，也不走可靠通道。
+  定时心跳和网络探测发出的 ping 按发送顺序与 pong 配对测往返。单次往返至少 3 秒记
+  `heartbeat`／`slow`；发新 ping 时仍有未回复的记 `heartbeat`／`overdue`，带最老一个的等待时长和
+  未回复数量（超过 8 个只计数不留时间戳，记为 `untracked`）。在线期间每 5 分钟、以及连接断开
+  时各记一条 `heartbeat-summary`（样本数、中位数、最大值、逾期和丢弃次数），没有任何数据的
+  窗口不写。各阶段的传输现场附 `relayRttMs`（当前连接最近一次心跳往返）。心跳也慢，说明这条
+  中转连接本身慢；心跳正常而业务 ACK 慢，问题在可靠层或对端。官方中转和自建中转都按收到顺序
+  直接回 pong；Agent-Net 的 `PortableSocket` 在本机直接回 pong，跑在它上面的客户端测到的是本机
+  回环，不代表网络路径，这时看 `AgentNetWorkerSocket.relayRttMs`。
 
 按 request 前八位关联两端；同一现场拆行时用 `instance + event + part` 拼回，`parts` 用于检查是否缺片。
 各阶段（准入原因、请求／执行／发送结果分桶）每 30 秒保留前四次，随后汇总 `suppressed`；

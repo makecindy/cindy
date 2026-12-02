@@ -197,6 +197,27 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
   }
 
+  // Regression: disabling through Host used to await a fresh snapshot worker before
+  // publishing the receipt, outlasting the remote operation poll. Unit: the receipt
+  // store is the production write entry; existing cleanup cases did not cover disable.
+  // Minimal input: one declared Skill and an unavailable worker. Disabled writes must
+  // commit without it; re-enabling must still verify/rebuild the approved snapshot.
+  it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {
+    const base = createSetupReceipt();
+    const receipt = createGhostInstallReceipt({ ...base,
+      manifest: { ...base.manifest, skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] } },
+      skillContentSha256: { 'skills/demo': 'a'.repeat(64) },
+    });
+    const mutate = vi.fn(async () => { throw new Error('snapshot worker unavailable'); });
+    const receipts = new GhostInstallReceiptStore(() => stateRoot, mutate);
+    await receipts.write({ ...receipt, enabled: false }, { requireSkillSnapshot: false });
+    expect(receipts.read('hello')).toMatchObject({ state: 'approved', receipt: { enabled: false } });
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(receipts.write(receipt)).rejects.toThrow('snapshot worker unavailable');
+    expect(receipts.read('hello')).toMatchObject({ state: 'approved', receipt: { enabled: false } });
+    expect(mutate).toHaveBeenCalledOnce();
+  });
+
   // Unit, #9801 scope reduction: every Host approval lookup reopens the receipt,
   // including two lookups in one synchronous segment and queued revocation.
   it('reads fresh receipt bytes throughout a host call without an authorization cache', async () => {
