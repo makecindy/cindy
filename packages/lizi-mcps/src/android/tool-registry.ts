@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 import type { AndroidMcpErrorCode } from '../types.js';
 
 export type AndroidToolCategory = 'android';
@@ -122,6 +123,7 @@ export class AndroidToolRegistry {
       );
     }
 
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {

@@ -8,6 +8,7 @@
 
 export const VERSION = '0.0.0';
 
+export { ensureZodDefaultLocale } from './shared/zodLocale.js';
 export * from './types.js';
 export * from './host-tool-runtime.js';
 export type { HostToolCaller } from './tool-call-authority.js';

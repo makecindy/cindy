@@ -21,6 +21,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -2616,6 +2617,34 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
         if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
       }
     } finally {
+      await h.cleanup();
+    }
+  });
+
+  // 依据：Zod v4 标了 sideEffects:false，Vite/Rollup 打包可能裁掉顶层 config(en())，导致所有 strictObject 未知字段报错退化为 "Invalid input"；
+  // 既有覆盖缺口：此前单测运行在未打包 Node 环境，localeError 恒存在，未验证 localeError 缺失时工具注册表是否自愈；
+  // 最小失败输入：清空 z.config().localeError 后调用 schedule_list 传入未知字段 unknownField → 返回的 validation_errors[0].message 仍包含 Unrecognized key 与 unknownField。tier: unit。
+  it('restores Zod default English locale when globalConfig.localeError was stripped by a bundler', async () => {
+    const h = await makeHarness();
+    const prevLocaleError = z.config().localeError;
+    try {
+      z.config({ localeError: undefined });
+      const res = await h.hostTools.call('schedule_list', { unknownField: 1 });
+      const raw = JSON.parse(((res as { content: Array<{ text: string }> }).content[0]!).text) as {
+        ok: boolean;
+        errorCode?: string;
+        data?: { validation_errors?: Array<{ code?: string; keys?: string[]; message?: string }> };
+      };
+      expect(raw.ok).toBe(false);
+      expect(raw.errorCode).toBe('INVALID_ARGS');
+      expect(raw.data?.validation_errors?.[0]).toMatchObject({
+        code: 'unrecognized_keys',
+        keys: ['unknownField'],
+      });
+      expect(raw.data?.validation_errors?.[0]?.message).toContain('Unrecognized key');
+      expect(raw.data?.validation_errors?.[0]?.message).toContain('unknownField');
+    } finally {
+      z.config({ localeError: prevLocaleError });
       await h.cleanup();
     }
   });

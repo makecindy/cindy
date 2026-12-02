@@ -16,6 +16,7 @@
  */
 
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 export type DocsToolCategory = 'author' | 'convert' | 'read';
 
@@ -108,6 +109,7 @@ export class DocsToolRegistry {
 
     // strict:未知字段直接判失败(而非默默剥掉)。与 xdt-helper registry 同口径——
     // 拼错字段若被静默忽略,模型会以为参数生效了,实际出来的文件跟它想的不一样。
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {

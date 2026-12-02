@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite';
+import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
 
 export default defineConfig({
+  plugins: [zodLocaleSideEffectsPlugin()],
   build: {
     rollupOptions: {
       // preload.ts 用 `import('../main/...')` 仅取类型,Rollup 分析时仍会跟进

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type BrowserToolCategory = 'browser';
 
@@ -105,6 +106,7 @@ export class BrowserToolRegistry {
     const def = this.tools.get(name);
     if (!def) return { ok: false, issues: [`unknown tool: ${name}`] };
     const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
+    ensureZodDefaultLocale();
     const parsed = z.strictObject(def.inputShape).safeParse(input ?? {});
     if (parsed.success) return { ok: true, data: parsed.data as Record<string, unknown> };
     return { ok: false, issues: parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`) };
@@ -135,6 +137,7 @@ export class BrowserToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
     const parsed = objSchema.safeParse(input ?? {});
