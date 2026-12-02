@@ -22,6 +22,12 @@ import { projectScheduleSidebarIndex } from '../scheduler/lib/projectScheduleSid
 import { parseScheduleBindings } from '../scheduler/lib/scheduleBindingIndex';
 import type { ScheduleSidebarIndexSnapshot } from '../scheduler/lib/scheduleSidebarIndexRuns';
 import { isTeammateTaskSession } from '../../../shared/sessionSource';
+import {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  sessionListActivityTime,
+} from '../../../shared/mirrorCacheSessionList';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
@@ -34,8 +40,10 @@ import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 const log = createLogger('device-link-refresh');
 
 /**
- * 把 store 当前的全部设备分片摊成可缓存的快照(字段瘦身与 live 态剔除在 main 侧
- * 白名单里做,见 mirrorCacheStore.coerceCachedSession)。
+ * 把 store 当前的全部设备分片预收敛为可缓存的快照:按活跃度排序并收敛到与 main 落盘一致的
+ * 设备/会话上限,同时做白名单投影、只携带留存会话引用到的 projectAliases,避免每次 1.2s 去抖
+ * 经 Electron IPC structuredClone 传输上千条完整 Session 与无关大字段。
+ * Main 侧仍独立把 renderer 视为不可信输入并执行完整校验与边界裁剪。
  *
  * 用 `getAllDeviceIds()` 而不是 `getDeviceIds()`:后者只返回 **connected** 分片,于是
  * 「A 设备离线、B 设备刚完成 refresh」时这次整份回写会把 A 从缓存里抹掉,下次冷启动就
@@ -44,15 +52,35 @@ const log = createLogger('device-link-refresh');
  */
 export function collectSessionListSnapshot(): CachedDeviceSessionsSnapshot[] {
   const snapshots = remoteProjectAliases.getSnapshot();
-  return remoteProjectsStore.getAllDeviceIds().map((deviceId) => {
-    const sessions = [...remoteProjectsStore.getDeviceSessions(deviceId)];
-    return {
+  const devices: CachedDeviceSessionsSnapshot[] = [];
+  for (const deviceId of remoteProjectsStore.getAllDeviceIds()) {
+    const byId = new Map<string, Session>();
+    for (const session of remoteProjectsStore.getDeviceSessions(deviceId)) {
+      if (typeof session?.id !== 'string' || !session.id) continue;
+      if (session.status !== 'active' && session.status !== 'archived') continue;
+      byId.set(session.id, session);
+    }
+    const topSessions = [...byId.values()]
+      .sort((a, b) => sessionListActivityTime(b) - sessionListActivityTime(a))
+      .slice(0, MAX_CACHED_SESSIONS_PER_DEVICE);
+    if (topSessions.length === 0) continue;
+    const projectAliases = projectAliasesForSessionList(snapshots.get(deviceId), topSessions);
+    const sessions: Session[] = [];
+    for (const raw of topSessions) {
+      const coerced = coerceCachedSession(raw);
+      if (coerced) sessions.push(coerced as unknown as Session);
+    }
+    if (sessions.length === 0) continue;
+    devices.push({
       deviceId,
       deviceName: remoteProjectsStore.getDeviceName(deviceId) ?? deviceId,
       sessions,
-      projectAliases: projectAliasesForSessionList(snapshots.get(deviceId), sessions),
-    };
-  });
+      ...(projectAliases ? { projectAliases } : {}),
+    });
+  }
+  return devices
+    .sort((a, b) => sessionListActivityTime(b.sessions[0]) - sessionListActivityTime(a.sessions[0]))
+    .slice(0, MAX_CACHED_DEVICES);
 }
 
 /** 与 listing tier 的拉取上限一致(useDeviceLinkRemoteProjects 的 LIST_LIMIT)。 */

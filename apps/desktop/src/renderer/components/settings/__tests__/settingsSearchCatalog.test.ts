@@ -517,6 +517,18 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  // Regression (#14483): Windows users search the symptom ("托盘弹窗"), not the
+  // setting name ("托盘悬浮卡片"), and found no switch to turn the hover card off.
+  it('finds the Windows tray hover card switch by the wording users search for', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
+      expect(
+        searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label'),
+        query,
+      ).toBe(true);
+    }
+  });
+
   it('keeps the declaration catalog complete and unique', () => {
     expect(validateSettingsSearchCatalog()).toEqual([]);
     expect(new Set(SETTINGS_SEARCH_MODULES.map(({ id }) => id)).size).toBe(
@@ -570,7 +582,15 @@ describe('settings search catalog', () => {
         region: 'global',
         mode: 'cloud',
         membershipKind: 'personal',
+        canAccessCloudInstances: true,
       });
+      // #14342 unit regression: title matches alone missed the old claim subtitle.
+      // A claim query must not lead an admitted user to a page without that action.
+      for (const query of ['领取', 'claim']) {
+        expect(searchSettings(documents, query).some(
+          ({ entry }) => entry.id === 'remoteControl.cloudInstances',
+        ), language + ': ' + query).toBe(false);
+      }
       for (const document of documents) {
         expect(
           searchSettings(documents, document.title).some(

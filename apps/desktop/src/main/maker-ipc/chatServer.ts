@@ -1,6 +1,6 @@
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
-  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupCapabilities, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
+  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
   createChatGroupManagement, groupActionInput, groupCreateInput, groupMembersInput, groupUpdateInput,
   isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
   readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
@@ -23,7 +23,7 @@ import { t } from '../i18n.desktop.js';
 import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
@@ -37,8 +37,7 @@ import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
 import { createGroupProjectFolders } from './groupProjectFolder.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
-import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
-import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { chatMigrationReceipts } from './chatMigrationReceipts.js';
 import { chatLocalHistory } from './chatLocalHistory.js';
 import {
@@ -47,7 +46,9 @@ import {
   type CachedRoomThreadIndex,
   type CachedThreadIndexEntry,
 } from './chatThreadIndexCache.js';
-import { chatSendJournal } from './chatSendJournal.js';
+import { createChatGroupQuote } from './chatGroupQuote.js';
+import { projectChatServerPlan } from './chatGroupPlanView.js';
+import { CHAT_SEND_RATE_LIMIT_FALLBACK_MS, createChatGroupSend } from './chatGroupSend.js';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
@@ -64,12 +65,12 @@ import {
   buildBotGroupThreadShareCard, botGroupThreadShareOperationId, readBotGroupThreadShareCard,
   type BotGroupThreadSummary, type BotGroupThreadUnread,
   type BotGroupDetail, type BotGroupMessageReaders, type BotGroupSpeaker, type BotGroupPlanView, type BotGroupFailure, type BotGroupMessageView, type BotGroupAttachment, type ChatServerApi,
-  botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuote, type BotGroupQuoteView,
+  readBotGroupQuote,
   botGroupMessageSummaryText, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupPreparedAttachments, BotGroupStepSettledEvent } from './botGroupChatService.js';
-import { chatGroupManagementActor, chatGroupInvitationActor, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
@@ -80,20 +81,13 @@ import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, project
 import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
-import { createChatExecutionCore, quoteAttachments, quotedAttachments, quotedText, type Execution, type ServerPlan } from './chatExecutionCore.js';
+import { createChatExecutionCore, type Execution, type ServerPlan } from './chatExecutionCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
 import { discussionSource } from './chatExecutionPlans.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 
 export { ChatResponseError } from './chatServerErrors.js';
 
-interface SavedChatSend {
-  snapshot: Snapshot; plans: ServerPlan[]; members: Member[];
-  quote: (BotGroupQuoteView & { recipientActorId?: string }) | null;
-  mentions: BotGroupMention;
-  shouldPlan: boolean; route: string; body: unknown; attachments: BotGroupAttachment[];
-}
-class MessagePostRateLimited extends ChatResponseError {}
 class SnapshotReadDeferred extends WorkRequestDeferred {}
 
 function rateLimitDeadline(error: unknown, fallbackMs: number): number | undefined {
@@ -153,7 +147,6 @@ function isTerminalHistoryUpgradeError(error: unknown): error is ChatResponseErr
     || (error.status === 409 && ['CONVERSATION_ARCHIVED', 'CONVERSATION_DISSOLVED'].includes(error.message))
   );
 }
-const CHAT_SEND_RATE_LIMIT_FALLBACK_MS = 5_000;
 const SNAPSHOT_RATE_LIMIT_FALLBACK_MS = 15_000;
 /** A read list is served from memory this long; a receipt for the group ends it sooner. */
 /** How long the positions of a snapshot are trusted while my messages in it are unread; a lost receipt is healed by reading it again. */
@@ -273,7 +266,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const current = () => !disposed && (!scope || !deps.isOwnerScopeCurrent || deps.isOwnerScopeCurrent(scope));
   // A denial or reset discovered by any caller also invalidates previews in other windows.
   const displayHistory = chatLocalHistory(config.baseUrl, current, groupId => deps.onChanged?.({ groupId, change: 'messages' }, scope));
-  const sendJournal = chatSendJournal<SavedChatSend>(config.baseUrl, current);
   const threadIndexCache = createChatThreadIndexCache(config.baseUrl, () => selfId, current);
   const executorId = `desktop:${randomUUID()}`;
   const workError = (error: unknown) => error instanceof ChatResponseError ? { status: error.status, retryAt: error.retryAt } : {};
@@ -284,6 +276,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const pendingSnapshots = new Map<string, Promise<unknown>>();
   let snapshotRetryAt = 0;
   const incompleteDetails = new Map<string, DetailMetadata>();
+  /**
+   * Newest main-chat page per room, read only when the snapshot (newest 100 messages, topic replies
+   * included) holds nothing said to the group, so a busy topic cannot empty the row. Any later
+   * main-chat message lands in the snapshot itself, so an entry is dropped as soon as the snapshot
+   * has one again; a full group read refreshes it for free (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  const rowMainChat = new Map<string, Promise<Message[]>>();
+  const mainChatForRow = (roomId: string, s: Snapshot, read: () => Promise<Message[]>): Promise<Message[]> => {
+    if (!s.messages.length || botGroupListMessage(s.messages)) { rowMainChat.delete(roomId); return Promise.resolve([]); }
+    let entry = rowMainChat.get(roomId);
+    if (!entry) {
+      entry = read().catch(() => { rowMainChat.delete(roomId); return [] as Message[]; });
+      rowMainChat.set(roomId, entry);
+      if (rowMainChat.size > 64) rowMainChat.delete(rowMainChat.keys().next().value!);
+    }
+    return entry;
+  };
   const createWaits = new Set<() => void>();
   let actors: Actor[] = [];
   let selfId = '';
@@ -317,6 +326,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
+  let supportsPublicAddress = false;
   const personalList = createConversationListState();
   const attentionGroups = new Set<string>();
   const clearGroupAttention = (roomId: string) => {
@@ -328,7 +338,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   };
   personalList.subscribe(row => {
     if (!current()) return;
-    if (row.hidden) { clearRoomAttachmentTimers(row.conversationId); incompleteDetails.delete(row.conversationId); displayHistory.forget(row.conversationId); forgetRoomThreadIndex(row.conversationId); sendJournal.forgetRoom(row.conversationId); clearGroupAttention(row.conversationId); }
+    if (row.hidden) {
+      clearRoomAttachmentTimers(row.conversationId);
+      incompleteDetails.delete(row.conversationId);
+      rowMainChat.delete(row.conversationId);
+      displayHistory.forget(row.conversationId);
+      forgetRoomThreadIndex(row.conversationId);
+      groupSend.forgetRoom(row.conversationId);
+      clearGroupAttention(row.conversationId);
+    }
     deps.onChanged?.({ groupId: row.conversationId, change: 'list', listState: row }, scope);
     for (const [source, target] of upgradedGroups) if (target === row.conversationId)
       deps.onChanged?.({ groupId: source, change: 'list', listState: row }, scope);
@@ -373,13 +391,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   };
   let profiles: Array<typeof botProfiles.$inferSelect> = [];
   const workspaces = () => chatServerWorkspaces(config.baseUrl, selfId, current);
-  const planning = new Map<string, { botId: string; controller: AbortController; sourceMessageId: string; timelineAt: number }>();
-  // Invalidate even a send still preparing/uploading its attachments. Its delayed
-  // receipt must not start an arrangement after a newer message or control action.
-  let nextIntentVersion = 0;
-  const acceptedIntentVersions = new Map<string, number>();
-  type PlanIntent = { sourceId?: string };
-  const planIntents = new Map<string, PlanIntent>();
   let groupDiscussionParity = false;
   let supportsMaskHistory = false;
   let supportsPersonalMentionHistory = false;
@@ -407,11 +418,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     attachmentName,
     attachment: (room, mediaId, name) => ensureAttachmentDownload(room, mediaId, name),
   });
-  const { isAssistant, isCompanion, memberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
+  const { isAssistant, isCompanion, memberName, publicMemberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
   const groupCapabilities = () => ({
     supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
-    groupAssistant: assistantActorId !== null,
+    groupAssistant: assistantActorId !== null, supportsPublicAddress,
   });
   /** Where a group's work happens on this computer (`groupProjectFolder.ts`, bot-group-chat.md §7.5). */
   const projectFolders = createGroupProjectFolders({
@@ -425,69 +436,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     get validate() { return deps.validateProjectDir; },
   });
   const unsubscribeProjects = onProjectCatalogChanged(projectFolders.invalidate);
-  const pendingPlanCancels = new Map<string, Map<string, boolean>>();
-  async function cancelPlanning(roomId: string, sourceId: string, failed = false) {
-    if (!groupDiscussionParity) return;
-    let pending = pendingPlanCancels.get(roomId);
-    if (!pending) { pending = new Map(); pendingPlanCancels.set(roomId, pending); }
-    pending.set(sourceId, failed);
-    await api(`/conversations/${roomId}/messages/${sourceId}/cancel-planning`, 'POST', { operationId: `cancel-plan:${sourceId}:${failed}`, failed });
-    pending.delete(sourceId);
-    if (!pending.size) pendingPlanCancels.delete(roomId);
-  }
-  function retirePlanning(roomId: string) {
-    acceptedIntentVersions.set(roomId, ++nextIntentVersion);
-    planning.get(roomId)?.controller.abort(); planning.delete(roomId);
-    planIntents.delete(roomId); pendingPlanCancels.delete(roomId);
-  }
-  /** The synchronous half: a newer intent replaces the room's pending decision at once. */
-  function installPlanIntent(roomId: string, version: number) {
-    acceptedIntentVersions.set(roomId, version);
-    const pending = planning.get(roomId);
-    pending?.controller.abort();
-    planning.delete(roomId);
-    if (pending) changed(roomId);
-    const previous = planIntents.get(roomId);
-    const intent: PlanIntent = {};
-    planIntents.set(roomId, intent);
-    return { intent, previousSourceId: previous?.sourceId };
-  }
-  /** Cancels the replaced decision's deferred message and any cancel that failed before. */
-  async function flushPlanCancels(roomId: string, previousSourceId?: string) {
-    if (previousSourceId) await cancelPlanning(roomId, previousSourceId);
-    for (const [sourceId, failed] of pendingPlanCancels.get(roomId) ?? []) await cancelPlanning(roomId, sourceId, failed);
-  }
-  /**
-   * A failed cancel stays pending and is retried once here, then with backoff until it lands
-   * (the next intent flushes it too): nothing else would release the deferred message.
-   */
-  async function cancelPlanningWithRetry(roomId: string, cancel: () => Promise<void>) {
-    try { await cancel(); }
-    catch (error) {
-      deps.log?.warn('Group arrangement cancel will retry', { groupId: roomId, ...chatErrorDiagnostic(error) });
-      await flushPlanCancels(roomId).catch(retryError => {
-        deps.log?.warn('Group arrangement cancel failed', { groupId: roomId, ...chatErrorDiagnostic(retryError) });
-        schedulePlanCancelRetry(roomId);
-      });
-    }
-  }
-  const planCancelRetries = new Map<string, ReturnType<typeof setTimeout>>();
-  function schedulePlanCancelRetry(roomId: string, attempt = 1) {
-    if (planCancelRetries.has(roomId) || !current()) return;
-    planCancelRetries.set(roomId, setTimeout(() => {
-      planCancelRetries.delete(roomId);
-      if (!current() || !pendingPlanCancels.get(roomId)?.size) return;
-      void flushPlanCancels(roomId).catch(error => {
-        deps.log?.warn('Group arrangement cancel failed', { groupId: roomId, ...chatErrorDiagnostic(error) });
-        schedulePlanCancelRetry(roomId, attempt + 1);
-      });
-    }, Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6))));
-  }
-  async function replacePlanIntent(roomId: string, version = ++nextIntentVersion) {
-    const { intent, previousSourceId } = installPlanIntent(roomId, version);
-    await flushPlanCancels(roomId, previousSourceId);
-    return intent;
-  }
   // Per-companion name / avatar publish failures of the last pass: one broken avatar never blocks the rest.
   let profileFailures = new Map<string, unknown>();
   let profileRefreshedAt = 0;
@@ -1073,6 +1021,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMentionAudiences = groupCaps.supportsMentionAudiences;
       supportsMemberMentionAll = groupCaps.supportsMemberMentionAll;
       supportsMemberInvites = groupCaps.supportsMemberInvites;
+      supportsPublicAddress = groupCaps.supportsPublicAddress;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
       independentReplies = groupCaps.independentReplies;
       singleSpeaker = me.capabilities?.groupSingleSpeaker === 1;
@@ -1484,7 +1433,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             othersRead.forget(roomId); forgetMessageReaders(roomId);
             clearGroupAttention(roomId);
             clearRoomAttachmentTimers(roomId);
-            forgetRoomThreadIndex(roomId); sendJournal.forgetRoom(roomId);
+            displayHistory.forget(roomId); forgetRoomThreadIndex(roomId); groupSend.forgetRoom(roomId);
             // Access may come back with a narrower history; re-read every reference.
             threads.reset();
             changed(roomId);
@@ -1873,28 +1822,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const others = remainingBudget > 0 ? summaries.filter(t => !relevantIds.has(t.rootId)).slice(0, remainingBudget) : [];
     return { summaries: [...relevant, ...others].sort(sortSummaries), ready };
   }
-  /**
-   * The quoted message as this member reads it from the server: the room scopes the read,
-   * so another group's or an invisible message is a 404. Only a live main-timeline chat
-   * message can be quoted; the snapshot never comes from the controller's input. A thread
-   * share's own text is only its card's fallback, so a share is not quotable either.
-   */
-  async function quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }> {
-    let quoted: Message;
-    try {
-      quoted = await api<Message>(`/conversations/${roomId}/messages/${messageId}`);
-    } catch (error) {
-      if (error instanceof ChatResponseError && [403, 404].includes(error.status)) throw new Error('QUOTE_UNAVAILABLE');
-      throw error;
-    }
-    const resolvedMembers = await members;
-    const view = messageView(quoted, resolvedMembers, direct ? [] : resolvedMembers);
-    if (quoted.id !== messageId || quoted.deleted || quoted.threadRootId !== null || quoted.origin === 'system'
-      || view.kind !== 'message' || view.authorKind === 'system' || readBotGroupThreadShareCard(quoted)) throw new Error('QUOTE_UNAVAILABLE');
-    return { ...botGroupQuoteFromMessage({ ...view, content: quotedText(quoted),
-      attachments: quotedAttachments(quoted) }),
-      ...(quoted.author.kind === 'bot' ? { recipientActorId: quoted.authorId } : {}) };
-  }
+  const quoteSnapshot = createChatGroupQuote(api, groupProjection);
   // Attachments are independent of the text projection. A failed object store
   // request never rejects a room/Thread; subsequent reads retry after a bounded backoff.
   // Until the bytes are here the view keeps a named placeholder in its place, so
@@ -2455,7 +2383,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));
     const threadsReady = !!threadResult?.ready && !threadsSyncing && latestPage;
     messages.sort((a, b) => a.sequence - b.sequence);
-    const projected = groupProjection.summary(s, direct, groupCapabilities());
+    // The newest main-chat page: the one just read for the timeline, else one small background read
+    // only when the snapshot's window holds nothing said to the group.
+    let mainChat: readonly Message[] = [];
+    if (!direct && !summaryOnly && !o.beforeSequence) {
+      mainChat = fullPage;
+      if (rowMainChat.has(roomId)) rowMainChat.set(roomId, Promise.resolve(fullPage));
+    } else if (!direct) {
+      const rowQuery = new URLSearchParams({ limit: '20' });
+      mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+    }
+    const projected = groupProjection.summary(s, direct, groupCapabilities(), mainChat);
     // The snapshot's list is server-authoritative, but a server that has the group's Cindy may still
     // omit it (mixed replicas / staged rollout). That group still needs a computer: start from the
     // server's list, or from this one, so the choice never becomes a dead end.
@@ -2482,116 +2420,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         othersActive: groupWork.some(e => ['queued', 'running', 'needs_input'].includes(e.status) && !mayStopWork(s.members, e.bot_id, e.requester_id)), canContinue: !metadataRetryAt && !open && !planning.has(roomId) && (executions.some(e => !e.plan_id && ordinaryExecution(e)) || s.messages.some(discussionSource)) && !executions.some(e => ['queued','running','stopping'].includes(e.status)) } };
   }
   function planView(plan: ServerPlan, members: Member[], workspace: ReturnType<ReturnType<typeof chatServerWorkspaces>['read']>, readOnly = false): BotGroupPlanView {
-    return { id: plan.id, status: plan.status, organizerBotId: localBot(plan.organizer_id)?.id ?? plan.organizer_id,
-      organizerName: members.find(m => m.id === plan.organizer_id)?.name ?? '',
-      supportsPendingSkip: plan.supportsPendingSkip === true,
-      canStop: !readOnly && canStopBotGroupPlan(plan, selfId, (bot, requester) => mayStopWork(members, bot, requester)),
-      steps: plan.steps.map(s => ({ ...s, botId: localBot(s.botId)?.id ?? s.botId,
-        canStop: !readOnly && mayStopWork(members, s.botId, plan.creator_id),
-        ...(s.position === plan.current_step && plan.activeExecution ? { executionId: plan.activeExecution.id, executionStatus: plan.activeExecution.status } : {}) })), currentStep: plan.current_step,
-      workDir: workspace?.plans[plan.id]?.workDir ?? null, branch: workspace?.plans[plan.id]?.branch ?? null,
-      ...(plan.kind ? { kind: plan.kind,
-        canManage: !readOnly && (plan.creator_id === selfId || members.some(m => m.ownerActorId === selfId && m.state === 'joined' && ['owner', 'admin'].includes(m.role))),
-        // Same rule as sendMessage's commentPlan: additions are written as the human, so a teammate's role does not count.
-        canAdd: plan.creator_id === selfId || members.some(m => m.id === selfId && ['owner', 'admin'].includes(m.role)) } : {}),
-      // Only a 分工 started here follows this computer's choice; its 继续 is pressed from here.
-      ...(startedHere(plan, workspace) ? { autoContinue: workspace?.autoContinue === true } : {}),
-      createdAt: Date.parse(plan.created_at), updatedAt: Date.parse(plan.updated_at) };
+    return projectChatServerPlan({ selfId, localBot, mayStopWork, startedHere }, plan, members, workspace, readOnly);
   }
-  async function decideArrangement(s: Snapshot, sourceId: string, text: string, forced: boolean, attachments: BotGroupAttachment[], intent: PlanIntent, quote: BotGroupQuoteView | null = null) {
-    if (!current() || planIntents.get(s.room.id) !== intent) return;
-    const members = s.members.filter(m => isCompanion(m) && m.state === 'joined' && (!localBot(m.id) || localBot(m.id)?.status === 'active') && (m.ownerActorId === selfId || m.guestAccess !== 'none'));
-    const organizer = members.find(m => m.id === s.room.organizer_id) ?? members[0];
-    if (!organizer || !deps.decidePlan) {
-      // Nobody can arrange it: release the request now, or every later send would wait for a card that never comes.
-      delete intent.sourceId;
-      if (forced) await settleExplicitRequest(s.room.id, sourceId, true);
-      throw new Error('MEMBER_UNAVAILABLE');
-    }
-    planning.get(s.room.id)?.controller.abort();
-    const controller = new AbortController();
-    const pending = { botId: localBot(organizer.id)?.id ?? organizer.id, controller, sourceMessageId: sourceId, timelineAt: Date.now() };
-    planning.set(s.room.id, pending); changed(s.room.id);
-    let explicit = forced;
-    try {
-      const plans = await api<ServerPlan[]>(`/conversations/${s.room.id}/plans`);
-      if (!current() || controller.signal.aborted) return;
-      const proposed = plans.find(p => p.status === 'proposed' && p.creator_id === selfId);
-      explicit ||= !!proposed;
-      const decision = await deps.decidePlan({ mode: proposed ? 'revise' : forced ? 'forced' : 'auto', groupName: s.room.name,
-        organizerName: organizer.name, members: members.map(m => ({ botId: m.id, name: m.name, description: localBot(m.id)?.description ?? '' })),
-        recent: s.messages.slice(0, 12).reverse().map(m => {
-          const shared = readBotGroupThreadShareCard(m);
-          return { from: m.author.name, text: bodyText(m), ...(shared ? { sharedReplyId: shared.messageId } : {}) };
-        }), request: text,
-        requestAttachments: attachments.map(a => a.name), currentSteps: proposed?.steps,
-        ...(quote ? { requestQuote: { from: quote.authorName, text: quote.excerpt, ...quoteAttachments(quote.attachmentCount, quote.attachmentName) } } : {}) }, controller.signal);
-      const request = planRequest(text, quote);
-      if (!current() || controller.signal.aborted || planIntents.get(s.room.id) !== intent) return;
-      if (decision?.needsPlan) markStartedHere(s.room.id, (await api<ServerPlan>(`/conversations/${s.room.id}/plans`, 'POST', {
-        operationId: `plan:${sourceId}`, sourceMessageId: sourceId, organizerId: organizer.id, request, steps: decision.steps })).id);
-      else if (explicit) await settleExplicitRequest(s.room.id, sourceId, forced && !proposed);
-      else await api(`/conversations/${s.room.id}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}`, ...(groupDiscussionParity ? { automatic: true } : {}) });
-    } catch {
-      if (current() && !controller.signal.aborted) {
-        // An organizer failure must not swallow the user's posted request.
-        if (explicit) await settleExplicitRequest(s.room.id, sourceId, forced);
-        else await api(`/conversations/${s.room.id}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}`, ...(groupDiscussionParity ? { automatic: true } : {}) });
-        deps.log?.warn('Group arrangement could not be prepared', { groupId: s.room.id });
-      }
-    } finally { delete intent.sourceId; if (planning.get(s.room.id) === pending) { planning.delete(s.room.id); changed(s.room.id); } }
-  }
-  /** Steps read the plan's request; keep what it quotes beside it when the server's limit allows. */
-  function planRequest(text: string, quote: BotGroupQuoteView | null) {
-    const quoteLine = quote ? buildBotGroupQuoteCard(quote).fallback : '';
-    return quoteLine && text.length + quoteLine.length + 2 <= 8000 ? `${text}\n\n${quoteLine}` : text;
-  }
-  /**
-   * A 分工 with no card. Servers that can cancel a planning hold are told so. A single-speaker
-   * server cannot, and would queue the held request two minutes later; a 「安排分工」 request is
-   * answered right away instead (named teammates, else the first), and a note on your proposed
-   * card stays a note.
-   */
-  async function settleExplicitRequest(roomId: string, sourceId: string, answer: boolean) {
-    if (!singleSpeaker) return cancelPlanning(roomId, sourceId, true);
-    if (answer) await api(`/conversations/${roomId}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}` });
-  }
-  /** Steps a 分工 request wrote out (§7.0), as teammates this account may give work to. */
-  function writtenPlanSteps(s: Snapshot, text: string, picked: string[]): PlanStepDraft[] | null {
-    const bots = s.members.filter(m => isCompanion(m) && m.state === 'joined');
-    // Names are read against every teammate, the group's Cindy included, so 「@Cindy」 is not
-    // taken for a companion that only shares the short name; it is simply not assignable below.
-    const written = splitBotGroupRelaySteps(text, { allLabels: [],
-      members: s.members.filter(m => m.kind === 'bot' && m.state === 'joined')
-        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname })) });
-    // A picked teammate whose name no longer reads in the text (renamed meanwhile) would silently
-    // drop its step: let the organizer arrange it instead.
-    if (written && !picked.every(target => written.some(step => step.botId === target || localBot(step.botId)?.id === target))) return null;
-    // A step for a teammate you may not give work to goes to the organizer, not into a neighbour's task.
-    const assignable = (botId: string) => bots.some(m => m.id === botId && (m.ownerActorId === selfId || m.guestAccess !== 'none')
-      && (!localBot(m.id) || localBot(m.id)?.status === 'active'));
-    return written?.every(step => assignable(step.botId)) ? draftPlanSteps(written) : null;
-  }
-  /** The user wrote the card, so it starts at once; each step still stops for 继续 (§7.4). */
-  async function openWrittenPlan(s: Snapshot, sourceId: string, request: string, steps: PlanStepDraft[], intent: PlanIntent) {
-    if (!current() || planIntents.get(s.room.id) !== intent) return;
-    // The organizer settings show: the chosen one, else the first companion.
-    const shown = s.room.organizer_id ?? s.members.find(m => isCompanion(m) && m.state === 'joined')?.id;
-    const organizerId = steps.some(step => step.botId === shown) ? shown! : steps[0]!.botId;
-    let plan: ServerPlan;
-    try {
-      plan = await api<ServerPlan>(`/conversations/${s.room.id}/plans`, 'POST', {
-        operationId: `plan:${sourceId}`, sourceMessageId: sourceId, organizerId, request, steps });
-      markStartedHere(s.room.id, plan.id);
-    } catch (error) {
-      await settleExplicitRequest(s.room.id, sourceId, true);
-      throw error;
-    } finally { delete intent.sourceId; }
-    // Not started (the card stays proposed with 开始) if a newer action took over meanwhile.
-    if (current() && planIntents.get(s.room.id) === intent) await api(`/conversations/${s.room.id}/plans/${plan.id}`, 'POST', {
-      operationId: `start:${plan.id}`, expectedRevision: plan.revision, action: 'start' });
-    changed(s.room.id);
-  }
+  const groupSend = createChatGroupSend({
+    endpoint: config.baseUrl, current, self: () => selfId, api, changed, localBot, isCompanion, memberName, publicMemberName,
+    resolveGroup, directSnapshot, groupSnapshot: roomId => recentSnapshot(roomId, true),
+    async resumeSend(roomId) {
+      await ensureRegistered(); await syncPersonalList();
+      if (personalList.hidden(roomId)) throw new Error('CONVERSATION_NOT_FOUND');
+    },
+    snapshotNeedsConfirmation: roomId => !rooms.has(roomId) || Date.now() < snapshotRetryAt,
+    quoteSnapshot, markStartedHere: (...args) => markStartedHere(...args), media, runtime: deps,
+    caps: () => ({ groupDiscussionParity, independentReplies, singleSpeaker, supportsMemberMentionAll,
+      supportsMentionAudiences, supportsPersonalMentionHistory }),
+    safe: (fn, failure) => safe(fn, failure),
+    deferredAt: error => error instanceof SnapshotReadDeferred ? error.retryAt : undefined,
+  });
+  const { sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning, hasPlanning } = groupSend;
   const executionCore = createChatExecutionCore({
     ...desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current),
     current, runtime: deps,
@@ -2617,7 +2462,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     },
     localBot, readSnapshot, snapshot, recentSnapshot, groupRoom, subscribe, changed, quoteSnapshot,
     wakeWork: botId => workPolling.wake([botId]),
-    hasPlanning: room => planning.has(room) || !!pendingPlanCancels.get(room)?.size,
+    hasPlanning,
     replacePlanIntent, projection: groupProjection, workspaces, projectFolders, media,
   });
   const { actPlan, autoContinuePlans, claimable, failureSnapshot, markStartedHere, mayStopWork, readMessage, startedHere } = executionCore;
@@ -2716,8 +2561,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!(error instanceof WorkRequestDeferred)) deps.log?.warn('Chat group action failed', chatErrorDiagnostic(error));
     return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
   });
-  /** A message that names nobody needs no member read: its mention list is empty either way. */
-  const namesNobody = (mentions: BotGroupMention) => !mentions.all && !mentions.allBots && !mentions.botIds.length;
   async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string) {
     const [members, root] = await Promise.all([
       api<Member[]>(`/conversations/${roomId}/members`), namesNobody(mentions) ? readMessage(roomId, rootId) : undefined,
@@ -2725,33 +2568,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const target = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
       && root.author.kind === 'bot' ? root.authorId : undefined;
     return resolveMentions(members, withReplyRecipient(members, mentions, target));
-  }
-  /** Only the server-read author can become an implicit recipient, never names in quoted text. */
-  function withReplyRecipient(members: Member[], mentions: BotGroupMention, target?: string) {
-    return !mentions.all && !mentions.allBots && target && members.some(member => member.id === target && member.state === 'joined')
-      ? { ...mentions, botIds: [...new Set([...mentions.botIds, target])] } : mentions;
-  }
-  function resolveMentions(members: Member[], mentions: BotGroupMention, conversationKind?: 'direct') {
-    const joined = members.filter(m => m.state === 'joined');
-    // A stale explicit target must never become an unaddressed message. Check
-    // every pick, including mixed valid/stale picks, before expanding Everyone.
-    const named = mentions.botIds.map(target => {
-      const member = joined.find(m => m.id === target || localBot(m.id)?.id === target);
-      if (!member) throw new Error('MENTION_UNAVAILABLE');
-      return member.id;
-    });
-    const explicit = conversationKind === 'direct' ? named.filter(id => id !== selfId) : named;
-    const recipients = [...explicit, ...joined.filter(m => m.id !== selfId && ((mentions.all && m.kind === 'human') || (mentions.allBots && m.kind === 'bot'))).map(m => m.id)];
-    const resolved = [...new Set(recipients)];
-    // Old servers have no broadcast marker: keep an empty human broadcast directed.
-    return mentions.all && !resolved.length && !supportsMentionAudiences ? [selfId] : resolved;
-  }
-  // Desktop sends the expanded audience for older dispatchers. Preserve individual
-  // picks separately when the server can distinguish them in personal history.
-  function namedBroadcastMentions(mention: BotGroupMention, recipients: string[]) {
-    if (!supportsPersonalMentionHistory || !mention.all || !mention.botIds.length) return {};
-    const picked = new Set(mention.botIds);
-    return { namedMentions: recipients.filter(id => picked.has(id) || picked.has(localBot(id)?.id ?? id)) };
   }
   const result = async <T>(fn: () => Promise<T>) => {
     try { return { ok: true as const, ...await fn() }; }
@@ -2945,7 +2761,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const members = await membersRead;
       const author = members.find(member => member.id === source.authorId);
       const card = buildBotGroupThreadShareCard({ messageId: source.id, threadRootId: source.threadRootId!,
-        authorName: author ? memberName(author, members) : source.author.name,
+        authorName: author ? publicMemberName(author, members) : source.author.name,
         text: threadPreviewText(source) || threadPreviewAttachments(source, attachmentName).map(file => file.name).join(', ') });
       try {
         const posted = await api<{ id: string }>(`/conversations/${room}/messages`, 'POST', {
@@ -3081,7 +2897,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }),
     createInvite: input => result(async () => {
       const i = z.object({ groupId: id, clientId: operationId }).parse(input);
-      const actor = invitationActor(await groupSnapshot(i.groupId));
+      const snapshot = await groupSnapshot(i.groupId);
+      // A group with a public address is always shared by it, under this edition's share site.
+      const address = chatGroupPublicAddress(snapshot.room, supportsPublicAddress);
+      if (address) return { link: `${chatInviteShareBase()}/g/${address}`, expiresAt: null, reusable: true, publicAddress: true };
+      const actor = invitationActor(snapshot);
       if (!actor) throw new Error('ROLE_REQUIRED');
       chatInviteShareBase();
       const invite = inviteResponse(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), ...inviteFields }).refine(validInvite),
@@ -3092,6 +2912,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }),
     revokeInvite: input => result(async () => {
       const i = z.object({ groupId: id, link: z.string(), clientId: z.string().uuid() }).strict().parse(input);
+      // A public address is managed by Cindy, not revoked from a member's dialog.
+      if (parseGroupPublicAddress(i.link)) throw new Error('INVALID_INPUT');
       const token = await inviteToken(i.link);
       const actor = invitationActor(await groupSnapshot(i.groupId));
       if (!actor) throw new Error('ROLE_REQUIRED');
@@ -3105,21 +2927,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         throw error;
       }
     }),
-    previewInvite: input => result(async () => inviteResponse(invitePreview, await api('/invite-links/preview', 'POST', { token: await inviteToken(input.link) }, undefined, false, 200))),
+    previewInvite: input => result(async () => {
+      const address = parseGroupPublicAddress(input.link);
+      if (!address) return inviteResponse(invitePreview, await api('/invite-links/preview', 'POST', { token: await inviteToken(input.link) }, undefined, false, 200));
+      const preview = inviteResponse(z.object({ groupId: id, name: z.string(), joined: z.boolean() }),
+        await api('/public-addresses/preview', 'POST', { address }, undefined, false, 200));
+      return { ...preview, expiresAt: null, reusable: true, publicAddress: address };
+    }),
     acceptInvite: input => result(async () => {
-      const room = await api<{ groupId: string }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: operationId.parse(input.clientId) });
+      const address = parseGroupPublicAddress(input.link);
+      const room = address
+        ? await api<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId: operationId.parse(input.clientId) })
+        : await api<{ groupId: string }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: operationId.parse(input.clientId) });
       rooms.delete(room.groupId); subscribe(room.groupId); changed(room.groupId); return room;
     }),
   };
-  /**
-   * Quote snapshots of sends that have not finished: from just before the POST (attachments
-   * already uploaded) until the send
-   * returns ok (post-send bookkeeping included) or the server definitely refuses the POST.
-   * Invariant: retries keep the quote and recipients even if the original is deleted or its
-   * author leaves, so the server returns the stored message instead of an operation conflict.
-   */
-  const postedQuotes = new Map<string, { quote: BotGroupQuoteView & { recipientActorId?: string };
-    mentions: BotGroupMention; recipients: string[] }>();
   /**
    * A sidebar summary. The room list carries each room's change head, which every message,
    * execution, plan and membership change advances; a room whose head, revision and local state
@@ -3141,158 +2963,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       summaries.set(room.id, { key, value, at: Date.now() });
     return value;
   }
-  const sendMessage: BotGroupChatService['sendMessage'] = (input, origin) => safe(async () => {
-    const started = Date.now();
-    const i = z.object({ conversationKind: z.literal('direct').optional(), groupId: id, text: z.string().max(8000), clientId: z.string().min(8).max(160),
-      mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }), division: z.boolean().optional(), attachments: z.array(z.unknown()).optional(),
-      quote: z.object({ messageId: id }).strict().optional() }).parse(input);
-    const journalKey = JSON.stringify([i.groupId, i.clientId, origin?.controllerDeviceId ?? null]);
-    const signature = createHash('sha256').update(JSON.stringify({ ...i, attachments: undefined })).digest('hex');
-    const journal = sendJournal.read(journalKey, signature);
-    if (journal?.receipt) return { ok: true as const, messageId: journal.receipt };
-    const recovered = journal?.intent;
-    i.groupId = recovered?.snapshot.room.id ?? await resolveGroup(i.groupId);
-    if (recovered) {
-      await ensureRegistered(); await syncPersonalList();
-      if (personalList.hidden(i.groupId)) throw new Error('CONVERSATION_NOT_FOUND');
-    }
-    const direct = i.conversationKind === 'direct';
-    if (direct && i.division) throw new Error('INVALID_INPUT');
-    if (!i.text.trim() && !i.attachments?.length) throw new Error('INVALID_INPUT');
-    // A single-speaker server cannot release a held request (no cancel-planning): a newer message
-    // replacing a 分工 still being arranged would leave it to be queued two minutes later. Wait for its card.
-    if (!recovered && (!independentReplies || i.division) && singleSpeaker && planIntents.get(i.groupId)?.sourceId) throw new Error('PLAN_OPEN');
-    // An attempted send must not cancel a valid decision until its message exists.
-    const intentVersion = ++nextIntentVersion;
-    // The reads a send needs share one round trip (none for a snapshot the live subscription
-    // vouches for). Each is awaited in the former order, so the first failure reported is the
-    // one the serial version reported.
-    const snapshotRead = recovered ? Promise.resolve(recovered.snapshot) : direct ? directSnapshot(i.groupId) : recentSnapshot(i.groupId, true);
-    // An unopened room must be confirmed as a group before reading its other resources.
-    if (!rooms.has(i.groupId) || Date.now() < snapshotRetryAt) await snapshotRead;
-    const quoteKey = i.quote ? JSON.stringify([i.groupId, i.clientId, i.quote.messageId, i.text, i.mentions, i.division]) : '';
-    const knownQuote = i.quote ? postedQuotes.get(quoteKey) : undefined;
-    const snapshotMembers = snapshotRead.then(value => value.members);
-    const quoteRead = i.quote && !knownQuote && !recovered ? quoteSnapshot(i.groupId, i.quote.messageId, snapshotMembers, direct) : undefined;
-    const plansRead = recovered ? Promise.resolve(recovered.plans) : direct || (independentReplies && !i.division) ? Promise.resolve([] as ServerPlan[]) : api<ServerPlan[]>(`/conversations/${i.groupId}/plans`);
-    const membersRead = recovered ? Promise.resolve(recovered.members) : namesNobody(i.mentions) && !i.quote ? undefined : api<Member[]>(`/conversations/${i.groupId}/members`);
-    for (const read of [snapshotMembers, quoteRead, plansRead, membersRead]) read?.catch(() => undefined);
-    const s = await snapshotRead;
-    if (!recovered && i.mentions.all && !direct && supportsMemberMentionAll && !s.room.allow_member_mention_all
-      && !['owner', 'admin'].includes(s.members.find(m => m.id === selfId)?.role ?? '')) throw new Error('ALL_HUMANS_MENTION_FORBIDDEN');
-    if (!recovered && i.mentions.allBots && (direct || !supportsMentionAudiences || !s.room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
-    // Read before preparing attachments: an unavailable quote must not stage files.
-    const quote = recovered ? recovered.quote : i.quote ? knownQuote?.quote ?? await quoteRead! : null;
-    const members = membersRead ? await membersRead : [];
-    i.mentions = recovered?.mentions ?? knownQuote?.mentions ?? withReplyRecipient(members, i.mentions, quote?.recipientActorId);
-    const plans = await plansRead;
-    const openPlan = plans.find(p => ['proposed','running','waiting'].includes(p.status));
-    const proposed = openPlan?.status === 'proposed' && openPlan.creator_id === selfId;
-    // Additions are written as the human, so a teammate's role does not count (planView's canAdd).
-    const mayAdd = !!openPlan && (openPlan.creator_id === selfId || s.members.some(m => m.id === selfId && ['owner','admin'].includes(m.role)));
-    // The server opens one card at a time: a queue of yours waiting for 继续 ends when you ask for a
-    // 分工; anything else still open refuses it (bot-group-chat.md §7.0).
-    const settleQueue = singleSpeaker && i.division && openPlan?.kind === 'talk' && openPlan.status === 'waiting' && mayAdd ? openPlan : undefined;
-    if (i.division && openPlan && !proposed && !settleQueue) throw new Error('PLAN_OPEN');
-    // Reply mode decides whether an unaddressed message wakes anyone (single-speaker servers apply it too).
-    const namedBot = i.mentions.botIds.some(target => s.members.some(m => m.kind === 'bot' && (m.id === target || localBot(m.id)?.id === target)));
-    const canTrigger = !direct && (i.division || i.mentions.allBots || namedBot || (namesNobody(i.mentions) && s.room.response_mode !== 'mentioned'));
-    // Words for a card under way reach its current step only when they would wake anyone (§4.0,
-    // §7.4); a queue waiting for 继续 gives way to a new request instead.
-    const commentPlan = canTrigger && !independentReplies && openPlan && openPlan.status !== 'proposed' && !(singleSpeaker && openPlan.kind === 'talk' && openPlan.status === 'waiting') && !i.mentions.botIds.length && !i.mentions.all && !i.mentions.allBots && mayAdd ? openPlan : undefined;
-    // Single-speaker servers queue turns themselves; only a 分工, or words about your proposed card,
-    // wait for the arrangement. A 分工 that writes out its steps needs no helper model.
-    const shouldPlan = recovered?.shouldPlan ?? (!direct && (!independentReplies || i.division) && (singleSpeaker
-      ? i.division || (canTrigger && proposed && namesNobody(i.mentions) && !!deps.decidePlan)
-      : canTrigger && !!deps.decidePlan && (i.division || (!i.mentions.botIds.length && (!proposed || (!i.mentions.all && !i.mentions.allBots))))
-        && (!openPlan || proposed)));
-    const prepared = !recovered && i.attachments?.length ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments, controllerDeviceId: origin?.controllerDeviceId }) : undefined;
-    if (!recovered && i.attachments?.length && (!prepared || !prepared.ok)) {
-      const error = new Error(prepared && !prepared.ok ? prepared.errorCode === 'INVALID_PARAMS' ? 'INVALID_ATTACHMENT' : prepared.errorCode : 'INVALID_ATTACHMENT');
-      deps.log?.warn('Chat attachment preparation failed', { groupId: i.groupId, trace: createHash('sha256').update(i.clientId).digest('hex').slice(0, 16), ...chatErrorDiagnostic(prepared && !prepared.ok ? new Error(prepared.message) : error) });
-      throw error;
-    }
-    const independentSend = recovered
-      ? (recovered.body as { independentReplies?: boolean } | null)?.independentReplies === true
-      : !direct && !i.division && independentReplies;
-    let result: { id: string };
-    let posting = false;
-    try {
-      const mentions = recovered ? [] : knownQuote?.recipients ?? (membersRead ? resolveMentions(members, i.mentions, i.conversationKind) : []);
-      const uploaded = recovered ? [] : await media.upload(i.groupId, i.clientId, prepared?.ok ? prepared.attachments : [], selfId);
-      // Cached only once the message may reach the server; a failure before this stored nothing.
-      if (quote) {
-        postedQuotes.set(quoteKey, { quote, mentions: i.mentions, recipients: mentions });
-        if (postedQuotes.size > 128) postedQuotes.delete(postedQuotes.keys().next().value!);
-      }
-      const route = recovered?.route ?? `/conversations/${i.groupId}/${commentPlan ? `plans/${commentPlan.id}/messages` : 'messages'}`;
-      const body = recovered?.body ?? {
-        operationId: i.clientId, content: [ ...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []),
-          ...uploaded ], mentions, deferExecution: shouldPlan,
-          ...namedBroadcastMentions(i.mentions, mentions),
-          ...(independentSend ? { independentReplies: true } : {}),
-          ...(!direct && supportsMentionAudiences && botGroupMentionAudience(i.mentions) ? { mentionAudience: botGroupMentionAudience(i.mentions) } : {}), ...(!direct && groupDiscussionParity ? { mentionsAll: i.mentions.allBots === true, planningMode: i.division || proposed ? 'explicit' : 'auto' } : {}),
-      };
-      if (!recovered) sendJournal.save(journalKey, signature, { snapshot: s, plans, members, quote, mentions: i.mentions,
-        shouldPlan: !!shouldPlan, route, body, attachments: prepared?.ok ? prepared.attachments : [] }, i.groupId);
-      posting = true;
-      result = await api<{ id: string }>(route, 'POST', body);
-    } catch (error) {
-      if (prepared?.ok) await prepared.discard();
-      // A definite refusal of this post stored nothing; a lost answer, or a failure before an
-      // earlier lost post's retry reached the server, keeps the snapshot for the next retry.
-      if (posting && error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408) postedQuotes.delete(quoteKey);
-      if (posting && error instanceof ChatResponseError && error.status === 429)
-        throw new MessagePostRateLimited(error.message, error.status, error.retryAt);
-      throw error;
-    }
-    if (prepared?.ok) prepared.commit();
-    sendJournal.confirm(journalKey, signature, result.id);
-    deps.log?.info?.('Chat group send confirmed', { groupId: i.groupId, messageId: result.id,
-      trace: createHash('sha256').update(i.clientId).digest('hex').slice(0, 16), durationMs: Date.now() - started });
-    // The message exists: the send is answered now and its receipt answers any retry, so the
-    // quote snapshot is no longer needed. Arrangement bookkeeping continues after the answer.
-    postedQuotes.delete(quoteKey);
-    if (direct || independentSend) { changed(i.groupId); return { ok: true as const, messageId: result.id }; }
-    const roomId = i.groupId;
-    const messageId = result.id;
-    void (async () => {
-      // Installing the intent is synchronous, so a newer send or control action still
-      // supersedes this one in order; only the cancels of replaced decisions are awaited.
-      const installed = intentVersion > (acceptedIntentVersions.get(roomId) ?? 0) ? installPlanIntent(roomId, intentVersion) : null;
-      if (installed) await cancelPlanningWithRetry(roomId, () => flushPlanCancels(roomId, installed.previousSourceId));
-      const intent = installed?.intent ?? null;
-      if (shouldPlan) {
-        // Overtaken by a newer message or control action: this message must not stay deferred,
-        // so its cancel gets the same immediate retry as a replaced decision's.
-        if (!intent || planIntents.get(roomId) !== intent) await cancelPlanningWithRetry(roomId, () => cancelPlanning(roomId, messageId));
-        else {
-          intent.sourceId = messageId;
-          const arrange = async () => {
-            // If the queue moved on meanwhile, the server refuses the card and the request is answered instead.
-            if (settleQueue) await api(`/conversations/${roomId}/plans/${settleQueue.id}`, 'POST', {
-              operationId: `settle:${settleQueue.id}:${messageId}`, expectedRevision: settleQueue.revision, action: 'stop' })
-              .catch(error => deps.log?.warn('Waiting queue could not be ended', { groupId: roomId, ...chatErrorDiagnostic(error) }));
-            const written = singleSpeaker && i.division && !i.mentions.all ? writtenPlanSteps(s, i.text, i.mentions.botIds) : null;
-            if (written) await openWrittenPlan(s, messageId, planRequest(i.text, quote), written, intent);
-            else await decideArrangement(s, messageId, i.text, i.division === true, recovered?.attachments ?? (prepared?.ok ? prepared.attachments : []), intent, quote);
-          };
-          void arrange().catch(error => deps.log?.warn('Group arrangement failed', { groupId: roomId, ...chatErrorDiagnostic(error) }));
-        }
-      }
-    })().catch(error => deps.log?.warn('Group send bookkeeping failed', { groupId: roomId, ...chatErrorDiagnostic(error) }));
-    // Acknowledge the write locally even if the room subscription has no server echo yet.
-    changed(roomId);
-    return { ok: true as const, messageId };
-  }, (error): BotGroupFailure & { retryAt?: number; postRateLimited?: true } => {
-    const failure = chatGroupFailure(error);
-    if (error instanceof SnapshotReadDeferred) return { ...failure, retryAt: error.retryAt };
-    if (!(error instanceof ChatResponseError) || error.status !== 429) return failure;
-    const now = Date.now();
-    // Even Retry-After: 0 must not feed a failed send straight back into the outbox.
-    return { ...failure, retryAt: Math.max(now + 1_000, error.retryAt ?? now + CHAT_SEND_RATE_LIMIT_FALLBACK_MS),
-      ...(error instanceof MessagePostRateLimited ? { postRateLimited: true } : {}) };
-  });
   // A lost controller ACK must not consume the phone upload or submit the same message twice.
   const pendingSends = new Map<string, ReturnType<BotGroupChatService['sendMessage']>>();
   const sendReceipts = new Map<string, Awaited<ReturnType<BotGroupChatService['sendMessage']>>>();
@@ -3342,7 +3012,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           clearRoomAttachmentTimers(id.parse(roomId));
           clearRoomAttachmentTimers(target);
           incompleteDetails.delete(target);
-          displayHistory.forget(id.parse(roomId)); displayHistory.forget(target); forgetRoomThreadIndex(id.parse(roomId)); forgetRoomThreadIndex(target); sendJournal.forgetRoom(target);
+          displayHistory.forget(id.parse(roomId)); displayHistory.forget(target); forgetRoomThreadIndex(id.parse(roomId)); forgetRoomThreadIndex(target); groupSend.forgetRoom(target);
         }
         throw error;
       }
@@ -3453,7 +3123,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const room = await resolveGroup(id.parse(groupId)); const s = await groupSnapshot(room);
       await groupManagement.delete(room, s);
       resolvedGroups.delete(id.parse(groupId));
-      displayHistory.forget(room); displayHistory.forget(id.parse(groupId)); forgetRoomThreadIndex(room); forgetRoomThreadIndex(id.parse(groupId)); sendJournal.forgetRoom(room);
+      displayHistory.forget(room); displayHistory.forget(id.parse(groupId)); forgetRoomThreadIndex(room); forgetRoomThreadIndex(id.parse(groupId)); groupSend.forgetRoom(room);
       changed(room); return { ok: true as const };
     }),
     continueRound: groupId => safe(() => executionCore.continueRound(groupId)),
@@ -3482,11 +3152,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       pendingChanges.clear();
       for (const pending of pendingReceiptRefresh.values()) clearTimeout(pending);
       pendingReceiptRefresh.clear(); othersRead.clear(); messageReaders.clear();
-      for (const retry of planCancelRetries.values()) clearTimeout(retry);
-      planCancelRetries.clear();
       executionCore.dispose();
-      for (const pending of planning.values()) pending.controller.abort();
-      planning.clear(); planIntents.clear();
+      groupSend.dispose();
     },
   };
 }

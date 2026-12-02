@@ -435,6 +435,7 @@ it.each([
 it.each([
   [{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, true],
   [{ reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' }, true],
+  [{ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' }, true],
   [{ reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' }, true],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
@@ -452,6 +453,7 @@ describe('model group failure handling', () => {
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
     ['an overload', { reason: 'upstream-overload' }, 'overload'],
+    ['an ACP overload', { reason: 'acp-overloaded', errorStatus: 529 }, 'overload'],
     ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
     ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
     ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
@@ -731,13 +733,24 @@ describe('model group failure handling', () => {
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1]);
   });
 
-  // 测试价值：依据 model-groups.md §4.1（2026-11-30），过载（529 / upstream-overload）有备用来源时应 0ms 立即换源
-  // 且不封禁整条连接（accountUnavailable: false）、活动行原因记为 overload；换完后全部耗尽即停下报错；
-  // 若已是路由里唯一可用来源，则退回最多两次原地重试并在重试间隔退避，产出进展后重新获得预算。
+  // 测试价值：依据 model-groups.md §4.1（2026-12-01），过载（529 / upstream-overload / acp-overloaded）
+  // 应先留在同模型原地重试最多两次，仍过载后再由智能路由 0ms 立即切到下一个可用来源（不封禁整条连接、活动行记为
+  // overload）；新来源获得独立的两轮重试预算，所有候选耗尽后才停下报错。
   // 生产入口 createInterruptedTurnAutoResumeHooks / modelGroupFailureScope；最小失败输入为 upstream-overload；tier: unit。
-  it('switches immediately on overload with cause overload, then stops when later candidates are exhausted', async () => {
+  it('retries the same model twice on overload before switching with cause overload, then gives the next source its own retries', async () => {
     const h = groupHarness('enabled', false);
     const signals = { reason: 'upstream-overload', message: 'Selected model is at capacity. Please try a different model.' };
+
+    // First two overload failures stay on the same model/source with exponential backoff.
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000]);
+
+    // Third consecutive overload switches immediately at 0ms to the next Smart Routing source.
     h.fallback.mockResolvedValueOnce({
       session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
     });
@@ -745,62 +758,66 @@ describe('model group failure handling', () => {
       requireRouteChange: true,
       recovery: { retrySameSource: false, accountUnavailable: false },
     });
-    expect(h.delays).toEqual([0]);
-    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'GPT · A', to: 'GPT · B', cause: 'overload' },
     }]);
 
-    // Second source also overloads and no third candidate exists: stop cleanly without retrying B in place.
+    // Second source gets its own two same-source retries before failing over / exhausting.
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted' });
     await h.fail(signals);
-    expect(h.delays).toEqual([0, 0]);
-    expect(h.resume).toHaveBeenCalledTimes(1);
-    expect(h.finalize).toHaveBeenCalledWith('s', 2, { surfaceBanner: true });
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+    expect(h.resume).toHaveBeenCalledTimes(5);
+    expect(h.finalize).toHaveBeenCalledWith('s', 6, { surfaceBanner: true });
   });
 
   it.each(['exhausted', 'unchanged'] as const)(
-    'falls back to bounded same-source retries on overload when sole source returns %s',
+    'retries a sole source twice on overload then surfaces the error when route returns %s',
     async outcome => {
       const h = groupHarness('enabled', false);
       const signals = { reason: 'upstream-overload', errorStatus: 529 };
       h.fallback.mockResolvedValue({ session: null, outcome });
 
-      // Attempt 1 checks for another source at 0ms, finds none, and retries in place once.
+      // Attempts 1 and 2 retry in place with backoff.
       await h.fail(signals);
-      expect(h.resume).toHaveBeenCalledTimes(1);
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
       expect(h.resume.mock.calls[0]).toEqual(['s', 1]);
-      expect(h.delays).toEqual([0]);
+      expect(h.resume.mock.calls[1]).toEqual(['s', 2]);
+      expect(h.delays).toEqual([3000, 6000]);
 
-      // Attempt 2 backs off before checking again and performing the 2nd same-source retry.
+      // Attempt 3 tries to switch at 0ms, finds no other source, and surfaces the error cleanly.
       await h.fail(signals);
       expect(h.resume).toHaveBeenCalledTimes(2);
-      expect(h.delays).toEqual([0, 6000]);
-
-      // Attempt 3 exceeds MODEL_GROUP_SAME_SOURCE_RETRIES and surfaces the error cleanly.
-      await h.fail(signals);
-      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.delays).toEqual([3000, 6000, 0]);
       expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
 
       // Substantive progress on a sole source restores same-source retry budget.
       const progressed = groupHarness('enabled', false);
       progressed.fallback.mockResolvedValue({ session: null, outcome });
       await progressed.fail(signals);
+      await progressed.fail(signals);
       expect(progressed.noteProgress()).toBe(true);
       await progressed.fail(signals);
-      expect(progressed.resume).toHaveBeenCalledTimes(2);
+      expect(progressed.resume).toHaveBeenCalledTimes(3);
       expect(progressed.finalize).not.toHaveBeenCalled();
     },
   );
 
-  // Same-pool account failover (e.g. plugin-engine pool, remote multi-account pool, or
-  // non-Smart-Routing fallback): when an overload error can immediately move to another healthy
-  // account, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS; otherwise keep backoff.
-  // Smart Routing overload switching (groupScope='overload') handles switching at 0ms and skips this probe.
+  // Same-pool account failover (both ordinary tasks and Smart Routing during its same-model
+  // retry attempts): when an overload error can immediately move to another healthy sibling
+  // account in the same pool, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS.
   it.each([
     ['expedites when a sibling account is ready', undefined, () => Promise.resolve(true), 1, 1],
     ['keeps normal backoff when no sibling account is ready', undefined, () => Promise.resolve(false), 1, 0],
     ['keeps normal backoff when the probe rejects', undefined, () => Promise.reject(new Error('probe failed')), 1, 0],
-    ['skips account probe when Smart Routing owns overload switching', 'enabled' as const, () => Promise.resolve(true), 0, 0],
+    ['expedites same-model sibling account switch during Smart Routing same-source overload retries', 'enabled' as const, () => Promise.resolve(true), 1, 1],
   ])('%s on upstream overload', async (_label, modelGroupPolicy, probeFactory, expectedProbes, expectedReschedules) => {
     const canSwitchAccountNow = vi.fn(() => probeFactory());
     const rescheduleWaitingDelay = vi.fn(() => true);

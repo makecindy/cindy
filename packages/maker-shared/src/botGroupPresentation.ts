@@ -5,15 +5,20 @@
  */
 import { deviceDisplayName, type DeviceNameSource } from './deviceList.js';
 import { RichAnswerStream, splitRichAnswer, richMarkdown, richString, richLabel, richResolvedValues, richChart, richOptions, richCalculationUnavailable } from './richAnswer.js';
+import { createBotGroupReplyMentionResolver } from './botGroupMentions.js';
 import { readBotGroupProcessCard } from './botGroupProcess.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
 import {
+  BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
+  readBotGroupAssistantNotice,
+  readBotGroupCapabilityNotice,
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
+  readImportedBotGroupRuntimeFailureCode,
   type BotGroupDetail,
   type BotGroupErrorCode,
   type BotGroupExecutionFailureView,
@@ -46,7 +51,8 @@ export function groupAssistantComputerOptions(
 }
 
 interface ChatGroupNamedMember {
-  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string;
+  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string; assistant?: boolean;
+  nickname?: string | null; orgName?: string | null; showOrgName?: boolean;
 }
 
 /** Language-neutral separator for an enterprise member's default org suffix (`Name · Org`). */
@@ -75,12 +81,233 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], conversationKind?: 'direct'): BotGroupMemberView[] {
-  const roster = conversationKind === 'direct' ? members.filter(member => !member.isSelf) : members;
-  return roster.map(member => {
+/**
+ * One's own companion used to read 「伙伴名 (主人)」, and companions still write that for a namesake:
+ * the spelling keeps naming it, in the composer and in sent messages alike.
+ */
+export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
+  const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+  if (!owner) return [];
+  const name = member.name.trim();
+  const raw = member.nickname?.trim() || member.displayName?.trim();
+  // A literal nickname may already end in 「(主人)」. Prefer known raw names over the old suffix heuristic.
+  return raw === name || !name.endsWith(` (${owner})`) ? [chatGroupQualifiedName(name, owner)] : [];
+}
+
+export function chatGroupMentionRoster(
+  members: readonly BotGroupMemberView[], conversationKind?: 'direct', assistantEnabled = true,
+): Array<BotGroupMemberView & { aliases?: string[] }> {
+  const roster: Array<BotGroupMemberView & { aliases?: string[] }> = [];
+  for (const member of members) {
+    if ((conversationKind === 'direct' && member.isSelf) || (!assistantEnabled && member.assistant)) continue;
     const name = chatGroupHumanDisplayName(member);
-    return name === member.name ? member : { ...member, name, displayName: member.name };
+    const aliases = chatGroupOwnedCompanionLabels(member);
+    const displayMember = name === member.name ? member : { ...member, name, displayName: member.name };
+    roster.push(aliases.length ? { ...displayMember, aliases } : displayMember);
+  }
+  return roster;
+}
+
+/** At most this many recently @mentioned members float above managers in the `@` picker. */
+export const BOT_GROUP_RECENT_MENTION_LIMIT = 5;
+const BOT_GROUP_RECENT_MENTION_MAX_ENTRIES = 50;
+const BOT_GROUP_RECENT_MENTION_MAX_GROUPS = 80;
+
+export type BotGroupMentionRecency = Readonly<Record<string, number>>;
+export type BotGroupMentionRecencyStore = Record<string, Record<string, number>>;
+
+/** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
+export function botGroupMentionMemberRoleBadge(
+  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
+): 'owner' | 'admin' | 'buddy' | null {
+  if (member.assistant === true || member.actorKind === 'bot') return 'buddy';
+  return member.role === 'owner' || member.role === 'admin' ? member.role : null;
+}
+
+const positiveTime = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
+/** Extract the viewer's own latest @mention timestamp per target from loaded messages. */
+export function extractOwnRecentBotGroupMentions(
+  messages: readonly Pick<BotGroupMessageView, 'isSelf' | 'authorKind' | 'mentions' | 'createdAt' | 'deleted' | 'kind' | 'threadShare' | 'threadRootId' | 'quote' | 'content'>[],
+  members: readonly BotGroupMemberView[],
+): Record<string, number> {
+  let resolveReplyMentions: ReturnType<typeof createBotGroupReplyMentionResolver> | undefined;
+  const recent: Record<string, number> = {};
+  for (const message of messages) {
+    if (message.deleted || message.threadShare || message.kind === 'notice' || message.kind === 'round-end') continue;
+    if (!(message.isSelf === true || (message.isSelf === undefined && message.authorKind === 'user'))) continue;
+    const at = positiveTime(message.createdAt);
+    // A timeline broadcast carries its expanded recipients. Explicit picks on that send
+    // are already known to the sending client and recorded there.
+    if (!at || message.mentions?.all || message.mentions?.allBots || !message.mentions?.botIds?.length) continue;
+    let targets: Iterable<string> = message.mentions.botIds;
+    if (message.threadRootId || message.quote) {
+      if (!message.content.includes('@')) continue;
+      resolveReplyMentions ??= createBotGroupReplyMentionResolver(chatGroupMentionRoster(members));
+      targets = resolveReplyMentions(message.content, message.mentions.botIds);
+    }
+    for (const botId of targets) {
+      if (botId && at > (recent[botId] ?? 0)) recent[botId] = at;
+    }
+  }
+  return recent;
+}
+
+export function mergeBotGroupMentionRecency(
+  ...sources: readonly (BotGroupMentionRecency | null | undefined)[]
+): Record<string, number> {
+  const merged: Record<string, number> = {};
+  for (const source of sources) {
+    if (!source) continue;
+    for (const [id, rawAt] of Object.entries(source)) {
+      const at = positiveTime(rawAt);
+      if (id && at > (merged[id] ?? 0)) merged[id] = at;
+    }
+  }
+  return merged;
+}
+
+export function recordBotGroupMentionRecency(
+  existing: BotGroupMentionRecency | null | undefined,
+  botIds: readonly string[],
+  now: number,
+  maxEntries: number = BOT_GROUP_RECENT_MENTION_MAX_ENTRIES,
+): Record<string, number> {
+  const next = mergeBotGroupMentionRecency(existing);
+  const stamp = positiveTime(now);
+  if (stamp > 0) {
+    for (const rawId of botIds) {
+      const id = rawId.trim();
+      if (id && stamp > (next[id] ?? 0)) next[id] = stamp;
+    }
+  }
+  return pruneBotGroupMentionRecency(next, maxEntries);
+}
+
+export function pruneBotGroupMentionRecency(
+  recent: Record<string, number>,
+  maxEntries: number = BOT_GROUP_RECENT_MENTION_MAX_ENTRIES,
+): Record<string, number> {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const entries = Object.entries(recent);
+  if (entries.length <= limit) return recent;
+  entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return Object.fromEntries(entries.slice(0, limit));
+}
+
+export function parseBotGroupMentionRecencyStore(raw: string | null): BotGroupMentionRecencyStore {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const store: BotGroupMentionRecencyStore = {};
+    for (const [groupId, value] of Object.entries(parsed)) {
+      if (!groupId || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const cleaned = mergeBotGroupMentionRecency(value as Record<string, number>);
+      if (Object.keys(cleaned).length > 0) store[groupId] = cleaned;
+    }
+    return store;
+  } catch {
+    return {};
+  }
+}
+
+export function pruneBotGroupMentionRecencyStore(
+  store: BotGroupMentionRecencyStore,
+  maxGroups: number = BOT_GROUP_RECENT_MENTION_MAX_GROUPS,
+): BotGroupMentionRecencyStore {
+  const entries = Object.entries(store).filter(([, recency]) => Object.keys(recency).length > 0);
+  if (entries.length <= maxGroups) return Object.fromEntries(entries);
+  entries.sort((a, b) =>
+    Math.max(0, ...Object.values(b[1])) - Math.max(0, ...Object.values(a[1])) || a[0].localeCompare(b[0]),
+  );
+  return Object.fromEntries(entries.slice(0, maxGroups));
+}
+
+/** Preserve the snapshot for duplicate or evicted history, so observers and storage stay idle. */
+export function updateBotGroupMentionRecencyStore(
+  store: BotGroupMentionRecencyStore, groupId: string, times: BotGroupMentionRecency,
+): BotGroupMentionRecencyStore {
+  const previous = store[groupId] ?? {};
+  if (!Object.entries(times).some(([id, at]) => at > (previous[id] ?? 0))) return store;
+  const next = pruneBotGroupMentionRecency(mergeBotGroupMentionRecency(previous, times));
+  if (!Object.entries(next).some(([id, at]) => at !== previous[id])) return store;
+  const pruned = pruneBotGroupMentionRecencyStore({ ...store, [groupId]: next });
+  return pruned[groupId] ? pruned : store;
+}
+
+function botGroupMentionBaseTier(member: BotGroupMemberView): number {
+  if (member.assistant === true) return 0;
+  if (member.isSelf === true) return 6;
+  const badge = botGroupMentionMemberRoleBadge(member);
+  if (badge === 'owner') return 1;
+  if (badge === 'admin') return 2;
+  if (member.actorKind === 'bot') return member.isOwned === true ? 3 : 4;
+  return 5;
+}
+
+function mentionRecencyAt(member: BotGroupMemberView, recency: BotGroupMentionRecency | null | undefined): number {
+  if (!recency) return 0;
+  return Math.max(
+    positiveTime(recency[member.botId]),
+    member.actorId && member.actorId !== member.botId ? positiveTime(recency[member.actorId]) : 0,
+  );
+}
+
+/**
+ * Order active `@` mention candidates consistently across Desktop and Mobile:
+ * 1. Group Cindy (`assistant`) always first.
+ * 2. Up to 5 members this user most recently @mentioned in this group, newest first.
+ * 3. Human managers: owner -> admin.
+ * 4. User's own companions -> other companions -> remaining members (older recency breaks ties).
+ * 5. Current user (`isSelf`) stays selectable in groups, sunk to the bottom unless recently @mentioned.
+ */
+export function sortBotGroupMentionCandidates(
+  members: readonly BotGroupMemberView[],
+  recentMentionedAt?: BotGroupMentionRecency | null,
+): BotGroupMemberView[] {
+  if (members.length <= 1) return [...members];
+  const decorated = members.map((member, index) => ({
+    member,
+    index,
+    assistant: member.assistant === true,
+    tier: botGroupMentionBaseTier(member),
+    recentAt: mentionRecencyAt(member, recentMentionedAt),
+  }));
+  const topRecent = new Set(
+    decorated
+      .filter(entry => !entry.assistant && entry.recentAt > 0)
+      .sort((a, b) => b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index)
+      .slice(0, BOT_GROUP_RECENT_MENTION_LIMIT)
+      .map(entry => entry.index),
+  );
+  decorated.sort((a, b) => {
+    if (a.assistant !== b.assistant) return a.assistant ? -1 : 1;
+    const aRecent = topRecent.has(a.index);
+    const bRecent = topRecent.has(b.index);
+    if (aRecent !== bRecent) return aRecent ? -1 : 1;
+    if (aRecent) return b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index;
+    return a.tier - b.tier || b.recentAt - a.recentAt || a.index - b.index;
   });
+  return decorated.map(entry => entry.member);
+}
+
+/** Only the public speaker name and the buddy mark belong in an exported group message. */
+export function groupShareSpeaker(
+  message: Pick<BotGroupMessageView, 'authorKind' | 'authorName' | 'maskAttribution'>,
+  member?: Pick<BotGroupMemberView, 'actorKind' | 'nickname' | 'displayName' | 'name' | 'ownerName' | 'orgName' | 'showOrgName'>,
+  mask: { name: string } | undefined = message.maskAttribution?.self,
+) {
+  const name = member?.name.trim() ?? '';
+  const suffix = member?.actorKind === 'human' && member.showOrgName && member.orgName
+    ? `${BOT_GROUP_ORG_SEPARATOR}${member.orgName}`
+    : member?.ownerName ? ` (${member.ownerName})` : '';
+  const baseName = suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  return {
+    name: mask?.name.trim() || member?.nickname?.trim() || member?.displayName?.trim() || baseName || message.authorName.trim(),
+    isBuddy: Boolean(mask) || (message.authorKind === 'bot' && (!member?.actorKind || member.actorKind === 'bot')),
+  };
 }
 
 /** The server's member.name already includes that room's nickname override. Display only; never infer ownership from names. */
@@ -91,10 +318,45 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
   return owner?.name.trim() || member.ownerName?.trim() || '';
 }
 
-/** Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged. */
-export function chatGroupMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
+function chatGroupQualifiedName(name: string, owner: string): string {
+  return `${name} (${owner})`;
+}
+
+/**
+ * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
+ * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, in a group the viewer has
+ * joined (not a direct room, which projects no members), the viewer's own companions read plainly (bot-group-chat.md「群里显示什么」): alone in a group nobody else reads them, and with
+ * other people only a namesake (a person, the group's Cindy or someone else's companion) keeps the
+ * owner, since an @ written with the plain name is read by everyone. `everyNamesake` keeps namesakes
+ * apart even when alone, for the member names a companion reads and @s by. Without `selfId` every
+ * companion names its owner, for text other members read too (quote, share and task cards).
+ */
+export function chatGroupMemberName(
+  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], selfId?: string,
+  options: { everyNamesake?: boolean } = {},
+): string {
   const owner = chatGroupOwnerName(member, members);
-  return member.kind === 'bot' && owner ? `${member.name} (${owner})` : member.name;
+  if (member.kind !== 'bot' || !owner) return member.name;
+  const labelled = chatGroupQualifiedName(member.name, owner);
+  // Only a group the viewer sits in reads its own companions plainly; a direct room keeps the owner.
+  if (!selfId || member.ownerActorId !== selfId
+    || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
+  const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
+  if (!othersHere && !options.everyNamesake) return member.name;
+  const plain = member.name.trim();
+  const occupied = members.some(other => {
+    if (other.id === member.id || other.state !== 'joined') return false;
+    const raw = other.name.trim();
+    if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
+    if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
+    // Identical raw names under one owner cannot be separated by the same suffix. But every
+    // companion's qualified name is reserved, whether displayed or only accepted from older text.
+    if (other.ownerActorId !== selfId && raw === plain) return true;
+    if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+    const otherOwner = chatGroupOwnerName(other, members);
+    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim() === plain;
+  });
+  return occupied ? labelled : member.name;
 }
 
 /** Choose the signed-in account's group manager for server mutations on either runtime. */
@@ -131,6 +393,29 @@ export function isActiveBotGroupMember(member: Pick<BotGroupMemberView, 'status'
   return member.status === 'active';
 }
 
+function botGroupMemberListTier(member: BotGroupMemberView): number {
+  if (member.assistant === true) return 2;
+  if (member.actorKind === 'bot' || member.actorKind === 'integration') {
+    return member.isOwned === true ? 3 : 4;
+  }
+  if (member.role === 'owner') return 0;
+  if (member.role === 'admin') return 1;
+  return 5;
+}
+
+/**
+ * Fixed display order for the group Members list on Desktop and Mobile:
+ * owner -> admin -> group Cindy -> user's own buddies -> other AI assistants & buddies -> remaining human members.
+ * Preserves input order within each tier and never reorders by mention recency.
+ */
+export function sortBotGroupMembers(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  if (members.length <= 1) return [...members];
+  return members
+    .map((member, index) => ({ member, index, tier: botGroupMemberListTier(member) }))
+    .sort((a, b) => a.tier - b.tier || a.index - b.index)
+    .map(entry => entry.member);
+}
+
 /** UI affordances only; the server must authorize every mutation against current membership. */
 export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' | 'members'>) {
   const self = group.members.find(member => member.isSelf === true);
@@ -154,13 +439,65 @@ export function canMentionAllInBotGroup(
   return self?.role === 'owner' || self?.role === 'admin';
 }
 
-/** Group activity includes topic replies and system notices, but never deleted messages. */
-export function latestBotGroupMessage<T extends { seq: string; deleted?: boolean }>(messages: readonly T[]): T | undefined {
+type BotGroupListBlock = {
+  type?: unknown; namespace?: unknown; schemaRevision?: unknown; data?: unknown; text?: unknown; fallback?: unknown;
+};
+export interface BotGroupListCandidate {
+  seq: string;
+  deleted?: boolean;
+  threadRootId?: string | null;
+  origin?: unknown;
+  author?: { kind?: unknown };
+  content: readonly BotGroupListBlock[];
+}
+
+const hasWords = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+
+/**
+ * 「说给群听的话」（bot-group-chat.md「群里显示什么」第 1 条）：主聊天里人或伙伴发给大家的内容。
+ * 话题里的回复（含任务卡话题里每一轮工作回复）、伙伴的工作记录、只给某人看的群 Cindy 提示、
+ * 伙伴电脑的能力提示、回复失败／超时提示都不算；任务卡只按它发出的那一条算，原地改状态不是新话。
+ */
+export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
+  if (message.deleted === true || (message.threadRootId !== null && message.threadRootId !== undefined)) return false;
+  if (message.content.some(block => block.namespace === 'cindy.group-notice')) return false;
+  if (readImportedBotGroupRuntimeFailureCode(message)) return false;
+  if (readBotGroupAssistantNotice(message) || readBotGroupCapabilityNotice(message)) return false;
+  if (readBotGroupThreadShareCard(message)) return true;
+  const bot = message.author?.kind === 'bot';
+  return message.content.some(block => {
+    if (readBotGroupProcessCard(block) || readBotGroupQuoteCard(block)) return false;
+    if (readBotGroupLiveTaskCard(block) || readBotGroupTaskCard(block)) return bot;
+    if (block.type === 'media') return true;
+    if (block.type === 'text') return hasWords(block.text);
+    // Imported history keeps its metadata in this card; only an imported activity line is shown.
+    if (block.namespace === 'cindy.local-history') return (block.data as { activity?: unknown } | undefined)?.activity === true && hasWords(block.fallback);
+    if (block.namespace === 'cindy.membership') return (block.data as { type?: unknown } | undefined)?.type === 'member.joined';
+    return hasWords(block.fallback);
+  });
+}
+
+/**
+ * The message a group's list row shows and is ordered by: the newest one said to the group
+ * (`isBotGroupListMessage`), by exact server position. Topic replies, task progress and work
+ * records never move the row; unread and @ marks report thread activity on their own.
+ */
+export function botGroupListMessage<T extends BotGroupListCandidate>(messages: readonly T[]): T | undefined {
   let latest: T | undefined;
   for (const message of messages) {
-    if (!message.deleted && (!latest || BigInt(message.seq) > BigInt(latest.seq))) latest = message;
+    if (isBotGroupListMessage(message) && (!latest || BigInt(message.seq) > BigInt(latest.seq))) latest = message;
   }
   return latest;
+}
+
+/** One line for a list row: the task's title for a task card, never the progress line its teammate wrote. */
+export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {
+  if (message.author?.kind !== 'bot') return undefined;
+  for (const block of message.content) {
+    const task = readBotGroupLiveTaskCard(block) ?? readBotGroupTaskCard(block);
+    if (task) return task.title.trim();
+  }
+  return undefined;
 }
 
 /** Creation gives empty groups a position; profile/settings edits are not chat activity. */

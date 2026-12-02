@@ -129,20 +129,32 @@ describe('stateless Responses reasoning recovery', () => {
   const missingReasoningItemRecoveryRule = createMissingReasoningItemRecoveryRule(() => true);
   const stale = { type: 'reasoning', id: 'rs_deepseek', encrypted_content: null };
   const retained = [
-    { type: 'reasoning', id: 'rs_other', encrypted_content: null },
     { type: 'reasoning', id: 'rs_deepseek', encrypted_content: 'sealed' },
+    { type: 'reasoning', id: 'rs_healthy', encrypted_content: 'healthy' },
+    { type: 'item_reference', id: 'msg_prior' },
     { type: 'function_call_output', call_id: 'call_1', output: 'done' },
+    { type: 'compaction', encrypted_content: 'compacted-context' },
     { role: 'user', content: 'continue' },
   ];
   const missing = JSON.stringify({
     error: { message: "Item with id 'rs_deepseek' not found. Items are not persisted when `store` is set to false." },
   });
 
-  it('retries gzip 404 once, removing only the named reasoning item', async () => {
-    const upstream = await startFakeUpstream((idx, _body, res) => {
-      if (idx === 0) {
+  it.each([
+    { name: 'full stateless history', link: {} },
+    { name: 'history linked to a response', link: { previous_response_id: 'resp_prior' } },
+    { name: 'history linked to a conversation', link: { conversation: 'conv_prior' } },
+  ])('recovers a gzip 404 with $name in one retry', async ({ link }) => {
+    const otherStale = { type: 'reasoning', id: 'rs_other', encrypted_content: null };
+    const linked = Object.keys(link).length > 0;
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      const { input } = JSON.parse(body) as { input: Array<{ id?: string; encrypted_content?: string }> };
+      const missingId = input.find((item) =>
+        (item.id === stale.id || (!linked && item.id === otherStale.id)) && !item.encrypted_content,
+      )?.id;
+      if (missingId) {
         res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
-        res.end(gzipSync(missing));
+        res.end(gzipSync(missing.replace(stale.id, missingId)));
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -156,9 +168,13 @@ describe('stateless Responses reasoning recovery', () => {
     });
 
     const reference = { type: 'item_reference', id: stale.id };
-    const request = { model: 'gpt-6.2-sol', store: false, input: [stale, reference, ...retained] };
+    const otherReference = { type: 'item_reference', id: otherStale.id };
+    const request = {
+      model: 'gpt-6.2-sol', store: false, ...link, input: [stale, reference, otherStale, otherReference, ...retained],
+    };
+    const recovered = { ...request, input: linked ? [otherStale, otherReference, ...retained] : retained };
     expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
-    expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, { ...request, input: retained }]);
+    expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, recovered]);
   });
 
   // Live #9928 repro: the gateway produced both a summary-only item and a

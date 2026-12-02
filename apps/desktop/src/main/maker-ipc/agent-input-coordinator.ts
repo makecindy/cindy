@@ -69,6 +69,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
@@ -534,9 +535,6 @@ export interface AgentInputCoordinatorDeps {
     signals: InterruptedTurnErrorSignals,
     item: AgentInputQueuedMessage,
   ) => AutoResumeAgentSwitchCause | null;
-  /** Narrow local mixed-pool exception to the direct Worker failure boundary.
-   * Pure synchronous hint; actual same-model admission remains in group recovery. */
-  isLocalMixedPoolWorkerInput?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   /** Shared bounded budget for provider-group recovery, which has no normal auto-resume token. */
   claimExternalAutomaticRecovery?: (sessionId: string) => boolean;
   /**
@@ -1361,6 +1359,10 @@ function isSchedulerOriginItem(item: AgentInputQueuedMessage | null | undefined)
   return item?.origin?.kind === 'scheduler';
 }
 
+function isSchedulerManagedInput(item: AgentInputQueuedMessage | null | undefined): boolean {
+  return isSchedulerOriginItem(item) && !isIndependentSchedulerOrigin(item?.origin);
+}
+
 /** Hooks reuse scheduler origin but have no live schedule run to resume. */
 function isScheduledQuotaRecovery(
   item: AgentInputQueuedMessage | null | undefined,
@@ -1457,7 +1459,7 @@ function rebaseQueuedItemRoute(
   route: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'>,
 ): void {
   // A scheduled run can select its own route for this one execution.
-  if (item.origin?.kind === 'scheduler') return;
+  if (isSchedulerManagedInput(item)) return;
   item.model = route.model;
   item.createOpts.model = route.model;
   item.createOpts.providerId = route.providerId;
@@ -1495,7 +1497,7 @@ export class AgentInputCoordinator {
 
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
     modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
-    if (item.createOpts.orcaRole || item.origin?.kind !== 'session') return () => {};
+    if (item.createOpts.orcaRole || (item.origin?.kind !== 'session' && !isIndependentSchedulerOrigin(item.origin))) return () => {};
     return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
   }
 
@@ -2080,7 +2082,7 @@ export class AgentInputCoordinator {
       }
       return true;
     });
-    const staleSchedulerItems = restorable.filter((item) => item.origin?.kind === 'scheduler');
+    const staleSchedulerItems = restorable.filter(isSchedulerManagedInput);
     // A group lane is reusable, but an execution lease is not. Snapshot rows
     // have lost the originating execution's callbacks; a new claim on this
     // lane must never authorize their prompts (including restored plan inputs).
@@ -2090,9 +2092,9 @@ export class AgentInputCoordinator {
     // head. Its normal discard settlement runs exactly once, even if another
     // non-restorable origin also applies.
     const staleAppItems = restorable.filter((item) =>
-      item.origin?.kind !== 'scheduler' && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
+      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
     const restored = restorable.filter((item) =>
-      item.origin?.kind !== 'scheduler' && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
+      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
@@ -2120,7 +2122,7 @@ export class AgentInputCoordinator {
       this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     }
     for (const item of staleGroupItems) {
-      if (item.origin?.kind !== 'scheduler') this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+      if (!isSchedulerManagedInput(item)) this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     }
     if (staleSchedulerItems.length > 0) {
       for (const item of staleSchedulerItems) {
@@ -3302,12 +3304,9 @@ export class AgentInputCoordinator {
         } } : {}),
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
-        // Queue entry already handles ordinary user supersession. Direct steering
-        // needs this host classification; a generic Session send/steer is not proof of user input.
-        [SUPERSEDE_ASYNC_QUESTIONS]: !opts?.removeFromQueue && !sharedTask && !item.autoResume
-          && !isAutomaticOriginItem(item) && !isUiContinuationItem(item)
-          && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) })
-          && !item.clientId.startsWith('question-reply:') ? true : undefined,
+        // Ordinary chat (owner or guest) and automatic turns must not wipe pending
+        // async questions; questions settle only via explicit answer, skip/close,
+        // model withdrawal with reason, or session close/clear.
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {
@@ -4284,7 +4283,8 @@ export class AgentInputCoordinator {
     if (
       !continueItem &&
       retryItem &&
-      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError)
+      // Claude's Messages error explains how the user can recover with their attachment intact.
+      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false })
     ) {
       retryItem = stripQueuedMessageImages(retryItem);
       if (!hasRetryableQueuedContent(retryItem)) {
@@ -4374,7 +4374,7 @@ export class AgentInputCoordinator {
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       // Manual retry is a user takeover. The old scheduler waiter settles as
       // failed; its FireContext must not be inherited by the user's new turn.
-      if (!automatic && isSchedulerOriginItem(item)) item.origin = undefined;
+      if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
       if (opts?.beforeDelivery) bindTaskActionInput(sessionId, item, opts.beforeDelivery);
       if (usageWait && state.queuePausedByRestore) this.restoredUsageLimitRetryItems.add(item);
       state.pendingQueue.unshift(item);
@@ -5246,8 +5246,7 @@ export class AgentInputCoordinator {
             } else {
               directCanContinue = true;
             }
-          } else if (isUnexpectedWorkerStreamEnd(directSignals)
-            || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
+          } else if (this.canRecoverDirectWorkerTurn(sessionId, receipt.item, message, signals))
             directItem = receipt.item;
           else directCanContinue = true;
         }
@@ -5301,8 +5300,7 @@ export class AgentInputCoordinator {
         runtime === steerRecovery.runtime &&
         meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime) &&
         meta.sessionTurnGeneration === active.vendorTurnGeneration &&
-        (isUnexpectedWorkerStreamEnd({ ...signals, message })
-          || this.canRecoverDirectWorkerAccountFailure(sessionId, steerRecovery.item, message, signals))
+        this.canRecoverDirectWorkerTurn(sessionId, steerRecovery.item, message, signals)
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
@@ -5317,7 +5315,7 @@ export class AgentInputCoordinator {
         }
         state.activeTurn = null;
         state.stickyError = null;
-        const schedulerItem = item && isSchedulerOriginItem(item);
+        const schedulerItem = item && isSchedulerManagedInput(item);
         const resumableCandidate = this.isResumableTurnErrorCandidate(sessionId, message, signals, item);
         const scheduledQuota = isScheduledQuotaRecovery(item, message, signals);
         setErrorProjectionSignals(state, signals);
@@ -5353,16 +5351,31 @@ export class AgentInputCoordinator {
         // 接管时刻意不设 state.error —— 红横幅只留给"最终没救回来",自愈过程在聊天流里
         // 用低调提示表达(autoResumePending)。两种结果都只 emit 一次,不让用户先看到一帧
         // 红横幅再被撤掉。
-        const takeover =
+        const previousError = state.error;
+        const preferProviderGroup =
           outcome === 'kept' && item
-            ? this.notifyResumableTurnError(sessionId, item, message, signals)
+            ? this.isProviderGroupPreferredError(sessionId, item, message, signals)
+            : false;
+        let takeover =
+          outcome === 'kept' && item && !preferProviderGroup
+            ? this.notifyResumableTurnError(sessionId, item, message, signals, false)
             : null;
+        // 供应商组会先试着换电脑/同池换号时，在 emit 之前登记先不呈现；若未能登记 hold
+        // （例如外部预算已满但智能路由仍有剩余候选预算），立刻回退交给自动续跑/智能路由。
+        if (!takeover && outcome === 'kept' && item) {
+          state.error = message ?? state.error;
+          this.holdForProviderGroupSwitch(sessionId, state, item, message, signals);
+          if (preferProviderGroup && !state.providerGroupSwitchHold) {
+            takeover = this.notifyResumableTurnError(sessionId, item, message, signals, false);
+          }
+        }
         if (takeover) {
           state.autoResumePending = takeover;
           state.autoResumeAttemptToken = takeover.sessionTotal;
+          state.error = null;
           clearErrorProjectionSignals(state);
         } else {
-          state.error = message ?? state.error;
+          state.error = message ?? previousError;
           // 限额失败保留 Retry 与等待；其它确定性错误仍交给 runner 收口。
           if (schedulerItem && !scheduledQuota) {
             this.setActiveTurnRecovery(state, item, { persistedFailure: true });
@@ -5374,10 +5387,6 @@ export class AgentInputCoordinator {
             );
             return;
           }
-        }
-        // 供应商组会先试着换电脑时，在 emit 之前登记先不呈现：不让用户先看到一帧红横幅。
-        if (!takeover && outcome === 'kept' && item) {
-          this.holdForProviderGroupSwitch(sessionId, state, item, message, signals);
         }
         this.emit(sessionId);
         if (!takeover && outcome === 'kept' && item) {
@@ -5797,7 +5806,7 @@ export class AgentInputCoordinator {
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
     return [...queued, ...steeringReports]
-      .filter((item) => item.origin?.kind !== 'scheduler')
+      .filter((item) => !isSchedulerManagedInput(item))
       .map((item) => {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
@@ -7067,7 +7076,7 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     outcome: unknown,
   ): Promise<boolean> {
-    if (!active.persisted || item.origin?.kind !== 'scheduler'
+    if (!active.persisted || !isSchedulerManagedInput(item)
       || !this.deps.rewindPersistedUserMessageAfterClear
       || isTurnDispatchUnconfirmedError(outcome)) return false;
     const failure = outcome as { kind?: string; reason?: string; code?: string; message?: string } | null;
@@ -8595,7 +8604,7 @@ export class AgentInputCoordinator {
       state.recovery = null;
       return 'no-item';
     }
-    if (isSchedulerOriginItem(item) && !opts?.allowSchedulerAutoResume) {
+    if (isSchedulerManagedInput(item) && !opts?.allowSchedulerAutoResume) {
       state.recovery = null;
       // This is the sole granting boundary. Stop, rewound rows and controls
       // never pass persistedFailure; dispatch errors and terminal settlement do.
@@ -8613,6 +8622,16 @@ export class AgentInputCoordinator {
    * state.error,红横幅留给最终失败。host 未注入、抛异常或拒绝接管都返回 false，退回
    * 常规错误呈现 —— 自愈是增强,不能因为它的实现问题让失败无声无息。
    */
+  private isProviderGroupPreferredError(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    message?: string,
+    signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
+  ): boolean {
+    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
+    return cause === 'overload' || cause === 'usage-limit';
+  }
+
   private notifyResumableTurnError(
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -8630,9 +8649,8 @@ export class AgentInputCoordinator {
     // 容量/额度错误到达终态时先交给供应商组；组异步拒绝后，
     // resumeAfterProviderGroupDeclined 以 preferProviderGroup=false 回到原有恢复。
     // 其他中断仍先走自愈(如断线后在原电脑恢复)；不能交给组的输入也保持原有处理。
-    if (preferProviderGroup) {
-      const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
-      if (cause === 'overload' || cause === 'usage-limit') return null;
+    if (preferProviderGroup && this.isProviderGroupPreferredError(sessionId, item, message, signals)) {
+      return null;
     }
     try {
       const recovery = this.states.get(sessionId)?.recovery;
@@ -8860,7 +8878,7 @@ export class AgentInputCoordinator {
     // 访客已接受的回合只交给组内故障恢复；不挂额度重置后的长时间等待。
     return Boolean(
       this.deps.onUsageLimitedTurnError &&
-        (!isSchedulerOriginItem(item) || Boolean(item.origin?.kind === 'scheduler' && item.origin.runId)) &&
+        (!isSchedulerManagedInput(item) || Boolean(item.origin?.kind === 'scheduler' && item.origin.runId)) &&
         (state.recovery?.kind === 'active-turn' || (beforeDispatch && state.recovery?.kind === 'queue-head')) &&
         state.error !== null,
     );
@@ -8924,7 +8942,7 @@ export class AgentInputCoordinator {
     state.providerGroupSwitchHold = null;
     // Scheduled recovery belongs to the runner callback, which claims the group
     // budget itself. Do not claim or hide its error through this ordinary hold.
-    if (isSchedulerOriginItem(item) || this.quotaScheduleOrigins.has(item)) return;
+    if (isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return;
     if (!this.willNotifyUsageLimitedTurnError(state, item)) return;
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, true);
     if (!cause) return;
@@ -8936,15 +8954,17 @@ export class AgentInputCoordinator {
     };
   }
 
-  private canRecoverDirectWorkerAccountFailure(
+  private canRecoverDirectWorkerTurn(
     sessionId: string,
     item: AgentInputQueuedMessage,
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
-    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
-    return cause === 'usage-limit' || cause === 'overload';
+    // Plain account usage limits still stay with the Lead (no delayed quota wait);
+    // transient disconnects, stream EOF, smart-routing, and provider-group/pool switches recover.
+    return isUnexpectedWorkerStreamEnd({ ...signals, message })
+      || this.isResumableTurnErrorCandidate(sessionId, message, signals, item)
+      || this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false) !== null;
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */
@@ -8955,7 +8975,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     consumeBudget = false,
   ): AutoResumeAgentSwitchCause | null {
-    if (!this.deps.onUsageLimitedTurnError || isSchedulerOriginItem(item) || this.quotaScheduleOrigins.has(item)) return null;
+    if (!this.deps.onUsageLimitedTurnError || isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return null;
     try {
       const cause = this.deps.providerGroupSwitchCandidate?.(sessionId, { ...(signals ?? {}), message }, item) ?? null;
       if (!cause) return null;
@@ -9156,7 +9176,7 @@ export class AgentInputCoordinator {
     const item = { ...sanitizeQueuedMessageForPersistence(queued ?? snapshot.item) };
     // Restore task input, never the expired scheduler run. Do this once for both
     // recovery shapes, including a matching queue item already restored in memory.
-    if (isSchedulerOriginItem(item)) {
+    if (isSchedulerManagedInput(item)) {
       this.quotaScheduleOrigins.set(item, item.origin!);
       item.origin = undefined;
     }
@@ -9304,7 +9324,7 @@ export class AgentInputCoordinator {
     if (
       state.activeTurn === null &&
       state.recovery?.kind === 'active-turn' &&
-      isSchedulerOriginItem(state.recovery.item)
+      isSchedulerManagedInput(state.recovery.item)
     ) {
       // Scheduler recovery only belongs to the live auto-resume attempt. Once
       // that attempt ends, the runner settles the failed run; keeping Retry
@@ -9650,7 +9670,7 @@ export class AgentInputCoordinator {
       // 通知 host 补落 error 行 —— 出口有三个(dropped-scheduler、非 kept、拒绝接管),
       // 集中在这里判比让 host 在每个 null 返回点各自记得补落更难漏(不变量 I2)。
       const deferredPersistSuppressed = terminalEvent.resumableCandidate === true;
-      const schedulerItem = active.item && isSchedulerOriginItem(active.item);
+      const schedulerItem = active.item && isSchedulerManagedInput(active.item);
       const scheduledQuota = isScheduledQuotaRecovery(active.item, terminalEvent.message, terminalEvent.signals);
       setErrorProjectionSignals(state, terminalEvent.signals);
       const outcome = this.setActiveTurnRecovery(state, active.item, {
@@ -9679,15 +9699,44 @@ export class AgentInputCoordinator {
       // 下自愈会静默失效、或者先闪一帧红横幅。
       // 候选窗口里用户已经自己接手 → **不问接管**(连额度都不消耗),回落成常规错误呈现:
       // 横幅 + 「继续任务」交回用户,由他决定要不要续跑(greptile P1)。
-      const deferredTakeover =
-        outcome === 'kept' && active.item && terminalEvent.supersededByUser !== true
-          ? this.notifyResumableTurnError(
+      const previousError = state.error;
+      const canRecoverDeferred =
+        outcome === 'kept' && Boolean(active.item) && terminalEvent.supersededByUser !== true;
+      const preferProviderGroup =
+        canRecoverDeferred
+          ? this.isProviderGroupPreferredError(
               sessionId,
-              active.item,
+              active.item!,
               terminalEvent.message,
               terminalEvent.signals,
             )
+          : false;
+      let deferredTakeover =
+        canRecoverDeferred && !preferProviderGroup
+          ? this.notifyResumableTurnError(
+              sessionId,
+              active.item!,
+              terminalEvent.message,
+              terminalEvent.signals,
+              false,
+            )
           : null;
+      if (!deferredTakeover && canRecoverDeferred) {
+        state.error = terminalEvent.message ?? state.error;
+        // 先登记换电脑/同池换号，再移交候选期暂存的错误；若未能登记 hold，立刻回退交给自动续跑/智能路由。
+        this.holdForProviderGroupSwitch(
+          sessionId, state, active.item!, terminalEvent.message, terminalEvent.signals,
+        );
+        if (preferProviderGroup && !state.providerGroupSwitchHold) {
+          deferredTakeover = this.notifyResumableTurnError(
+            sessionId,
+            active.item!,
+            terminalEvent.message,
+            terminalEvent.signals,
+            false,
+          );
+        }
+      }
       if (deferredTakeover) {
         state.autoResumePending = deferredTakeover;
         state.autoResumeAttemptToken = deferredTakeover.sessionTotal;
@@ -9698,13 +9747,7 @@ export class AgentInputCoordinator {
         state.error = null;
         clearErrorProjectionSignals(state);
       } else {
-        state.error = terminalEvent.message ?? state.error;
-        // 先登记换电脑，再移交候选期暂存的错误；否则 host 会先放出错误卡与 Worker 失败回报。
-        if (outcome === 'kept' && active.item && terminalEvent.supersededByUser !== true) {
-          this.holdForProviderGroupSwitch(
-            sessionId, state, active.item, terminalEvent.message, terminalEvent.signals,
-          );
-        }
+        state.error = terminalEvent.message ?? previousError;
         if (deferredPersistSuppressed) {
           const holdId = this.getProviderGroupSwitchHoldId(sessionId);
           const reconnectHandoff = state.recovery && this.reconnectRecoveries.get(state.recovery);

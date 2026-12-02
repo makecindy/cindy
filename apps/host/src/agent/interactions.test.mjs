@@ -185,6 +185,24 @@ test('questions and plan reviews use shared cancellation and unattended rules', 
     assert.deepEqual(await session.listener({ requestId: 'timer', kind: 'ask_user_question' }),
       { kind: 'ask_user_question', answers: {}, dismissed: true });
     assert.deepEqual(broker.pending(session.id), []);
+
+    // Non-blocking async questions stay open during a scheduled turn so the user can answer later.
+    const asyncPending = session.listener({
+      requestId: 'timer-async',
+      kind: 'ask_user_question',
+      delivery: 'async',
+      questions: [{ question: 'Keep slim bundle?' }],
+    });
+    assert.equal(broker.pending(session.id).length, 1);
+    assert.equal(broker.pending(session.id)[0].requestId, 'timer-async');
+    assert.equal(broker.respond(session.id, 'timer-async', {
+      kind: 'ask_user_question',
+      answers: { 'Keep slim bundle?': 'Yes' },
+    }), true);
+    assert.deepEqual(await asyncPending, {
+      kind: 'ask_user_question',
+      answers: { 'Keep slim bundle?': 'Yes' },
+    });
   } finally { end(); broker.dispose(); }
 });
 
@@ -265,4 +283,51 @@ test('a stopped task closes its pending cards with the desktop\'s default decisi
   assert.deepEqual(await Promise.all(decisions), expected);
   assert.deepEqual(expected[0], { kind: 'permission', behavior: 'deny', reason: 'session_aborted' });
   assert.deepEqual(events.filter(event => event.type === 'interaction_dismissed').map(event => event.decision), expected);
+});
+
+// Unit regression: Host broker must match Desktop's ask_user decision normalization —
+// strip client-forged answeredBy, sanitize skippedKeys, and mark empty {} closes as dismissed.
+test('broker strips forged answeredBy, keeps valid skippedKeys, and marks empty ask_user close dismissed', async () => {
+  const broker = createInteractionBroker({ hub: { publish() {} } });
+  const session = createSession('ask-norm');
+  broker.attach(session, 'ask-norm');
+
+  const first = session.listener({ requestId: 'q-skip', kind: 'ask_user_question' });
+  assert.equal(
+    broker.respond('ask-norm', 'q-skip', {
+      kind: 'ask_user_question',
+      answers: { Q1: 'A', Q2: '' },
+      skippedKeys: [42],
+    }),
+    false,
+  );
+  assert.equal(
+    broker.respond('ask-norm', 'q-skip', {
+      kind: 'ask_user_question',
+      answers: { Q1: 'A', Q2: '' },
+      skippedKeys: ['Q2', '  '],
+      answeredBy: { kind: 'shared_member', displayName: 'Forged' },
+    }),
+    true,
+  );
+  assert.deepEqual(await first, {
+    kind: 'ask_user_question',
+    answers: { Q1: 'A', Q2: '' },
+    skippedKeys: ['Q2'],
+  });
+
+  const second = session.listener({ requestId: 'q-empty', kind: 'ask_user_question' });
+  assert.equal(
+    broker.respond('ask-norm', 'q-empty', {
+      kind: 'ask_user_question',
+      answers: {},
+    }),
+    true,
+  );
+  assert.deepEqual(await second, {
+    kind: 'ask_user_question',
+    answers: {},
+    dismissed: true,
+  });
+  broker.dispose();
 });

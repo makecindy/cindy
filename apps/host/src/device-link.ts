@@ -20,7 +20,7 @@ import {
   readInputDeliveryClientIds,
   type InputDeliveryProjection,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
-  PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL,
+  PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -37,7 +37,7 @@ import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRe
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import type { TaskTagRequest } from '@cindy/maker-shared';
-import { BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -61,10 +61,11 @@ import { TASK_TAG_CHANNEL } from '../../desktop/src/main/localDb/ipc/taskTagServ
 import { createRemoteHistoryHandler } from '../../desktop/src/main/localDb/ipc/history.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { createInteractionProjection, projectInteractionDismissedForRemote } from '../../desktop/src/main/cindy-brain/interactionProjection.js';
+import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { RECOVERY_CHECKPOINT_MARKER } from '../../desktop/src/main/maker-ipc/recoveryMarker.js';
 import { checkRemoteWorkingDir, remoteWorkingDirRejectionToIpcError } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
 import { desktopTransferCodec } from '../../desktop/src/main/device-link/transferCodec.js';
-import { clearControllerPlatforms, isDesktopPlatform, setControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
+import { clearControllerPlatforms, clearControllerPlatformsExcept, isDesktopPlatform, setControllerPlatform, supportsRemoteGhostGrantPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
 import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
@@ -320,7 +321,9 @@ export interface HostDeviceLinkPorts {
   groupEntry?: (
     captureAccess: (peer: string, write: boolean) => () => void,
     hasViewer: (groupId?: string) => boolean,
-  ) => RemoteResourceProvider & { dispose?(): void };
+  ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
+  /** Host Pi kernel management, exposed through the existing remote-resource protocol. */
+  piKernel?: RemoteResourceProvider;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -438,9 +441,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const request = parseRemoteResourceManifestRequest(raw);
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource manifest request');
     const manifest = resources.manifest(context, request);
-    // A pre-G2 Host cannot present a sendable group to an older controller that does not
-    // understand the read-only chat primitive. Discovery must hide the entry too.
-    return groupEntry && !request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+    const groupSupported = request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+      || (request.client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && groupEntry?.executionReady?.());
+    return groupEntry && !groupSupported
       ? { ...manifest, collections: manifest.collections.filter(item => item.id !== BOT_GROUP_REMOTE_COLLECTION_ID) }
       : manifest;
   });
@@ -462,10 +465,36 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource action request');
     return resourceResult(() => resources.invoke(context, request));
   });
+  const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
     registry.register(contract.desktopChannel, async args => {
       const invoke = async () => {
+        if (contract.desktopChannel === MAKER_INVOKE.RESOLVE_INTERACTION) {
+          const caller = getDeviceLinkInvokeContext();
+          if (typeof args[0] === 'string' && args[0].startsWith('ghost-grant-')) {
+            if (caller?.sharedTask) {
+              throwIpcError('PERMISSION_DENIED', 'Host file-access confirmations are owner-only');
+            }
+            if (!isValidGhostGrantConfirmDecision(args[1])) {
+              throwIpcError('INVALID_PARAMS', 'invalid ghost grant confirmation decision');
+            }
+          }
+        }
         const result = await call(contract.hostPath, contract.body?.(args) ?? {});
+        if (contract.desktopChannel === MAKER_INVOKE.GET_PENDING_INTERACTIONS && Array.isArray(result)) {
+          const context = getDeviceLinkInvokeContext();
+          const sharedTask = Boolean(context?.sharedTask);
+          const filtered = result.filter((entry): entry is Record<string, unknown> & { request: unknown } => {
+            if (!entry || typeof entry !== 'object' || !('request' in entry)) return false;
+            const kind = ((entry as { request?: unknown }).request as { kind?: unknown } | null)?.kind;
+            return !(sharedTask && (kind === 'input_handoff' || kind === 'issue_confirm' || kind === 'ghost_grant_confirm'));
+          });
+          return interactions.projectPendingInteractionsForRemote(filtered, true, {
+            includeGhostGrantPreviews: supportsRemoteGhostGrantPlatform(
+              context?.controllerPlatform,
+            ),
+          });
+        }
         return contract.map ? contract.map(result) : result;
       };
       const enqueue = contract.desktopChannel === MAKER_INVOKE.INPUT_ENQUEUE;
@@ -488,6 +517,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }, invoke);
     });
   }
+  registry.register('maker:input:update-text', ([sessionId, clientId, newText, , , opts]) =>
+    call('/api/input/update-text', { sessionId, clientId, newText, opts }));
+  registry.register('maker:input:set-edit-lock', ([sessionId, clientId, locked, opts]) => {
+    if (typeof locked !== 'boolean') throwIpcError('INVALID_PARAMS', 'locked must be a boolean');
+    return call('/api/input/set-edit-lock', { sessionId, clientId, locked, opts });
+  });
   const readMachineStatus = deps.readMachineStatus;
   if (readMachineStatus) registry.register(MACHINE_STATUS_CHANNEL, () => {
     if (getDeviceLinkInvokeContext()?.sharedTask) throwIpcError('PERMISSION_DENIED', 'not available to shared task guests');
@@ -810,6 +845,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
   });
+  if (deps.piKernel) {
+    const provider = deps.piKernel;
+    resources.register({
+      collection: provider.collection,
+      async list(context, request) {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.list(context, request); assertAccess(); return result;
+      },
+      ...(provider.get ? { get: async (context: any, request: any) => {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.get!(context, request); assertAccess(); return result;
+      } } : {}),
+      ...(provider.invoke ? { invoke: async (context: any, request: any) => {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, true); assertAccess();
+        const result = await provider.invoke!({ ...context, assertWrite: assertAccess }, request); assertAccess(); return result;
+      } } : {}),
+    });
+  }
   deps.getOrca?.()?.register({
     handle(channel, handler) {
       const readOnly = channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
@@ -961,7 +1014,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     return result;
   });
-  registry.register(MAKER_INVOKE.SET_EFFORT, ([sessionId, effort]) => call('/api/sessions/set-effort', { sessionId, effort }));
+  registry.register(MAKER_INVOKE.SET_EFFORT, ([sessionId, effort, options]) =>
+    call('/api/sessions/set-effort', options !== undefined ? { sessionId, effort, options } : { sessionId, effort }));
   registry.register(MAKER_INVOKE.SET_PERMISSION_MODE, ([sessionId, mode]) => call('/api/sessions/set-permission-mode', { sessionId, mode }));
   registry.register(MAKER_INVOKE.SET_PLAN_MODE, ([sessionId, enabled]) => call('/api/sessions/set-plan-mode', { sessionId, enabled }));
   registry.register(MAKER_INVOKE.SET_FAST_MODE, ([sessionId, enabled]) => call('/api/sessions/set-fast-mode', { sessionId, enabled }));
@@ -1216,7 +1270,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let agentNetActive = (): boolean => false;
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
-  const interactions = createInteractionProjection(supportsRemotePluginOauth);
   /** 「允许我的其他设备 SSH 到这台电脑」 (ssh-access.ts), created once the connection exists below. */
   let sshAccess: SshAccessTarget | null = null;
   /** Online peers and their self-reported platform, for SSH access announcements. */
@@ -1658,7 +1711,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       releaseAppsInBackground(keepController ? [...appCallers].filter(id => !keepController(id)) : undefined);
       dispatch.deactivateAllControllers('relay-disconnected', 'all', keepController);
-      clearControllerPlatforms();
+      clearControllerPlatformsExcept(keepController);
     } else {
       dispatch.flushMakerEventBatchesOnReconnect();
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();
@@ -1717,7 +1770,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
-        if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify'].includes(event.channel))
+        if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
         if (pluginManagement && event.channel === 'ghosts:changed')
           emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION });

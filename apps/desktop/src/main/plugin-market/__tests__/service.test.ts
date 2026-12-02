@@ -15,7 +15,7 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ghostInstallApprovalToken,
@@ -28,6 +28,8 @@ import {
   type InstalledGhost,
 } from '../../../shared/ghost.js';
 const runtime = vi.hoisted(() => ({
+  /** 每个测试独立的 userData 目录（beforeEach 创建、afterEach 随 roots 回收），不用固定临时路径。 */
+  userDataRoot: '',
   receiptManager: null as GhostManager | null,
   readInstanceForContent: vi.fn<GhostManager['readInstanceForContent']>(() => null),
   readApprovedInstallReceipt: vi.fn<GhostManager['readApprovedInstallReceipt']>(() => null),
@@ -119,14 +121,14 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
-    path.join(os.tmpdir(), 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
+    path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
   ),
 }));
 vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(() => runtime.pluginApiBaseUrl),
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   refreshPluginUsageBindings: vi.fn(async () => undefined),
@@ -216,7 +218,11 @@ vi.mock('../../cindy-brain/index.js', () => ({
       );
       if (runtimeGhost) runtimeGhost.dir = dir;
     }
-    await options.afterCommitInLock?.(installed, {
+    // Production hands over the placed instance with its (freshly minted) approval; the list default stands in for it.
+    await options.afterCommitInLock?.({
+      ...installed,
+      approval: (installed as { approval?: unknown }).approval ?? { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    } as typeof installed, {
       rawManifestSha256: crypto.createHash('sha256').update(bytes).digest('hex'),
       legacyManifestDigest: ghostManifestDigest(
         ghostManifestToLegacyV2DigestFormat(
@@ -283,6 +289,7 @@ const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },
 };
 import { PluginMarketEndpointUnsupportedError, PluginMarketApi } from '../api';
+import { createMarketSourceIdOf, SOURCE_ID_KEY_DIR } from '../sources/sourceId';
 import { downloadVerifiedPlugin } from '../download';
 import { createOrganizationPrefixStore } from '../organizationPrefixStore';
 
@@ -293,6 +300,10 @@ import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
 import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/pluginMarket';
 
 const roots: string[] = [];
+beforeEach(() => {
+  runtime.userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-userdata-'));
+  roots.push(runtime.userDataRoot);
+});
 const PLUGIN_ID = `c${'a'.repeat(24)}`;
 const RELEASE_ID = `c${'b'.repeat(24)}`;
 const APPROVED_INSTALL_TOKEN = 'approved:00000000-0000-4000-8000-000000000001';
@@ -1217,6 +1228,146 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(snapshot.items[0]).toMatchObject({ installState: 'installed' });
     expect(h.ledger.installationForPlugin(item)).toMatchObject({ releaseId: RELEASE_ID, version: '2.0.0' });
     expect(h.ledger.installationForPlugin({ ghostId: 'baguette-simulator', namespace: null })).toBeNull();
+  });
+
+  /* 测试价值（契约 V2.10，PR #12731 维护者复审 6067717502）
+   * - 生产入口与可观察结果：RemotePluginManagement.invoke 的 management:begin（用旧 baguette-simulator 的批准令牌
+   *   更新到 cindy-simulator）、answer、operation；Host 重启后 market-detail 里的 installedOperationAttribution／
+   *   installedOperationId；以及中断迁移经快照修复后，原发起设备读到的归属。
+   * - 缺口：迁移提交时服务生成了本次操作的新绑定，账本却无条件删掉，发起设备回执过期后只能读到 unattributed，
+   *   无法核实这次已完成的更新；而中断迁移的修复只复制旧记录，必须清除继承来的绑定。
+   * - 最小失败输入：电脑上是符合迁移条件的旧模拟器，phone-a 远程更新；旧记录带着 phone-a 的旧绑定、且摘要与新包
+   *   相同时的修复。
+   * - 改前失败：远程更新一条在 382861f9ad 上失败（phone-a 读到 unattributed）；修复一条改前即通过（保留的断言）。
+   * - tier：unit（临时目录，运行时替身）。
+   */
+  function simulatorRemote(service: PluginMarketService) {
+    const projected = () => runtime.ghosts.map((ghost) => ({
+      ...ghost, approval: ghost.approval ?? { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    })) as unknown as InstalledGhost[];
+    const management = new RemotePluginManagement({
+      list: projected,
+      instance: (instanceKey) => {
+        const ghost = projected().find((candidate) => installedGhostStoragePart(candidate) === instanceKey);
+        return ghost ? { storagePart: instanceKey, approval: ghostInstallApprovalToken(ghost.approval), version: ghost.manifest.version }
+          : undefined;
+      },
+      capture: () => () => true,
+      captureReceipt: () => () => true,
+      market: {
+        snapshot: (legacyCatalog) => service.snapshot({ discoveryOnly: true, legacyCatalog }),
+        detail: (id) => service.detail(id),
+        install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+          service.install(id, options, {
+            consent: { prompt, initiator: 'user' }, assertCurrent, assertScope, ...(remoteOperation ? { remoteOperation } : {}),
+          }),
+        installedOperations: (items, controller, live) => service.withInstalledOperationIds(items, controller, live),
+      },
+      setEnabled: async () => {},
+      uninstall: async () => {},
+    });
+    const invoke = async (peer: string, action: string, input: Record<string, unknown>, target?: string) =>
+      (await management.invoke(peer, {
+        collectionId: 'plugins', actionId: `management:${action}`, input,
+        client: { protocolVersion: 1, primitives: ['action'] },
+        ...(target ? { resourceRef: { collectionId: 'plugins', kind: 'plugin', id: target } } : {}),
+      } as never)).result as Record<string, unknown>;
+    const seen = async (peer: string, pluginId: string) => {
+      const item = await invoke(peer, 'market-detail', { pluginId });
+      return Object.fromEntries(['installState', 'installedOperationAttribution', 'installedOperationId']
+        .filter((key) => key in item).map((key) => [key, item[key]]));
+    };
+    return { invoke, seen };
+  }
+
+  it('keeps the evidence of a remote update that migrates the simulator, for its controller only', async () => {
+    const item = summary({ ghostId: 'cindy-simulator', namespace: null,
+      currentRelease: { ...summary().currentRelease, id: RELEASE_ID, version: '2.0.0' } });
+    const oldManifest = manifest('baguette-simulator');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-simulator-migration-'));
+    roots.push(root);
+    const oldDir = path.join(root, 'baguette-simulator');
+    fs.mkdirSync(oldDir);
+    fs.writeFileSync(path.join(oldDir, 'ghost.json'), JSON.stringify(oldManifest));
+    const oldGhost = { manifest: oldManifest, dir: oldDir, namespace: null, enabled: false };
+    runtime.ghosts = [oldGhost];
+    runtime.approvedInstallEvidence.mockReturnValue({ packageSha256: 'a'.repeat(64),
+      approvedManifest: normalizedManifest(oldManifest), legacyMigrated: false });
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(summary({ ghostId: 'baguette-simulator', namespace: null }), {
+      manifestDigest: ghostManifestDigest(oldManifest),
+    }));
+    runtime.install.mockImplementation(async () => {
+      const next = manifest('cindy-simulator', '2.0.0');
+      const dir = path.join(root, 'cindy-simulator');
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'ghost.json'), JSON.stringify(next));
+      runtime.ghosts = [{ manifest: next, dir, namespace: null, enabled: false }];
+      return runtime.ghosts[0];
+    });
+
+    const remote = simulatorRemote(h.service);
+    const detail = await remote.invoke('phone-a', 'market-detail', { pluginId: item.id });
+    const operationId = 'op-0000000000000001';
+    await remote.invoke('phone-a', 'begin', {
+      operationId, kind: 'install', pluginId: item.id, expectedReleaseId: detail.releaseId,
+      expectedManifest: detail.manifest, expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+    }, installedGhostStoragePart(oldGhost as unknown as InstalledGhost));
+    let receipt: Record<string, unknown> = {};
+    for (let attempt = 0; attempt < 400; attempt++) {
+      receipt = await remote.invoke('phone-a', 'operation', { operationId });
+      if (receipt.phase === 'succeeded' || receipt.phase === 'failed') break;
+      if (receipt.phase === 'confirmation') {
+        await remote.invoke('phone-a', 'answer', {
+          operationId, requestId: (receipt.consent as Record<string, unknown>).requestId, confirmed: true });
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(receipt).toMatchObject({ phase: 'succeeded' });
+    expect(runtime.install.mock.calls[0]![1]).toMatchObject({ ghostId: 'cindy-simulator', simulatorPreviousRelId: 'baguette-simulator' });
+    expect(h.ledger.installationForPlugin({ ghostId: 'baguette-simulator', namespace: null })).toBeNull();
+
+    // Host restart: the receipt is gone; only the controller that ran the update reads it back from the new instance.
+    const restarted = simulatorRemote(new PluginMarketService(h.api as unknown as PluginMarketApi, h.ledger));
+    await expect(restarted.invoke('phone-a', 'operation', { operationId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await restarted.seen('phone-a', item.id))
+      .toEqual({ installState: 'installed', installedOperationAttribution: 'self', installedOperationId: operationId });
+    expect(await restarted.seen('phone-b', item.id))
+      .toEqual({ installState: 'installed', installedOperationAttribution: 'unattributed' });
+  });
+
+  it('does not bring an inherited operation id back when it repairs an interrupted simulator migration', async () => {
+    const item = summary({ ghostId: 'cindy-simulator', namespace: null,
+      currentRelease: { ...summary().currentRelease, id: RELEASE_ID, version: '2.0.0' } });
+    const next = manifest('cindy-simulator', '2.0.0');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-simulator-migration-'));
+    roots.push(root);
+    const dir = path.join(root, 'cindy-simulator');
+    fs.mkdirSync(dir);
+    const raw = JSON.stringify(next);
+    fs.writeFileSync(path.join(dir, 'ghost.json'), raw);
+    runtime.ghosts = [{ manifest: next, dir, namespace: null, enabled: true }];
+    runtime.approvedInstallEvidence.mockReturnValue({ packageSha256: item.currentRelease.sha256,
+      approvedManifest: normalizedManifest(next), legacyMigrated: false,
+      simulatorMarketRelease: { pluginId: item.id, releaseId: RELEASE_ID, previousPackageSha256: 'a'.repeat(64) },
+    });
+    // The old record carries phone-a's evidence bound to the very bytes now on disk: the strongest case for a revival.
+    const sourceIds = createMarketSourceIdOf(
+      path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', 'plugin-market', SOURCE_ID_KEY_DIR));
+    await sourceIds.prepare!();
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(summary({ ghostId: 'baguette-simulator', namespace: null }), {
+      remoteOperationBinding: { operationId: 'op-0000000000000009', controller: sourceIds.controllerTag!('phone-a')!,
+        keyId: sourceIds.keyId()!, rawManifestSha256: crypto.createHash('sha256').update(raw).digest('hex'),
+        approval: APPROVED_INSTALL_TOKEN },
+    }));
+    await h.service.snapshot();
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(h.ledger.installationForPlugin(item)).toMatchObject({ ghostId: 'cindy-simulator', releaseId: RELEASE_ID });
+    expect(h.ledger.installationForPlugin(item)).not.toHaveProperty('remoteOperationBinding');
+    expect(await simulatorRemote(h.service).seen('phone-a', item.id))
+      .toEqual({ installState: 'installed', installedOperationAttribution: 'unattributed' });
   });
 
   it.each(['another-market-record', 'different-approved-package', 'server-rollback'] as const)(
@@ -7887,9 +8038,8 @@ describe('server default UI approval receipts', () => {
         snapshot: () => service.snapshot({ discoveryOnly: true }),
         recommendations: publishers => service.recommendations(undefined, publishers),
         detail: pluginId => service.detail(pluginId),
-        install: async (pluginId, options, prompt, assertCurrent, assertScope) => {
-          await service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-        },
+        install: (pluginId, options, prompt, assertCurrent, assertScope) =>
+          service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
       },
     });
     const invoke = async <T>(action: string, input: Record<string, unknown>): Promise<T> => (await host.invoke('fixture-controller', {
@@ -8102,5 +8252,124 @@ describe('download authorization failure semantics (#6357)', () => {
     expect(release).toHaveBeenCalledOnce();
     expect(downloadVerifiedPlugin).not.toHaveBeenCalled();
     expect(runtime.install).not.toHaveBeenCalled();
+  });
+});
+
+// Protects against /api/plugins 429 retry storms while guaranteeing existing
+// installed/approved/enabled local plugins stay unaffected and resume offline.
+describe('429 Retry-After cooldown for background market sync', () => {
+  it('suppresses background periodic/resume/foreground calls during Retry-After, resumes local residents offline, and recovers after expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    try {
+      const installed = ghostEntry('existing-local-plugin');
+      runtime.ghosts = [installed];
+      const item = summary({ defaultInstall: false });
+      const h = harness([item]);
+      h.api.defaults.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 160_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const firstRateLimit = vi.fn();
+      const first = await h.service.snapshot({
+        trigger: 'owner-ready',
+        onRateLimited: firstRateLimit,
+      });
+      expect(first.unavailableReason).toBe('请求失败 (429)');
+      expect(firstRateLimit).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 160_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+      // Existing installed local plugin must remain untouched and resume offline.
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(runtime.resumeOfflineResidents).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ manifest: installed.manifest, enabled: true })]),
+      );
+
+      // During the 60s cooldown, foreground / resume / periodic background syncs send 0 requests.
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      const suppressedRateLimit = vi.fn();
+      const second = await h.service.snapshot({
+        trigger: 'resume',
+        onRateLimited: suppressedRateLimit,
+      });
+      expect(second.unavailableReason).toBe('请求失败 (429)');
+      expect(suppressedRateLimit).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 160_000,
+        suppressedByCooldown: true,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+
+      // Same-account generation bump preserves the active cooldown, while another owner is isolated.
+      runtime.session = { ...runtime.session, generation: runtime.session.generation + 1 };
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+
+      const originalOwner = { ...runtime.session };
+      runtime.session = { mode: 'cloud', dataOwnerId: 'user-2', generation: 1 };
+      await expect(h.service.snapshot({ trigger: 'periodic' })).resolves.toMatchObject({
+        unavailableReason: null,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(2);
+
+      // Switch back to user-1; after Retry-After expires, compensation sync succeeds.
+      runtime.session = originalOwner;
+      await vi.advanceTimersByTimeAsync(40_000);
+      await expect(h.service.snapshot({ trigger: 'owner-ready' })).resolves.toMatchObject({
+        unavailableReason: null,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(3);
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records 429 cooldown during default install detail/download, halts remaining installs in the round, and notifies onRateLimited', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(200_000);
+    try {
+      const firstDefault = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'default-one', defaultInstall: true });
+      const secondDefault = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'default-two', defaultInstall: true });
+      const h = harness([firstDefault, secondDefault]);
+      h.api.detail.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 260_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const onOutcome = vi.fn();
+      const onRateLimited = vi.fn();
+      await h.service.snapshot({
+        trigger: 'owner-ready',
+        onDefaultReconciliationOutcome: onOutcome,
+        onRateLimited,
+      });
+
+      // Stops after the first 429 without requesting the second default plugin in the same round.
+      expect(h.api.detail).toHaveBeenCalledTimes(1);
+      expect(onOutcome).toHaveBeenCalledWith('failed');
+      expect(onRateLimited).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 260_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.service.getActiveRateLimitRetryAt()).toBe(260_000);
+
+      // Subsequent background foreground check during the cooldown sends 0 network requests.
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
