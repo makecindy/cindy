@@ -271,8 +271,10 @@ export function AutomationFormSheet({
         : 'automations.form.create',
   );
   const showTimezonePicker = cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
+  const selectedTarget = targets.find((item) => item.deviceId === selectedDeviceId);
+  const targetSupportsDesktopNotify = selectedTarget?.supportsDesktopNotification !== false;
   const activeCindyNotify: RemoteScheduleCindyNotifyMode =
-    draft.notifyCindy ?? (draft.notifyDesktop ? 'inherit' : 'off');
+    draft.notifyCindy ?? (targetSupportsDesktopNotify && !draft.notifyDesktop ? 'off' : 'inherit');
   const cindyNotifyHint =
     activeCindyNotify === 'on'
       ? t('automations.form.cindyNotifyOnHint')

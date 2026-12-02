@@ -390,8 +390,10 @@ export function AutomationFormSheet({
     [t],
   );
 
+  const selectedTarget = targets.find((item) => item.deviceId === selectedDeviceId);
+  const targetSupportsDesktopNotify = selectedTarget?.supportsDesktopNotification !== false;
   const activeCindyNotify: RemoteScheduleCindyNotifyMode =
-    draft.notifyCindy ?? (draft.notifyDesktop ? 'inherit' : 'off');
+    draft.notifyCindy ?? (targetSupportsDesktopNotify && !draft.notifyDesktop ? 'off' : 'inherit');
   const cindyNotifyLabel =
     activeCindyNotify === 'on'
       ? t('automations.form.cindyNotifyOn')

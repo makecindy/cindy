@@ -1209,4 +1209,66 @@ describe('AutomationsScreen', () => {
       vi.useRealTimers();
     }
   });
+
+  it('displays omitted notify.cindy + desktop=false as inherit on headless Host and off on Desktop when editing', async () => {
+    h.devices = [
+      { deviceId: 'host-1', name: 'Linux Host', platform: 'linux', remoteControlEnabled: true, online: true },
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('host-1', true);
+    h.presence.set('mac-1', true);
+
+    const makeSchedule = (id: string, name: string): RemoteSchedule => ({
+      id,
+      name,
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      status: 'active',
+      notify: { desktop: false, feishu: false },
+    });
+
+    h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return deviceId === 'host-1'
+          ? [makeSchedule('sched-host', 'Host Check')]
+          : [makeSchedule('sched-mac', 'Desktop Quiet')];
+      }
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:get-capabilities') {
+        return { supportsScheduleDesktopNotification: deviceId !== 'host-1' };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Edit Headless Host schedule -> queries capabilities and shows Follow Global (inherit).
+    const hostRow = container.querySelector('[data-testid="automations.row.sched-host"]') as HTMLDivElement;
+    await act(async () => hostRow.click());
+    await flush();
+    const editHostBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editHostBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.form.cindyNotify"]')?.textContent).toContain(
+      'automations.form.cindyNotifyInherit',
+    );
+    const closeBtn = container.querySelector('[data-testid="automations.form.cancel"]') as HTMLButtonElement;
+    await act(async () => closeBtn.click());
+    await flush();
+
+    // Edit legacy Desktop desktop=false schedule -> shows Off.
+    const macRow = container.querySelector('[data-testid="automations.row.sched-mac"]') as HTMLDivElement;
+    await act(async () => macRow.click());
+    await flush();
+    const editMacBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editMacBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.form.cindyNotify"]')?.textContent).toContain(
+      'automations.form.cindyNotifyOff',
+    );
+  });
 });

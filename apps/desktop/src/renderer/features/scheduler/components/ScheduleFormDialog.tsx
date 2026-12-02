@@ -2179,39 +2179,53 @@ export function ScheduleFormDialog({
                           {t('scheduler.editor.fields.cindyNotify')}
                         </span>
                         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                          <SegmentedControl<ScheduleCindyNotifyMode>
-                            density="sm"
-                            value={form.notifyCindy ?? (form.notifyDesktop ? 'inherit' : 'off')}
-                            options={[
-                              {
-                                value: 'inherit',
-                                label: t('scheduler.editor.fields.cindyNotifyFollowGlobal', {
-                                  state: globalAutomationNotifyEnabled
-                                    ? t('scheduler.editor.fields.cindyNotifyStateOn')
-                                    : t('scheduler.editor.fields.cindyNotifyStateOff'),
-                                }),
-                              },
-                              {
-                                value: 'on',
-                                label: t('scheduler.editor.fields.cindyNotifyOn'),
-                              },
-                              {
-                                value: 'off',
-                                label: t('scheduler.editor.fields.cindyNotifyOff'),
-                              },
-                            ]}
-                            onValueChange={(next) => setField('notifyCindy', next)}
-                            aria-label={t('scheduler.editor.fields.cindyNotify')}
-                          />
-                          <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
-                            {(form.notifyCindy ?? (form.notifyDesktop ? 'inherit' : 'off')) === 'on'
-                              ? t('scheduler.editor.fields.cindyNotifyOnHint')
-                              : (form.notifyCindy ?? (form.notifyDesktop ? 'inherit' : 'off')) === 'off'
-                                ? t('scheduler.editor.fields.cindyNotifyOffHint')
-                                : globalAutomationNotifyEnabled
-                                  ? t('scheduler.editor.fields.cindyNotifyInheritOnHint')
-                                  : t('scheduler.editor.fields.cindyNotifyInheritOffHint')}
-                          </p>
+                          {(() => {
+                            // Headless Host lacks desktop notifications and defaults notify.desktop to false
+                            // while executing omitted notify.cindy as 'inherit'; only Desktop treats omitted
+                            // notify.cindy + desktop=false as a legacy explicit opt-out.
+                            const hostSupportsDesktopNotification =
+                              window.electronAPI?.hostConnection?.client !== 'browser';
+                            const activeCindyNotify: ScheduleCindyNotifyMode =
+                              form.notifyCindy ??
+                              (hostSupportsDesktopNotification && !form.notifyDesktop ? 'off' : 'inherit');
+                            return (
+                              <>
+                                <SegmentedControl<ScheduleCindyNotifyMode>
+                                  density="sm"
+                                  value={activeCindyNotify}
+                                  options={[
+                                    {
+                                      value: 'inherit',
+                                      label: t('scheduler.editor.fields.cindyNotifyFollowGlobal', {
+                                        state: globalAutomationNotifyEnabled
+                                          ? t('scheduler.editor.fields.cindyNotifyStateOn')
+                                          : t('scheduler.editor.fields.cindyNotifyStateOff'),
+                                      }),
+                                    },
+                                    {
+                                      value: 'on',
+                                      label: t('scheduler.editor.fields.cindyNotifyOn'),
+                                    },
+                                    {
+                                      value: 'off',
+                                      label: t('scheduler.editor.fields.cindyNotifyOff'),
+                                    },
+                                  ]}
+                                  onValueChange={(next) => setField('notifyCindy', next)}
+                                  aria-label={t('scheduler.editor.fields.cindyNotify')}
+                                />
+                                <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
+                                  {activeCindyNotify === 'on'
+                                    ? t('scheduler.editor.fields.cindyNotifyOnHint')
+                                    : activeCindyNotify === 'off'
+                                      ? t('scheduler.editor.fields.cindyNotifyOffHint')
+                                      : globalAutomationNotifyEnabled
+                                        ? t('scheduler.editor.fields.cindyNotifyInheritOnHint')
+                                        : t('scheduler.editor.fields.cindyNotifyInheritOffHint')}
+                                </p>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-start gap-2.5">

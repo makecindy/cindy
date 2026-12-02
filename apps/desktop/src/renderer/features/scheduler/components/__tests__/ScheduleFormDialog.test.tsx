@@ -929,6 +929,19 @@ it('preserves legacy desktop=false opt-out without notify.cindy until explicitly
   expect(explicitInput.notify).toMatchObject({ desktop: false, feishu: false, cindy: 'inherit' });
 });
 
+it('displays headless Host desktop=false schedules without notify.cindy as follow-global in browser client', async () => {
+  Object.assign(window.electronAPI, { hostConnection: { client: 'browser' } });
+  const form = mount(schedule({ notify: { desktop: false, feishu: false } }));
+  expect(
+    screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyFollowGlobal', checked: true }),
+  ).toBeTruthy();
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledTimes(1));
+  const preservedInput = form.onSubmit.mock.calls[0]![0] as { notify: Record<string, unknown> };
+  expect(preservedInput.notify).toMatchObject({ desktop: false, feishu: false });
+  expect(preservedInput.notify.cindy).toBeUndefined();
+});
+
 it.each([true, false])('tries another Agent when all preferred models lack capabilities (alternative=%s)', async (alternative) => {
   state.localCapabilities.codex = [];
   state.localCapabilities['claude-code'] = [{ id: 'claude-supported', efforts: ['low'] }];

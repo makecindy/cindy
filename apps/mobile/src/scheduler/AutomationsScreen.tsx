@@ -90,6 +90,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     createAutomation,
     deleteAutomation,
     deleteRun,
+    loadDesktopNotifySupport,
     loadMoreRuns,
     loadRuns,
     loadScheduleDetail,
@@ -397,6 +398,13 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         }
         resolved = mergeHydratedSchedule(target, hydrated);
       }
+      if (
+        resolved.online &&
+        resolved.schedule.notify?.cindy === undefined &&
+        resolved.schedule.notify?.desktop === false
+      ) {
+        await loadDesktopNotifySupport(resolved.deviceId);
+      }
       if (closeDetailFirst && defersFollowupModalUntilDetailClosed) {
         pendingEditRef.current = resolved;
         setSelectedKey(null);
@@ -405,7 +413,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
       if (closeDetailFirst) setSelectedKey(null);
       setFormState({ mode: 'edit', item: resolved });
     },
-    [loadScheduleDetail, t],
+    [loadDesktopNotifySupport, loadScheduleDetail, t],
   );
 
   const handleToggleRow = useCallback(
