@@ -10,6 +10,8 @@ export interface TeammateFolder {
   collapsed: boolean;
 }
 
+const MAX_TEAMMATE_FOLDER_DEPTH = 3;
+
 export interface TeammateOrganization {
   folders: TeammateFolder[];
   membership: Record<string, string>;
@@ -112,10 +114,19 @@ export function teammatePinnedKeys(state: TeammateOrganization, legacy: readonly
     .filter(key => !key.startsWith('["chat-group",'));
 }
 
-export function teammateCanMoveFolder(folders: readonly TeammateFolder[], id: string, parentId: string | null): boolean {
-  if (parentId === null) return true;
+export function teammateCanMoveFolder(folders: readonly TeammateFolder[], id: string | null, parentId: string | null): boolean {
   const path = teammateFolderPath(folders, parentId);
-  return path.length > 0 && !path.some(folder => folder.id === id);
+  if ((parentId !== null && !path.length) || path.some(folder => folder.id === id)) return false;
+  const remainingLevels = MAX_TEAMMATE_FOLDER_DEPTH - path.length;
+  if (remainingLevels < 1) return false;
+  if (id === null) return true;
+
+  let layer = new Set([id]);
+  for (let depth = 0; depth < remainingLevels && layer.size; depth += 1) {
+    const parents = layer;
+    layer = new Set(folders.filter(folder => folder.parentId !== null && parents.has(folder.parentId)).map(folder => folder.id));
+  }
+  return layer.size === 0;
 }
 
 function availableName(folders: readonly TeammateFolder[], id: string, parentId: string | null, name: string): boolean {
@@ -155,7 +166,7 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
   if (action.type === 'create') {
     const { folder } = action;
     if (folders.some(item => item.id === folder.id) ||
-      !teammateCanMoveFolder(folders, folder.id, folder.parentId) ||
+      !teammateCanMoveFolder(folders, null, folder.parentId) ||
       !availableName(folders, folder.id, folder.parentId, folder.name)) return state;
     return { ...state, folders: [...folders, { ...folder, name: folder.name.trim() }] };
   }
@@ -200,9 +211,17 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
       typeof folder.name === 'string' && folder.name.trim() &&
       (folder.parentId === null || typeof folder.parentId === 'string') && typeof folder.collapsed === 'boolean')) return null;
     const ids = new Set(folders.map(folder => folder.id));
-    if (ids.size !== folders.length || folders.some(folder => !teammateFolderPath(folders, folder.id).length) ||
+    if (ids.size !== folders.length ||
       Object.values(membership).some(id => !ids.has(id)) ||
       [...pins, ...legacyUnpinned].some(key => typeof key !== 'string' || !key)) return null;
-    return { folders, membership, pins, legacyUnpinned };
+    const normalizedFolders = [];
+    for (const folder of folders) {
+      const depth = teammateFolderPath(folders, folder.id).length;
+      if (!depth) return null;
+      // Older builds allowed deeper trees. Lift each overflowing branch intact, preserving all IDs and memberships.
+      normalizedFolders.push(depth > 1 && (depth - 1) % MAX_TEAMMATE_FOLDER_DEPTH === 0
+        ? { ...folder, parentId: null } : folder);
+    }
+    return { folders: normalizedFolders, membership, pins, legacyUnpinned };
   } catch { return null; }
 }

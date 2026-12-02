@@ -50,6 +50,8 @@ Folder headers use the sidebar disclosure and context-menu controls. Nested inde
 
 Folder membership, fold state and pin order are viewer-account settings on this desktop. A buddy on another computer can be organized here. Its cloud home can change without losing the association when the account has a verified stable cloud identity. Unlinked buddies remain scoped to their computer and ID. Folder settings are local to this desktop. Older local-buddy pins are read in their original order and retained for downgrade.
 
+Folders support up to three levels. A move must fit the entire subtree at its destination. When reading an older tree with deeper nesting, lift overflowing branches to the top level in blocks of three levels and keep every folder and membership.
+
 ### Desktop and Mobile task creator filters
 
 The sidebar's existing Filter submenu adds Teammates. All (全部) is the default and includes personal tasks and all teammates' tasks;

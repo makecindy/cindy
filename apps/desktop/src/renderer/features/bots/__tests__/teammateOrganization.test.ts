@@ -64,6 +64,30 @@ describe('teammate sidebar organization', () => {
     expect(teammateFolderPath(after.folders, 'leaf').map(folder => folder.id)).toEqual(['parent', 'leaf']);
   });
 
+  it('rejects a fourth level for both a new leaf and an existing subtree', () => {
+    const owner = getDataOwnerGeneration();
+    for (const action of [add('root'), add('second', 'root'), add('third', 'second'), add('branch'), add('child', 'branch')]) {
+      expect(updateTeammateOrganization(owner, action)).toBe(true);
+    }
+    expect.soft(updateTeammateOrganization(owner, add('fourth', 'third'))).toBe(false);
+    expect.soft(updateTeammateOrganization(owner, { type: 'move-folder', id: 'branch', parentId: 'second' })).toBe(false);
+    expect(updateTeammateOrganization(owner, { type: 'move-folder', id: 'branch', parentId: 'root' })).toBe(true);
+    expect(teammateFolderPath(load('owner-a').folders, 'child').map(folder => folder.id)).toEqual(['root', 'branch', 'child']);
+  });
+
+  it('opens an older over-depth tree without losing its folders, pins or members', () => {
+    const ids = ['root', 'second', 'third', 'fourth', 'fifth'];
+    const membership = { buddy: 'fifth', another: 'third' };
+    const raw = JSON.stringify({
+      folders: ids.map((id, index) => add(id, ids[index - 1] ?? null).folder),
+      membership, pins: ['buddy'], legacyUnpinned: ['another'],
+    });
+    const saved = parseTeammateOrganization(raw)!;
+    expect(saved.folders.map(folder => folder.id)).toEqual(ids);
+    expect(teammateFolderPath(saved.folders, 'fifth').map(folder => folder.id)).toEqual(['fourth', 'fifth']);
+    expect(saved).toMatchObject({ membership, pins: ['buddy'], legacyUnpinned: ['another'] });
+  });
+
   it('imports legacy pin order on demand and preserves membership and explicit unpin', () => {
     const owner = getDataOwnerGeneration();
     const legacy = ['older'];

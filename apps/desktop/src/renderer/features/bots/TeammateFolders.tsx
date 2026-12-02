@@ -173,7 +173,8 @@ export function TeammateFolderList({ folders, entries, toggle, edit }: {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (document.querySelector('[role="dialog"]')) event.preventDefault(); }}>
-              <DropdownMenuItem onSelect={() => editFolder({ kind: 'create', parentId: folder.id })}>
+              <DropdownMenuItem disabled={!teammateCanMoveFolder(folders, null, folder.id)}
+                onSelect={() => editFolder({ kind: 'create', parentId: folder.id })}>
                 <FolderPlus size={14} />{t('bots.folders.createChild')}
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => editFolder({ kind: 'rename', folder })}>
