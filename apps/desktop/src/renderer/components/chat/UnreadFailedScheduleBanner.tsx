@@ -32,6 +32,7 @@ interface BannerProps {
   latestFailedRun: FailedScheduleRunSnapshot;
   /** Remote tasks run on another computer; the plugin pages here would act on this one. */
   remote?: boolean;
+  allowAiResolve?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   className?: string;
   style?: CSSProperties;
@@ -52,11 +53,13 @@ function FailedScheduleNotice({
   sessionId,
   latestFailedRun,
   remote,
+  allowAiResolve,
   onDiagnose,
   className,
   style,
 }: BannerProps) {
   const { t, i18n } = useTranslation();
+  const inRouter = useInRouterContext();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   // 关闭是本机 UI 偏好，不修改运行记录或已读回执。
   const prefix = dataOwnerId ? failedScheduleDismissalPrefix(dataOwnerId, sessionId) : null;
@@ -104,9 +107,8 @@ function FailedScheduleNotice({
   const message = subscriptionMessage ?? t(`chat.unreadFailedScheduleBanner.${messageKey}`,
     scheduleFailureMessageParams(latestFailedRun, locale));
 
-  const inRouter = useInRouterContext();
   const canResolveWithAi =
-    inRouter && !remote && !missingPlugin && Boolean(latestFailedRun.errorMsg || latestFailedRun.scheduleId);
+    allowAiResolve && inRouter && !remote && !missingPlugin && Boolean(latestFailedRun.errorMsg || latestFailedRun.scheduleId);
 
   return (
     <ErrorNotice

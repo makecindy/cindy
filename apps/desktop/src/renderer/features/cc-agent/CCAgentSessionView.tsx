@@ -6695,6 +6695,7 @@ function CCAgentSessionContent({
                   sessionId={sessionId}
                   latestFailedRun={scheduleSessionInfo.latestFailedRun}
                   remote={rightSidebarDeviceLinkDeviceId !== null}
+                  allowAiResolve={canDiagnoseError}
                   onDiagnose={canDiagnoseError ? handleDiagnoseError : undefined}
                   style={{ width: '100%' }}
                   className="py-1"

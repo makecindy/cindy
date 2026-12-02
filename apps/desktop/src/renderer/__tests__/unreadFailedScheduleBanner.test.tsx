@@ -211,6 +211,7 @@ describe('historical failed schedule notice', () => {
               <UnreadFailedScheduleBanner
                 dataOwnerId="owner"
                 sessionId="session"
+                allowAiResolve
                 latestFailedRun={{
                   runId: 'sub-limited',
                   scheduleId: 'sched-9838',
@@ -231,6 +232,22 @@ describe('historical failed schedule notice', () => {
     );
     expect(screen.getByTestId('current-path').textContent).toBe('/cc-agent/new');
   });
+
+  it('keeps the failure visible without offering AI resolution when the task view does not allow diagnosis', () => {
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/main-task']}>
+        <UnreadFailedScheduleBanner
+          dataOwnerId="owner"
+          sessionId="side-task"
+          latestFailedRun={{ runId: 'failed', firedAt: 1, errorMsg: 'provider mismatch' }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('unread-failed-schedule-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' })).toBeNull();
+  });
+
   it('reads on opening even when running or specific errors replace the generic banner', async () => {
     render(<View runIds={['old']} showBanner={false} />);
     await waitFor(() => expect(readIds.has('old')).toBe(true));
