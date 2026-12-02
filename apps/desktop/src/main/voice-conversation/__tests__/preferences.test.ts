@@ -173,6 +173,20 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
   expect(pinnedResult.mode).toBe('realtime');
   expect(pinnedResult.selection).toBeNull();
 
+  const legacySpeech = normalizeVoiceInputSettings({
+    ...pinnedRt,
+    conversationSelections: { 'bot-1': { providerId: 'openai', agent: 'codex', modelId: speechModel.id, voice: 'coral' } },
+    conversationSentencePlayback: { 'bot-1': false, 'bot-2': false },
+  });
+  const resolve = (settings: typeof legacySpeech) => resolveEffectiveVoiceCallConfig({
+    settings, botId: 'bot-1', realtimeModels: [rtOpenAi], speechModels: [speechModel],
+  });
+  expect(resolve(legacySpeech)).toMatchObject({ mode: 'speech', sentencePlayback: false, selection: { voice: 'coral' } });
+  const resetPatch = updateCompanionVoiceOverride(legacySpeech, 'bot-1', null);
+  const reset = normalizeVoiceInputSettings({ ...legacySpeech, ...resetPatch });
+  expect(resolve(reset)).toMatchObject({ mode: 'realtime', sentencePlayback: true });
+  expect(reset.conversationSentencePlayback).toEqual({ 'bot-2': false });
+
   // Companion override customizes voice cleanly; switching global protocol triggers compatibility fallback.
   const withCompanionOverride = normalizeVoiceInputSettings(
     updateCompanionVoiceOverride(fresh, 'bot-1', {

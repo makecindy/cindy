@@ -1,3 +1,13 @@
+/** Shared identity for model-specific voice preferences. */
+export function voiceModelKey(model: {
+  providerId?: string;
+  agent?: string;
+  modelId?: string;
+  id?: string;
+}): string {
+  return JSON.stringify([model.providerId ?? 'xd', model.agent ?? '', model.modelId ?? model.id]);
+}
+
 export type RemoteVoiceCallTurn = {
   id: string;
   role: 'user' | 'assistant';

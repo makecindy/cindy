@@ -107,6 +107,7 @@ export function VoiceConversationGlobalSettingsCard() {
   const manualRealtimeInputRef = useRef<HTMLInputElement>(null);
 
   // Speech local drafts (voice/speed/autoSelect).
+  const [speechModelDraft, setSpeechModelDraft] = useState<VoiceConversationSelection | null>(null);
   const [speechVoiceDraft, setSpeechVoiceDraft] = useState<string>();
   const [speechSpeedDraft, setSpeechSpeedDraft] = useState<number>();
   const [speechAutoSelectVoice, setSpeechAutoSelectVoice] = useState(false);
@@ -158,6 +159,7 @@ export function VoiceConversationGlobalSettingsCard() {
         setPref(nextPref);
         setRtDraft(null);
         setRtSpeedDraft(undefined);
+        setSpeechModelDraft(null);
         setSpeechVoiceDraft(undefined);
         setSpeechSpeedDraft(undefined);
         setSpeechAutoSelectVoice(false);
@@ -269,11 +271,12 @@ export function VoiceConversationGlobalSettingsCard() {
     activeRealtimeSelection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
 
   // ── Effective Speech (TTS) state ──────────────────────────────────────
+  const speechPreference = speechModelDraft ?? pref.speechSelection;
   const speechResolved = resolveVoiceConfiguration(
     speechModels,
-    pref.speechSelection,
+    speechPreference,
     speechVoiceDraft,
-    speechSpeedDraft ?? pref.speechSelection?.speed,
+    speechSpeedDraft ?? speechPreference?.speed,
   );
   const pickerSpeechModels = useMemo(
     () =>
@@ -299,6 +302,7 @@ export function VoiceConversationGlobalSettingsCard() {
         setPref(updated);
         setRtDraft(null);
         setRtSpeedDraft(undefined);
+        setSpeechModelDraft(null);
         setSpeechVoiceDraft(undefined);
         setSpeechSpeedDraft(undefined);
         setSpeechAutoSelectVoice(false);
@@ -577,19 +581,20 @@ export function VoiceConversationGlobalSettingsCard() {
                 const nextProtocol = model.protocol ?? ((model.providerId ?? 'xd') === 'xd' ? 'openai' : undefined);
                 const nextVoice =
                   model.defaultVoice || referenceSpeechVoices(model.id, nextProtocol)[0] || '';
-                const candidate = normalizeVoiceConversationSelection({
+                const next = {
                   providerId: model.providerId,
                   agent: model.agent,
                   modelId: model.id,
                   protocol: model.protocolLocked ? undefined : nextProtocol,
                   voice: nextVoice,
-                });
-                if (candidate) {
-                  handleSpeechSave(candidate);
-                } else {
-                  setSpeechVoiceDraft('');
-                  setSpeechAutoSelectVoice(true);
-                }
+                };
+                void preview.stop();
+                setSpeechModelDraft(next);
+                setSpeechVoiceDraft(undefined);
+                setSpeechSpeedDraft(undefined);
+                const candidate = normalizeVoiceConversationSelection(next);
+                setSpeechAutoSelectVoice(!candidate);
+                if (candidate) handleSpeechSave(candidate);
               }}
             />
             <Button
@@ -666,6 +671,7 @@ export function VoiceConversationGlobalSettingsCard() {
             preview={preview}
             voicesApi={(route) => api.voices(route)}
             onChange={(nextVoice, save) => {
+              setSpeechAutoSelectVoice(false);
               setSpeechVoiceDraft(nextVoice);
               if (!save) return;
               const model = speechResolved.selectedModel;

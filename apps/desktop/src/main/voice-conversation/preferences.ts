@@ -139,6 +139,7 @@ export function updateCompanionVoiceOverride(
   delete conversationSelections[botId];
   return {
     companionVoiceOverrides: overrides,
+    conversationSentencePlayback: updateSentencePlaybackPreference(settings, botId, null),
     realtimeSelections,
     previousRealtimeSelections,
     conversationSelections,
@@ -399,7 +400,8 @@ export function resolveEffectiveVoiceCallConfig(input: {
     speechModels,
   );
 
-  const explicitMode = override?.mode ?? (globalPref.modeCustomized ? globalPref.mode : undefined);
+  const legacyMode = legacyBotRealtime ? 'realtime' : legacyBotSpeech ? 'speech' : undefined;
+  const explicitMode = override?.mode ?? legacyMode ?? (globalPref.modeCustomized ? globalPref.mode : undefined);
   const modeExplicit = explicitMode !== undefined;
   let mode: VoiceCallMode = explicitMode ?? DEFAULT_VOICE_CALL_MODE;
   let modeAutoFallback = false;

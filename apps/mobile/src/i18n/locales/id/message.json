@@ -49,7 +49,10 @@
       "dismiss": "Tutup",
       "showTranscript": "Tampilkan transkrip panggilan",
       "hideTranscript": "Sembunyikan transkrip panggilan",
-      "openConversation": "Buka percakapan"
+      "openConversation": "Buka percakapan",
+      "collapse": "Ciutkan bilah panggilan",
+      "expand": "Perluas bilah panggilan",
+      "sendUtterance": "Kirim ucapan sekarang"
     },
     "notice": {
       "reconnecting": "Koneksi suara terputus — menghubungkan ulang ({{attempt}}/{{max}})…",
@@ -69,7 +72,8 @@
       "modelUnavailable": "Tidak ada model suara real-time yang tersedia di komputermu. Periksa pengaturan suara Companion di Desktop.",
       "hostOffline": "Komputermu offline atau terputus. Hubungkan ulang lalu coba lagi.",
       "invalidCompanion": "Panggilan suara tidak tersedia di percakapan ini.",
-      "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi."
+      "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi.",
+      "invalidSession": "Tugas ini tidak tersedia atau tidak mendukung panggilan suara."
     },
     "settings": {
       "title": "Pengaturan Panggilan Suara",
@@ -101,7 +105,19 @@
       "hostUpgrade": "Cindy di “{{device}}” belum mendukung pengaturan suara jarak jauh. Perbarui aplikasi desktop lalu coba lagi.",
       "loadFailed": "Tidak dapat memuat pengaturan suara. Coba lagi.",
       "saveFailed": "Tidak dapat menyimpan pengaturan suara. Coba lagi.",
-      "retry": "Coba lagi"
+      "retry": "Coba lagi",
+      "globalCurrentSection": "Pengaturan suara global saat ini",
+      "editGlobalVoice": "Edit pengaturan suara global",
+      "voiceFallbackNotice": "Suara rekan yang tersimpan tidak sesuai dengan model global saat ini. Suara global digunakan.",
+      "companionModeSection": "Mode percakapan rekan",
+      "companionVoiceSection": "Suara rekan",
+      "followGlobal": "Ikuti pengaturan global",
+      "modeRealtime": "Suara waktu nyata",
+      "modeRealtimeShort": "Audio dua arah berlatensi rendah",
+      "modeSpeech": "Sintesis suara",
+      "modeSpeechShort": "Menggunakan model percakapan tugas dan sintesis suara",
+      "restoreFollowGlobal": "Kembali ikuti pengaturan global",
+      "companionOverrideFootnote": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di pengaturan Suara global."
     }
   },
   "piSubagentControl": {

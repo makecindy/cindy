@@ -407,7 +407,8 @@
       "preparing": "Menyiapkan…",
       "failed": "Pergantian gagal",
       "usingPrevious": "Pesan ini memakai {{actual}}; {{target}} belum siap."
-    }
+    },
+    "fileUploadFailed": "Tidak dapat mengunggah “{{name}}”. {{reason}}"
   },
   "shareImage": {
     "title": "Bagikan obrolan",

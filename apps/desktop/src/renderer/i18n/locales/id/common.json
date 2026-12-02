@@ -3116,7 +3116,11 @@
         "preferences": "Preferensi",
         "usageData": "Penggunaan",
         "speakerFilter": "Filter sidik suara",
-        "offlineAsr": "Pengenalan offline"
+        "offlineAsr": "Pengenalan offline",
+        "conversation": "Percakapan suara",
+        "shared": "Pengenalan suara dan audio bersama",
+        "dictionary": "Kamus suara pribadi",
+        "dictation": "Dikte suara"
       },
       "serviceSource": {
         "label": "Layanan suara",
@@ -3533,6 +3537,37 @@
             "unavailable": "Model pengenalan tidak tersedia saat ini. Coba lagi nanti."
           }
         }
+      },
+      "conversation": {
+        "caption": "Berlaku untuk percakapan suara dan pembacaan pesan di semua tugas. Rekan mengikuti pengaturan ini secara default dan dapat memilih mode atau suara sendiri.",
+        "mode": {
+          "label": "Mode percakapan default",
+          "hint": "Suara waktu nyata menggunakan audio dua arah dengan latensi rendah. Sintesis suara menggunakan model percakapan tugas dan membacakan jawabannya.",
+          "realtime": "Suara waktu nyata",
+          "speech": "Sintesis suara"
+        },
+        "realtimeModel": {
+          "label": "Model suara waktu nyata",
+          "hint": "Digunakan untuk panggilan suara dua arah secara waktu nyata."
+        },
+        "speechModel": {
+          "label": "Model sintesis suara",
+          "hint": "Digunakan untuk panggilan dengan sintesis suara dan pembacaan pesan."
+        },
+        "voice": {
+          "label": "Suara default",
+          "hint": "Dengarkan contoh suara langsung dari menu pilihan."
+        },
+        "sentencePlayback": {
+          "label": "Bacakan per kalimat"
+        },
+        "byok": {
+          "label": "Kelola penyedia model (BYOK)"
+        },
+        "secondarySpeechTitle": "Cadangan: sintesis suara dan pembacaan pesan",
+        "secondarySpeechHint": "Digunakan untuk pembacaan pesan dan rekan yang memilih sintesis suara.",
+        "secondaryRealtimeTitle": "Cadangan: model dan suara waktu nyata",
+        "secondaryRealtimeHint": "Digunakan untuk rekan yang memilih suara waktu nyata."
       }
     },
     "sessionImport": {
@@ -14196,7 +14231,29 @@
       "taskFromCall": "Pekerjaan dari panggilan ini",
       "viewTaskProgress": "Lihat kemajuan",
       "liveDraft": "Sedang mengenali",
-      "questionDraft": "Menunggu konfirmasi"
+      "questionDraft": "Menunggu konfirmasi",
+      "companionOverride": {
+        "globalSummaryTitle": "Pengaturan suara global saat ini",
+        "globalUnconfigured": "Belum ada model suara yang dikonfigurasi",
+        "openGlobalSettings": "Edit pengaturan suara global",
+        "modeLabel": "Mode percakapan",
+        "modeHint": "Secara default mengikuti pengaturan global. Anda dapat memilih suara waktu nyata atau sintesis suara khusus untuk rekan ini.",
+        "followGlobalMode": "Ikuti pengaturan global ({{mode}})",
+        "voiceLabel": "Suara rekan",
+        "followGlobalVoice": "Ikuti pengaturan global ({{voice}})",
+        "voiceFallbackNotice": "Suara tersimpan tidak kompatibel dengan model global saat ini. Suara global digunakan. Pilih suara baru di bawah.",
+        "modeModelUnavailable": "Belum ada model untuk mode ini. Pilih model di pengaturan Suara global.",
+        "resetToGlobal": "Kembali ikuti pengaturan global",
+        "footerHint": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di Pengaturan → Suara."
+      },
+      "refreshModels": "Segarkan model suara",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Ada balasan baru",

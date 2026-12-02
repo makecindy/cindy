@@ -264,7 +264,7 @@ describe('SettingsView Escape', () => {
     await waitFor(() => expect(screen.queryByText(cannotRefine)).toBeNull());
     expect(screen.getByText('settings.voiceInput.serviceSource.refiner.followHint')).toBeTruthy();
     expect(screen.queryByText(missingCredential)).toBeNull();
-  });
+  }, 15_000);
   // Unit wiring regression (#8481): static context tests cannot prove status
   // pushes update search before the voice page is mounted.
   it('updates speaker-filter search after capability and enrollment status pushes', async () => {

@@ -119,5 +119,12 @@
     "installFailed": "Instalasi gagal.",
     "checkFailed": "Pemeriksaan gagal.",
     "offline": "Komputer ini sedang luring."
+  },
+  "avatarConnection": {
+    "label": "Koneksi komputer",
+    "connecting": "Menyambungkan",
+    "waiting": "Menunggu komputer yang tersedia",
+    "connected": "Terhubung ke komputer",
+    "offline": "Terputus"
   }
 }

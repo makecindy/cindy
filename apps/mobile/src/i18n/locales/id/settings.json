@@ -584,5 +584,31 @@
     "grantCamera": "Izinkan kamera",
     "openSettings": "Buka Pengaturan",
     "wrongCode": "Ini bukan kode masuk Cindy"
+  },
+  "voice": {
+    "sectionTitle": "Suara",
+    "label": "Percakapan dan pengenalan suara",
+    "screenTitle": "Suara",
+    "entryHint": "Kelola mode, model, dan pilihan suara global, serta kamus suara pribadi dan filter sidik suara.",
+    "openAccessibility": "Buka pengaturan suara",
+    "hostSection": "Komputer tersinkron",
+    "hostHint": "Pengaturan percakapan suara disimpan di komputer yang dipilih dan tetap tersinkron.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "Tidak ada komputer yang online. Sambungkan kembali untuk mengatur model dan pilihan suara.",
+    "conversationModeTitle": "Mode percakapan default",
+    "conversationModeHint": "Suara waktu nyata memiliki latensi terendah. Sintesis suara menggunakan model percakapan tugas dan membacakan jawabannya.",
+    "realtimeModelTitle": "Model suara waktu nyata",
+    "speechModelTitle": "Model sintesis suara",
+    "speechModelHint": "Digunakan untuk panggilan dengan sintesis suara dan pembacaan pesan di desktop.",
+    "speedTitle": "Kecepatan pemutaran",
+    "sentencePlayback": "Bacakan per kalimat",
+    "sentencePlaybackHint": "Pembacaan dimulai segera setelah setiap kalimat selesai agar waktu tunggu lebih singkat.",
+    "secondaryModeHint": "Anda dapat menyiapkan model dan suara cadangan untuk mode lain.",
+    "configureSpeechFallback": "Atur sintesis suara cadangan",
+    "configureRealtimeFallback": "Atur suara waktu nyata cadangan",
+    "restoreDefaults": "Pulihkan pengaturan suara default",
+    "sharedSectionTitle": "Pengenalan suara bersama",
+    "sharedSectionHint": "Kamus suara pribadi dan filter sidik suara berlaku untuk percakapan dan input suara."
   }
 }

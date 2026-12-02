@@ -15,6 +15,7 @@ import {
   parseRemoteVoiceSettingsResult,
   parseRemoteVoiceVoicesResult,
   resolveRemoteVoiceOptions,
+  speechModelCompatibilityKey,
   supportsRealtimeSpeed,
   visibleRemoteSpeechModels,
   visibleRemoteVoiceModels,
@@ -204,4 +205,10 @@ describe('mobileVoiceSettingsModel', () => {
     mobileVoiceCallStore.setFloatingDockTopInset(0);
     expect(mobileVoiceCallStore.getState().floatingDockTopInset).toBe(0);
   });
+});
+
+it('uses the host model identity for custom speech voice overrides', () => {
+  const selection = { providerId: 'elevenlabs', modelId: 'multilingual_v2', agent: 'codex' as const };
+  expect(speechModelCompatibilityKey(selection)).toBe('["elevenlabs","codex","multilingual_v2"]');
+  expect(speechModelCompatibilityKey({ ...selection, agent: 'claude-code' })).not.toBe(speechModelCompatibilityKey(selection));
 });

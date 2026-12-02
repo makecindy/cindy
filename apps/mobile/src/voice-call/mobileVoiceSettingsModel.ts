@@ -1,6 +1,7 @@
 import {
   REMOTE_CINDY_REALTIME_MODEL_ID,
   REMOTE_CINDY_REALTIME_PRO_MODEL_ID,
+  voiceModelKey,
   type RemoteVoiceCallModelOption,
   type RemoteVoiceCallProtocol,
   type RemoteVoiceCallSelection,
@@ -175,10 +176,9 @@ export function remoteSpeechSelectionKey(
 }
 
 export function speechModelCompatibilityKey(
-  selection: Pick<RemoteVoiceCallSpeechSelection, 'providerId' | 'modelId'> | null | undefined,
+  selection: Pick<RemoteVoiceCallSpeechSelection, 'providerId' | 'agent' | 'modelId'> | null | undefined,
 ): string | undefined {
-  if (!selection?.modelId) return undefined;
-  return `${selection.providerId ?? ''}:${selection.modelId}`;
+  return selection?.modelId ? voiceModelKey(selection) : undefined;
 }
 
 export function visibleRemoteSpeechModels(

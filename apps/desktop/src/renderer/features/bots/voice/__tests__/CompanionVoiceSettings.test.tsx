@@ -6,6 +6,8 @@ import {
   type VoiceConversationModel,
 } from '@/../shared/voiceConversation';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { VoiceConversationGlobalSettingsCard } from '@/components/settings/VoiceConversationGlobalSettingsCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { SpeechPlayer } from '../PcmSpeechPlayer';
 
@@ -1942,4 +1944,30 @@ it('keeps the saved Codex Flash route selected and callable after Claude Code be
   expect(within(select).getAllByRole('option', { name: 'Flash · GLM' })).toHaveLength(1);
   const { readVoiceCallConfiguration } = await import('../voiceConfiguration');
   expect((await readVoiceCallConfiguration(api, 'bot')).selection).toEqual(saved);
+});
+
+it('loads and saves voices for a global speech model without a default voice', async () => {
+  const previous = { id: 'gpt-4o-mini-tts', name: 'OpenAI', protocol: 'openai', defaultVoice: 'alloy' } as const;
+  const next = { id: 'eleven_multilingual_v2', name: 'ElevenLabs', providerId: 'el', agent: 'codex', protocol: 'elevenlabs', protocolLocked: true } as const;
+  models = [previous, next];
+  const pref = {
+    mode: 'speech' as const, modeCustomized: true, realtimeSelection: null,
+    speechSelection: { modelId: previous.id, voice: 'alloy' },
+    sentencePlayback: true, sentencePlaybackCustomized: false, customized: true,
+  };
+  const api = window.electronAPI.voiceConversation;
+  const save = vi.fn(async () => pref);
+  let finishCatalog!: (catalog: SpeechVoiceCatalog) => void;
+  const catalog = new Promise<SpeechVoiceCatalog>((resolve) => { finishCatalog = resolve; });
+  Object.assign(api, { globalPreference: async () => pref, setGlobalMode: async () => pref, setGlobalSpeechPreference: save });
+  vi.mocked(api.voices).mockImplementation(async (route) =>
+    route.modelId === next.id ? catalog : { source: 'manual', voices: [] },
+  );
+  render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  const picker = await screen.findByRole('combobox', { name: 'settings.voiceInput.conversation.speechModel.label' });
+  fireEvent.change(picker, { target: { value: voiceModelKey(next) } });
+  await waitFor(() => expect(api.voices).toHaveBeenCalledWith(expect.objectContaining({ modelId: next.id, providerId: 'el' })));
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => finishCatalog({ source: 'provider', voices: [{ id: 'custom-voice', name: 'Custom voice' }] }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelId: next.id, providerId: 'el', voice: 'custom-voice' }), undefined));
 });

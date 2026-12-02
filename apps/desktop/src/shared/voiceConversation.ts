@@ -231,14 +231,7 @@ export type EncodedSpeechAudio = { format: 'mp3'; data: ArrayBuffer };
 export type SpeechAudioResult = { sampleRate: number } | EncodedSpeechAudio;
 export const MAX_ENCODED_SPEECH_BYTES = 8 * 1024 * 1024;
 export type SpeechStartResult = SpeechAudioResult | { deferred: true };
-export function voiceModelKey(model: {
-  providerId?: string;
-  agent?: AgentKind;
-  modelId?: string;
-  id?: string;
-}): string {
-  return JSON.stringify([model.providerId ?? 'xd', model.agent ?? '', model.modelId ?? model.id]);
-}
+export { voiceModelKey } from '@cindy/device-link';
 export type VoiceConversationEvent = {
   callId: string;
   /** Identifies the ASR capture generation; ended events have no input generation. */

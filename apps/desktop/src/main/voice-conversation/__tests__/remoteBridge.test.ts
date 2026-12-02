@@ -410,9 +410,9 @@ describe('RemoteVoiceCallBridge', () => {
   it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
     const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
     const submitTurn = vi.fn(async () => undefined);
-    const speak = vi.fn(async () => ({
-      sampleRate: 24_000,
-    }));
+    const speak = vi.fn(async (_sender: string, _callId: string, _requestId: string, _text: string, streaming: boolean) =>
+      streaming ? { deferred: true as const } : { sampleRate: 24_000 },
+    );
     let readCount = 0;
     const readSpeech = vi.fn(async () => {
       readCount += 1;
@@ -445,6 +445,7 @@ describe('RemoteVoiceCallBridge', () => {
       readSpeech,
       interrupt,
       finishUtterance,
+      setRealtimeQuestion: vi.fn(),
       audio: vi.fn(),
       setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
       end: vi.fn(async () => undefined),
@@ -556,6 +557,14 @@ describe('RemoteVoiceCallBridge', () => {
 
     // Trigger utterance -> pushes realtime-thinking and submits turn.
     const sender = start.mock.calls[0]![0];
+    await bridge.handleInvoke('mobile-1', { op: 'set-question', callId: 'call-speech-1', pending: true }, sendPush);
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: { type: 'utterance', id: 'q1', text: '使用默认设置' },
+    });
+    expect(pushed.some((p) => p.payload.event.type === 'utterance' && p.payload.event.id === 'q1')).toBe(true);
+    expect(submitTurn).not.toHaveBeenCalled();
+    await bridge.handleInvoke('mobile-1', { op: 'set-question', callId: 'call-speech-1', pending: false }, sendPush);
     bridge.handleServiceEvent(sender, {
       callId: 'call-speech-1',
       event: { type: 'utterance', id: 'u1', text: '帮我查日志' },
@@ -563,7 +572,15 @@ describe('RemoteVoiceCallBridge', () => {
     expect(submitTurn).toHaveBeenCalledWith(sender, 'call-speech-1', 'u1', '帮我查日志', false);
     expect(pushed.some((p) => p.payload.event.type === 'realtime-thinking')).toBe(true);
 
-    // Assistant reply in call-record streams 24 kHz TTS PCM to mobile.
+    const partial = {
+      version: 1 as const,
+      callId: 'call-speech-1',
+      startedAt: Date.now(),
+      turns: [{ id: 'u1:reply', role: 'assistant' as const, text: '初稿。', createdAt: Date.now(), complete: false as const }],
+      handoffs: [],
+    };
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: partial } });
+    // The final record arrives before the incremental synthesis returns deferred.
     bridge.handleServiceEvent(sender, {
       callId: 'call-speech-1',
       event: {
@@ -595,6 +612,8 @@ describe('RemoteVoiceCallBridge', () => {
         ),
       ).toBe(true),
     );
+
+    expect(speak.mock.calls.map((args) => args.slice(3))).toEqual([['初稿。', true], ['日志一切正常。', false]]);
 
     // finish-utterance forwards to service.finishUtterance.
     await bridge.handleInvoke('mobile-1', { op: 'finish-utterance', callId: 'call-speech-1' }, sendPush);
