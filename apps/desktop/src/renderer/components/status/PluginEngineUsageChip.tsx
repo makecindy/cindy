@@ -31,6 +31,7 @@ import {
   type StatusBarCardHandle,
 } from '@/lib/statusBarCards';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
@@ -87,12 +88,12 @@ function interpolateRemaining(text: string, remaining: React.ReactNode): React.R
 
 function renderSegmentedLabel(segments: React.ReactNode[]): React.ReactNode {
   return segments.map((seg, i) => (
-    <React.Fragment key={i}>
+    <span key={i} className="inline-flex min-h-5 shrink-0 items-center whitespace-nowrap">
       {i > 0 && (
         <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
       )}
       <span className="tabular-nums">{seg}</span>
-    </React.Fragment>
+    </span>
   ));
 }
 
@@ -578,6 +579,26 @@ export function PluginEngineUsageChip({
     }
   }
 
+  const handleUsageCollapse = () => {
+    pointerInsideRef.current = false;
+    focusInsideRef.current = false;
+    restoringFocusRef.current = true;
+    focusTakenRef.current = true;
+    triggerRef.current?.focus({ preventScroll: true });
+    restoringFocusRef.current = false;
+    closeImmediately();
+    setCollapsed(true);
+  };
+  const collapseControl = !collapsed ? (
+    <Tip text={t('quotaCard.collapseDetails')}>
+      <Button type="button" variant="secondary" tone="quiet" size="sm"
+        aria-label={t('quotaCard.collapseDetails')} data-testid="task-usage-collapse"
+        className="w-7 shrink-0 px-0" onClick={handleUsageCollapse}>
+        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+      </Button>
+    </Tip>
+  ) : null;
+
   const buttonClass = cn(
     collapsed ? 'inline-flex h-5 min-w-0 max-w-full items-center' : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
@@ -588,7 +609,7 @@ export function PluginEngineUsageChip({
   );
 
   return (
-    <div ref={chipRef} className="inline-flex h-5 shrink-0 items-center gap-3">
+    <div ref={chipRef} className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 shrink-0' : 'h-7 min-w-0 max-w-full')}>
       <Popover
         open={popoverOpen}
         onOpenChange={(open) => {
@@ -635,24 +656,7 @@ export function PluginEngineUsageChip({
               summary={chipSegments[0]} />
           </button>
         </PopoverTrigger>
-        {!collapsed ? (
-          <Tip text={t('quotaCard.collapseDetails')}>
-            <button
-              type="button"
-              aria-label={t('quotaCard.collapseDetails')}
-              data-testid="task-usage-collapse"
-              onClick={() => {
-                pointerInsideRef.current = false;
-                focusInsideRef.current = false;
-                closeImmediately();
-                setCollapsed(true);
-              }}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 text-[var(--msg-tool-card-chevron)] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <ChevronUp className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </Tip>
-        ) : null}
+        {collapseControl}
         <div ref={setPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={contentRef}

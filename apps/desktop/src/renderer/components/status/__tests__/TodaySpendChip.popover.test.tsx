@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render as renderUI, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -209,6 +210,7 @@ vi.mock('@/lib/makerChatStore', () => ({
 }));
 
 import { TodaySpendChip } from '../TodaySpendChip';
+import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
@@ -396,7 +398,7 @@ it('collapses usage by default and persists only an explicit display choice', ()
   expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
   fireEvent.mouseLeave(screen.getByTestId('task-usage-trigger'));
   act(() => vi.advanceTimersByTime(300));
-  fireEvent.click(screen.getByTestId('task-usage-collapse'));
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
   expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('本任务');
   expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
 
@@ -404,6 +406,41 @@ it('collapses usage by default and persists only an explicit display choice', ()
   act(() => vi.advanceTimersByTime(300));
   expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
   expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
+});
+
+// Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
+it('restores keyboard focus to the trigger when collapsing', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  trigger.focus();
+  await act(async () => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(document.activeElement).toBe(trigger);
+});
+
+// Unit regression for #14774: storage failure must not discard the in-memory
+// choice and remount a stale reader; both chips share the custom event.
+function UnavailableStorageChip() {
+  const [retry, setRetry] = useState(0);
+  return <>
+    <button onClick={() => setRetry((value) => value + 1)}>切换账号</button>
+    <TodaySpendChip vendorKey="codex" providerId="openai" key={retry} />
+    <PluginEngineUsageChip engineKey="parity" deviceId={null} running={false} />
+  </>;
+}
+it('keeps a storage-unavailable expansion across chip remounts', async () => {
+  localStorage.clear();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+  try {
+    render(<UnavailableStorageChip />);
+    const expanded = screen.getAllByTestId('task-usage-trigger').filter((node) => node.textContent !== 'quotaCard.expandDetails');
+    expect(expanded).toHaveLength(1);
+    fireEvent.click(expanded[0]);
+    fireEvent.click(screen.getByRole('button', { name: '切换账号' }));
+    expect(screen.getAllByTestId('task-usage-trigger').every((node) => node.textContent !== 'quotaCard.expandDetails')).toBe(true);
+  } finally {
+    setItem.mockRestore();
+  }
 });
 
 // PR #7031: replace the brittle three-route source regex with actual navigation.

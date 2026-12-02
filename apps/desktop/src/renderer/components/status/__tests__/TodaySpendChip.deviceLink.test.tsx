@@ -1078,6 +1078,21 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     expect(mocks.localCodexReadKinds.every((kind) => kind !== 'codex')).toBe(true);
   });
 
+  // Unit regression for #14774: default collapse must not hide the only usage
+  // fallback after labelNode gains token/empty-state content.
+  it.each([500, null])('收起时保留最终回退内容（sessionTokens=%s）', (tokens) => {
+    mocks.sessionTokens = tokens;
+    localStorage.setItem('usageChip.collapsed', 'true');
+    try {
+      renderSshCodexChip();
+      expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+        tokens === null ? '暂无用量' : '本任务已用 500 token',
+      );
+    } finally {
+      localStorage.setItem('usageChip.collapsed', 'false');
+    }
+  });
+
   it('既无会话 token 也无已完成轮次时显示「暂无用量」', () => {
     mocks.sessionTokens = null;
 

@@ -1863,6 +1863,14 @@ export function TodaySpendChip({
       ) : (
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
+    if (chipSegments.length > 0) {
+      summaryNode = chipSegments[0];
+    } else if (codexQuotaEmptyState) {
+      summaryNode = t(codexQuotaEmptyState === 'no-usage'
+        ? 'todaySpend.codex.noUsageLabel' : 'todaySpend.codex.unavailableLabel');
+    } else {
+      summaryNode = summaryNode ?? DEFAULT_MONEY_SYMBOL;
+    }
     if (!remoteHostId) {
       account = usesCopilotUsageForm
         ? buildCopilotUsageCard(providerAccountSnapshot?.kind === 'copilot-quota' ? providerAccountSnapshot : null, t, windowLabelNowMs, formatterLocale)
@@ -2090,6 +2098,16 @@ export function TodaySpendChip({
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
+  const handleUsageCollapse = () => {
+    quotaPopoverPointerInsideRef.current = false;
+    quotaPopoverFocusInsideRef.current = false;
+    closeQuotaPopoverImmediately();
+    quotaPopoverRestoringFocusRef.current = true;
+    quotaPopoverFocusTakenRef.current = true;
+    quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
+    quotaPopoverRestoringFocusRef.current = false;
+    setCollapsed(true);
+  };
   const buttonClass = cn(
     isClaudeSubscription
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
@@ -2108,7 +2126,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+      className={cn('inline-flex items-center gap-3', collapsed && !isClaudeSubscription ? 'h-5 shrink-0' : 'h-7 min-w-0 max-w-full')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();
@@ -2155,20 +2173,13 @@ export function TodaySpendChip({
         </PopoverTrigger>
         {!collapsed ? (
           <Tip text={t('quotaCard.collapseDetails')}>
-            <button
-              type="button"
+            <Button type="button" variant="secondary" tone="quiet" size="sm"
               aria-label={t('quotaCard.collapseDetails')}
               data-testid="task-usage-collapse"
-              onClick={() => {
-                quotaPopoverPointerInsideRef.current = false;
-                quotaPopoverFocusInsideRef.current = false;
-                closeQuotaPopoverImmediately();
-                setCollapsed(true);
-              }}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 text-[var(--msg-tool-card-chevron)] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <ChevronUp className="h-3 w-3" aria-hidden="true" />
-            </button>
+              className="w-7 shrink-0 px-0"
+              onClick={handleUsageCollapse}>
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
           </Tip>
         ) : null}
         <div ref={setQuotaPopoverPortalHost} className="contents" />
