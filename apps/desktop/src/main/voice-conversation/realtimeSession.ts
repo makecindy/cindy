@@ -19,9 +19,12 @@ import type {
   VoiceNativeHandoffReceipt,
 } from './dialogue.js';
 import type {
+  VoiceOpenTaskResult,
   VoiceSessionQueueAction,
   VoiceSessionQueueManageResult,
   VoiceSessionStopResult,
+  VoiceTaskListResult,
+  VoiceTaskListView,
 } from './taskBridge.js';
 import WebSocket from 'ws';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
@@ -49,7 +52,13 @@ type Output = {
 };
 export type RealtimeHandoffResult = boolean | VoiceNativeHandoffReceipt;
 
-type ToolName = 'handoff_task' | 'get_chat_state' | 'stop_chat' | 'manage_queue';
+type ToolName =
+  | 'handoff_task'
+  | 'get_chat_state'
+  | 'list_tasks'
+  | 'open_task'
+  | 'stop_chat'
+  | 'manage_queue';
 type Tool = {
   wireId?: string;
   responseId: string;
@@ -59,6 +68,9 @@ type Tool = {
   supplement: string;
   delivery?: VoiceCallHandoffDelivery;
   limit?: number;
+  targetSessionId?: string;
+  taskListView?: VoiceTaskListView;
+  taskListQuery?: string;
   queueAction?: VoiceSessionQueueAction;
   queueMessageId?: string;
   queueMessage?: string;
@@ -66,7 +78,8 @@ type Tool = {
   handled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
-const MAX_TOOL_CHAIN_DEPTH = 2;
+const MAX_TOOL_CHAIN_DEPTH = 3;
+const MAX_RETAINED_SYNC_ITEMS = 2;
 const MAX_BUFFER = 8 * 1024 * 1024;
 /**
  * When server-side VAD (`create_response: true`) finishes a user turn, wait briefly
@@ -169,6 +182,7 @@ export class RealtimeVoiceSession {
     messages: VoiceChatMessageSnapshot[];
     state: VoiceCallLiveSessionState | null;
   } | null = null;
+  private readonly syncItemIds: string[] = [];
   private supersedePendingProgress = false;
   private playbackBusyUntilMs = 0;
   private activePlaybackKind: 'progress' | 'other' | null = null;
@@ -215,7 +229,13 @@ export class RealtimeVoiceSession {
         request?: string,
         delivery?: VoiceCallHandoffDelivery,
       ): Promise<RealtimeHandoffResult>;
-      getChatState?(limit?: number): Promise<VoiceChatStateSnapshot>;
+      getChatState?(limit?: number, sessionId?: string): Promise<VoiceChatStateSnapshot>;
+      listTasks?(input?: {
+        view?: VoiceTaskListView;
+        query?: string;
+        limit?: number;
+      }): Promise<VoiceTaskListResult>;
+      openTask?(sessionId: string): Promise<VoiceOpenTaskResult>;
       stopChat?(): Promise<VoiceSessionStopResult>;
       manageQueue?(input: {
         action: VoiceSessionQueueAction;
@@ -727,7 +747,9 @@ export class RealtimeVoiceSession {
       const rawArgs =
         typeof request.arguments === 'string' && request.arguments.trim()
           ? JSON.parse(request.arguments)
-          : request.name === 'get_chat_state' || request.name === 'stop_chat'
+          : request.name === 'get_chat_state' ||
+              request.name === 'list_tasks' ||
+              request.name === 'stop_chat'
             ? {}
             : null;
       if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
@@ -759,16 +781,59 @@ export class RealtimeVoiceSession {
         tool.delivery = delivery;
       } else if (request.name === 'get_chat_state') {
         if (
-          args.limit !== undefined &&
-          (typeof args.limit !== 'number' || !Number.isFinite(args.limit))
+          (args.limit !== undefined &&
+            (typeof args.limit !== 'number' || !Number.isFinite(args.limit))) ||
+          (args.session_id !== undefined && typeof args.session_id !== 'string')
         ) {
           throw new Error('invalid_tool');
         }
+        const targetSessionId =
+          typeof args.session_id === 'string' ? args.session_id.trim() : '';
+        if (targetSessionId.length > 256) throw new Error('invalid_tool');
         tool.name = 'get_chat_state';
+        tool.targetSessionId = targetSessionId || undefined;
+        tool.limit =
+          typeof args.limit === 'number'
+            ? Math.max(1, Math.min(targetSessionId ? 15 : 20, Math.floor(args.limit)))
+            : targetSessionId
+              ? 6
+              : 8;
+      } else if (request.name === 'list_tasks') {
+        const view =
+          args.view === undefined
+            ? 'all'
+            : args.view === 'inbox' ||
+                args.view === 'working' ||
+                args.view === 'needs_attention' ||
+                args.view === 'snoozed' ||
+                args.view === 'all'
+              ? args.view
+              : null;
+        if (
+          view === null ||
+          (args.query !== undefined && typeof args.query !== 'string') ||
+          (args.limit !== undefined &&
+            (typeof args.limit !== 'number' || !Number.isFinite(args.limit)))
+        ) {
+          throw new Error('invalid_tool');
+        }
+        const query = typeof args.query === 'string' ? args.query.trim() : '';
+        if (query.length > 120) throw new Error('invalid_tool');
+        tool.name = 'list_tasks';
+        tool.taskListView = view;
+        tool.taskListQuery = query || undefined;
         tool.limit =
           typeof args.limit === 'number'
             ? Math.max(1, Math.min(20, Math.floor(args.limit)))
-            : 8;
+            : 10;
+      } else if (request.name === 'open_task') {
+        const targetSessionId =
+          typeof args.session_id === 'string' ? args.session_id.trim() : '';
+        if (!targetSessionId || targetSessionId.length > 256) {
+          throw new Error('invalid_tool');
+        }
+        tool.name = 'open_task';
+        tool.targetSessionId = targetSessionId;
       } else if (request.name === 'stop_chat') {
         tool.name = 'stop_chat';
       } else if (request.name === 'manage_queue') {
@@ -914,29 +979,116 @@ export class RealtimeVoiceSession {
           !input?.suppressed &&
           !isBackgroundNarration &&
           Boolean(this.deps.getChatState);
-        const snapshot = allowed ? await this.deps.getChatState!(tool.limit ?? 8) : null;
+        const snapshot = allowed
+          ? await (tool.targetSessionId
+              ? this.deps.getChatState!(tool.limit ?? 6, tool.targetSessionId)
+              : this.deps.getChatState!(tool.limit ?? 8))
+          : null;
+        const snapshotOk = Boolean(snapshot && snapshot.ok !== false);
         if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
         this.deps.log?.info('realtime get_chat_state settled', {
           responseId: tool.responseId,
-          ok: Boolean(snapshot),
+          ok: snapshotOk,
+          crossTask: Boolean(tool.targetSessionId),
           messages: snapshot?.recentMessages.length ?? 0,
           queue: snapshot?.session?.queue?.length ?? 0,
         });
         if (!this.stopped && this.canAnswerTool(tool)) {
           this.functionResult(
             tool.wireId,
-            snapshot
+            snapshotOk && snapshot
               ? {
                   status: 'ok',
+                  ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
+                  ...(snapshot.title ? { title: snapshot.title } : {}),
+                  ...(snapshot.project ? { project: snapshot.project } : {}),
                   session: snapshot.session,
                   recentMessages: snapshot.recentMessages,
                 }
-              : { status: 'not_accepted', reason: 'UNAVAILABLE' },
+              : { status: 'not_accepted', reason: snapshot?.reason ?? 'UNAVAILABLE' },
             {
               triggerResponse: true,
-              allowToolsOnContinue: Boolean(snapshot && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH),
-              chainInputId: snapshot ? id : null,
+              allowToolsOnContinue: Boolean(
+                snapshotOk && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
+              ),
+              chainInputId: snapshotOk ? id : null,
             },
+          );
+        }
+        return;
+      }
+
+      if (tool.name === 'list_tasks') {
+        const allowed =
+          !this.rejectedResponses.has(tool.responseId) &&
+          !this.question &&
+          !input?.suppressed &&
+          !isBackgroundNarration &&
+          Boolean(this.deps.listTasks);
+        const res = allowed
+          ? await this.deps.listTasks!({
+              view: tool.taskListView ?? 'all',
+              ...(tool.taskListQuery ? { query: tool.taskListQuery } : {}),
+              limit: tool.limit ?? 10,
+            })
+          : null;
+        if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+        this.deps.log?.info('realtime list_tasks settled', {
+          responseId: tool.responseId,
+          ok: Boolean(res?.ok),
+          view: tool.taskListView ?? 'all',
+          count: res?.tasks.length ?? 0,
+        });
+        if (!this.stopped && this.canAnswerTool(tool)) {
+          this.functionResult(
+            tool.wireId,
+            res?.ok
+              ? {
+                  status: 'ok',
+                  view: res.view,
+                  totalMatching: res.totalMatching,
+                  counts: res.counts,
+                  tasks: res.tasks,
+                }
+              : { status: 'not_accepted', reason: res?.reason ?? 'UNAVAILABLE' },
+            {
+              triggerResponse: true,
+              allowToolsOnContinue: Boolean(
+                res?.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
+              ),
+              chainInputId: res?.ok ? id : null,
+            },
+          );
+        }
+        return;
+      }
+
+      if (tool.name === 'open_task') {
+        const res =
+          canMutate && this.deps.openTask && tool.targetSessionId
+            ? await this.deps.openTask(tool.targetSessionId)
+            : {
+                ok: false,
+                sessionId: tool.targetSessionId ?? '',
+                reason: 'NOT_ALLOWED',
+              };
+        if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+        this.deps.log?.info('realtime open_task settled', {
+          responseId: tool.responseId,
+          ok: res.ok,
+          alreadySpoke,
+        });
+        if (!this.stopped && this.canAnswerTool(tool)) {
+          this.functionResult(
+            tool.wireId,
+            {
+              status: res.ok ? 'opened' : 'not_accepted',
+              ok: res.ok,
+              sessionId: res.sessionId,
+              ...(res.title ? { title: res.title } : {}),
+              ...(res.reason ? { reason: res.reason } : {}),
+            },
+            { triggerResponse: !res.ok || !alreadySpoke },
           );
         }
         return;
@@ -1129,10 +1281,14 @@ export class RealtimeVoiceSession {
     }
     const batch = this.pendingChatSync;
     this.pendingChatSync = null;
+    const syncItemId = this.adapter.supportsItemDeletion
+      ? `cs_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
+      : undefined;
     try {
       this.send({
         type: 'conversation.item.create',
         item: {
+          ...(syncItemId ? { id: syncItemId } : {}),
           type: 'message',
           role: 'system',
           content: [
@@ -1149,6 +1305,13 @@ export class RealtimeVoiceSession {
           ],
         },
       });
+      if (syncItemId) {
+        this.syncItemIds.push(syncItemId);
+        while (this.syncItemIds.length > MAX_RETAINED_SYNC_ITEMS) {
+          const oldest = this.syncItemIds.shift();
+          if (oldest) this.send(this.adapter.deleteItem(oldest));
+        }
+      }
     } catch {
       this.pendingChatSync = batch;
     }
@@ -1401,6 +1564,7 @@ export class RealtimeVoiceSession {
     this.awaitingToolChainInputId = null;
     this.toolChainDepth = 0;
     this.pendingChatSync = null;
+    this.syncItemIds.length = 0;
     this.supersedePendingProgress = false;
     this.totalBuffered = 0;
     this.socket?.terminate();

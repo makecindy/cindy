@@ -414,7 +414,16 @@ export class VoiceConversationService {
           ? call.dialogue!.nativeHandoffWithReceipt(inputId, supplement, request, delivery)
           : call.dialogue!.nativeHandoff(inputId, supplement, request, delivery),
       ...(typeof call.dialogue!.getChatState === 'function'
-        ? { getChatState: (limit?: number) => call.dialogue!.getChatState(limit) }
+        ? {
+            getChatState: (limit?: number, sessionId?: string) =>
+              call.dialogue!.getChatState(sessionId ? { sessionId, limit } : limit),
+          }
+        : {}),
+      ...(typeof call.dialogue!.listTasks === 'function'
+        ? { listTasks: (input) => call.dialogue!.listTasks(input) }
+        : {}),
+      ...(typeof call.dialogue!.openTask === 'function'
+        ? { openTask: (sessionId: string) => call.dialogue!.openTask(sessionId) }
         : {}),
       ...(typeof call.dialogue!.stopCurrentTurn === 'function'
         ? { stopChat: () => call.dialogue!.stopCurrentTurn() }

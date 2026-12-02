@@ -58,6 +58,41 @@ export type VoiceSessionQueueManageResult = {
   reason?: string;
 };
 
+export type VoiceTaskListView = 'inbox' | 'working' | 'needs_attention' | 'snoozed' | 'all';
+
+export type VoiceTaskListItem = {
+  id: string;
+  title: string;
+  kind: 'task' | 'companion';
+  project?: string;
+  section: 'inbox' | 'working' | 'snoozed' | 'archived' | null;
+  phase: string;
+  attention: boolean;
+  isCurrent?: boolean;
+  action?: string;
+  preview?: string;
+};
+
+export type VoiceTaskListResult = {
+  ok: boolean;
+  view: VoiceTaskListView;
+  totalMatching: number;
+  counts: {
+    inbox: number;
+    working: number;
+    needsAttention: number;
+  };
+  tasks: VoiceTaskListItem[];
+  reason?: string;
+};
+
+export type VoiceOpenTaskResult = {
+  ok: boolean;
+  sessionId: string;
+  title?: string;
+  reason?: string;
+};
+
 export type VoiceSessionController = {
   getState(targetSessionId: string): Promise<VoiceCallLiveSessionState | null>;
   dispatch(input: VoiceTaskDispatchInput): Promise<VoiceTaskDispatchResult>;
@@ -66,6 +101,16 @@ export type VoiceSessionController = {
     authorizationGuard: VoiceTaskAuthorizationGuard;
   }): Promise<VoiceSessionStopResult>;
   manageQueue(input: VoiceSessionQueueManageInput): Promise<VoiceSessionQueueManageResult>;
+  listTasks?(input: {
+    view?: VoiceTaskListView;
+    query?: string;
+    limit?: number;
+    currentSessionId?: string;
+  }): Promise<VoiceTaskListResult>;
+  openTask?(input: {
+    targetSessionId: string;
+    authorizationGuard: VoiceTaskAuthorizationGuard;
+  }): Promise<VoiceOpenTaskResult>;
 };
 
 type Dispatch = (input: Omit<VoiceTaskDispatchInput, 'delivery'>) => Promise<{ ok: boolean }>;
@@ -142,4 +187,36 @@ export async function manageVoiceSessionQueue(
     };
   }
   return sessionController.manageQueue(input);
+}
+export async function listVoiceTasks(input: {
+  view?: VoiceTaskListView;
+  query?: string;
+  limit?: number;
+  currentSessionId?: string;
+}): Promise<VoiceTaskListResult> {
+  const view = input.view ?? 'all';
+  if (!sessionController?.listTasks) {
+    return {
+      ok: false,
+      view,
+      totalMatching: 0,
+      counts: { inbox: 0, working: 0, needsAttention: 0 },
+      tasks: [],
+      reason: 'TASK_LIST_UNAVAILABLE',
+    };
+  }
+  return sessionController.listTasks(input);
+}
+export async function openVoiceTask(input: {
+  targetSessionId: string;
+  authorizationGuard: VoiceTaskAuthorizationGuard;
+}): Promise<VoiceOpenTaskResult> {
+  if (!sessionController?.openTask) {
+    return {
+      ok: false,
+      sessionId: input.targetSessionId,
+      reason: 'OPEN_TASK_UNAVAILABLE',
+    };
+  }
+  return sessionController.openTask(input);
 }

@@ -63,7 +63,7 @@ import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
-import { createVoiceSessionController } from './voiceSessionController.js';
+import { createVoiceSessionController, type VoiceVisibleSessionRow } from './voiceSessionController.js';
 import { getAuthState } from '../authManager.js';
 import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
@@ -570,6 +570,7 @@ import {
   runSessionCloseCleanup,
 } from './sessionBindingLifecycle.js';
 import {
+  createCanonicalSessionActivityBatchReader,
   readCanonicalSessionActivity,
   setSessionActivityProvisioningLookup,
 } from './sessionActivityProjection.js';
@@ -19917,6 +19918,48 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerStoredControlMessage,
     moveStoredControlMessage,
+    queryVisibleSessions: async () =>
+      getDbClient().query<VoiceVisibleSessionRow>(
+        `SELECT
+          s.id,
+          s.title,
+          s.status,
+          s.source,
+          s.workspace_kind AS workspaceKind,
+          s.working_dir AS workingDir,
+          s.project_dir AS projectDir,
+          s.summary,
+          s.list_preview AS listPreview,
+          s.pinned_at AS pinnedAt,
+          s.snoozed_until AS snoozedUntil,
+          s.snoozed_at AS snoozedAt,
+          s.user_send_at AS userSendAt,
+          s.last_activity_at AS lastActivityAt,
+          s.active_turn_started_at AS activeTurnStartedAt,
+          s.last_turn_ended_at AS lastTurnEndedAt,
+          s.cleared_at AS clearedAt,
+          s.created_at AS createdAt,
+          (SELECT l.role FROM bot_session_links l WHERE l.session_id = s.id LIMIT 1) AS companionRole,
+          (SELECT p.display_name FROM bot_profiles p WHERE p.canonical_session_id = s.id LIMIT 1) AS companionName
+        FROM sessions s
+        WHERE s.status = 'active'
+          AND s.hidden_at IS NULL
+          AND s.source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
+          AND (s.orca_role IS NULL OR s.orca_role != 'worker')
+        ORDER BY COALESCE(s.last_activity_at, s.user_send_at, s.created_at) DESC
+        LIMIT 80`,
+      ),
+    createBatchActivityReader: createCanonicalSessionActivityBatchReader,
+    getVisibleSessionTarget: async (sessionId) => {
+      const row = await getDbClient().queryOne<{ id: string; title: string | null }>(
+        `SELECT id, title FROM sessions
+         WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
+           AND (orca_role IS NULL OR orca_role != 'worker')`,
+        [sessionId],
+      );
+      return row ?? null;
+    },
+    openSessionWindow: (sessionId) => openMainWindowSession(sessionId, { focus: true }),
   }));
 
   // ─── 把 internal 业务函数发布到 module-level holder ────────────────────

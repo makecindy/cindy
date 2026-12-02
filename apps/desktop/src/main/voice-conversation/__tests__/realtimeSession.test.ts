@@ -1351,10 +1351,17 @@ it('supports Leader orchestration tools: get_chat_state read-then-act chaining, 
     await pong;
   };
 
-  // All 4 Leader tools registered on session.update.
+  // All 6 Leader tools registered on OpenAI Realtime session.update.
   const firstSession = received[0].session as { tools: Array<{ name: string }> };
   const toolNames = firstSession.tools.map((t) => t.name);
-  expect(toolNames).toEqual(['handoff_task', 'get_chat_state', 'stop_chat', 'manage_queue']);
+  expect(toolNames).toEqual([
+    'handoff_task',
+    'get_chat_state',
+    'list_tasks',
+    'open_task',
+    'stop_chat',
+    'manage_queue',
+  ]);
 
   // Silent syncChatContext injects conversation.item.create WITHOUT triggering response.create.
   expect(

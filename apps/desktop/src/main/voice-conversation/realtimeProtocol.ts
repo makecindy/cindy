@@ -68,25 +68,22 @@ export function realtimeHeaders(key: string, overrides?: Record<string, string>,
 const handoff = {
   name: 'handoff_task',
   description:
-    'Send an instruction or task to this conversation\'s execution engine (inspect devices/tasks/logs/files/plugins/web, edit code, run commands, or coordinate other Cindy tasks). When a turn is already running, pass delivery="steer" to inject directly into the active turn, or delivery="queue" (default) to enqueue behind it. Put the user\'s faithful request in `request` and optional clues in `supplement`.',
+    'Dispatch work to this chat\'s agent (files, commands, logs, plugins, web, cross-task work). Pass delivery="steer" to inject mid-turn, or "queue" (default).',
   parameters: {
     type: 'object',
     properties: {
       request: {
         type: 'string',
-        description:
-          'Faithful, concise statement of what the user just asked for, preserving exact names/entities (e.g. Anthropic, Tesla, project/task names), time ranges, and desired action.',
+        description: 'Faithful user request preserving exact names, paths, PRs, and time ranges.',
       },
       supplement: {
         type: 'string',
-        description:
-          'Optional concrete background clues for the main task (e.g. matched task title/id, project name, what to inspect or send).',
+        description: 'Optional clues (task id/title, project).',
       },
       delivery: {
         type: 'string',
         enum: ['queue', 'steer'],
-        description:
-          'Delivery mode when a turn is active: "steer" injects directly into the running turn; "queue" (default) starts immediately if idle or queues behind active work.',
+        description: '"steer" injects into active turn; "queue" (default) starts or enqueues.',
       },
     },
     required: ['request'],
@@ -97,23 +94,67 @@ const handoff = {
 const getChatStateTool = {
   name: 'get_chat_state',
   description:
-    'Read the current chat\'s live execution status (idle/running/waiting_interaction), current action summary, steer/stop capability, pending queue items (with exact message IDs and 0-based positions), and latest chat messages including in-progress replies.',
+    'Read live status, current action, steer/stop capability, pending queue (IDs/positions), and recent messages for this chat or another task (session_id).',
   parameters: {
     type: 'object',
     properties: {
+      session_id: {
+        type: 'string',
+        description: 'Optional target task ID from list_tasks. Omit for current chat.',
+      },
       limit: {
         type: 'integer',
-        description: 'Number of recent chat messages to return (1-20, default 8).',
+        description: 'Recent message count (1-20 current, 1-15 other task).',
       },
     },
     additionalProperties: false,
   },
 };
 
+const listTasksTool = {
+  name: 'list_tasks',
+  description:
+    'List visible tasks and Task Inbox with live status and optional keyword filter.',
+  parameters: {
+    type: 'object',
+    properties: {
+      view: {
+        type: 'string',
+        enum: ['inbox', 'working', 'needs_attention', 'snoozed', 'all'],
+        description: 'Filter view: inbox, working, needs_attention, snoozed, or all (default).',
+      },
+      query: {
+        type: 'string',
+        description: 'Optional keyword filter.',
+      },
+      limit: {
+        type: 'integer',
+        description: 'Max tasks (1-20, default 10).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+const openTaskTool = {
+  name: 'open_task',
+  description: 'Switch the desktop window to another visible task without ending the call.',
+  parameters: {
+    type: 'object',
+    properties: {
+      session_id: {
+        type: 'string',
+        description: 'Target task ID from list_tasks.',
+      },
+    },
+    required: ['session_id'],
+    additionalProperties: false,
+  },
+};
+
 const stopChatTool = {
   name: 'stop_chat',
-  description:
-    'Gracefully stop or interrupt the currently running turn in this conversation.',
+  description: 'Gracefully stop the currently running turn in this chat.',
   parameters: {
     type: 'object',
     properties: {},
@@ -124,26 +165,26 @@ const stopChatTool = {
 const manageQueueTool = {
   name: 'manage_queue',
   description:
-    'Manage pending messages waiting in this conversation\'s queue: "steer" injects a queued message into the running turn now; "move" reorders it to a 0-based position; "update" rewrites its text; "cancel" withdraws it. Call get_chat_state first if you need exact message IDs.',
+    'Manage pending queued messages: steer now, move to 0-based position, update text, or cancel.',
   parameters: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
         enum: ['steer', 'move', 'update', 'cancel'],
-        description: 'Queue action to perform.',
+        description: 'Queue action.',
       },
       message_id: {
         type: 'string',
-        description: 'Exact queued message ID from get_chat_state or a prior handoff_task receipt.',
+        description: 'Exact queued message ID.',
       },
       message: {
         type: 'string',
-        description: 'New message text (required when action is "update").',
+        description: 'New text (for action="update").',
       },
       position: {
         type: 'integer',
-        description: 'Target 0-based waiting queue index (required when action is "move").',
+        description: '0-based target index (for action="move").',
       },
     },
     required: ['action', 'message_id'],
@@ -151,7 +192,17 @@ const manageQueueTool = {
   },
 };
 
-const callTools = [handoff, getChatStateTool, stopChatTool, manageQueueTool] as const;
+const fullCallTools = [
+  handoff,
+  getChatStateTool,
+  listTasksTool,
+  openTaskTool,
+  stopChatTool,
+  manageQueueTool,
+] as const;
+
+// GLM lacks call_id tagging and only tolerates a single tool per turn; keep a compact 4-tool set.
+const compactCallTools = [handoff, getChatStateTool, stopChatTool, manageQueueTool] as const;
 
 /** Stateful 16 → 24 kHz linear conversion. Fractional positions carry across capture frames. */
 export class RealtimePcmResampler {
@@ -216,7 +267,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
           : undefined;
       session = {
         type: 'realtime', ...instructions, output_modalities: ['audio'],
-        ...(call && { tools: callTools.map((tool) => ({ type: 'function', ...tool })) }),
+        ...(call && { tools: fullCallTools.map((tool) => ({ type: 'function', ...tool })) }),
         audio: {
           input: call ? {
             format: { type: 'audio/pcm', rate: 24000 },
@@ -246,7 +297,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
         ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
         ...(call && {
           input_audio_format: 'pcm',
-          tools: callTools.map((tool) => ({ type: 'function', function: tool })),
+          tools: fullCallTools.map((tool) => ({ type: 'function', function: tool })),
         }),
         turn_detection: call ? { ...vad, threshold: 0.5 } : null,
       };
@@ -258,7 +309,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
         beta_fields: { chat_mode: 'audio', auto_search: false, greeting_config: { enable: false } },
         turn_detection: call ? { type: 'server_vad', create_response: false, interrupt_response: true }
           : { type: 'client_vad' },
-        ...(call && { tools: callTools.map((tool) => ({ type: 'function', ...tool })) }),
+        ...(call && { tools: compactCallTools.map((tool) => ({ type: 'function', ...tool })) }),
       };
       break;
   }
@@ -296,6 +347,11 @@ export class RealtimeProtocolAdapter {
 
   get untaggedToolResults() { return this.protocol === 'glm-realtime'; }
   get requestsUserResponses() { return this.protocol === 'glm-realtime'; }
+  get supportsItemDeletion() { return this.protocol === 'openai-realtime'; }
+
+  deleteItem(id: string) {
+    return { type: 'conversation.item.delete', item_id: id };
+  }
 
   checkCallAcknowledgement(event: WireEvent) {
     // A provider that enables automatic generation could attach its response to

@@ -1,5 +1,10 @@
+import path from 'node:path';
 import type { VoiceCallLiveQueueItem, VoiceCallLiveSessionState } from '@cindy/maker-core';
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import {
+  isTeammateOwnInboxTask,
+  taskInboxSection,
+} from '@cindy/maker-shared/live-task-priority';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import {
@@ -7,6 +12,7 @@ import {
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
+import type { PersistedSessionActivityFacts } from './sessionActivityProjection.js';
 import type { SessionQueueInspectionEntry } from './sessionQueueInspection.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import {
@@ -14,11 +20,38 @@ import {
   type QueuedSteerOutcome,
 } from './sessionQueueControl.js';
 import type {
+  VoiceOpenTaskResult,
   VoiceSessionController,
   VoiceSessionQueueAction,
   VoiceTaskDispatchInput,
   VoiceTaskDispatchResult,
+  VoiceTaskListItem,
+  VoiceTaskListResult,
+  VoiceTaskListView,
 } from '../voice-conversation/taskBridge.js';
+
+export type VoiceVisibleSessionRow = {
+  id: string;
+  title: string | null;
+  status: string;
+  source: string;
+  workspaceKind: string | null;
+  workingDir: string | null;
+  projectDir: string | null;
+  summary: string | null;
+  listPreview: string | null;
+  pinnedAt: number | null;
+  snoozedUntil: number | null;
+  snoozedAt: number | null;
+  userSendAt: number | null;
+  lastActivityAt: number | null;
+  activeTurnStartedAt: number | null;
+  lastTurnEndedAt: number | null;
+  clearedAt: number | null;
+  createdAt: number;
+  companionRole: string | null;
+  companionName: string | null;
+};
 
 const RESERVED_VOICE_QUEUE_CLIENT_PREFIXES = [
   'bot-dm:',
@@ -106,6 +139,13 @@ export interface VoiceSessionControllerDeps {
     clientId: string,
     position: number,
   ): number | null | 'locked';
+  queryVisibleSessions?(): Promise<VoiceVisibleSessionRow[]>;
+  createBatchActivityReader?(
+    persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
+  ): (sessionId: string) => Promise<SessionActivitySnapshot>;
+  getVisibleSessionTarget?(sessionId: string): Promise<{ id: string; title: string | null } | null>;
+  openSessionWindow?(sessionId: string): void;
+  now?(): number;
 }
 
 function isHiddenOrInternalQueueItem(item: AgentInputQueuedMessage): boolean {
@@ -513,6 +553,204 @@ export function createVoiceSessionController(
         ok: true,
         action: 'cancel',
         queuedMessageId: res.queuedMessageId,
+      };
+    },
+
+    async listTasks(input): Promise<VoiceTaskListResult> {
+      const view: VoiceTaskListView = input.view ?? 'all';
+      if (!deps.queryVisibleSessions) {
+        return {
+          ok: false,
+          view,
+          totalMatching: 0,
+          counts: { inbox: 0, working: 0, needsAttention: 0 },
+          tasks: [],
+          reason: 'TASK_LIST_UNAVAILABLE',
+        };
+      }
+      const limit = Number.isFinite(input.limit)
+        ? Math.max(1, Math.min(20, Math.floor(input.limit!)))
+        : 10;
+      const needle = input.query?.trim().toLowerCase() ?? '';
+      const nowMs = (deps.now ?? Date.now)();
+      const rows = await deps.queryVisibleSessions();
+      const persisted = new Map<string, PersistedSessionActivityFacts>(
+        rows.map((row) => [
+          row.id,
+          {
+            status: row.status,
+            title: row.title,
+            startedAt: row.activeTurnStartedAt,
+            endedAt: row.lastTurnEndedAt,
+            clearedAt: row.clearedAt,
+          },
+        ]),
+      );
+      const readActivity =
+        deps.createBatchActivityReader?.(persisted) ??
+        ((sessionId: string) => deps.getSessionActivity(sessionId));
+      const toIso = (ms: number | null): string | null =>
+        ms == null ? null : new Date(ms).toISOString();
+
+      type RankedEntry = {
+        item: VoiceTaskListItem;
+        rank: number;
+        sortAt: number;
+        needsAttention: boolean;
+        working: boolean;
+        inInbox: boolean;
+        searchHaystack: string;
+      };
+
+      const entries: RankedEntry[] = await Promise.all(
+        rows.map(async (row) => {
+          const activity = await readActivity(row.id);
+          const live = deps.getLiveSession(row.id);
+          const control = live?.getTurnControlSnapshot?.();
+          const pendingInteraction = (control?.pendingInteractionCount ?? 0) > 0;
+          const running = Boolean(
+            live?.isTurnRunning() || activity.currentTurnActive || activity.phase === 'running',
+          );
+          const waiting = pendingInteraction || activity.phase === 'waiting_interaction';
+          const errored = activity.phase === 'error' && activity.attention;
+          const unread = activity.phase === 'completed' && activity.attention;
+          const canonical = row.companionRole === 'canonical';
+          const inputAt = canonical
+            ? Math.max(row.userSendAt ?? 0, row.lastTurnEndedAt ?? 0) || null
+            : row.userSendAt;
+          const isTeammateTask =
+            !canonical &&
+            isTeammateOwnInboxTask({
+              source: row.source,
+              companion: row.companionRole ? { role: row.companionRole } : null,
+              projectDir: row.projectDir,
+              workingDir: row.workingDir,
+            });
+          const section = canonical
+            ? waiting || errored || unread
+              ? 'inbox'
+              : running
+                ? 'working'
+                : null
+            : taskInboxSection(
+                {
+                  status: row.status,
+                  pinnedAt: toIso(row.pinnedAt),
+                  snoozedUntil: toIso(row.snoozedUntil),
+                  snoozedAt: toIso(row.snoozedAt),
+                  userSendAt: toIso(inputAt),
+                },
+                {
+                  waiting: waiting || errored,
+                  running,
+                  unread,
+                  teammate: isTeammateTask,
+                },
+                nowMs,
+              );
+          const phase = waiting
+            ? 'waiting_interaction'
+            : running
+              ? 'running'
+              : activity.phase || 'idle';
+          const needsAttention = waiting || errored || Boolean(activity.attention);
+          const dir =
+            row.workspaceKind === 'dialogue'
+              ? ''
+              : (row.projectDir || row.workingDir || '').trim();
+          const project = dir ? path.basename(dir) : undefined;
+          const title = (
+            canonical
+              ? row.companionName || row.title || 'Cindy'
+              : row.title || row.companionName || 'Untitled task'
+          )
+            .trim()
+            .slice(0, 100);
+          const action = (activity.currentActionSummary ?? '').trim().slice(0, 100) || undefined;
+          const preview = (row.summary || row.listPreview || '').trim().slice(0, 120) || undefined;
+          const sortAt = Math.max(
+            row.lastActivityAt ?? 0,
+            row.userSendAt ?? 0,
+            row.lastTurnEndedAt ?? 0,
+            row.createdAt ?? 0,
+          );
+          const rank = waiting || errored ? 0 : running ? 1 : section === 'inbox' ? 2 : 3;
+          const item: VoiceTaskListItem = {
+            id: row.id,
+            title,
+            kind: canonical ? 'companion' : 'task',
+            ...(project ? { project } : {}),
+            section,
+            phase,
+            attention: needsAttention,
+            ...(input.currentSessionId === row.id ? { isCurrent: true } : {}),
+            ...(action ? { action } : {}),
+            ...(preview ? { preview } : {}),
+          };
+          return {
+            item,
+            rank,
+            sortAt,
+            needsAttention,
+            working: running || section === 'working',
+            inInbox: section === 'inbox',
+            searchHaystack: `${title} ${project ?? ''} ${preview ?? ''} ${action ?? ''}`.toLowerCase(),
+          };
+        }),
+      );
+
+      const counts = {
+        inbox: entries.filter((e) => e.inInbox).length,
+        working: entries.filter((e) => e.working).length,
+        needsAttention: entries.filter((e) => e.needsAttention).length,
+      };
+
+      const filtered = entries.filter((entry) => {
+        if (needle && !entry.searchHaystack.includes(needle)) return false;
+        if (view === 'inbox') return entry.inInbox;
+        if (view === 'working') return entry.working;
+        if (view === 'needs_attention') return entry.needsAttention;
+        if (view === 'snoozed') return entry.item.section === 'snoozed';
+        return true;
+      });
+      filtered.sort((a, b) => a.rank - b.rank || b.sortAt - a.sortAt);
+
+      return {
+        ok: true,
+        view,
+        totalMatching: filtered.length,
+        counts,
+        tasks: filtered.slice(0, limit).map((e) => e.item),
+      };
+    },
+
+    async openTask(input): Promise<VoiceOpenTaskResult> {
+      const beforeMutation = async () => {
+        await input.authorizationGuard.validate();
+        input.authorizationGuard.assertCurrent();
+      };
+      await beforeMutation();
+      if (!deps.openSessionWindow || !deps.getVisibleSessionTarget) {
+        return {
+          ok: false,
+          sessionId: input.targetSessionId,
+          reason: 'OPEN_TASK_UNAVAILABLE',
+        };
+      }
+      const target = await deps.getVisibleSessionTarget(input.targetSessionId);
+      await beforeMutation();
+      if (!target) {
+        return {
+          ok: false,
+          sessionId: input.targetSessionId,
+          reason: 'NOT_FOUND',
+        };
+      }
+      deps.openSessionWindow(target.id);
+      return {
+        ok: true,
+        sessionId: target.id,
+        ...(target.title?.trim() ? { title: target.title.trim().slice(0, 100) } : {}),
       };
     },
   };

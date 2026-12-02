@@ -34,16 +34,21 @@ import {
 import {
   dispatchVoiceTask,
   dispatchVoiceTaskWithReceipt,
+  listVoiceTasks,
   manageVoiceSessionQueue,
+  openVoiceTask,
   readVoiceCallMemory,
   readVoiceCallUserMemory,
   readVoiceCallUserName,
   readVoiceSessionState,
   stopVoiceSessionTurn,
+  type VoiceOpenTaskResult,
   type VoiceSessionQueueAction,
   type VoiceSessionQueueManageResult,
   type VoiceSessionStopResult,
   type VoiceTaskDispatchResult,
+  type VoiceTaskListResult,
+  type VoiceTaskListView,
 } from './taskBridge.js';
 import { createLogger } from '../logger.js';
 import type { ForwardedRequestSource } from '../../shared/forwardedRequest.js';
@@ -65,8 +70,14 @@ export type VoiceChatMessageSnapshot = {
 };
 
 export type VoiceChatStateSnapshot = {
+  ok?: boolean;
+  sessionId?: string;
+  isCurrent?: boolean;
+  title?: string;
+  project?: string;
   session: VoiceCallLiveSessionState | null;
   recentMessages: VoiceChatMessageSnapshot[];
+  reason?: string;
 };
 
 export type VoiceChatSyncUpdate = {
@@ -269,10 +280,10 @@ export class CompanionCallDialogue {
     return { validate, assertCurrent: this.assertActive };
   }
 
-  private async readLiveStateSafe(): Promise<VoiceCallLiveSessionState | null> {
+  private async readLiveStateSafe(targetSessionId = this.input.sessionId): Promise<VoiceCallLiveSessionState | null> {
     try {
       if (typeof readVoiceSessionState !== 'function') return null;
-      return await readVoiceSessionState(this.input.sessionId);
+      return await readVoiceSessionState(targetSessionId);
     } catch {
       return null;
     }
@@ -818,11 +829,84 @@ export class CompanionCallDialogue {
     };
   }
 
-  async getChatState(limit = 8): Promise<VoiceChatStateSnapshot> {
+  async getChatState(
+    input?: number | { sessionId?: string; limit?: number },
+  ): Promise<VoiceChatStateSnapshot> {
     this.assertActive();
-    const clamped = Number.isFinite(limit) ? Math.max(1, Math.min(20, Math.floor(limit))) : 8;
+    const rawSessionId = typeof input === 'object' && input ? input.sessionId?.trim() : undefined;
+    const targetSessionId = rawSessionId || this.input.sessionId;
+    const isCurrent = targetSessionId === this.input.sessionId;
+    const requestedLimit = typeof input === 'number' ? input : input?.limit;
+    const defaultLimit = isCurrent ? 8 : 6;
+    const maxLimit = isCurrent ? 20 : 15;
+    const maxChars = isCurrent ? 800 : 500;
+    const clamped =
+      typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+        ? Math.max(1, Math.min(maxLimit, Math.floor(requestedLimit)))
+        : defaultLimit;
+
+    let clearBoundary = this.clearBoundary;
+    let targetTitle: string | undefined;
+    let targetProject: string | undefined;
+
+    if (!isCurrent) {
+      if (!this.db) {
+        return { ok: false, sessionId: targetSessionId, isCurrent: false, session: null, recentMessages: [], reason: 'NOT_FOUND' };
+      }
+      let targetRow: {
+        id: string;
+        title?: string | null;
+        workingDir?: string | null;
+        projectDir?: string | null;
+        workspaceKind?: string | null;
+        clearedAt: number | null;
+      } | null = null;
+      try {
+        targetRow =
+          (await this.db.client.queryOne<{
+            id: string;
+            title: string | null;
+            workingDir: string | null;
+            projectDir: string | null;
+            workspaceKind: string | null;
+            clearedAt: number | null;
+          }>(
+            `SELECT id, title, working_dir AS workingDir, project_dir AS projectDir,
+              workspace_kind AS workspaceKind, cleared_at AS clearedAt
+             FROM sessions
+             WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
+               AND (orca_role IS NULL OR orca_role != 'worker')`,
+            [targetSessionId],
+          )) ?? null;
+      } catch {
+        targetRow =
+          (await this.db.client.queryOne<{ id: string; clearedAt: number | null }>(
+            `SELECT id, cleared_at AS clearedAt FROM sessions WHERE id = ? AND status != 'deleted'`,
+            [targetSessionId],
+          )) ?? null;
+      }
+      this.assertActive();
+      if (!targetRow) {
+        return {
+          ok: false,
+          sessionId: targetSessionId,
+          isCurrent: false,
+          session: null,
+          recentMessages: [],
+          reason: 'NOT_FOUND',
+        };
+      }
+      clearBoundary = targetRow.clearedAt;
+      targetTitle = (targetRow.title ?? '').trim().slice(0, 100) || undefined;
+      const dir =
+        targetRow.workspaceKind === 'dialogue'
+          ? ''
+          : (targetRow.projectDir || targetRow.workingDir || '').trim();
+      targetProject = dir ? path.basename(dir) : undefined;
+    }
+
     const [session, rows] = await Promise.all([
-      this.readLiveStateSafe(),
+      this.readLiveStateSafe(targetSessionId),
       this.db
         ? this.db.client.query<{
             role: string;
@@ -836,12 +920,12 @@ export class CompanionCallDialogue {
                 AND content NOT IN ('', '""')
                 AND (? IS NULL OR created_at > ?)
               ORDER BY rowid DESC LIMIT ?`,
-            [this.input.sessionId, this.clearBoundary, this.clearBoundary, clamped * 3],
+            [targetSessionId, clearBoundary, clearBoundary, clamped * 3],
           )
         : Promise.resolve([]),
     ]);
     this.assertActive();
-    this.latestLiveState = session;
+    if (isCurrent) this.latestLiveState = session;
     const locale = this.nativeReference.locale;
     const recentMessages: VoiceChatMessageSnapshot[] = [];
     for (const row of rows) {
@@ -860,14 +944,82 @@ export class CompanionCallDialogue {
       const at = formatMainChatTurnTime(row.createdAt, locale);
       recentMessages.push({
         role: row.role === 'error' ? 'error' : row.role === 'user' ? 'user' : 'assistant',
-        text: text.slice(0, 800),
+        text: text.slice(0, maxChars),
         ...(at ? { at } : {}),
         ...(row.role === 'assistant' ? { completed: meta?.turnCompleted === true } : {}),
       });
       if (recentMessages.length >= clamped) break;
     }
     recentMessages.reverse();
-    return { session, recentMessages };
+    return {
+      ok: true,
+      sessionId: targetSessionId,
+      isCurrent,
+      ...(targetTitle ? { title: targetTitle } : {}),
+      ...(targetProject ? { project: targetProject } : {}),
+      session,
+      recentMessages,
+    };
+  }
+
+  async listTasks(input?: {
+    view?: VoiceTaskListView;
+    query?: string;
+    limit?: number;
+  }): Promise<VoiceTaskListResult> {
+    this.assertActive();
+    const view = input?.view ?? 'all';
+    try {
+      if (typeof listVoiceTasks !== 'function') {
+        return {
+          ok: false,
+          view,
+          totalMatching: 0,
+          counts: { inbox: 0, working: 0, needsAttention: 0 },
+          tasks: [],
+          reason: 'TASK_LIST_UNAVAILABLE',
+        };
+      }
+      const res = await listVoiceTasks({
+        ...input,
+        currentSessionId: this.input.sessionId,
+      });
+      this.assertActive();
+      return res;
+    } catch (error) {
+      return {
+        ok: false,
+        view,
+        totalMatching: 0,
+        counts: { inbox: 0, working: 0, needsAttention: 0 },
+        tasks: [],
+        reason: classifyHandoffError(error),
+      };
+    }
+  }
+
+  async openTask(sessionId: string): Promise<VoiceOpenTaskResult> {
+    this.assertActive();
+    try {
+      if (typeof openVoiceTask !== 'function') {
+        return { ok: false, sessionId, reason: 'OPEN_TASK_UNAVAILABLE' };
+      }
+      const result = await openVoiceTask({
+        targetSessionId: sessionId,
+        authorizationGuard: this.createAuthorizationGuard(),
+      });
+      log.info('call open_task settled', {
+        callId: this.input.callId,
+        ok: result.ok,
+      });
+      return result;
+    } catch (error) {
+      return {
+        ok: false,
+        sessionId,
+        reason: classifyHandoffError(error),
+      };
+    }
   }
 
   async stopCurrentTurn(): Promise<VoiceSessionStopResult> {
