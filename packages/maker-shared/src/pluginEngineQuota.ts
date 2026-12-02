@@ -486,14 +486,23 @@ export function orderPluginUsageCardWindows(
     .flatMap(({ group }) => sortByDurationAscending(group.rows));
 }
 
-function isWeeklyWindow(window: PluginQuotaWindow): boolean {
+function isWeeklyWindow(window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>): boolean {
   const minutes = effectivePluginWindowMinutes(window);
   return minutes !== null && minutes >= WEEKLY_WINDOW_MIN_MINUTES && minutes <= WEEKLY_WINDOW_MAX_MINUTES;
 }
 
-function isShortWindow(window: PluginQuotaWindow): boolean {
+function isShortWindow(window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>): boolean {
   const minutes = effectivePluginWindowMinutes(window);
   return minutes !== null && minutes <= SHORT_WINDOW_MAX_MINUTES;
+}
+
+/** Bounded period classification for quota surfaces: only 6–8 day windows count as weekly. */
+export function pluginQuotaWindowKind(
+  window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
+): 'week' | 'session' | 'other' {
+  if (isWeeklyWindow(window)) return 'week';
+  if (isShortWindow(window)) return 'session';
+  return 'other';
 }
 
 function pickTightestWindow(windows: readonly PluginQuotaWindow[]): PluginQuotaWindow | null {
