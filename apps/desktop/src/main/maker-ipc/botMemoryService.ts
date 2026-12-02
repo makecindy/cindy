@@ -350,19 +350,25 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
      * Goes through the store so FTS and runtime refresh stay consistent; V2 project stores
      * preserve freeform Markdown files, MEMORY.md and >8KB notes verbatim via writeRaw.
      */
-    async restoreRaw(botId: string, rawFilename: unknown, raw: string): Promise<void> {
+    async restoreRaw(botId: string, rawFilename: unknown, raw: string, options: { assertCurrent?: () => void } = {}): Promise<void> {
+      const check = () => { options.assertCurrent?.(); };
+      check();
       const owner = await ownerOf(botId);
+      const assertAll = () => { owner.assertCurrent?.(); check(); };
+      assertAll();
       const allowFreeform = !!owner.scopeKey;
       const target = readRawFilename(rawFilename, allowFreeform);
       const { filename } = target;
       if (allowFreeform && (target.freeform || filename === 'MEMORY.md' || Buffer.byteLength(raw, 'utf8') > BOT_MEMORY_BODY_MAX_BYTES)) {
         if (!raw.trim()) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
         const { store } = await storeForOwner(botId, owner);
+        assertAll();
         await serialized(`${botId}/${filename}`, async () => {
-          owner.assertCurrent?.();
-          await store.writeRaw(filename, raw).catch(translateStoreError);
-          owner.assertCurrent?.();
+          assertAll();
+          await store.writeRaw(filename, raw, assertAll).catch(translateStoreError);
+          assertAll();
         });
+        assertAll();
         scheduleRefresh(owner, filename);
         return;
       }
@@ -377,31 +383,42 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       const description = typeof data.description === 'string' && data.description.trim()
         ? data.description.trim().slice(0, DESCRIPTION_MAX) : botMemoryDescriptionFromBody(body) || title;
       const { store } = await storeForOwner(botId, owner);
+      assertAll();
       await serialized(`${botId}/${filename}`, async () => {
-        owner.assertCurrent?.();
+        assertAll();
         const existing = await store.read(filename).catch((error: unknown) => {
           if (error instanceof MemoryError && error.code === 'not-found') return null;
           throw error;
         });
+        assertAll();
         // 传完整文件名: 恢复要原样重建旧分片 (可能带 <type>- 前缀), 不能当成新 slug
         await store.write({ type, name: filename, title, description, body,
-          mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError);
-        owner.assertCurrent?.();
+          mode: existing ? 'update' : 'create', preserveBody: exact }, assertAll).catch(translateStoreError);
+        assertAll();
       });
+      assertAll();
       scheduleRefresh(owner, filename);
     },
 
     /** Remove a memory regardless of its version (cloud tombstone). Missing is fine. */
-    async removeRaw(botId: string, rawFilename: unknown): Promise<void> {
+    async removeRaw(botId: string, rawFilename: unknown, options: { assertCurrent?: () => void } = {}): Promise<void> {
+      const check = () => { options.assertCurrent?.(); };
+      check();
       const owner = await ownerOf(botId);
+      const assertAll = () => { owner.assertCurrent?.(); check(); };
+      assertAll();
       const { filename } = readRawFilename(rawFilename, !!owner.scopeKey);
       const { store } = await storeForOwner(botId, owner);
+      assertAll();
       await serialized(`${botId}/${filename}`, async () => {
-        await store.delete(filename).catch((error: unknown) => {
+        assertAll();
+        await store.delete(filename, undefined, assertAll).catch((error: unknown) => {
           if (error instanceof MemoryError && error.code === 'not-found') return;
           translateStoreError(error);
         });
+        assertAll();
       });
+      assertAll();
       scheduleRefresh(owner, filename);
     },
 

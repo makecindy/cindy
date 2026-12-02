@@ -210,3 +210,36 @@ it('deletes empty single-run tasks only with readable proof and then refreshes t
   await migrateTeammatesToV2();
   expect(h.readProof).not.toHaveBeenCalled();
 });
+
+// #11999 sibling write-exit audit (carryLegacyTodos), unit tier through carryLegacyTodos:
+// aborting right before CARRYOVER.md rename must clean up the temp file and preserve replacement content.
+it('aborts carryLegacyTodos before CARRYOVER.md rename when assertCurrent invalidates', async () => {
+  const { carryLegacyTodos } = await import('../botV2Migration.js');
+  const workspace = path.join(h.root, 'bots', BOT, 'workspace');
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(path.join(h.root, 'bots', BOT, 'v2-migration.json'), JSON.stringify({ version: 2 }), 'utf8');
+  const carryoverPath = path.join(workspace, 'CARRYOVER.md');
+  await fs.writeFile(carryoverPath, '# Replacement carryover\n', 'utf8');
+
+  let valid = true;
+  const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+  const realWriteFile = fs.writeFile.bind(fs);
+  const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+    const res = await realWriteFile(...args);
+    valid = false;
+    return res;
+  });
+  try {
+    await expect(carryLegacyTodos(
+      BOT,
+      h.root,
+      [{ id: 't1', title: 'Stale V1 todo', status: 'open', createdAt: 1, updatedAt: 1 }],
+      assertCurrent,
+    )).rejects.toThrow('COMPANION_CHANGED');
+  } finally {
+    writeSpy.mockRestore();
+  }
+
+  expect(await fs.readFile(carryoverPath, 'utf8')).toBe('# Replacement carryover\n');
+  expect((await fs.readdir(workspace)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+});

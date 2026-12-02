@@ -302,21 +302,24 @@ export class ProjectAutomationLoader {
     workingDir: string,
     config: ProjectScheduleConfig,
     /** Host writers (a teammate's own automations) must not replace a file they cannot read whole. */
-    options: { keepUnreadable?: boolean } = {},
+    options: { keepUnreadable?: boolean; assertCurrent?: () => void } = {},
   ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
     return this.serializeProjectMutation(workingDir, () => this.upsertScheduleUnlocked(workingDir, config, options));
   }
 
   private async upsertScheduleUnlocked(
     workingDir: string,
     config: ProjectScheduleConfig,
-    options: { keepUnreadable?: boolean },
+    options: { keepUnreadable?: boolean; assertCurrent?: () => void },
   ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
     if (await this.deps.getTeammateProjectState?.(workingDirKey(workingDir)) === 'deleted') {
       const err = new Error('project automations belong to a deleted teammate');
       (err as { code?: string }).code = 'PRECONDITION_FAILED';
       throw err;
     }
+    options.assertCurrent?.();
     if (!isProjectScheduleConfig(config)) {
       throwInvalidParams('invalid project schedule config');
     }
@@ -324,6 +327,7 @@ export class ProjectAutomationLoader {
       throwInvalidParams('project schedule id must be kebab-case ascii');
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
+    options.assertCurrent?.();
     if (options.keepUnreadable && read.kind !== 'loaded' && read.kind !== 'missing') {
       const err = new Error(`project automations unreadable (${read.kind}); left as it is`);
       (err as { code?: string }).code = 'PRECONDITION_FAILED';
@@ -336,6 +340,7 @@ export class ProjectAutomationLoader {
       : config.followTeammateModel ?? previous?.followTeammateModel };
     const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
     if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
+    options.assertCurrent?.();
     const next: ProjectAutomationsFile = {
       version: 1,
       schedules: [
@@ -343,7 +348,7 @@ export class ProjectAutomationLoader {
         config,
       ],
     };
-    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
+    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next, options.assertCurrent);
     // The save action approves this one definition, not unrelated repository data.
     const current = (await this.projectSchedulesIn(workingDir))
       .find((s) => s.projectConfigId === config.id);
@@ -351,6 +356,7 @@ export class ProjectAutomationLoader {
     const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
       this.deps.supportsDesktopNotification) ? 1 : 0;
     try {
+      options.assertCurrent?.();
       if (!current) await this.deps.scheduler.create(input);
       else if (updated) await this.deps.scheduler.update(
         current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
@@ -366,23 +372,38 @@ export class ProjectAutomationLoader {
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
   }
 
-  async removeSchedule(workingDir: string, id: string): Promise<ReconcileResult> {
-    return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id));
+  async removeSchedule(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void } = {},
+  ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
+    return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id, options));
   }
 
-  private async removeScheduleUnlocked(workingDir: string, id: string): Promise<ReconcileResult> {
+  private async removeScheduleUnlocked(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void },
+  ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
     if (!id.trim()) {
       throwInvalidParams('project schedule id is required');
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
+    options.assertCurrent?.();
     if (read.kind === 'loaded') {
       await this.writeProjectAutomationsFile(workingDir, {
         version: 1, schedules: read.schedules.filter((item) => item.id !== id),
-      });
+      }, options.assertCurrent);
     }
+    options.assertCurrent?.();
     const selected = (await this.projectSchedulesIn(workingDir))
       .filter((s) => s.projectConfigId === id);
-    for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
+    for (const schedule of selected) {
+      options.assertCurrent?.();
+      await this.deps.scheduler.delete(schedule.id);
+    }
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
 
@@ -539,14 +560,23 @@ export class ProjectAutomationLoader {
   private async writeProjectAutomationsFile(
     workingDir: string,
     file: ProjectAutomationsFile,
+    assertCurrent?: () => void,
   ): Promise<string> {
+    assertCurrent?.();
     const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
     const dir = path.dirname(filePath);
     await fs.mkdir(dir, { recursive: true });
+    assertCurrent?.();
     const tmpPath = path.join(dir, `schedules.json.tmp.${randomUUID()}`);
     const content = `${JSON.stringify(file, null, 2)}\n`;
     await fs.writeFile(tmpPath, content, 'utf8');
-    await fs.rename(tmpPath, filePath);
+    try {
+      assertCurrent?.();
+      await fs.rename(tmpPath, filePath);
+    } catch (error) {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+      throw error;
+    }
     // A read cached before this write (e.g. "no file yet") must not hide it.
     this.cache.delete(path.resolve(workingDir));
     return content;

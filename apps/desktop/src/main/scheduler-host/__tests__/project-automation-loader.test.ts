@@ -751,4 +751,55 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  // #11999 sibling write-exit audit (project automations), unit tier through ProjectAutomationLoader:
+  // upsertSchedule and removeSchedule must re-check assertCurrent right before renaming schedules.json
+  // and clean up temporary files on abort without calling scheduler create/delete.
+  it('aborts upsertSchedule and removeSchedule right before rename on invalidation, cleaning temp files', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-guard-'));
+    try {
+      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const replacementConfig = { ...projectConfig(), id: 'replacement-job', prompt: 'replacement prompt' };
+      const initialJson = `${JSON.stringify({ version: 1, schedules: [replacementConfig] }, null, 2)}\n`;
+      await fs.writeFile(file, initialJson, 'utf8');
+
+      const create = vi.fn(async () => ({}));
+      const del = vi.fn(async () => undefined);
+      const loader = new ProjectAutomationLoader({
+        scheduler: { create, update: vi.fn(), delete: del } as never,
+        storage: { list: async () => [] } as never,
+        getDb: () => ({}) as never,
+        logger: { warn: vi.fn(), debug: vi.fn() },
+      });
+
+      let valid = true;
+      const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+      const realWriteFile = fs.writeFile.bind(fs);
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+        const res = await realWriteFile(...args);
+        valid = false;
+        return res;
+      });
+      try {
+        await expect(loader.upsertSchedule(
+          dir,
+          { ...projectConfig(), id: 'stale-job', prompt: 'stale prompt' },
+          { keepUnreadable: true, assertCurrent },
+        )).rejects.toThrow('COMPANION_CHANGED');
+
+        valid = true;
+        await expect(loader.removeSchedule(dir, 'replacement-job', { assertCurrent })).rejects.toThrow('COMPANION_CHANGED');
+      } finally {
+        writeSpy.mockRestore();
+      }
+
+      expect(await fs.readFile(file, 'utf8')).toBe(initialJson);
+      expect((await fs.readdir(path.dirname(file))).filter(name => name.includes('.tmp.'))).toEqual([]);
+      expect(create).not.toHaveBeenCalled();
+      expect(del).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

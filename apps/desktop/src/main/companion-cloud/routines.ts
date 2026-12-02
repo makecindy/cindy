@@ -48,8 +48,9 @@ export async function applyCompanionRoutines(input: {
   for (const routine of routines) {
     input.assertCurrent();
     if ((await findRoutineAutomations(workingDir, routine.id)).length) continue;
+    input.assertCurrent();
     const foreignCheck = !!routine.input.preRunHook?.command?.trim() && routine.originDeviceId !== input.selfDeviceId;
     await writeRoutineAutomations(workingDir, { ...routine.input, id: routine.id, botId: input.botId, revision: 1, createdAt: now, updatedAt: now },
-      { route, paused: foreignCheck });
+      { route, paused: foreignCheck, assertCurrent: input.assertCurrent });
   }
 }

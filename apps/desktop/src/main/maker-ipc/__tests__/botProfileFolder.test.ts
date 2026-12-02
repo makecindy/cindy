@@ -564,4 +564,44 @@ describe('decoupled default buddy workspace root (#10568)', () => {
       'BUDDY_WORKSPACE_ROOT_UNAVAILABLE',
     );
   });
+
+  // #11999 review (zqchris, 2026-12-02T00:10Z P1-1), unit tier through writeBotProfileFolder:
+  // a cancelled cloud restore or profile repair must re-check assertCurrent right before fs.rename,
+  // clean up its temporary file on abort, and leave the replacement companion's files and directory untouched.
+  it('aborts writeBotProfileFolder right before rename on rebind, cleans temp files, and preserves replacement content', async () => {
+    const botId = 'bot-rebind';
+    const dir = botProfileDir(root, botId);
+    await writeBotProfileFolder(root, botId, {
+      identitySource: 'replacement soul',
+      systemPromptOverride: 'replacement prompt',
+    });
+    await fs.mkdir(path.join(dir, 'extra'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'extra', 'keep.txt'), 'keep', 'utf8');
+
+    let valid = true;
+    const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+    const realWriteFile = fs.writeFile.bind(fs);
+    const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+      const result = await realWriteFile(...args);
+      // Invalidate right after the temp file is written and before fs.rename runs.
+      valid = false;
+      return result;
+    });
+    try {
+      await expect(writeBotProfileFolder(
+        root,
+        botId,
+        { systemPromptOverride: 'stale prompt', identitySource: 'stale soul' },
+        { assertCurrent },
+      )).rejects.toThrow('COMPANION_CHANGED');
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const after = await readBotProfileFolder(root, botId);
+    expect(after.systemPromptOverride).toBe('replacement prompt');
+    expect(after.identitySource).toBe('replacement soul');
+    expect(await fs.readFile(path.join(dir, 'extra', 'keep.txt'), 'utf8')).toBe('keep');
+    expect((await fs.readdir(dir)).filter(name => name.includes('.tmp-'))).toEqual([]);
+  });
 });

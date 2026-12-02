@@ -1012,10 +1012,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       guard?.assertActor?.();
       return;
     }
+    const startEpoch = actorInvalidationEpoch;
     const assertCurrent = () => {
       if (!current()) throw new Error('OWNER_CHANGED');
       guard?.assertActor?.();
       if (!companionHome) return;
+      if (actorsInvalidated || actorInvalidationEpoch !== startEpoch) throw new Error('NOT_HOME');
       const liveActor = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
       const entry = companion?.state.bot(profile.id);
       if (!liveActor || liveActor.id !== found.id || liveActor.homeDeviceId !== selfDeviceId

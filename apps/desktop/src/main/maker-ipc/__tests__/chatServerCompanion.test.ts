@@ -1537,4 +1537,152 @@ describe('Chat Server cloud companions', () => {
     expect(writeSystemPrompt).toHaveBeenCalledTimes(1);
     expect(companion!.isShadowed('local-bot')).toBe(false);
   });
+
+  // #11999 review (zqchris, 2026-12-02T00:10Z P1-2), unit tier through Desktop withChatServer:
+  // when actor.changed invalidates the registry while a background checkInstall GET /preferences
+  // for the old actor is still in flight (and the new GET /actors is blocked), releasing the old
+  // preference read must neither claim the old actor via POST /preferences, nor cache installConfirmed,
+  // nor enter scheduleAuto to hide the local copy; after rebind, only the replacement actor is confirmed.
+  it.each([
+    { label: 'empty install preference', prefBody: [] },
+    { label: 'handed install preference', prefBody: [{ key: 'companion.install.v1', value: { installationId: 'other-inst', deviceId: 'laptop' }, revision: 1 }] },
+  ])('blocks stale checkInstall claim, confirmation cache, and local demotion after WS actor.changed ($label)', async ({ prefBody }) => {
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.installationId = () => 'inst-a';
+    host.materializer = {
+      readProfile: async () => ({ id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null }),
+      createProfile: async () => undefined,
+      updateProfile: async () => undefined,
+      writeSystemPrompt: async () => undefined,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let pauseFirstInstallRead = true;
+    let notifyInstallReadPaused!: () => void;
+    const installReadPaused = new Promise<void>(resolve => { notifyInstallReadPaused = resolve; });
+    let releaseInstallRead!: () => void;
+    let blockNextActorsRead = false;
+    let notifyActorsBlocked!: () => void;
+    const actorsReadBlocked = new Promise<void>(resolve => { notifyActorsBlocked = resolve; });
+    let releaseBlockedActors!: (actors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }>) => void;
+
+    fixture.handle.mockImplementation((route, method, body, actorHeader) => {
+      if (route === '/preferences' && method === 'GET' && actorHeader === botActor && pauseFirstInstallRead) {
+        pauseFirstInstallRead = false;
+        notifyInstallReadPaused();
+        return new Promise(resolve => { releaseInstallRead = () => resolve({ body: prefBody }); });
+      }
+      if (route === '/actors' && method === 'GET' && blockNextActorsRead) {
+        blockNextActorsRead = false;
+        notifyActorsBlocked();
+        return new Promise(resolve => { releaseBlockedActors = actors => resolve({ body: actors }); });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await installReadPaused;
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Invalidate the actor roster while the replacement GET /actors is blocked.
+    blockNextActorsRead = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: replacementX }],
+    }));
+    await actorsReadBlocked;
+
+    // Release the stale GET /preferences while the new GET /actors is STILL blocked.
+    releaseInstallRead();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Must NOT write POST /preferences for old actor, must NOT confirm install, must NOT demote locally.
+    expect(calls('/preferences', 'POST')).toHaveLength(0);
+    expect(companion!.installConfirmed('local-bot')).toBe(false);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+
+    // Once the new roster returns replacementX, checkInstall claims and confirms replacementX only.
+    releaseBlockedActors([{ id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' }]);
+    await vi.advanceTimersByTimeAsync(0);
+    const claims = calls('/preferences', 'POST');
+    expect(claims.length).toBeGreaterThanOrEqual(1);
+    expect(claims.every(([, , , actorHeader]) => actorHeader === replacementX)).toBe(true);
+    expect(companion!.installConfirmed('local-bot')).toBe(true);
+  });
+
+  // #11999 audit (uploader invalidation window), unit tier through Desktop withChatServer:
+  // when WS actor.changed invalidates the registry while a background upload is paused in readValues
+  // and the new GET /actors is still blocked, releasing readValues must not POST preferences for the old actor.
+  it('blocks background uploader preference writes after WS actor.changed while new GET /actors is blocked', async () => {
+    claimed = true;
+    home = 'desk-1';
+    let pauseReadValues = false;
+    let notifyReadValuesPaused!: () => void;
+    const readValuesPaused = new Promise<void>(resolve => { notifyReadValuesPaused = resolve; });
+    let releaseReadValues!: () => void;
+    host.readValues = async () => {
+      if (pauseReadValues) {
+        pauseReadValues = false;
+        notifyReadValuesPaused();
+        await new Promise<void>(resolve => { releaseReadValues = resolve; });
+        return [{ key: 'companion.profile.v1', value: { name: 'Stale Mia', description: '', soul: '', systemPrompt: '', user: '' } }];
+      }
+      return [];
+    };
+
+    let blockNextActorsRead = false;
+    let notifyActorsBlocked!: () => void;
+    const actorsReadBlocked = new Promise<void>(resolve => { notifyActorsBlocked = resolve; });
+    let releaseBlockedActors!: (actors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }>) => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET' && blockNextActorsRead) {
+        blockNextActorsRead = false;
+        notifyActorsBlocked();
+        return new Promise(resolve => { releaseBlockedActors = actors => resolve({ body: actors }); });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud()!;
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    pauseReadValues = true;
+    const syncing = companion.syncNow();
+    await readValuesPaused;
+
+    blockNextActorsRead = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    await actorsReadBlocked;
+
+    const postsBefore = calls('/preferences', 'POST').length;
+    releaseReadValues();
+    await syncing;
+    expect(calls('/preferences', 'POST')).toHaveLength(postsBefore);
+
+    releaseBlockedActors([{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'laptop' }]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
 });

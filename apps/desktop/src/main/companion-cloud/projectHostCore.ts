@@ -42,8 +42,10 @@ export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string):
 }
 
 /** Before a take-over replaces it: the project's memories, skills and rules (its other files stay as they are). */
-export async function backupTeammateProject(ownerRoot: string, botId: string, target: string): Promise<void> {
+export async function backupTeammateProject(ownerRoot: string, botId: string, target: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   if (!await readTeammateProjectMode(botId)) return;
+  assertCurrent?.();
   const workspace = teammateWorkspace(ownerRoot, botId);
   const copies: Array<[string, string]> = [
     [teammateProjectMemoryDir(workspace), 'project-memories'],
@@ -51,6 +53,7 @@ export async function backupTeammateProject(ownerRoot: string, botId: string, ta
     [path.join(workspace, RULES_FILE), `project-${RULES_FILE}`],
   ];
   for (const [source, name] of copies) {
+    assertCurrent?.();
     await fs.cp(source, path.join(target, name), { recursive: true }).catch((error: unknown) => {
       if (!missing(error)) throw error;
     });
@@ -73,10 +76,17 @@ async function projectSchedules(workingDir: string, scheduler: ProjectScheduler)
     .filter(schedule => schedule.source === 'project' && sameDir(schedule.workingDir, workingDir));
 }
 
-async function writeAtomic(file: string, content: string): Promise<void> {
+async function writeAtomic(file: string, content: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await fs.writeFile(tmp, content, 'utf8');
-  await fs.rename(tmp, file);
+  try {
+    assertCurrent?.();
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export function createCompanionProjectIo(ports: {
@@ -89,13 +99,15 @@ export function createCompanionProjectIo(ports: {
     prepareProject: ports.prepareProject,
     readRules: (workingDir) => fs.readFile(path.join(workingDir, RULES_FILE), 'utf8')
       .catch((error: unknown) => { if (missing(error)) return null; throw error; }),
-    writeRules: (workingDir, content) => writeAtomic(path.join(workingDir, RULES_FILE), content),
+    writeRules: (workingDir, content, assertCurrent) => writeAtomic(path.join(workingDir, RULES_FILE), content, assertCurrent),
     readCarryover: (workingDir) => fs.readFile(path.join(workingDir, BOT_V2_CARRYOVER_FILE), 'utf8')
       .catch((error: unknown) => { if (missing(error)) return null; throw error; }),
-    writeCarryover: (workingDir, content) => writeAtomic(path.join(workingDir, BOT_V2_CARRYOVER_FILE), content),
-    snapshot: async (workingDir, label) => {
+    writeCarryover: (workingDir, content, assertCurrent) => writeAtomic(path.join(workingDir, BOT_V2_CARRYOVER_FILE), content, assertCurrent),
+    snapshot: async (workingDir, label, assertCurrent) => {
+      assertCurrent?.();
       // Not before the project's .gitignore keeps credentials out; the rules go into a later version.
       if (!await isTeammateProjectIgnoreReady(workingDir)) return;
+      assertCurrent?.();
       await createSnapshotDetailed(workingDir, { label, meta: { sessionId: 'bot-project', kind: 'manual' } });
     },
     automations: async (workingDir) => {
@@ -110,15 +122,27 @@ export function createCompanionProjectIo(ports: {
       return configs.map(config => ({ config: config as unknown as { id: string } & Record<string, unknown>,
         paused: schedules.find(schedule => schedule.projectConfigId === config.id)?.status === 'paused' }));
     },
-    upsertAutomation: async (workingDir, config) => {
-      await (await ports.loader()).upsertSchedule(workingDir, config as unknown as ProjectScheduleConfig, { keepUnreadable: true });
+    upsertAutomation: async (workingDir, config, assertCurrent) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.upsertSchedule(workingDir, config as unknown as ProjectScheduleConfig, {
+        keepUnreadable: true,
+        ...(assertCurrent ? { assertCurrent } : {}),
+      });
     },
-    removeAutomation: async (workingDir, configId) => {
-      await (await ports.loader()).removeSchedule(workingDir, configId);
+    removeAutomation: async (workingDir, configId, assertCurrent) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.removeSchedule(workingDir, configId, assertCurrent ? { assertCurrent } : undefined);
     },
-    setAutomationPaused: async (workingDir, configId, paused) => {
+    setAutomationPaused: async (workingDir, configId, paused, assertCurrent) => {
+      assertCurrent?.();
       const scheduler = await ports.scheduler();
+      assertCurrent?.();
       const target = (await projectSchedules(workingDir, scheduler)).find(schedule => schedule.projectConfigId === configId);
+      assertCurrent?.();
       if (!target) return;
       if (paused && target.status === 'active') await scheduler.pause(target.id);
       else if (!paused && target.status === 'paused') await scheduler.resume(target.id);

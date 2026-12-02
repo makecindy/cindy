@@ -225,7 +225,8 @@ async function readTextSlot(absPath: string, strict = false): Promise<string> {
  * 直接 `writeFile` 的话,写到一半断电会留下一个**半截的 SOUL.md** —— 伙伴下次
  * 启动就带着半句话的身份。rename 在同一文件系统上是原子的,要么旧的要么新的。
  */
-async function writeTextAtomic(absPath: string, content: string): Promise<void> {
+async function writeTextAtomic(absPath: string, content: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   const bytes = Buffer.byteLength(content, 'utf8');
   if (bytes > BOT_PROFILE_TEXT_MAX_BYTES) {
     throw new BotProfileFolderError(
@@ -234,6 +235,7 @@ async function writeTextAtomic(absPath: string, content: string): Promise<void> 
     );
   }
   await fs.mkdir(path.dirname(absPath), { recursive: true });
+  assertCurrent?.();
   /*
     临时文件名要**每次都不同**。只带 pid 的话,同一进程里两处并发写同一个槽
     (设置页保存 + 开新任务时的对账派生)会用同一个临时名:后写的内容可能在前一个
@@ -243,9 +245,10 @@ async function writeTextAtomic(absPath: string, content: string): Promise<void> 
   const tmp = `${absPath}.tmp-${process.pid}-${(writeSeq += 1)}`;
   await fs.writeFile(tmp, content, 'utf8');
   try {
+    assertCurrent?.();
     await fs.rename(tmp, absPath);
   } catch (cause) {
-    // rename 失败时别把临时文件留在伙伴的家里 —— 那是用户会打开看的目录。
+    // rename 失败或写前守卫中止时别把临时文件留在伙伴的家里 —— 那是用户会打开看的目录。
     await fs.rm(tmp, { force: true }).catch(() => {});
     throw cause;
   }
@@ -265,7 +268,8 @@ async function writeTextAtomic(absPath: string, content: string): Promise<void> 
  * 新建了同名文件会被替换 —— 只在这类文件系统、只在该文件本来缺失时存在。所以只有 link
  * 明确报「不支持硬链接」时才走这条回退;权限、空间、I/O 等其他错误原样抛出,这次不补种。
  */
-async function writeTextIfAbsent(absPath: string, content: string): Promise<boolean> {
+async function writeTextIfAbsent(absPath: string, content: string, assertCurrent?: () => void): Promise<boolean> {
+  assertCurrent?.();
   if (Buffer.byteLength(content, 'utf8') > BOT_PROFILE_TEXT_MAX_BYTES) {
     throw new BotProfileFolderError(
       'TEXT_TOO_LARGE',
@@ -273,9 +277,11 @@ async function writeTextIfAbsent(absPath: string, content: string): Promise<bool
     );
   }
   await fs.mkdir(path.dirname(absPath), { recursive: true });
+  assertCurrent?.();
   const tmp = `${absPath}.tmp-${process.pid}-${(writeSeq += 1)}`;
   try {
     await fs.writeFile(tmp, content, 'utf8');
+    assertCurrent?.();
     try {
       await fs.link(tmp, absPath);
       return true;
@@ -290,6 +296,7 @@ async function writeTextIfAbsent(absPath: string, content: string): Promise<bool
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
     }
+    assertCurrent?.();
     await fs.rename(tmp, absPath);
     return true;
   } finally {
@@ -343,13 +350,15 @@ function withoutVolatileConfig(config: Record<string, unknown>): Record<string, 
 }
 
 /** 清掉已有 config.json 里的模型路由字段：内容没变就不写，解析失败保持用户原文。 */
-async function pruneVolatileConfig(absPath: string): Promise<void> {
+async function pruneVolatileConfig(absPath: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   let raw: string;
   try {
     raw = await fs.readFile(absPath, 'utf8');
   } catch {
     return;
   }
+  assertCurrent?.();
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -362,8 +371,9 @@ async function pruneVolatileConfig(absPath: string): Promise<void> {
   // 读一遍再写是两步：中间用户可能在编辑器里保存了别的字段。写前再确认一次内容没变，
   // 变了就是用户的新内容，放弃清理而不是盖回去。
   const current = await fs.readFile(absPath, 'utf8').catch(() => null);
+  assertCurrent?.();
   if (current !== raw) return;
-  await writeTextAtomic(absPath, `${JSON.stringify(pruned, null, 2)}\n`);
+  await writeTextAtomic(absPath, `${JSON.stringify(pruned, null, 2)}\n`, assertCurrent);
 }
 
 export async function readBotProfileFolder(
@@ -403,20 +413,23 @@ export async function writeBotProfileFolder(
   userDataDir: string,
   botId: string,
   patch: BotProfileFolderPatch,
+  options: { assertCurrent?: () => void } = {},
 ): Promise<void> {
+  const { assertCurrent } = options;
+  assertCurrent?.();
   const at = (relative: string) => resolveInside(userDataDir, botId, relative);
   const writes: Array<Promise<void>> = [];
   if (patch.identitySource !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.soul), patch.identitySource));
+    writes.push(writeTextAtomic(at(SLOT.soul), patch.identitySource, assertCurrent));
   }
   if (patch.userContextSource !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.userContext), patch.userContextSource));
+    writes.push(writeTextAtomic(at(SLOT.userContext), patch.userContextSource, assertCurrent));
   }
   if (patch.systemPromptOverride !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.systemPrompt), patch.systemPromptOverride));
+    writes.push(writeTextAtomic(at(SLOT.systemPrompt), patch.systemPromptOverride, assertCurrent));
   }
   if (patch.config !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(patch.config), null, 2)}\n`));
+    writes.push(writeTextAtomic(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(patch.config), null, 2)}\n`, assertCurrent));
   }
   await Promise.all(writes);
 }
@@ -471,8 +484,12 @@ export async function migrateBotProfileFolder(
   botId: string,
   seed: BotProfileFolderSeed,
   legacyUserDataDir?: string,
+  options: { assertCurrent?: () => void } = {},
 ): Promise<BotProfileFolderMigration> {
+  const { assertCurrent } = options;
+  assertCurrent?.();
   await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
+  assertCurrent?.();
   const soulPath = resolveInside(userDataDir, botId, SLOT.soul);
   const at = (relative: string) => resolveInside(userDataDir, botId, relative);
   let seeded = false;
@@ -487,21 +504,23 @@ export async function migrateBotProfileFolder(
     // slot fails the next run still sees SOUL.md missing and retries, instead of
     // reconciling an absent USER.md as an emptied user profile.
     try {
-      await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource);
-      await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`);
-      seeded = await writeTextIfAbsent(soulPath, seed.identitySource);
+      await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource, assertCurrent);
+      await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`, assertCurrent);
+      seeded = await writeTextIfAbsent(soulPath, seed.identitySource, assertCurrent);
     } catch (cause) {
       seedFailure = cause;
     }
   }
+  assertCurrent?.();
   // A Home that already exists may still carry the model name it was seeded with; drop it
   // once so the folder stops claiming a route the buddy no longer uses.
   try {
-    await pruneVolatileConfig(at(SLOT.config));
+    await pruneVolatileConfig(at(SLOT.config), assertCurrent);
   } catch (cause) {
     seedFailure ??= cause;
   }
 
+  assertCurrent?.();
   // Skills move regardless: a seeding failure (e.g. disk full) must not also strand the
   // Bot's legacy skills.
   const skillsMoved = await migrateBotSkillsIntoProfileFolder(userDataDir, botId, legacyUserDataDir);

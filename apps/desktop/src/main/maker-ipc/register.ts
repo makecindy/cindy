@@ -15247,6 +15247,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ensureCanonicalSession: async (botId, options) => {
         const ensured = await ensureBotCanonicalSession(botId, {
           onCreated: broadcastSessionCreated,
+          ...(options?.beforeRecovery ? { beforeRecovery: options.beforeRecovery } : {}),
           ...(options?.allowMissingModel ? { allowMissingModel: true } : {}),
         });
         if (!ensured.ok) throw new Error(ensured.errorCode);
@@ -15254,11 +15255,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
       // Cloud history was added: rebuild like a restart, but never interrupt a turn.
-      rebuildContext: async (sessionId) => {
+      rebuildContext: async (sessionId, fence) => {
+        fence.assertCurrent();
         if (companionTurnActive(sessionId)) return 'busy';
         const scope = captureDataOwnerBroadcastScope();
         await restartBotCanonicalRuntime(sessionId, () => {
           if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('OWNER_CHANGED');
+          fence.assertCurrent();
         });
         return 'rebuilt';
       },

@@ -185,22 +185,27 @@ export class MakerMemoryStore {
 
   // ── 写入类 (storage + fts 两侧同步) ─────────────────────────────────────
 
-  async write(opts: WriteOptions): Promise<WriteResult> {
+  async write(opts: WriteOptions, assertCurrent?: () => void): Promise<WriteResult> {
     this.assertScopeOk();
+    assertCurrent?.();
     await this.init();
+    assertCurrent?.();
     this.syncedFileStats = null;
-    return this.syncWrite(await this.storage.write(opts));
+    return this.syncWrite(await this.storage.write(opts, assertCurrent), assertCurrent);
   }
 
   /** Write raw Markdown verbatim (cloud restore for freeform files & MEMORY.md). */
-  async writeRaw(filename: string, raw: string): Promise<void> {
+  async writeRaw(filename: string, raw: string, assertCurrent?: () => void): Promise<void> {
     this.assertScopeOk();
+    assertCurrent?.();
     await this.init();
+    assertCurrent?.();
     this.syncedFileStats = null;
-    await this.storage.writeRaw(filename, raw);
+    await this.storage.writeRaw(filename, raw, assertCurrent);
     this.assertScopeOk();
+    assertCurrent?.();
     if (filename !== 'MEMORY.md') {
-      await this.syncWrite({ ok: true, filename });
+      await this.syncWrite({ ok: true, filename }, assertCurrent);
     }
   }
 
@@ -220,19 +225,26 @@ export class MakerMemoryStore {
     return saved;
   }
 
-  private async syncWrite(result: WriteResult): Promise<WriteResult> {
+  private async syncWrite(result: WriteResult, assertCurrent?: () => void): Promise<WriteResult> {
     // storage await 后、FTS 同步前复核 (review #2388 Codex 15th P1): 边界不得
     // 让 manager.write 直接路径 (Pi compaction) 改旧 owner 的 fts.db。
     this.assertScopeOk();
+    assertCurrent?.();
     // FTS 同步 — 失败只 warn, 文件已落盘
+    let guardPassed = false;
     try {
       const rec = await this.storage.read(result.filename);
       // reread await 后、upsert 前复核 (review #2388 Codex 16th P1): 边界
       // 不得让 FTS 写入旧 owner 的 fts.db; not-ready 透传 (fail-closed)。
       this.assertScopeOk();
+      assertCurrent?.();
+      guardPassed = true;
       this.syncedFileStats = null;
       this.fts.upsert(rec);
     } catch (e) {
+      if (!guardPassed && assertCurrent) {
+        assertCurrent();
+      }
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
       this.logger.warn('memory fts upsert failed (file written ok, will rebuild on next sanity)', {
         filename: result.filename,
@@ -242,13 +254,16 @@ export class MakerMemoryStore {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, assertCurrent?: () => void): Promise<void> {
     this.assertScopeOk();
+    assertCurrent?.();
     await this.init();
+    assertCurrent?.();
     this.syncedFileStats = null;
-    await this.storage.delete(filename, expectedUpdatedAt);
+    await this.storage.delete(filename, expectedUpdatedAt, assertCurrent);
     // storage await 后、FTS 同步前复核 (review #2388 Codex 15th P1)
     this.assertScopeOk();
+    assertCurrent?.();
     this.syncedFileStats = null;
     if (filename === 'MEMORY.md') return;
     try {

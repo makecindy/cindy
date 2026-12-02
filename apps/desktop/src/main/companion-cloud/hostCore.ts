@@ -303,7 +303,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     writeSystemPrompt: async (botId, text, fence) => {
       const root = ownerScopedUserDataPath();
       fence.assertCurrent();
-      await writeBotProfileFolder(root, botId, { systemPromptOverride: text });
+      await writeBotProfileFolder(root, botId, { systemPromptOverride: text }, { assertCurrent: fence.assertCurrent });
     },
     backupProfileSource: async (botId, value, fence) => {
       const target = ownerScopedUserDataPath('companion-cloud-backups', `profile-repair-${randomUUID()}`);
@@ -322,11 +322,18 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
       }
-      // Identity, prompt, user file, memories and skills; the work folder stays where it is.
-      await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
-      // A V2 teammate's memories, skills and rules live in its project: they are replaced too.
-      await backupTeammateProject(ownerScopedUserDataPath(), botId, target);
       fence.assertCurrent();
+      try {
+        // Identity, prompt, user file, memories and skills; the work folder stays where it is.
+        await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
+        fence.assertCurrent();
+        // A V2 teammate's memories, skills and rules live in its project: they are replaced too.
+        await backupTeammateProject(ownerScopedUserDataPath(), botId, target, fence.assertCurrent);
+        fence.assertCurrent();
+      } catch (error) {
+        await fs.rm(target, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
       return target;
     },
     readMemory: async (botId, filename) => {
@@ -492,13 +499,18 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       };
       // Reuse the normal writer's profile-version CAS. Only the rejected fields are in the
       // patch; later name/avatar/capability changes and all memory/skill files stay untouched.
-      await input.updateProfile({ id: botId, ...values }, undefined, async () => { await readUnchanged(); });
+      await input.updateProfile({ id: botId, ...values }, undefined, async () => { await readUnchanged(); }, { assertCurrent: fence.assertCurrent });
       const saved = await readUnchanged();
       // The normal writer tolerates folder I/O errors after committing the DB. On retry its
       // DB diff can be empty, so finish only the missing file writes and propagate any error.
       const pending = corrections.filter(({ field, value }) => saved[field] !== value);
       if (pending.length) {
-        await writeBotProfileFolder(userDataDir, botId, Object.fromEntries(pending.map(({ field, value }) => [field, value])));
+        await writeBotProfileFolder(
+          userDataDir,
+          botId,
+          Object.fromEntries(pending.map(({ field, value }) => [field, value])),
+          { assertCurrent: fence.assertCurrent },
+        );
         const verified = await readUnchanged();
         if (corrections.some(({ field, value }) => verified[field] !== value)) throw new Error('PROFILE_REPAIR_WRITE_FAILED');
       }

@@ -48,6 +48,16 @@ async function pauseProjectAutomation(workingDir: string, configId: string): Pro
   if (target && target.status === 'active') await scheduler.pause(target.id);
 }
 
+async function pauseProjectAutomationGuarded(workingDir: string, configId: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
+  const scheduler = (await schedulerHost()).getScheduler();
+  assertCurrent?.();
+  const target = (await scheduler.list()).find((schedule) => schedule.source === 'project'
+    && schedule.projectConfigId === configId && sameDir(schedule.workingDir, workingDir));
+  assertCurrent?.();
+  if (target && target.status === 'active') await scheduler.pause(target.id);
+}
+
 /**
  * Write one routine as automations of the project at `workingDir`. Those that must not run (the
  * routine was paused, lost a check it relied on, or `paused` is asked) are paused right away.
@@ -56,13 +66,24 @@ export async function writeRoutineAutomations(workingDir: string, routine: Routi
   route: BotModelRoute | null; paused?: boolean; now?: number; timezone?: string;
   /** V1 timers (`<routine>:<trigger>` → when it was due next), keeping an interval's beat. */
   next?: Record<string, number>;
+  assertCurrent?: () => void;
 }): Promise<{ configIds: string[]; note: string | null }> {
+  options.assertCurrent?.();
   const converted = convertRoutine(routine, options.route,
     { now: options.now ?? Date.now(), timezone: options.timezone ?? localTimezone(), next: options.next });
   const loader = (await schedulerHost()).getProjectAutomationLoader();
+  options.assertCurrent?.();
   for (const automation of converted.automations) {
-    await loader.upsertSchedule(workingDir, automation.config, { keepUnreadable: true });
-    if (options.paused || !automation.enabled) await pauseProjectAutomation(workingDir, automation.config.id);
+    options.assertCurrent?.();
+    await loader.upsertSchedule(workingDir, automation.config, {
+      keepUnreadable: true,
+      ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}),
+    });
+    if (options.paused || !automation.enabled) {
+      await (options.assertCurrent
+        ? pauseProjectAutomationGuarded(workingDir, automation.config.id, options.assertCurrent)
+        : pauseProjectAutomation(workingDir, automation.config.id));
+    }
   }
   return { configIds: converted.automations.map((automation) => automation.config.id), note: converted.note };
 }

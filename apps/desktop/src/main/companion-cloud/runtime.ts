@@ -596,13 +596,21 @@ export function startCompanionCloud(input: {
   };
   // Install guard: which bots this installation runs ('mine'), another install on this device
   // runs ('other'), or another computer ran before handing them here ('handed').
+  // Bound to actorId so a replacement actor never inherits an earlier actor's confirmation.
   type InstallOwner = 'mine' | 'other' | 'handed';
-  const installs = new Map<string, { owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number }>();
   const installId = input.host.installationId?.();
-  const installOwner = (botId: string) => installId ? installs.get(botId)?.owner : 'mine';
-  const pick = (only: Set<string> | null) => input.bots()
-    .filter(bot => (!only || only.has(bot.botId)) && installOwner(bot.botId) === 'mine');
   const actorOf = (botId: string) => (input.actors?.() ?? []).find(a => a.kind === 'bot' && !a.disabled && (a.externalId === botId || a.id === botId));
+  const installOwner = (botId: string, actorId?: string) => {
+    if (!installId) return 'mine';
+    const entry = installs.get(botId);
+    if (!entry) return undefined;
+    const expectedActorId = actorId ?? actorOf(botId)?.id ?? state.bot(botId)?.actorId;
+    if (expectedActorId && entry.actorId !== expectedActorId) return undefined;
+    return entry.owner;
+  };
+  const pick = (only: Set<string> | null) => input.bots()
+    .filter(bot => (!only || only.has(bot.botId)) && installOwner(bot.botId, bot.actorId) === 'mine');
   const stillActorFor = (botId: string, actorId: string) =>
     live()
     && (!input.actors || actorOf(botId)?.id === actorId)
@@ -623,7 +631,13 @@ export function startCompanionCloud(input: {
   const publish = () => {
     if (!live()) return;
     input.publish?.();
-    const key = [...state.demotedBotIds(), ...[...installs].flatMap(([botId, value]) => value.owner === 'other' ? [botId] : [])].sort().join('|');
+    const key = [
+      ...state.demotedBotIds(),
+      ...[...installs].flatMap(([botId, value]) => {
+        const expectedActorId = actorOf(botId)?.id ?? state.bot(botId)?.actorId;
+        return value.owner === 'other' && (!expectedActorId || value.actorId === expectedActorId) ? [botId] : [];
+      }),
+    ].sort().join('|');
     if (key !== shadowKey) { shadowKey = key; input.onShadowChanged?.(); }
   };
 
@@ -689,8 +703,20 @@ export function startCompanionCloud(input: {
   }
 
   const uploads = loop(async only => {
+    const initialRoster = input.actorsState?.();
+    if (initialRoster && !initialRoster.valid) return;
+    const startRosterEpoch = initialRoster?.epoch;
+    const assertUploadActor = (botId: string, actorId: string) => () => {
+      const roster = input.actorsState?.();
+      if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+        throw new Error('NOT_HOME');
+      }
+      assertCurrentActor(botId, actorId)();
+    };
     // A first-upgrade burst is spread over cycles; continue soon when the budget ran out.
-    if (await uploader.syncAll(pick(only), undefined, assertCurrentActor)) uploads.kick();
+    if (await uploader.syncAll(pick(only), undefined, assertUploadActor)) uploads.kick();
+    const afterRoster = input.actorsState?.();
+    if (afterRoster && (!afterRoster.valid || (startRosterEpoch !== undefined && afterRoster.epoch !== startRosterEpoch))) return;
     for (const bot of pick(only)) {
       const entry = state.bot(bot.botId), restored = entry?.profileCorrection?.restored;
       if (entry?.actorId === bot.actorId && restored && !entry.demoted
@@ -701,18 +727,30 @@ export function startCompanionCloud(input: {
     }
   }, input.uploadIntervalMs ?? 60_000, 15_000);
   const mirrors = loop(async only => {
+    const initialRoster = input.actorsState?.();
+    if (initialRoster && !initialRoster.valid) return;
+    const startRosterEpoch = initialRoster?.epoch;
+    const assertMirrorActor = (botId: string, actorId: string) => () => {
+      const roster = input.actorsState?.();
+      if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+        throw new Error('NOT_HOME');
+      }
+      assertCurrentActor(botId, actorId)();
+    };
     for (const bot of pick(only)) {
       if (!live()) return;
       try {
+        assertMirrorActor(bot.botId, bot.actorId)();
         input.backgroundMirror?.check();
         if (state.bot(bot.botId)?.pendingRebuild && input.host.materializer) {
           const sessionId = await input.host.canonicalSession(bot.botId);
+          assertMirrorActor(bot.botId, bot.actorId)();
           if (sessionId) await rebuildPending({
             state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId,
-            fence: { assertCurrent: assertCurrentActor(bot.botId, bot.actorId), signal: fence.signal },
+            fence: { assertCurrent: assertMirrorActor(bot.botId, bot.actorId), signal: fence.signal },
           });
         }
-        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name, { assertActor: assertCurrentActor(bot.botId, bot.actorId) });
+        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name, { assertActor: assertMirrorActor(bot.botId, bot.actorId) });
       } catch (error) {
         if (input.backgroundIdentity?.isDeferred(error)) return;
         input.log?.warn('Companion conversation mirror will retry', { actorId: bot.actorId, code: errorCode(error) });
@@ -842,7 +880,7 @@ export function startCompanionCloud(input: {
     correctedProfile(row, correction);
     if (!input.host.repairProfileSources || !input.host.materializer?.backupProfileSource) throw new CompanionProfileRepairError('backup');
     // Confirm, never take ownership from a different installation during this in-place edit.
-    await claimInstall(actor, 'check', input.api);
+    await claimInstall(actor, 'check', input.api, repairFence.assertCurrent);
     repairFence.assertCurrent();
     await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: input.selfDeviceId, expectedHomeDeviceId: correction.home });
     repairFence.assertCurrent();
@@ -992,19 +1030,32 @@ export function startCompanionCloud(input: {
       }
     }
     assertActor?.();
-    installs.set(actor.externalId, { owner, checkedAt: Date.now() });
+    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
     return owner;
   }
 
   function checkInstall(actor: CompanionRuntimeActor) {
     if (!installId) return;
-    const known = installs.get(actor.externalId);
+    const initialRoster = input.actorsState?.();
+    if (initialRoster && !initialRoster.valid) return;
+    const startRosterEpoch = initialRoster?.epoch;
+    const knownRaw = installs.get(actor.externalId);
+    const known = knownRaw?.actorId === actor.id ? knownRaw : undefined;
     if (known && Date.now() - known.checkedAt < INSTALL_RECHECK_MS) return;
-    const checking = { owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
+    const checking = { actorId: actor.id, owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
     installs.set(actor.externalId, checking);
-    const assertInstallActor = () => { if (!stillActorFor(actor.externalId, actor.id)) throw new Error('NOT_HOME'); };
+    const assertInstallActor = () => {
+      const roster = input.actorsState?.();
+      if (roster && (!roster.valid || (startRosterEpoch !== undefined && roster.epoch !== startRosterEpoch))) {
+        throw new Error('NOT_HOME');
+      }
+      if (!stillActorFor(actor.externalId, actor.id)
+        || (input.actors && actorOf(actor.externalId)?.homeDeviceId !== input.selfDeviceId)) {
+        throw new Error('NOT_HOME');
+      }
+    };
     void claimInstall(actor, 'check', backgroundIdentityApi, assertInstallActor).then(owner => {
-      if (!stillActorFor(actor.externalId, actor.id)) return;
+      try { assertInstallActor(); } catch { return; }
       // Handed here before this computer ever saw the move: take the existing copy over.
       if (owner === 'handed' && input.host.materializer) scheduleAuto(actor);
       if (owner !== known?.owner) {
@@ -1040,8 +1091,6 @@ export function startCompanionCloud(input: {
     const actorId = actor.id;
     const repairingEntry = repairing.get(botId);
     if ((repairingEntry && repairingEntry.actorId === actorId) || autoPending.has(botId) || materializing.has(botId) || Date.now() < (autoRetryAt.get(botId) ?? 0)) return;
-    autoPending.add(botId);
-    autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
     const startRosterEpoch = input.actorsState?.().epoch;
     let retryAfterInvalidation = false;
     const assertAutoActor = () => {
@@ -1053,6 +1102,9 @@ export function startCompanionCloud(input: {
         throw new Error('NOT_HOME');
       }
     };
+    try { assertAutoActor(); } catch { return; }
+    autoPending.add(botId);
+    autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
     // Hidden first, through the home confirmation and the claim: the stale copy must not run or sync
     // meanwhile. The take-over lifts it once complete; a failure keeps it hidden and retries.
     demoteNow(actor);
@@ -2032,7 +2084,18 @@ export function startCompanionCloud(input: {
         // Taking over from this installation also takes it from another install on the same device.
         demoteNow(actor);
         stage = 'install-claim';
-        if (await claimInstall(actor, 'takeover', input.api) !== 'mine') {
+        const takeOverRosterEpoch = input.actorsState?.().epoch;
+        const assertTakeOverActor = () => {
+          fence.assertCurrent();
+          const roster = input.actorsState?.();
+          if (roster && (!roster.valid || (takeOverRosterEpoch !== undefined && roster.epoch !== takeOverRosterEpoch))) {
+            throw new Error('COMPANION_CHANGED');
+          }
+          if (!stillActorFor(botId, actorId) || (input.actors && actorOf(botId)?.homeDeviceId !== self)) {
+            throw new Error('COMPANION_CHANGED');
+          }
+        };
+        if (await claimInstall(actor, 'takeover', input.api, assertTakeOverActor) !== 'mine') {
           return homeActionFailure('takeOver', botId, new Error('INSTALL_CLAIM_LOST'), { stage });
         }
         stage = 'local-restore';
