@@ -45,7 +45,8 @@ export function storedSessionOptions(stored) {
     workingDir: stored.workingDir || '', effort: stored.effort || undefined,
     permissionMode: stored.permissionMode || undefined, providerId: stored.providerId ?? undefined,
     fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined,
-    resumeSessionId: stored.sdkSessionId || undefined };
+    resumeSessionId: stored.sdkSessionId || undefined,
+    ...(stored.source === 'scheduler' && stored.agentDeviceId ? { agentDeviceId: stored.agentDeviceId } : {}) };
 }
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;

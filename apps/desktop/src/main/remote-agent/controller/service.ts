@@ -12,7 +12,6 @@ import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabi
  */
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { createHash, randomUUID } from 'node:crypto';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import type {
@@ -65,7 +64,7 @@ import {
   collectProjectInstructionFiles,
   type LocalManagedSkill,
 } from './projectFiles';
-import type { LocalMcpTarget } from './router';
+import { isGitRepo, mcpTargets } from './localEnvironment.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -138,41 +137,6 @@ const SHARED_PROVIDER_CREDENTIAL_NOTICE =
   + 'This may involve credentials, so it needs your confirmation. '
   + 'Always allow for this session skips further shared-provider credential confirmations in this task. '
   + 'Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.';
-
-function mcpTargets(extra: PiExtraSpawnConfig | null): Map<string, LocalMcpTarget> {
-  const targets = new Map<string, LocalMcpTarget>();
-  const bridge = extra?.mcpBridge;
-  if (!bridge) return targets;
-  for (const server of bridge.servers) {
-    if (server.remote) {
-      // 外部 HTTP MCP：请求头真值从本机 env 映射取(与本机 Pi 的 bridge 扩展同一口径)。
-      const headers: Record<string, string> = {};
-      for (const [name, envName] of Object.entries(server.remote.headerEnvVars)) {
-        const value = extra?.mcpEnv?.[envName];
-        if (typeof value === 'string') headers[name] = value;
-      }
-      targets.set(server.name, { url: server.url, headers });
-    } else {
-      targets.set(server.name, { url: server.url, headers: bridge.token ? { authorization: `Bearer ${bridge.token}` } : {} });
-    }
-  }
-  return targets;
-}
-
-async function isGitRepo(workingDir: string): Promise<boolean> {
-  let dir = path.resolve(workingDir);
-  for (let i = 0; i < 64; i += 1) {
-    try {
-      await fsp.stat(path.join(dir, '.git'));
-      return true;
-    } catch {
-      const parent = path.dirname(dir);
-      if (parent === dir) return false;
-      dir = parent;
-    }
-  }
-  return false;
-}
 
 /**
  * 每台电脑一个拉取器：那台上的全部任务共用一个 poll，不挤占设备互联的其它请求。本机作为控制端的任务

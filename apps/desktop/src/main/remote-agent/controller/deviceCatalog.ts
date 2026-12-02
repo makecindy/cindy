@@ -139,9 +139,9 @@ export async function readRemoteProviderRoute(route: {
   agentKind: AgentKind;
   providerId: string | null;
   model: string;
-}) {
-  const { remoteBackgroundInvoke } = await import('../../device-link');
-  const catalog = await readDeviceProviderCatalog(remoteBackgroundInvoke, route.agentDeviceId);
+}, invoke?: RemoteInvoke) {
+  const remoteInvoke = invoke ?? (await import('../../device-link')).remoteBackgroundInvoke;
+  const catalog = await readDeviceProviderCatalog(remoteInvoke, route.agentDeviceId);
   const providers = catalog.views;
   // 已有远程任务可以未指定来源；只在执行端授权目录内按原生默认规则解析。
   // 显式来源失效仍拒绝，不换到另一个同名模型账号。

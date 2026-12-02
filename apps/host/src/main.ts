@@ -210,6 +210,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -1387,6 +1388,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const gatewayOwner = pluginGateway;
     const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
     agentGraph = createHostAgentGraph({
+      deviceLink: () => deviceLink,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -1753,6 +1755,7 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
@@ -1835,6 +1838,7 @@ const inputQueue = createInputQueue({
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
 const hostScheduler = createHostScheduler({
+  agentLocation: createHostScheduleAgentLocation(() => deviceLink),
   profileHold: inputQueue.profileHoldReason,
   resolvePluginSkillProjection: () => {
     if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
@@ -1965,8 +1969,10 @@ const hostScheduler = createHostScheduler({
       if (agentGraph !== graph) throw new Error('Host account changed');
     };
     assertCurrent();
-    assertProviderExecutionSupported(options.id ?? '', options.providerId);
-    await runtimeSelection.admitLocalRoute(options);
+    if (!options.agentDeviceId) {
+      assertProviderExecutionSupported(options.id ?? '', options.providerId);
+      await runtimeSelection.admitLocalRoute(options);
+    }
     assertCurrent();
     const session = await (taskRuntimePlugins
       ? taskRuntimePlugins.createSessionWithRuntimePlugins({ ...options }, signal)
@@ -3433,6 +3439,7 @@ function startDeviceLink(): void {
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
     schedules: hostScheduler.operations,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),

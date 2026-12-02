@@ -259,6 +259,7 @@ export interface HostDeviceLinkPorts {
   };
   /** Coexistence plan A: the refusal while a desktop uses this profile, or null. */
   profileHold?(): ProfileHold | null;
+  profileHoldGeneration?(): number;
   /** The remote plugin OAuth entry; the desktop's plugin-oauth runtime unless a test passes its own. */
   requestPluginOauth?(peer: string, raw: unknown): Promise<unknown>;
   /** Cancels a peer's (or every) pending plugin authorization in memory; the runtime's unless a test passes its own. */
@@ -736,6 +737,32 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     try { await work; }
     finally { receiptLinks.delete(peer); }
   }
+  function captureSameAccountDeviceAccess(peer: string, forRemoteAgent: boolean) {
+    const deviceGeneration = access.deviceAccessGeneration(peer);
+    const holdGeneration = deps.profileHoldGeneration?.();
+    const assertOutbound = () => {
+      assertCurrent();
+      if (forRemoteAgent) refuseWhileHeld();
+      if (!deps.canRegister() || !peer || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
+          settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer) ||
+          access.deviceAccessGeneration(peer) !== deviceGeneration ||
+          (forRemoteAgent && deps.profileHoldGeneration?.() !== holdGeneration))
+        throwIpcError('PERMISSION_DENIED', 'Execution computer authorization changed or is unavailable');
+    };
+    assertOutbound();
+    return assertOutbound;
+  }
+
+  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void) {
+    const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
+    const check = () => { assertOutbound(); assertRequestCurrent?.(); };
+    check();
+    await openReceiptLink(peer);
+    check();
+    return client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      { preSend: check, background: true });
+  }
+
   function assertPeerAccess(peer: string) {
     assertCurrent();
     if (!controllerAllowed(peer)) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
@@ -1910,18 +1937,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       })) };
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
-      const assertOutbound = () => {
-        assertCurrent();
-        if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
-            settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer))
-          throwIpcError('PERMISSION_DENIED', 'Worker execution computer is unavailable');
-        assertRequestCurrent?.();
-      };
-      assertOutbound();
-      await openReceiptLink(peer);
-      assertOutbound();
-      return client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        { preSend: assertOutbound, background: true });
+      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
+    },
+    captureRemoteAgentAccess: (peer: string) => captureSameAccountDeviceAccess(peer, true),
+    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }) {
+      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch);
     },
     async invokeOrcaWorkerBridge(peer: string, args: unknown[]) {
       const assertOwner = () => {

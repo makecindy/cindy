@@ -13,6 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
+import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
+import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
+import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
@@ -59,7 +63,7 @@ const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'scheduler-fixture-owner';
-let database, host, secondHost, hostScheduler, queue, maker, usageRecording;
+let database, host, secondHost, hostScheduler, queue, maker, usageRecording, scheduledAgentHost;
 const unexpected = () => { throw new Error('This script fixture must not access a desktop or external service'); };
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"`
   : `'${value.replaceAll("'", "'\\''")}'`;
@@ -160,8 +164,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
-    async startSession(opts) {
-      nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
+    async startSession(opts, recordLocal = true) {
+      if (recordLocal) nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
       const close = Promise.withResolvers();
       const pending = [];
       let wake = null;
@@ -201,7 +205,69 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     async dispose() {},
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
-  maker = new Maker({ agents: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind, fixtureAgent(kind)])), storage, logger });
+  const remoteStarts = [];
+  const remoteSends = [];
+  const remotePeer = 'scheduled-agent-computer';
+  let remoteAccess = true;
+  let remoteOnline = true;
+  let remoteGeneration = 0;
+  let loseCallReceipt = false;
+  scheduledAgentHost = createRemoteAgentHost({
+    runsRoot: path.join(profile, 'remote-agent-host'),
+    captureOwner: () => 'fixture',
+    isOwnerCurrent: () => true,
+    isControllerAuthorized: id => id === 'schedule-host' && remoteAccess,
+    isAgentAvailable: kind => kind === 'claude-code',
+    async startHosted(input) {
+      remoteStarts.push({ providerId: input.options.providerId, model: input.options.model });
+      const handle = await fixtureAgent(input.kind).startSession({ ...input.options, sessionId: remotePeer + remoteStarts.length }, false);
+      return {
+        ...handle,
+        async send(prompt, options) {
+          remoteSends.push(prompt);
+          return handle.send(prompt, options);
+        },
+      };
+    },
+  });
+  const remoteLink = {
+    captureRemoteAgentAccess(peer) {
+      const generation = remoteGeneration;
+      const assertCurrent = () => {
+        if (!remoteAccess || generation !== remoteGeneration) throw new Error('[REMOTE_AGENT_ACCESS_DENIED] Fixture access revoked');
+      };
+      assertCurrent();
+      return assertCurrent;
+    },
+    async listAccountDevices() {
+      return { devices: [{ deviceId: remotePeer, name: 'Fixture Agent computer', isSelf: false,
+        online: remoteOnline, controlEnabled: remoteAccess, remoteControlEnabled: remoteAccess }] };
+    },
+    async invokeRemoteAgent(peer, channel, [request], options) {
+      assert.equal(peer, remotePeer);
+      options?.beforeDispatch?.();
+      if (channel === 'maker:provider:list') {
+        return { ok: true, result: { providers: [{
+          ...providers[0], id: 'remote-provider', remoteInvocationEnabled: true,
+        }] } };
+      }
+      assert.equal(channel, REMOTE_AGENT_CHANNEL);
+      const result = await scheduledAgentHost.handle('schedule-host', request);
+      if (loseCallReceipt && request.op === 'call' && request.method === 'send') {
+        return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'Lost send receipt' } };
+      }
+      return { ok: true, result };
+    },
+  };
+  maker = new Maker({
+    agents: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind, fixtureAgent(kind)])),
+    storage,
+    logger,
+    startDeviceAgentSession: createHostScheduleAgentStarter({
+      link: () => remoteLink, rgPath: () => 'rg', mcpProviders: [],
+      prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
+    }),
+  });
   const hub = createEventHub();
   const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
@@ -213,7 +279,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     codexProxyAuthInjection: () => 'env-key',
     isProfileHeld: () => queue.isHeldForDesktop(),
   });
-  queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+  queue = createInputQueue({ supportsScheduledDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
@@ -222,7 +288,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     async readSession(id) {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
-      const row = opened.db.prepare('SELECT permission_mode AS permissionMode, plan_mode_enabled AS planModeEnabled FROM sessions WHERE id = ?').get(id);
+      const row = opened.db.prepare('SELECT source, permission_mode AS permissionMode, plan_mode_enabled AS planModeEnabled FROM sessions WHERE id = ?').get(id);
       return { ...meta, ...row, planModeEnabled: Boolean(row?.planModeEnabled), status: 'active', workingDir: meta.workDir };
     },
     hub, persistMessage: createMessage, admitLocalRoute: async () => {},
@@ -279,6 +345,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     log: logger,
   });
   hostScheduler = createHostScheduler({
+    agentLocation: createHostScheduleAgentLocation(() => remoteLink),
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
     teammateProjects: {
@@ -718,6 +785,57 @@ setInterval(() => {}, 1000);
   assert.equal(costRun.costMoney?.currency, 'USD');
   assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
+  // Production scheduler, Maker remote controller and hosted run state machine.
+  // Only transport delivery and the native model process are fixture ports.
+  const localStartsBeforeRemote = nativeStarts.length;
+  const remoteInput = { ...input, name: 'Remote Agent plan', agentDeviceId: remotePeer,
+    model: 'fixture-model', providerId: 'remote-provider' };
+  const remotePlan = await invoke('create', remoteInput);
+  const manualRemote = await invoke('run-now', remotePlan.id);
+  let [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
+  assert.equal(remoteRun.id, manualRemote.runId);
+  assert.equal(remoteRun.status, 'success', JSON.stringify(remoteRun));
+  assert.deepEqual(remoteStarts, [{ providerId: 'remote-provider', model: 'fixture-model' }]);
+  assert.equal(remoteSends.length, 1);
+  assert.equal((await storage.get(remoteRun.sessionId)).agentDeviceId, remotePeer);
+  assert.equal((await storage.get(remoteRun.sessionId)).workDir, profile);
+  await maker.closeSession(remoteRun.sessionId);
+
+  const automaticRemote = await invoke('create', { ...remoteInput, name: 'Automatic remote Agent plan', manual: false,
+    intervalMs: 250, kind: 'interval' });
+  for (let remaining = 125; remaining > 0; remaining--) {
+    [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    if (remoteRun?.status === 'success') break;
+    assert.notEqual(remoteRun?.status, 'failed', JSON.stringify(remoteRun));
+    await delay(80);
+  }
+  assert.equal(remoteRun?.status, 'success', JSON.stringify(remoteRun));
+  assert.equal(remoteSends.length, 2);
+  await maker.closeSession(remoteRun.sessionId);
+
+  remoteOnline = false;
+  await invoke('run-now', remotePlan.id);
+  [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
+  assert.equal(remoteRun.status, 'failed');
+  assert.match(remoteRun.errorMsg ?? '', /offline/i);
+  assert.equal(remoteStarts.length, 2);
+  remoteOnline = true;
+  remoteAccess = false;
+  remoteGeneration++;
+  await invoke('run-now', remotePlan.id);
+  [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
+  assert.equal(remoteRun.status, 'failed');
+  assert.equal(remoteStarts.length, 2);
+  remoteAccess = true;
+  loseCallReceipt = true;
+  await invoke('run-now', remotePlan.id);
+  loseCallReceipt = false;
+  assert.equal(remoteStarts.length, 3);
+  assert.equal(remoteSends.length, 3, 'the received input is never resent after a lost receipt');
+  assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start is used for any remote plan');
+  console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
+
+
   const confirmations = createHostConfirmations({ current: () => true });
   const localI18n = createMainI18n(() => ['zh-CN']);
   const tools = createHostToolService({
@@ -757,10 +875,16 @@ setInterval(() => {}, 1000);
     const readModels = async args => JSON.parse((await mcp.call('schedule_list_models', args)).content[0].text);
     const catalog = await readModels({ agent: 'claude-code' });
     assert.equal(catalog.ok, true, JSON.stringify(catalog));
-    assert.deepEqual(catalog.data.locations, [{ agentDeviceId: 'local', name: 'local' }]);
+    assert.deepEqual(catalog.data.locations, [
+      { agentDeviceId: 'local', name: 'local' },
+      { agentDeviceId: remotePeer, name: 'Fixture Agent computer' },
+    ]);
     const offered = catalog.data.claude_code.find(entry => entry.id === 'chosen-model');
     assert.equal(offered.defaultProviderId, 'chosen-source');
-    assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'REMOTE_UNSUPPORTED');
+    const remoteCatalog = await readModels({ agent: 'claude-code', agentDeviceId: remotePeer });
+    assert.equal(remoteCatalog.ok, true, JSON.stringify(remoteCatalog));
+    assert.equal(remoteCatalog.data.claude_code[0].defaultProviderId, 'remote-provider');
+    assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'PERMISSION_DENIED');
     // The actual Host Agent tool must stabilize locally saved hooks before the
     // ordinary timer can run them. Verify the result with a real subprocess.
     const mcpEngine = hostScheduler.mcp.getScheduler();
@@ -1264,6 +1388,7 @@ setInterval(() => {}, 1000);
   usageRecording?.close();
   await queue?.dispose();
   await maker?.shutdown();
+  await scheduledAgentHost?.abortAll();
   await host?.resetScheduler();
   if (database) { clearCurrentDbClient(database); await database.dispose(); }
   configureHostOwner({ userDataDir: profile, ownerId: null });
