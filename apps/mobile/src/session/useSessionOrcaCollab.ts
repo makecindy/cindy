@@ -47,7 +47,7 @@ import {
   readOrcaTeamLeadSessionId,
   type OrcaCollaborationSettings,
 } from '@cindy/maker-shared/orca-team';
-import { subscribeRemoteOrcaWorkerChanged } from '@/device-link/DeviceLinkContext';
+import { subscribeRemoteOrcaWorkerChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { canSubmitOrcaWorkerForm } from '@/session/ContextSheetCollabView';
 import {
   BUILTIN_ORCA_ROLE_ENTRIES,
@@ -83,6 +83,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
   isPluginEngineSessionKind,
+  useControlledRemotePluginEngines,
   usePluginEngines,
   type MobilePluginEngineSelection,
 } from '@/session/pluginEngines';
@@ -329,6 +330,8 @@ export function useOrcaWorkerForm(params: {
    * 说的是 Lead 已有的工作，这时还没有，不带出。
    */
   leadHasWork?: boolean;
+  /** False when the hosting screen is blurred; pauses plugin-engine push refreshes. */
+  screenFocused?: boolean;
 }) {
   const { maker, prefsScope, active, setSheetOpen, connectionEpoch, taskHostDeviceId, sshRemote } = params;
   const { t } = useTranslation();
@@ -1033,15 +1036,30 @@ export function useOrcaWorkerForm(params: {
     return true;
   }, [hostGroups]);
   const modelGroups = useHostModelGroupPickerOptions(hostGroups, form.modelGroup?.id ?? null, selectGroup, t);
-  // 插件引擎 Worker 仅限被控电脑本机运行（非 SSH、非远端执行设备；对齐 Desktop orcaWorkerCreationService）。
   const pluginEnginesAllowed = !sshRemote && !form.executionDeviceId && !!taskHostDeviceId;
   const localPluginEngines = usePluginEngines(
     maker,
     taskHostDeviceId,
     pluginEnginesAllowed && (active || modelPickerOpen),
+    params.screenFocused !== false,
   );
+  const { invoke } = useDeviceLink();
+  const remoteAllowed = pluginEnginesAllowed && workerAgentLocationSelectable;
+  const selectedDeviceId = form.agent === 'acp' ? form.agentDeviceId : null;
+  const remotePluginEngines = useControlledRemotePluginEngines({
+    controlledDeviceId: taskHostDeviceId,
+    enabled: remoteAllowed && (modelPickerOpen || (active && !!selectedDeviceId)),
+    discoverAll: modelPickerOpen,
+    pushRefreshActive: params.screenFocused !== false,
+    keepDeviceIds: selectedDeviceId ? [selectedDeviceId] : [],
+    invoke,
+    connectionEpoch,
+  });
+  const engines = useMemo(() => remoteAllowed
+    ? [...localPluginEngines.engines, ...remotePluginEngines.engines]
+    : localPluginEngines.engines, [localPluginEngines.engines, remoteAllowed, remotePluginEngines.engines]);
   const selectPluginEngine = useCallback((selection: MobilePluginEngineSelection): boolean => {
-    if (sshRemote || formRef.current.executionDeviceId || selection.deviceId) return false;
+    if (sshRemote || formRef.current.executionDeviceId || (selection.deviceId && !agentLocationSelectableRef.current)) return false;
     touchedRef.current = true;
     agentChosenRef.current = true;
     convergeGenRef.current += 1;
@@ -1056,19 +1074,18 @@ export function useOrcaWorkerForm(params: {
         effort: selection.effort ?? null,
         fast: false,
       },
-      // Lead 在另一台电脑时，省略 agentDeviceId 会被被控端继承为 Lead 位置导致插件引擎被拒；
-      // 显式传 null 固定在任务电脑本机运行。
-      ...(agentLocationSelectableRef.current ? { agentDeviceId: null } : {}),
+      ...(agentLocationSelectableRef.current ? { agentDeviceId: selection.deviceId ?? null } : {}),
     }));
     return true;
   }, [sshRemote]);
   const pickerPluginEngines = useMemo(() => (
-    pluginEnginesAllowed && localPluginEngines.engines.length > 0
+    pluginEnginesAllowed && engines.length > 0
       ? {
-          engines: localPluginEngines.engines,
+          engines,
           active: form.agent === 'acp' && form.model?.providerId
             ? {
                 providerId: form.model.providerId,
+                deviceId: selectedDeviceId,
                 modelId: form.model.id || PLUGIN_ENGINE_DEFAULT_MODEL,
                 ...(isPluginEngineEffort(form.model.effort) ? { effort: form.model.effort } : {}),
               }
@@ -1077,7 +1094,7 @@ export function useOrcaWorkerForm(params: {
           onOpen: localPluginEngines.refresh,
         }
       : undefined
-  ), [form.agent, form.model, localPluginEngines.engines, localPluginEngines.refresh, pluginEnginesAllowed, selectPluginEngine]);
+  ), [engines, form.agent, form.model, localPluginEngines.refresh, pluginEnginesAllowed, selectedDeviceId, selectPluginEngine]);
   const pickerAgents = useMemo<AgentKind[]>(() => [...agents], [agents]);
   const roles = useMemo(
     () => listedOrcaRoles(roleEntries ?? BUILTIN_ORCA_ROLE_ENTRIES, customRoleMode ? null : form.role),
@@ -1186,6 +1203,7 @@ export function useSessionOrcaCollab(params: {
   /** 被控电脑支持给 Worker 单独选 Agent 所在电脑(远程供应商)，见 useOrcaWorkerForm。 */
   workerAgentLocationSelectable?: boolean;
   workerModelGroupSelectable?: boolean;
+  screenFocused?: boolean;
 }) {
   const { maker, deviceId, sessionId, session, prefsScope, connectionEpoch, getProviders, enabled, sheetView, sheetOpen, setSheetView, setSheetOpen, openSession } = params;
   // 远端真实任务的团队在另一台电脑，不能走本机团队查询或嵌套开启协同。
@@ -1224,6 +1242,7 @@ export function useSessionOrcaCollab(params: {
     leadAgentDeviceId: session?.remoteHostId ? null : (session?.agentDeviceId ?? null),
     agentLocationSelectable: eligible && !session?.remoteHostId && params.workerAgentLocationSelectable === true,
     modelGroupSelectable: eligible && params.workerModelGroupSelectable === true,
+    screenFocused: params.screenFocused,
   });
 
   const [entryStatus, setEntryStatus] = useState<OrcaCollabEntryStatus>('loading');

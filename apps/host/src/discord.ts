@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { Agent as HttpAgent } from 'node:http';
-import { Agent as HttpsAgent } from 'node:https';
 import path from 'node:path';
-import type { Duplex } from 'node:stream';
-import WebSocket, { type ClientOptions } from 'ws';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
 import { createPersonalDiscordChannelAccess } from '../../desktop/src/main/im/discord/channelAccessCore.js';
 import { createDiscordFinalTextStorage } from '../../desktop/src/main/im/discord/finalTextStorageCore.js';
+import { openDiscordWebSocket } from '../../desktop/src/main/im/discord/gatewaySocket.js';
 import { createPersonalDiscordTransport } from '../../desktop/src/main/im/discord/personalTransport.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -21,7 +18,7 @@ import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 type Discord = ReturnType<typeof createPersonalDiscordTransport>;
 type ImHost = Parameters<typeof createPersonalDiscordTransport>[0];
 type Options = Parameters<typeof createPersonalDiscordTransport>[1];
-type MakeRequest = NonNullable<NonNullable<Options['gatewayOptions']>['makeRequest']>;
+type MakeRequest = Parameters<NonNullable<NonNullable<Options['gatewayOptions']>['makeRequest']>>[2];
 const TOKEN_KEY = 'discord-bot-token';
 const USER_KEY = 'discord-owner-user-id';
 
@@ -55,39 +52,6 @@ function requestDiscord(url: Parameters<MakeRequest>[0], init: Parameters<MakeRe
   }, assertCurrent);
   // The SDK uses the response's fetch-standard methods across undici versions.
   return response as ReturnType<MakeRequest>;
-}
-
-function openDiscordWebSocket(url: string, socketOptions: ClientOptions, assertActive: () => void): WebSocket {
-  const agent = new URL(url).protocol === 'wss:' ? new HttpsAgent() : new HttpAgent();
-  const connectDirect = agent.createConnection.bind(agent);
-  // Give the SDK a socket synchronously. Resolve the route at the actual dial so
-  // ws owns timeouts, connection errors and retries even while resolution is pending.
-  agent.createConnection = (options, callback) => {
-    if (!callback) throw new Error('Discord Gateway socket requires an Agent callback');
-    const done = callback as (error: Error | null, socket?: Duplex) => void;
-    const finish = (error: Error | null, socket: Duplex) => {
-      try {
-        assertActive();
-      } catch {
-        socket?.destroy();
-        done(new Error('Discord Gateway connection stopped'));
-        return;
-      }
-      done(error, socket);
-    };
-    void (async () => {
-      assertActive();
-      const proxyAgent = await createHostWebSocketAgent(url);
-      assertActive();
-      const socket = proxyAgent ? proxyAgent.createConnection(options, finish) : connectDirect(options);
-      if (socket) finish(null, socket);
-    })().catch(() => done(new Error('Discord Gateway route unavailable')));
-    return undefined;
-  };
-  const socket = new WebSocket(url, { ...socketOptions, agent });
-  // SDK teardown can remove its listener before a pending dial reports failure.
-  socket.on('error', () => {});
-  return socket;
 }
 
 export function createHostDiscord(ports: HostDiscordPorts) {
@@ -148,6 +112,7 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     admitMember: lane => imChatMembersAllowed('discord', im.botContextId, `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
     expiredCardNotice: () => t('imBot.text.discord.expiredCardNotice'),
     ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
+    lifecycleAnnouncement: false,
     ownerNoticeText: phase => t(`settings.discordBot.ownerNotice.${phase}`),
     gatewayOptions: {
       makeRequest: (url, init) => {
@@ -156,7 +121,7 @@ export function createHostDiscord(ports: HostDiscordPorts) {
       },
       createWebSocket: (url, options, isCurrent) => {
         const expected = connectionId;
-        return openDiscordWebSocket(url, options, () => {
+        return openDiscordWebSocket(url, options, createHostWebSocketAgent, () => {
           assertRunning();
           if (expected !== connectionId || !isCurrent()) throw new Error('Discord Gateway connection changed');
         });

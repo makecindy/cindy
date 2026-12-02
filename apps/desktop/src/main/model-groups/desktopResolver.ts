@@ -4,7 +4,7 @@
  */
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
-import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import type { ModelGroupAgentKind } from '../../shared/modelGroups.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -26,6 +26,7 @@ import { readProviderGroup } from '../provider-group/store.js';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog, readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
 import {
+  isSubscriptionPoolAccountCooling,
   listSubscriptionPoolSources,
   readSessionBoundSubscriptionAccount,
   onSubscriptionAccountsChanged,
@@ -36,7 +37,7 @@ import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
-import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact } from './resolver.js';
+import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact, type ModelGroupQuotaWindow } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
@@ -56,13 +57,16 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean }) {
+async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }) {
   const overview = getQuotaOverviewService();
-  overview.lease(QUOTA_LEASE_MS);
+  if (!options?.passive) overview.lease(QUOTA_LEASE_MS);
   const existing = overview.latest();
   const age = existing ? Date.now() - existing.builtAtMs : Number.POSITIVE_INFINITY;
   let build = existing;
-  if (options?.cached) {
+  if (options?.passive) {
+    // A task's balance is supplemental. Its scoped account reads may update it,
+    // but this path must not wake the global collection for every visible task.
+  } else if (options?.cached) {
     if (!existing || existing.stale || age >= QUOTA_STALE_OK_MS) void overview.fresh(0);
   } else if (existing && !existing.stale && age < QUOTA_STALE_OK_MS && !options?.dryRun) {
     // 近期已有新鲜快照：0ms 直接用，后台异步刷新供下次使用，消灭选路卡顿。
@@ -70,13 +74,14 @@ async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean }) {
   } else {
     build = await overview.fresh(options?.dryRun ? QUOTA_WAIT_MS : QUOTA_COLD_WAIT_MS);
   }
-  const byProvider = new Map<string, (ModelGroupTraceQuota & { scopedTo?: string | null })[]>();
+  const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   for (const source of build?.input.sources ?? []) {
     if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
     const windows = source.windows.map((window) => ({
       usedPercent: window.usedPercent,
       resetAtMs: window.resetsAtMs,
       windowMs: window.windowMinutes * 60_000,
+      ...(window.models !== undefined ? { models: window.models } : {}),
       ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
     }));
     const location = source.shared ? source.id : source.device?.id;
@@ -167,6 +172,7 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
   const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model.replace(/^chatgpt\//, ''));
   return {
     available: item.usable && modelOk
+      && !isSubscriptionPoolAccountCooling(providerId, accountId, model)
       && (!item.apiConnectionId || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
     label: accountDisplayLabel(item.label, index),
     running: item.running,
@@ -203,8 +209,10 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     })();
   }
   const view = desktopModelGroupRuntime.localProviderView(source.providerId);
-  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2) return Promise.resolve(null);
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent }).then((summary) => summary && {
+  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
+    return Promise.resolve(null);
+  }
+  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,

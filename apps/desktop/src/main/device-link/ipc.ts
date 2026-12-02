@@ -28,6 +28,7 @@ import { t } from '../i18n.desktop';
 import { createHash, randomBytes } from 'node:crypto';
 import { ipcMain, shell, clipboard, dialog, BrowserWindow } from 'electron';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
+import { isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
@@ -198,7 +199,7 @@ export interface DeviceLinkIpcDeps {
   /** Last verified control availability for a retained target; unknown stays permissive. */
   isPeerControlAvailable?(deviceId: string): boolean;
   /** Current presence authority, separate from the UI display projection. */
-  getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean };
+  getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean; remoteDesktopEnabled?: boolean };
   /** Whether a presence delta is newer than this directory request. */
   isPresenceFreshAfterRequest?(deviceId: string, requestEpoch: number): boolean;
   getState(): DeviceLinkState;
@@ -724,17 +725,45 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
+          const projectDesktopFlag = (
+            available: boolean,
+            preferCurrent: boolean,
+          ): { remoteDesktopEnabled?: boolean } => {
+            if (!available) return {};
+            const flag = preferCurrent
+              ? (typeof current?.remoteDesktopEnabled === 'boolean'
+                  ? current.remoteDesktopEnabled
+                  : device.remoteDesktopEnabled)
+              : (typeof device.remoteDesktopEnabled === 'boolean'
+                  ? device.remoteDesktopEnabled
+                  : current?.remoteDesktopEnabled);
+            return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
+          };
+          const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            return { ...device, online, remoteControlEnabled: available };
+            return {
+              ...deviceWithoutDesktop,
+              online,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, true),
+            };
           }
           if (evidence) {
             if (!evidence.online) {
-              return { ...device, ...(retained ? { online: true,
-                remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true } : { remoteControlEnabled: false }) };
+              const available = retained && nonMobile && controlAvailable && current?.disabled !== true;
+              return retained
+                ? { ...deviceWithoutDesktop, online: true, remoteControlEnabled: available, ...projectDesktopFlag(available, false) }
+                : { ...deviceWithoutDesktop, remoteControlEnabled: false };
             }
-            return { ...device, online: true, remoteControlEnabled: nonMobile && evidence.enabled === true };
+            const available = nonMobile && evidence.enabled === true;
+            return {
+              ...deviceWithoutDesktop,
+              online: true,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
           }
           // A bounded cached REST row is not new presence/control evidence.
           // Keep only the target whose current authenticated data path is verified.
@@ -744,13 +773,25 @@ export function handleListDevices(
             return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
           }
           if (current?.disabled === true) {
-            return { ...device, online: device.online === true || retained, remoteControlEnabled: false };
+            return { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
           }
           if (device.online === true) {
-            const enabled = device.remoteControlEnabled === true && controlAvailable;
-            return { ...device, ...(nonMobile && enabled ? { remoteControlEnabled: true } : { remoteControlEnabled: false }) };
+            const available = nonMobile && device.remoteControlEnabled === true && controlAvailable;
+            return {
+              ...deviceWithoutDesktop,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
           }
-          if (retained) return { ...device, online: true, remoteControlEnabled: nonMobile && controlAvailable };
+          if (retained) {
+            const available = nonMobile && controlAvailable;
+            return {
+              ...deviceWithoutDesktop,
+              online: true,
+              remoteControlEnabled: available,
+              ...projectDesktopFlag(available, false),
+            };
+          }
           return stale ? { ...device, online: false } : device;
         }),
         ...(stale ? { stale: true as const } : {}),
@@ -986,6 +1027,8 @@ export async function handleInvoke(
   // App RPCs require the dedicated Main/frame binding, including for remote cards.
   // Never forward Renderer-supplied View IDs through the general preload bridge.
   if (channel === MCP_APPS_INVOKE) throwIpcError('PERMISSION_DENIED', 'MCP_APP_FRAME_REQUIRED');
+  if (isGithubPluginWriteInvoke(channel, args))
+    throwIpcError('PERMISSION_DENIED', 'GitHub plugin attribution is Host-only');
   if (channel === PLUGIN_OAUTH_CHANNEL || channel === PLUGIN_SECRET_LOCAL_CHANNEL || channel === PLUGIN_CONNECTION_LOCAL_CHANNEL
     || channel === INPUT_HANDOFF_LOCAL_CHANNEL || channel === INPUT_HANDOFF_REMOTE_LOCAL_CHANNEL
     || channel === INPUT_HANDOFF_LOCAL_PICTURE_CHANNEL || channel === INPUT_HANDOFF_LOCAL_RAISE_CHANNEL || channel === INPUT_HANDOFF_REMOTE_PICTURE_CHANNEL

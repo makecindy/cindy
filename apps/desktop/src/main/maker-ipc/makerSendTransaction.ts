@@ -1,7 +1,7 @@
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { OWNER_REMOTE_INPUT, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import { TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -209,7 +209,6 @@ type MakerSendOptions = {
   classicalStyle?: string;
   /** Coordinator-transmitted provenance for device-link input.enqueue. */
   fromDeviceLinkClient?: boolean;
-  [OWNER_REMOTE_INPUT]?: true;
   /**
    * 远程设备来源(coordinator 从队列项透传,或直连 maker:send 的 IPC 边界按 invoke
    * context 盖章;wire 值在 stripMainOnlySendOpts 剥掉)。驱动 `[客户端说明]` 与
@@ -455,8 +454,6 @@ export interface MakerSendTransactionDeps {
   /** 把 Pi 原生 user entry id 补到已落库的 Cindy user 行，供会话树恢复附件。 */
   linkPiUserEntry?(sessionId: string, clientId: string, piEntryId: string): Promise<boolean | void>;
   readPiUserEntry?(sessionId: string, clientId: string): Promise<string | undefined>;
-  /** Prepare a per-input authority check against the actual runtime, not the preview. */
-  prepareRemoteDispatchGuard?(session: MakerSendTransactionSession): Promise<(() => void) | undefined>;
   beforeDispatchDirectUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   /** Capture product lifecycle state before async preparation; commit only at vendor dispatch. */
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
@@ -500,7 +497,6 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
-    ownerRemoteInput?: true;
   }): Promise<void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
   /**
@@ -762,15 +758,6 @@ export function containsManagedAttachment(value: unknown): boolean {
  * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
  * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
  */
-function needsRemoteModelDispatchGuard(opts: MakerSendOptions): boolean {
-  // The symbol is present on direct IPC and live queue dispatch. On restart, use
-  // the existing main-stamped queue provenance to keep the dispatch restriction.
-  // This fallback never enables the separate same-account routing exception.
-  // A shared task carries its own access check.
-  return opts[OWNER_REMOTE_INPUT] === true
-    || (opts.fromDeviceLinkClient === true && !opts.persistUserMessage?.sharedTaskAuthor);
-}
-
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
   async function loadExtraDirsIfNeeded(
     sessionId: string,
@@ -1313,18 +1300,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
-      const ownerRemoteInput = requestedSendOpts[OWNER_REMOTE_INPUT] === true;
       try {
         await deps.applyPendingAgentSwitch?.(
           sessionId,
-          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume || ownerRemoteInput ? {
+          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume ? {
             ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
             ...(scheduled ? { scheduled: true } : {}),
             ...(clientId ? { clientId } : {}),
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
-            ...(ownerRemoteInput ? { ownerRemoteInput: true } : {}),
           } : undefined,
         );
       } catch (error) {
@@ -2120,17 +2105,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         // another Cindy row. Keep later manual Retry attached to the active entry.
         const transcriptUserClientId = persistUserMessage?.clientId
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
-        const assertRemoteDispatch = needsRemoteModelDispatchGuard(requestedSendOpts)
-          ? await deps.prepareRemoteDispatchGuard?.(sess) : undefined;
-        const beforeProviderStart = deps.beforeProviderStart || assertRemoteDispatch
+        const beforeProviderStart = deps.beforeProviderStart
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
-              await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
+              await deps.beforeProviderStart!(sessionId, finalFenceSendOpts);
               so.signal?.throwIfAborted();
-              // The launcher's durable write can yield while access is revoked.
+              // The launcher's durable write can yield while an App is revoked.
               await assertAppCurrent?.();
-              assertRemoteDispatch?.();
             }
           : assertAppCurrent;
         // Cross-task mail uses the session binding; question answers carry their own scoped route.
@@ -2331,13 +2313,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
-            assertRemoteDispatch?.();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
             const original = so.directSessionRecovery;
             if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
               || original.planMode !== sess.stablePlanModeState?.enabled)) {
-              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before usage-limit recovery');
+              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before direct session recovery');
             }
             if (persistUserMessage?.shouldBroadcast && !persistUserMessage.shouldBroadcast()) {
               throwIpcError(

@@ -39,11 +39,13 @@ import {
   isCustomRoutedProvider,
 } from '@cindy/model-providers';
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
+import { joinAnthropicMessagesUrl } from '@cindy/responses-anthropic-bridge';
 
 import { getActiveCatalog } from './active-catalog.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { sessionModelInterface, assertModelInterfaceAvailable } from './session-model-interface.js';
 import { routeLookupModelId } from './claude-model-id.js';
+import { anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getSessionProvider } from './session-provider-store.js';
 
 /**
@@ -641,9 +643,11 @@ export function providerRoutingForModel(
 
 /** Pin only the model transport. Live credentials, provider disable and namespace
  * restrictions still come from the current connection. */
-export function sessionProviderRoutingForModel(sessionId: string, provider: Provider, agent: AgentKind, wireModel?: string): RoutingDescriptor | null {
+export function sessionProviderRoutingForModel(
+  sessionId: string, provider: Provider, agent: AgentKind, wireModel?: string, options?: { readOnly?: boolean },
+): RoutingDescriptor | null {
   const model = provider.models[agent]?.find(m => m.id === wireModel);
-  const selected = model && sessionModelInterface(sessionId, provider.id, agent, model, getActiveCatalog().modelRegistry);
+  const selected = model && sessionModelInterface(sessionId, provider.id, agent, model, getActiveCatalog().modelRegistry, undefined, options);
   const pinned = selected ? { ...provider, models: { ...provider.models,
     [agent]: provider.models[agent]?.map(m => m.id === wireModel ? modelWithInterface(m, selected) : m),
   } } : provider;
@@ -1122,6 +1126,49 @@ function hasImplicitLocalBridgeCandidate(modelId: string, agent: AgentKind): boo
     const wire = implicitBridgeWire(providerRoutingForModel(provider, agent, modelId), agent);
     return wire === 'openai-chat' || wire === 'anthropic-messages' || wire === 'google-generative-ai' || (agent === 'claude-code' && wire === 'openai-responses');
   });
+}
+
+/** #14219: decide on the selected transport, not the connection name or model brand. */
+export function needsClaudeMidConversationSystemFallback(opts: {
+  sessionId?: string;
+  providerId?: string | null;
+  wireModel: string;
+}): boolean | Promise<boolean> {
+  const agent = 'claude-code';
+  const catalog = getActiveCatalog();
+  const boundProvider = opts.providerId === undefined && opts.sessionId
+    ? getSessionProvider(opts.sessionId) : opts.providerId;
+  if (boundProvider) return matchesCommandCodeMessagesRoute(boundProvider, opts.wireModel, opts.sessionId);
+  if (isAnthropicWireModel(opts.wireModel, anthropicCatalogModelIds(catalog))) return false;
+  const model = opts.wireModel.replace(/\[1m\]$/, '');
+  if (!hasImplicitLocalBridgeCandidate(model, agent)) return false;
+  return connectedDefaultProviderForModel(model, agent).then(source =>
+    source.kind === 'provider' && matchesCommandCodeMessagesRoute(source.provider.id, opts.wireModel),
+  );
+}
+
+function matchesCommandCodeMessagesRoute(providerId: string, wireModel: string, sessionId?: string): boolean {
+  const agent = 'claude-code';
+  if (providerId === 'xd' || isProviderRouteMutationInProgress(providerId)) return false;
+  const provider = getActiveCatalog().providers.find(p => p.id === providerId);
+  if (!provider) return false;
+  const modelId = routeLookupModelId(provider, wireModel);
+  const routing = sessionId
+    ? sessionProviderRoutingForModel(sessionId, provider, agent, modelId, { readOnly: true })
+    : providerRoutingForModel(provider, agent, modelId);
+  if (!routing?.upstream || routing.disabled || routing.authStrategy === 'gateway-key'
+    || !routingServesWireModel(routing, modelId) || implicitBridgeWire(routing, agent) !== 'anthropic-messages') {
+    return false;
+  }
+  const model = provider.models[agent]?.find(m => m.id === modelId);
+  const api = model && modelWithInterface(model, routing.modelInterface).api;
+  if (api && api !== 'anthropic-messages') return false;
+  try {
+    const url = new URL(joinAnthropicMessagesUrl(routing.upstream, routing.requestPath ?? '/v1/messages'));
+    return url.origin === 'https://api.commandcode.ai' && url.pathname === '/provider/v1/messages';
+  } catch {
+    return false;
+  }
 }
 
 function uniqueProviderForModel(modelId: string, agent: AgentKind) {

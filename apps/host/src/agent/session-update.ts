@@ -7,6 +7,8 @@ import { sessions as sessionTable } from '../../../desktop/src/main/localDb/sche
 import { sessionPatchToRow, sessionToCamel } from '../../../desktop/src/main/localDb/mapper.ts';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
+import { assertTaskNotBusyForArchive } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { assertSessionContextWindowBudgetPatch } from '../../../desktop/src/main/localDb/sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../../../desktop/src/main/localDb/sessionSettingsOnlyPatch.ts';
 import { touchRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
@@ -75,6 +77,8 @@ const DEDICATED_ENTRIES: Record<string, string> = {
  * one published. The other fields are written here.
  */
 export function createHostSessionUpdate(deps: {
+  /** Refuse archiving while a turn, background work, or provisional creation is active. */
+  isBusyForArchive(sessionId: string): boolean;
   /** The session settings write with the budget hook (runtime-selection.ts persistSessionFields). */
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
   publish(event: Record<string, unknown>): void;
@@ -98,10 +102,16 @@ export function createHostSessionUpdate(deps: {
   const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
     assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }) => {
     const db = dbClient.drizzle;
+    if (patch.status === 'archived' || patch.status === 'deleted') {
+      // Reject a managed task before any write, with the same receipt as on Desktop.
+      await assertGenericSessionLifecycleAllowed(db, sessionId);
+      assertWriteAllowed();
+    }
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
     await assertReviewSessionPatchAllowed({ db, sid: sessionId, p: patch });
+    if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
     const beforeMove = await prepareSessionWorkingDirMove(explicitPorts<Parameters<typeof prepareSessionWorkingDirMove>[0]>({
       db, sid: sessionId, p: patch,
       moveGuard: undefined, // see the entry below
@@ -171,6 +181,7 @@ export function createHostSessionUpdate(deps: {
     let deletedSideChats: Array<{ sessionId: string }> = [];
     if (terminal) {
       assertWriteAllowed();
+      if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
       const txResult = await dbClient.tx('sessions.setTerminalStatus', {
         sessionId, status: patch.status,
         ...(options?.deleteTarget ? { deleteTarget: options.deleteTarget } : {}),

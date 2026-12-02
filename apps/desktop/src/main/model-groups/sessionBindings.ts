@@ -10,11 +10,13 @@ import {
   findModelGroupRoute,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupAgentDeviceId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   sanitizeModelGroupSelection,
   type ModelGroupAgentKind,
+  type ModelGroupDeferredChoice,
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
@@ -53,6 +55,18 @@ function filePath(): string | null {
 
 function validSessionId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= SESSION_ID_MAX;
+}
+
+export function sanitizeModelGroupDeferredChoice(raw: unknown): ModelGroupDeferredChoice | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { effort, fastMode, location } = raw as Record<string, unknown>;
+  const rawDeviceId = (location as { agentDeviceId?: unknown } | null)?.agentDeviceId;
+  const agentDeviceId = rawDeviceId === null ? null : modelGroupAgentDeviceId(rawDeviceId);
+  return {
+    ...(typeof effort === 'string' && /^[a-z]{1,32}$/.test(effort) ? { effort } : {}),
+    ...(typeof fastMode === 'boolean' || fastMode === 'ultrafast' ? { fastMode } : {}),
+    ...(rawDeviceId === null || agentDeviceId ? { location: { agentDeviceId } } : {}),
+  };
 }
 
 function binding(value: unknown): ModelGroupSessionBinding | null {
@@ -267,7 +281,7 @@ export function unbindModelGroupSession(sessionId: string, now: number = Date.no
   const wasDetached = state.detached.has(sessionId);
   state.detached.set(sessionId, now);
   if (hadBinding || !wasDetached) {
-    writeTo(file, state);
+    if (!writeTo(file, state)) return false;
     notifyBindingChanged(sessionId);
   }
   return hadBinding;
@@ -313,6 +327,7 @@ export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessi
 }
 
 export interface ModelGroupSessionTarget {
+  status?: string;
   agentKind?: string | null;
   providerId?: string | null;
   model?: string | null;
@@ -325,7 +340,7 @@ export interface PendingModelGroupTarget extends ModelGroupSessionTarget {
   pickedKey?: string | null;
 }
 
-function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
+export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
   if (!target || !target.providerId || !target.model) return false;
   const kind = target.agentKind === 'claude-code' ? 'cc' : target.agentKind;
   if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return false;
@@ -371,11 +386,19 @@ export function projectModelGroupSessionBinding(params: {
   config: ModelGroupsConfig;
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
+  deferredRoute?: ModelGroupSelection;
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending } = params;
-  if (!entry) return null;
-  const route = findModelGroupRoute(config, entry.selection);
+  const { binding: entry, config, current, pending, deferredRoute } = params;
+  const selection = deferredRoute ?? entry?.selection;
+  if (!selection) return null;
+  const route = findModelGroupRoute(config, selection);
   if (!route) return null;
+  if (deferredRoute) return {
+    selection, routeName: route.parent?.name ?? route.name,
+    ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
+    autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+  };
+  if (!entry) return null;
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
   // 手动选具体模型时立即退出托管展示，即使它正好是路由当前的模型。
   // 经路由切入其他成员时，发前即显示托管(带 pendingSwitch)。

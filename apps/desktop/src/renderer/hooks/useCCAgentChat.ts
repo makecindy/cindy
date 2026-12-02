@@ -100,6 +100,7 @@ interface UseCCAgentChatReturn {
   pendingQueueLength: number;
   /** F-QUEUE-DEFER: 队列里"还没进消息流"的全部消息(头→尾,head=最先派发)。 */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: SessionChatState['unsentInputs'];
   /** 正在尝试插话投递的队列项 clientId。 */
   steeringQueueClientIds: string[];
   /** 当前引擎不能同轮插话：不提供插话入口，消息等这一轮结束再发。 */
@@ -262,7 +263,11 @@ interface UseCCAgentChatReturn {
   /** F-AUQ-DRAFT: Persist in-progress wizard state for the current question batch. */
   setAskUserDraft: (next: AskUserDraft | null) => void;
   /** F7.4/F7.5: Answer a pending ask-user-question */
-  answerUserQuestion: (requestId: string, answers: Record<string, string>) => void;
+  answerUserQuestion: (
+    requestId: string,
+    answers: Record<string, string>,
+    optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+  ) => void;
   /** FP-3: Currently pending plan review */
   pendingPlanReview: PendingPlanReview | null;
   /** FP-3: Respond to a pending plan review */
@@ -648,9 +653,13 @@ export function useCCAgentChat(
   );
 
   const answerUserQuestion = useCallback(
-    (requestId: string, answers: Record<string, string>) => {
+    (
+      requestId: string,
+      answers: Record<string, string>,
+      optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.answerUserQuestion(sessionId, requestId, answers);
+      makerChatStore.answerUserQuestion(sessionId, requestId, answers, optionsOrAttachments);
     },
     [sessionId],
   );
@@ -874,6 +883,7 @@ export function useCCAgentChat(
     isAgentBusy,
     pendingQueueLength,
     pendingQueue: lightState.pendingQueue,
+    unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
     queuePaused: lightState.queuePaused,

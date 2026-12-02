@@ -201,6 +201,24 @@ async function setup(storage = disk()) {
   };
 }
 
+// P3-3 (#14058), unit: a pending v1 receipt used to run the history
+// confirmation loop, but a retained-input projection proves ownership.
+it('hands a retained input to the host timeline without retrying delivery or checking history', async () => {
+  const { store, deps, runner } = await setup();
+  const record = message();
+  const prepared = await deps.prepare(record);
+  await store.add({ ...record, state: 'confirming', prepared, enqueueStarted: true });
+  deps.projection.mockResolvedValue({ ...EMPTY_INPUT_PROJECTION, ...projection(record.item.clientId, 'pending'),
+    sessionId: record.item.sessionId, unsentInputs: [{ item: prepared, generation: 'retained-generation' }] });
+  await runner.run();
+  expect(deps.history).not.toHaveBeenCalled();
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    item: record.item, cleanupOutcome: 'accepted',
+  }), false);
+  expect(store.getSnapshot()).toEqual([]);
+});
+
 // Unit: a killed phone can have a submitted first input but no host task.
 // Existing receipt tests start with the task present. Restart from the persisted record
 // and distinguish a missing host task, a lost create ACK and a deletion tombstone.

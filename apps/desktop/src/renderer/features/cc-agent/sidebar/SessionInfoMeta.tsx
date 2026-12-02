@@ -15,9 +15,9 @@ import { prNumberLabel } from '@cindy/maker-shared';
  *     裁决:仿顶栏,状态颜色只上在 icon 上,`#号` 文字用信息槽常规灰):形状表
  *     PR_STATUS_ICON + 侧栏 open 绿按表面取(prStatusIconColor;浅 `#2EA043` /
  *     深 `#3FB950`);其它三态仍走 PR_STATUS_COLOR。open/draft 且有未解决
- *     review thread 时 icon 右上角打 `--status-bar-accent` 静点。状态未加载 /
+ *     review thread 或 CI 检查失败时 icon 右上角打 `--status-bar-accent` 静点。状态未加载 /
  *     no-token / 查询失败时 icon 降级 GitPullRequest + tertiary 灰(号码本地
- *     就有)。文字状态与未解决条数放 hover。
+ *     就有)。文字状态、未解决条数与失败检查数放 hover。
  *   - tokens:session.totalTokenUsage,formatCompactTokens 缩写(1.4M / 320k),
  *     无单位后缀(与费用的货币前缀天然区分);0 视为无数据不显示。
  *   - cost:优先 totalMoney(区域币种 $/¥),回退 legacy totalCostUsd;
@@ -54,7 +54,7 @@ import {
   hslTripletLightness,
   prIconSurface,
   prStatusIconColor,
-  shouldShowPrUnresolvedDot,
+  shouldShowPrAttentionDot,
 } from '../gitContextPrVisuals';
 import { formatSidebarTime, formatSidebarTimeAbsolute } from '../lib/formatSidebarTime';
 import type { TaskInfoField } from '../hooks/useTaskInfoFields';
@@ -184,7 +184,8 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
   const status = usePrStatus(prRef.sessionId, prStatusKey(prRef));
   const kind = status?.ok ? status.status : null;
   const unresolvedCount = status?.ok ? status.unresolvedCount : null;
-  const showDot = shouldShowPrUnresolvedDot(kind, unresolvedCount);
+  const failedChecksCount = status?.ok ? (status.checks?.failed ?? null) : null;
+  const showDot = shouldShowPrAttentionDot(kind, unresolvedCount, failedChecksCount);
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
   const color = prStatusIconColor(
     kind,
@@ -195,13 +196,18 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
     }),
     status?.ok ? status.conflicts : null,
   );
-  const baseTitle = kind
-    ? `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)} · ${t(`ccAgent.gitContext.pr.status.${kind}`)}`
-    : `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)}`;
-  const title =
-    showDot && unresolvedCount
-      ? `${baseTitle} · ${t('ccAgent.gitContext.pr.unresolved', { count: unresolvedCount })}`
-      : baseTitle;
+  const titleParts = [
+    kind
+      ? `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)} · ${t(`ccAgent.gitContext.pr.status.${kind}`)}`
+      : `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)}`,
+  ];
+  if (showDot && unresolvedCount && unresolvedCount > 0) {
+    titleParts.push(t('ccAgent.gitContext.pr.unresolved', { count: unresolvedCount }));
+  }
+  if (showDot && failedChecksCount && failedChecksCount > 0) {
+    titleParts.push(t('ccAgent.gitContext.pr.checksFailed', { count: failedChecksCount }));
+  }
+  const title = titleParts.join(' · ');
   return (
     <span className="flex shrink-0 items-center gap-0.5 font-mono" title={title}>
       <span className="relative shrink-0">
