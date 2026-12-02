@@ -149,4 +149,41 @@ describe('SortableList native drop disposition', () => {
     expect(rowIds(list)).toEqual(['a', 'b']);
     expect(onReorder).toHaveBeenCalledWith(['b', 'a']);
   });
+
+  // 折叠项目列表需要起止索引区分上拖/下拖方向；传入 onReorderMove 时只触发它而不重复调用 onReorder。
+  it('reports movedId and indices through onReorderMove without double-calling onReorder', () => {
+    const onReorder = vi.fn();
+    const onReorderMove = vi.fn();
+    const { container } = render(
+      <SortableList
+        items={['a', 'b', 'c']}
+        getId={(id) => id}
+        onReorder={onReorder}
+        onReorderMove={onReorderMove}
+        renderItem={(id) => <span>{id}</span>}
+        forceFallback={false}
+      />,
+    );
+    const list = container.firstElementChild as HTMLElement;
+    const instance = sortableMock.MockSortable.instances[0];
+    const onStart = callback<() => void>(instance.options, 'onStart');
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const moved = list.children[2] as HTMLElement;
+
+    sortableMock.MockSortable.active = instance;
+    onStart();
+    list.insertBefore(moved, list.children[0] ?? null);
+    (list.children[0] as HTMLElement).dispatchEvent(new Event('drop', { bubbles: true }));
+
+    onEnd({ item: moved, from: list, oldIndex: 2, newIndex: 0 });
+
+    expect(rowIds(list)).toEqual(['a', 'b', 'c']);
+    expect(onReorder).not.toHaveBeenCalled();
+    expect(onReorderMove).toHaveBeenCalledWith({
+      movedId: 'c',
+      oldIndex: 2,
+      newIndex: 0,
+      newOrderIds: ['c', 'a', 'b'],
+    });
+  });
 });

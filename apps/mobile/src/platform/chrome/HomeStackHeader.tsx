@@ -5,7 +5,7 @@ import { Stack } from 'expo-router';
 import { useAnimationVisibilityBridge } from '@/hooks/useLoopingAnimation';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { useTheme } from '@/theme';
-import { navigationChrome, spacing } from '@/theme/tokens';
+import { iconSize, navigationChrome, spacing } from '@/theme/tokens';
 import { homeMenuArtworkSize, homeMenuIcon } from './homeMenuIcon';
 
 /**
@@ -25,6 +25,7 @@ export function centeredHomeTitleWidth(barWidth: number, trailingItems: number):
 export const HomeStackHeader = memo(function HomeStackHeader({
   title,
   menuA11y,
+  menuAvatar,
   menuTestID,
   onOpenMenu,
   keepMenuTopLeft = false,
@@ -33,6 +34,7 @@ export const HomeStackHeader = memo(function HomeStackHeader({
 }: {
   title: ReactNode;
   menuA11y: string;
+  menuAvatar?: { artwork: ReactNode; value: string };
   menuTestID: string;
   onOpenMenu(): void;
   keepMenuTopLeft?: boolean;
@@ -54,6 +56,7 @@ export const HomeStackHeader = memo(function HomeStackHeader({
     }, MENU_SETTLE_MS);
   } : undefined;
   const visibleTitle = useAnimationVisibilityBridge(title);
+  const visibleAvatar = useAnimationVisibilityBridge(menuAvatar?.artwork);
   return <>
     <Stack.Screen options={{
       headerBackVisible: false, headerShadowVisible: false, headerShown: true,
@@ -62,12 +65,12 @@ export const HomeStackHeader = memo(function HomeStackHeader({
     }} />
     <Stack.Header style={{ backgroundColor: 'transparent', color: colors.textPrimary, shadowColor: 'transparent' }} />
     <Stack.Toolbar placement="left">
-      {keepMenuTopLeft ? (
-        // Duo keeps the menu at top left, inside the native bar's hit surface.
+      {menuAvatar || keepMenuTopLeft ? (
         <Stack.Toolbar.View hidesSharedBackground>
           <View ref={menuRef} onLayout={measureMenu} style={styles.menu}>
-            <HomeHeaderGlassButton accessibilityLabel={menuA11y} onPress={onOpenMenu} testID={menuTestID} artworkSize={homeMenuArtworkSize}>
-              <Image source={homeMenuIcon} tintColor={colors.textPrimary} style={styles.artwork} />
+            <HomeHeaderGlassButton accessibilityLabel={menuA11y} accessibilityValue={menuAvatar?.value}
+              onPress={onOpenMenu} testID={menuTestID} artworkSize={menuAvatar ? iconSize.display : homeMenuArtworkSize}>
+              {menuAvatar ? visibleAvatar : <Image source={homeMenuIcon} tintColor={colors.textPrimary} style={styles.artwork} />}
             </HomeHeaderGlassButton>
           </View>
         </Stack.Toolbar.View>

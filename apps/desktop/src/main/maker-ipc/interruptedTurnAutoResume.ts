@@ -151,17 +151,19 @@ function isStreamTruncationError(signals: InterruptedTurnErrorSignals): boolean 
  * 4xx／鉴权／额度等拒绝信号，再走临时网络／过载文案兼容。
  */
 /**
- * 这类 reason 表示 turn **已经被上游 / daemon accept** 之后卡死，不是 admission 失败。
+ * 这类 reason 表示 turn **已经被上游 / daemon accept** 之后中断或卡死，不是 admission 失败。
  *
  * 自动续跑只能发 CONTINUE，不能克隆原始用户 prompt：本 turn 可能已经跑过工具、写过
- * 文件，即使 DB 里还没有 assistant 行（心跳 zombie 就是这种形态）。
+ * 文件，即使 DB 里还没有 assistant 行（心跳 zombie 或插件引擎更新重启导致的 `acp-agent-exited`
+ * 都是这种形态）。同时它允许已批准的续跑跨过随后 250ms terminal-error drain 触发的 unexpected close。
  * `empty-response` / 流截断可以发生在零副作用的 admission 阶段，克隆原文仍然安全。
  */
 export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
   return (
     reason === 'turn_no_event_timeout' ||
     reason === 'upstream_response_idle_timeout' ||
-    reason === 'codex_reconnect_stalled'
+    reason === 'codex_reconnect_stalled' ||
+    reason === 'acp-agent-exited'
   );
 }
 

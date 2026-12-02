@@ -252,12 +252,15 @@ it.each([
   expect(dispatcher.pendingCount()).toBe(0);
 });
 
-// Unit: older coverage saw only the direct upgrade response. Drop the terminal response to exercise receipt recovery.
+// 测试价值（unit）：经 Agent 更新和真实 Host 管理器观察批准、取消及回执恢复。
+// 依据：远程插件管理协议要求中断答复绑定当前警告；带 2 个活跃回合的确认以前会被 Host 拒绝。
 it.each([
   { loseReply: false, loaded: true },
   { loseReply: true, loaded: true },
   { loseReply: true, loaded: false },
-])('keeps versions for the exact remote update with loseReply=$loseReply and loaded=$loaded', async ({ loseReply, loaded }) => {
+  { loseReply: false, loaded: true, runningEngineTurnCount: 2, approved: true },
+  { loseReply: false, loaded: true, runningEngineTurnCount: 2, approved: false },
+])('binds the remote update result to loseReply=$loseReply, loaded=$loaded, runningEngineTurnCount=$runningEngineTurnCount and approved=$approved', async ({ loseReply, loaded, runningEngineTurnCount, approved = true }) => {
   const f = fixture();
   const [publicCopy, orgCopy] = f.ghosts;
   f.deps.agentOperation = async (ghost, request) => {
@@ -273,21 +276,26 @@ it.each([
     assertCurrent();
     const accepted = await prompt({
       initiator: 'user', origin: 'market',
+      ...(runningEngineTurnCount === undefined ? {} : { runningEngineTurnCount }),
       facts: { kind: 'update', ghostId: 'weather', name: 'Weather', version: '2.0.0',
         previousVersion: '1.0.0', added: [], removed: [], unchangedCount: 0, builtinOauthClientChanged: false },
     });
-    expect(accepted).toBe(true);
+    if (!accepted) throw Object.assign(new Error('Update cancelled'), { code: 'MUTATION_CANCELLED' });
     expect(options.expectedInstalledApproval).toBe(ghostInstallApprovalToken(orgCopy.approval));
     orgCopy.manifest = { ...orgCopy.manifest, version: '2.0.0' };
     return { ghost: orgCopy };
   });
   let dropCompletion = loseReply;
+  const answers: unknown[] = [];
   const options: Parameters<typeof createRemotePluginAgent>[0] = {
     device: 'desktop-b', assertCurrent: () => {},
     invoke: async (device, _channel, args, options) => {
       expect(device).toBe('desktop-b');
       options.preSend();
-      const result = await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]);
+      const request = parseRemoteActionInvokeRequest(args[0]);
+      if (!request) throw new Error('Invalid device resource request');
+      if (request.actionId === 'management:answer') answers.push(request.input);
+      const result = await f.service.invoke('desktop-a', request);
       if (dropCompletion && (result.result as PluginManagementReceipt)?.phase === 'succeeded') {
         dropCompletion = false;
         const error = new DeviceLinkError('INVOKE_TIMEOUT', 'receipt response lost');
@@ -298,11 +306,22 @@ it.each([
     },
   };
   const remote = createRemotePluginAgent(options);
-  const consent = vi.fn(async () => true);
+  const consent = vi.fn<Parameters<typeof remote.update>[1]>(async () => approved);
   const bound = { ghostId: 'weather', namespace: 'org-acme', pluginId: 'market-org-weather', releaseId: 'release-2' };
   expect(await remote.update({ ...bound, namespace: null }, consent)).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
   expect(f.deps.market.install).not.toHaveBeenCalled();
   const result = await remote.update(bound, consent);
+  expect(consent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ initiator: 'agent' }));
+  expect(consent.mock.calls[0][0].runningEngineTurnCount).toBe(runningEngineTurnCount);
+  expect(answers).toEqual([{
+    operationId: operationIdFrom(result), requestId: expect.any(String), confirmed: approved,
+    ...(approved && runningEngineTurnCount ? { interruptEngineTurns: true } : {}),
+  }]);
+  if (!approved) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(orgCopy.manifest.version).toBe('1.0.0');
+    return;
+  }
   if (loseReply) {
     expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', reason: 'INVOKE_TIMEOUT' });
     // A later deployment must not redefine the completed operation's result.
@@ -315,7 +334,6 @@ it.each([
     plugin_id: 'market-org-weather', release_id: 'release-2',
     previous_version: '1.0.0', installed_version: '2.0.0', loaded_version: loaded ? '2.0.0' : null,
   });
-  expect(consent).toHaveBeenCalledOnce();
   expect(f.deps.market.install).toHaveBeenCalledOnce();
   expect(publicCopy.manifest.version).toBe('1.0.0');
 });
@@ -473,15 +491,18 @@ it('keeps the published package size in peer snapshots, pages, recommendations, 
     publishers === 'public' ? [item, community] : [item];
   f.deps.market.detail = async () => ({ ...item, manifest: f.ghosts[0].manifest });
 
+  // The service layer has no attribution projection here: an installed item reaches a peer as 'unattributed' (V2.10).
+  const peerItem = { ...item, installedOperationAttribution: 'unattributed' };
+  const peerCommunity = { ...community, installedOperationAttribution: 'unattributed' };
   const full = await f.invoke('snapshot', {});
-  expect(full).toHaveProperty('market.items', [item]);
-  expect(await f.invoke('snapshot', { read: 'catalog' })).toEqual({ ...page, items: [item] });
+  expect(full).toHaveProperty('market.items', [peerItem]);
+  expect(await f.invoke('snapshot', { read: 'catalog' })).toEqual({ ...page, items: [peerItem] });
   // Unit: older controllers reject an entire pool with a community row. Only
   // the exact opt-in on the existing snapshot request can include one.
-  expect(await f.invoke('snapshot', { read: 'recommendations' })).toEqual([item]);
-  expect(await f.invoke('snapshot', { read: 'recommendations', query: { publishers: ['public'] } })).toEqual([item]);
-  expect(await f.invoke('snapshot', { read: 'recommendations', query: { publishers: 'public' } })).toEqual([item, community]);
-  expect(await f.invoke('market-detail', { pluginId: item.pluginId })).toEqual({ ...item, manifest: f.ghosts[0].manifest });
+  expect(await f.invoke('snapshot', { read: 'recommendations' })).toEqual([peerItem]);
+  expect(await f.invoke('snapshot', { read: 'recommendations', query: { publishers: ['public'] } })).toEqual([peerItem]);
+  expect(await f.invoke('snapshot', { read: 'recommendations', query: { publishers: 'public' } })).toEqual([peerItem, peerCommunity]);
+  expect(await f.invoke('market-detail', { pluginId: item.pluginId })).toEqual({ ...peerItem, manifest: f.ghosts[0].manifest });
 });
 
 const flush = async () => {
@@ -780,6 +801,77 @@ describe('remote plugin management receipt boundaries', () => {
     expect((await f.read()).disabled).toEqual([installedGhostStoragePart(f.ghosts[0])]);
     expect(f.deps.projects!.setDisabled).toHaveBeenCalledTimes(1);
   });
+  /* 测试价值（契约 V2.9，PR #12731）
+   * - 生产入口与可观察结果：RemotePluginManagement.invoke 的 begin（install 更新）、market-detail 与 catalog；
+   *   交给安装出口的远程操作参数、响应里的 installedOperationId。
+   * - 缺口：回执过期后控制端需要 Host 返回的操作级证据；它只能对发起那次操作的控制端可见，否则同账号的另一台
+   *   控制端可在原操作被清掉后复用同一操作号冒认。
+   * - 最小失败输入：phone-a 发起一次更新；phone-a 与 desktop-b 各读一次详情；服务层条目自带该字段时。
+   * - tier：unit（fake 依赖，假定时器）。
+   */
+  it('passes the operation and its controller to the installer and projects the evidence only to that controller', async () => {
+    const f = fixture();
+    await f.invoke('begin', {
+      operationId: 'op-0000000000000001', kind: 'install', pluginId: 'plugin-weather', expectedReleaseId: 'release-2',
+      expectedInstalledApproval: ghostInstallApprovalToken(f.ghosts[0].approval),
+    }, 'phone-a', installedGhostStoragePart(f.ghosts[0]));
+    await flush();
+    expect(vi.mocked(f.deps.market.install).mock.calls[0]?.[5]).toEqual({ operationId: 'op-0000000000000001', controller: 'phone-a' });
+
+    const item = { pluginId: 'plugin-weather', installState: 'installed', installedOperationId: 'from-service' };
+    f.deps.market.detail = vi.fn(async () => item as never);
+    // Without the Host projection the field never leaves, even if a lower layer set it.
+    expect(await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'phone-a')).not.toHaveProperty('installedOperationId');
+    const installedOperations = vi.fn(async (items: readonly PluginMarketItem[], controller: string) => items.map((entry) => (
+      { ...entry, ...(controller === 'phone-a'
+        ? { installedOperationId: 'op-0000000000000001', installedOperationAttribution: 'self' as const } : {}) })));
+    f.deps.market.installedOperations =
+      installedOperations as unknown as NonNullable<NonNullable<RemotePluginManagementDeps['market']>['installedOperations']>;
+    expect(await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'phone-a'))
+      .toMatchObject({ installedOperationId: 'op-0000000000000001' });
+    expect(installedOperations.mock.calls.at(-1)?.[1]).toBe('phone-a');
+    await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'desktop-b');
+    expect(installedOperations.mock.calls.at(-1)?.[1]).toBe('desktop-b');
+  });
+
+  /* 测试价值（契约 V2.10，PR #12731）
+   * - 生产入口与可观察结果：RemotePluginManagement.invoke 的 market-detail 响应里 installState、
+   *   installedOperationAttribution、installedOperationId 三者的组合。
+   * - 缺口：「'self' ⇔ 带 installedOperationId」只在服务层成立时，下层的任何偏差（漏给号、给了号却没有标记、未装条目
+   *   带着结论、号的形状不对）都会原样到达控制端，手机可能据此给出「打开」。
+   * - 最小失败输入：下层给出的六种组合，以及下层不提供归属时。
+   * - 改前失败：V2.10 之前没有这个出口。
+   * - tier：unit（fake 依赖，假定时器）。
+   */
+  it.each([
+    ['a valid self attribution', { installState: 'installed', installedOperationAttribution: 'self', installedOperationId: 'op-0000000000000001' },
+      { installState: 'installed', installedOperationAttribution: 'self', installedOperationId: 'op-0000000000000001' }],
+    ['self without an operation id', { installState: 'installed', installedOperationAttribution: 'self' },
+      { installState: 'installed', installedOperationAttribution: 'unattributed' }],
+    ['an operation id without the marker', { installState: 'update-available', installedOperationId: 'op-0000000000000001' },
+      { installState: 'update-available', installedOperationAttribution: 'unattributed' }],
+    ['a malformed operation id', { installState: 'installed', installedOperationAttribution: 'self', installedOperationId: 'bad id' },
+      { installState: 'installed', installedOperationAttribution: 'unattributed' }],
+    ['an unknown marker', { installState: 'installed', installedOperationAttribution: 'someone-else' },
+      { installState: 'installed', installedOperationAttribution: 'unattributed' }],
+    ['an item that is not installed', { installState: 'not-installed', installedOperationAttribution: 'self', installedOperationId: 'op-0000000000000001' },
+      { installState: 'not-installed' }],
+  ])('normalizes %s at the remote exit', async (_label, fromService, expected) => {
+    const f = fixture();
+    f.deps.market.detail = vi.fn(async () => ({ pluginId: 'plugin-weather', ...fromService }) as never);
+    f.deps.market.installedOperations = (async (items: readonly PluginMarketItem[]) => [...items]) as unknown as
+      NonNullable<NonNullable<RemotePluginManagementDeps['market']>['installedOperations']>;
+    expect(await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'phone-a'))
+      .toEqual({ pluginId: 'plugin-weather', ...expected });
+    // Without the service projection an installed item is still explicitly unattributed, never silent.
+    delete f.deps.market.installedOperations;
+    const without = await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'phone-a');
+    expect(without).not.toHaveProperty('installedOperationId');
+    if (fromService.installState !== 'not-installed') {
+      expect(without).toMatchObject({ installedOperationAttribution: 'unattributed' });
+    }
+  });
+
   it('rejects removed projects, arbitrary paths, malformed scope and scoped installation', async () => {
     const f = projectsFixture();
     const state = await f.read();
@@ -956,6 +1048,31 @@ describe('remote plugin management receipt boundaries', () => {
     await flush();
     expect(committed).toBe(false);
     expect((await f.invoke('operation', { operationId: 'update' })).phase).toBe('failed');
+  });
+  it.each([false, true])('requires an explicit interruption acknowledgement from remote controllers (ack=%s)', async (acknowledged) => {
+    const f = fixture();
+    f.deps.market.install = vi.fn(async (_id, _options, prompt, current) => {
+      const accepted = await prompt({
+        initiator: 'user', origin: 'market', runningEngineTurnCount: 2,
+        facts: { kind: 'install', name: 'Weather', version: '2.0.0', permissions: [] },
+      });
+      if (!accepted) throw { code: 'MUTATION_CANCELLED' };
+      current();
+      return { ghost: f.ghosts[0] };
+    });
+    const operationId = 'interrupt-update';
+    await f.invoke('begin', {
+      operationId, kind: 'install', pluginId: 'weather-market', expectedReleaseId: 'r2',
+      expectedInstalledApproval: ghostInstallApprovalToken(f.ghosts[0].approval),
+    }, undefined, installedGhostStoragePart(f.ghosts[0]));
+    const receipt = await f.invoke('operation', { operationId });
+    expect(receipt.consent?.runningEngineTurnCount).toBe(2);
+    await f.invoke('answer', {
+      operationId, requestId: receipt.consent!.requestId, confirmed: true,
+      ...(acknowledged ? { interruptEngineTurns: true } : {}),
+    });
+    await flush();
+    expect((await f.invoke('operation', { operationId })).phase).toBe(acknowledged ? 'succeeded' : 'cancelled');
   });
   it('routes a transferred file to the original peer and physical instance without treating it as a host path', async () => {
     const f = fixture();

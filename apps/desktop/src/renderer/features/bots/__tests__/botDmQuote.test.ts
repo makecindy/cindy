@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { botReplyQuoteDisplay, botReplyQuoteFor } from '../botDmQuote';
 import { formatForwardedRequest } from '../../../../shared/forwardedRequest';
+import { installBundledForwardedRequestCopyTable } from '../../../../test/vitest/forwardedRequestCopyFixture';
+
+installBundledForwardedRequestCopyTable();
 
 // Unit: reply previews/live originals re-exposed serialized paragraph escapes.
 // These production quote entry points had no forwarded-message coverage.

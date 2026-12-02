@@ -493,8 +493,11 @@ describe('Pi runtime capability lifecycle', () => {
       hostedGuestHome: home,
     });
     expect(fork.runtimeCapabilities).toBeUndefined();
+    // #14457 argv contract with native Pi: the one-shot fork disables implicit
+    // skill/prompt discovery; the resumed session below still loads its catalog.
     expect(captured.instances.at(-1)?.args).toEqual(expect.arrayContaining([
-      '--no-approve', '--no-extensions', '--session-dir', path.join(home, 'pi-sessions'),
+      '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates',
+      '--session-dir', path.join(home, 'pi-sessions'),
     ]));
     expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'get_commands')).toHaveLength(0);
 

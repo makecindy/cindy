@@ -1,6 +1,7 @@
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
@@ -24,7 +25,7 @@ export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
-  readSession(sessionId: string): Promise<{ sdkSessionId?: string | null }>;
+  readSession(sessionId: string): Promise<{ sdkSessionId?: string | null; orcaRole?: string | null; orcaRemoteLead?: string | null }>;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
   interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
@@ -100,6 +101,8 @@ export interface HostCoordinatorContext {
   rollover(): { cancelRecovery(sessionId: string): void } | null | undefined;
   /** Records smart-routing auto-switch mode onto the dispatched createOpts object for auto-resume hooks. */
   markModelGroupInput?(createOpts: object, mode: 'enabled' | 'disabled' | null): void;
+  /** Host-verified Worker inputs shared with auto-resume hooks (unexpected stream EOF recovery). */
+  workerInputs?: WeakSet<object>;
 }
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
@@ -133,9 +136,16 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
         ctx.assertCurrent();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
-        if (deps.readModelGroupAutoSwitchMode && createOpts && typeof createOpts === 'object') {
-          const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
-          ctx.markModelGroupInput?.(createOpts, mode);
+        if (createOpts && typeof createOpts === 'object') {
+          if (ctx.workerInputs) {
+            const row = await deps.readSession(id).catch(() => null);
+            if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
+            else ctx.workerInputs.delete(createOpts);
+          }
+          if (deps.readModelGroupAutoSwitchMode) {
+            const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
+            ctx.markModelGroupInput?.(createOpts, mode);
+          }
         }
         const send = () => executor.send(id, message, createOpts, sendOpts);
         const result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
@@ -292,7 +302,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
-    workerInputs: new WeakSet(),
+    workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {
       const bookkeeping = ctx.autoResume.autoResumeBookkeeping;
       bookkeeping.claimSuppressedErrorForRetry(id, clientId, source);
@@ -334,8 +344,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onUserAction: undefined,
     // Provider-group tasks are refused at Host admission.
     providerGroupSwitchCandidate: undefined,
-    // The Host also refuses Orca/mixed-pool assignments at admission.
-    isLocalMixedPoolWorkerInput: undefined,
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     // Orca queue notes; Orca tasks are refused at Host admission.
     describeQueueBehindDispatch: undefined,

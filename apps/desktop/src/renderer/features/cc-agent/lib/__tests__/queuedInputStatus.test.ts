@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   hasUnpausedQueuedInput,
+  resolveComposerBackgroundWork,
   resolveComposerRuntimeStatus,
 } from '@/features/cc-agent/lib/queuedInputStatus';
 
@@ -56,5 +57,49 @@ describe('resolveComposerRuntimeStatus', () => {
   it('keeps the recovery status when another input is queued', () => {
     expect(resolveComposerRuntimeStatus({ ...idle, reconnecting: true, hasQueuedInput: true }))
       .toEqual({ visible: true, queuedWaiting: false });
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：`resolveComposerBackgroundWork`(CCAgentSessionView 的底部状态栏后台模式);用户看到的是
+//   状态栏是否保持点亮、是否写「正在后台继续工作」、消息流是否按进行中显示。
+// - Bug／规则依据：2026-12-02 Antigravity 插件引擎用 cindy_exec 后台跑测试、回合先结束，唤醒前状态栏收起、输入框像空闲。
+// - 现有覆盖缺口：状态栏只读本机 Claude Code 的后台任务事件与模型活动信号，没有覆盖 cindy_exec 后台命令。
+// - 最小失败输入：Agent 在另一台电脑上运行、回合已结束、main 广播后台命令仍在工作，其余信号为空。
+// - tier：unit(纯函数)。
+describe('resolveComposerBackgroundWork', () => {
+  const ended = {
+    hasSession: true,
+    foregroundRunning: false,
+    modelActive: false,
+    bashTaskCount: 0,
+    pluginEngine: false,
+    agentOnAnotherComputer: false,
+    commandWorkActive: false,
+  };
+
+  it.each([
+    ['nothing in the background', ended, { active: false, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+    ['a plugin engine on another computer still running a cindy_exec command',
+      { ...ended, pluginEngine: true, agentOnAnotherComputer: true, commandWorkActive: true },
+      { active: true, pluginEngineWork: false, executorWork: true, continuingWork: true }],
+    ['Claude Code on another computer still running a cindy_exec command',
+      { ...ended, agentOnAnotherComputer: true, commandWorkActive: true },
+      { active: true, pluginEngineWork: false, executorWork: true, continuingWork: true }],
+    // 本机任务：同一信号只是本机 Claude Code 后台 Bash 的投影，由任务数表达，行为不变。
+    ['a local task whose only signal is the command-work broadcast',
+      { ...ended, commandWorkActive: true },
+      { active: false, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+    ['a local Claude Code background Bash task',
+      { ...ended, bashTaskCount: 1, commandWorkActive: true },
+      { active: true, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+    ['a plugin engine still working after its answer',
+      { ...ended, modelActive: true, pluginEngine: true },
+      { active: true, pluginEngineWork: true, executorWork: false, continuingWork: true }],
+    ['a running turn (the wake-up turn has started)',
+      { ...ended, foregroundRunning: true, agentOnAnotherComputer: true, commandWorkActive: true },
+      { active: false, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+  ] as const)('%s', (_label, input, expected) => {
+    expect(resolveComposerBackgroundWork(input)).toEqual(expected);
   });
 });

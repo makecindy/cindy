@@ -42,6 +42,7 @@ import {
   type GhostActivityEventName,
   type GhostControlPointData,
   type GhostControlPointFailureAction,
+  type GhostOptimizingFailureAction,
   type GhostControlPointId,
   type GhostRuntimeControlPointResult,
   type GhostModelRoute,
@@ -632,7 +633,7 @@ export class GhostSubscriptionGateway {
   async screenControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
     timeoutMs?: number,
   ): Promise<RuntimePluginControlResult> {
     const ownerScope = this.captureOwnerScope();

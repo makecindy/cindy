@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Ajuster",
+    "chooseToAdjust": "Choisissez un modèle à régler",
+    "useModel": "Utiliser ce modèle",
+    "otherModels": "Autres modèles ({{count}})",
     "title": "Modèle",
     "permissionTitle": "Autorisations",
     "searchAccessibility": "Rechercher des modèles",
@@ -112,24 +116,46 @@
     "quotaResetSoon": "Réinitialisation proche",
     "quotaResetIn": "Réinitialisation dans {{duration}}",
     "quotaAverageHint": "Quota hebdomadaire · Poids égal par compte",
-    "quotaResetHint": "Au rythme actuel, il pourrait rester du quota au moment de la réinitialisation : jaune sous 24 heures, rouge sous 6 heures."
+    "quotaResetHint": "Au rythme actuel, il pourrait rester du quota au moment de la réinitialisation : jaune sous 24 heures, rouge sous 6 heures.",
+    "mixed": {
+      "current": "En cours",
+      "sources": "Toutes les sources",
+      "expiringShort": "Expire bientôt",
+      "expiringTitle_one": "{{count}} quota bientôt réinitialisé sans être utilisé",
+      "expiringTitle_many": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringTitle_other": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringMore_one": "{{count}} de plus",
+      "expiringMore_many": "{{count}} de plus",
+      "expiringMore_other": "{{count}} de plus",
+      "expiringHint": "Le quota inutilisé est perdu à la réinitialisation. Utilisez-le maintenant.",
+      "memberNote": "{{name}} : {{note}}",
+      "off": "Non utilisé",
+      "unreadable": "Quota illisible"
+    },
+    "brandTabs": "Filtrer par éditeur"
   },
   "modelGroups": {
     "title": "Groupes de modèles",
+    "routing": "Routage intelligent",
     "sourceCount_one": "{{count}} source",
     "sourceCount_many": "{{count}} sources",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
-      "expiring": "Bientôt expiré d'abord",
+      "expiring": "Automatique",
       "order": "Dans l'ordre",
       "rotate": "À tour de rôle",
       "cheapest": "Le moins cher",
-      "drain": "Épuiser puis passer",
+      "drain": "Épuiser une source puis passer",
       "headroom": "Le plus de quota restant",
-      "weighted": "Par poids"
+      "weighted": "Répartir par ratio"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Désactivée dans cette route",
+      "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
+      "limited": "Quota épuisé",
+      "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
+      "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
       "expiring": "Première selon le quota",
       "order": "La première source disponible",
@@ -143,7 +169,7 @@
       "drainNext": "La source précédente était épuisée ou indisponible, d’où le passage à celle-ci",
       "headroom": "Le plus de quota restant",
       "headroomQuota": "Il lui reste {{left}} % de quota, plus que toute autre source",
-      "weighted": "Son tour selon le poids",
+      "weighted": "Son tour selon le ratio",
       "exceptionImage": "Le message contient des images : seules les sources capables de les voir ont été prises en compte",
       "exceptionImageFallback": "Le message contient des images, mais aucune source ne peut les voir : choix habituel",
       "exceptionHours": "Sur cette plage horaire, utilise « {{name}} »",
@@ -158,10 +184,15 @@
     "picker": {
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : il n’a pas été choisi.",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
-      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé."
+      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
+      "autoTab": "Auto",
+      "routeDefault": "Défaut de route",
+      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
+      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
     },
     "anotherDevice": "Autre ordinateur",
     "sourceRouteTitle_one": "{{name}} · Route intelligente ({{count}} source)",
