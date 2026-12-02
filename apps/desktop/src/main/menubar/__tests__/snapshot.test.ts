@@ -777,12 +777,16 @@ describe('plugin engine menubar and widget projection', () => {
     expect(detail.facts).toHaveLength(2);
     expect(detail.facts[1]).toMatchObject({ value: 'Full', sub: 'Starts on use' });
     expect(detail.footnote).toContain('grok-bot');
-    // Older iPhone widgets map fill2 down to ink3 so arcs stay legible without a wire bump.
+    // Older mobile widgets map fill2 down to ink3 and retain the active pool name in plan.
     const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
-    expect(widget?.sources[0].detail?.rings).toEqual([
-      { fraction: 0.92, color: 'fill' },
-      { fraction: 1, color: 'ink3' },
-    ]);
+    expect(widget?.sources[0].detail).toMatchObject({
+      title: 'Antigravity · grok-bot',
+      plan: 'Claude & GPT',
+      rings: [
+        { fraction: 0.92, color: 'fill' },
+        { fraction: 1, color: 'ink3' },
+      ],
+    });
 
     // Standard multi-ring accounts (e.g. Claude 5h + weekly + scoped model) stay ungrouped with original shades.
     const claudeThreeRing: MenubarSubscriptionInput = {

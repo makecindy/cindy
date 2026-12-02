@@ -1718,7 +1718,10 @@
       "resetExpires": "Berlaku sampai {{date}}",
       "resetAtLimit": "Bisa dipakai saat mencapai batas penggunaan",
       "device": "Komputer",
-      "deviceSub": "Salah satu komputer lainmu"
+      "deviceSub": "Salah satu komputer lainmu",
+      "full": "Penuh",
+      "notStarted": "Mulai saat dipakai",
+      "fromDevice": "Dari {{name}}"
     },
     "action": {
       "newTask": "Jalankan tugas baru dengan {{name}}",
@@ -24767,7 +24770,7 @@
       "deviceTitle": "Grup model · {{device}}",
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
-      "selectedRouteUnavailable": "Rute yang dipilih saat ini tidak punya sumber yang tersedia. Pesan tidak terkirim.",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
@@ -24779,8 +24782,7 @@
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
       "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim."
+      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

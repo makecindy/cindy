@@ -48,6 +48,12 @@ export function buildUsageWidgetSnapshot(
     // Pay-as-you-go and unread sources have no level; the panel lists them as rows, not tubes.
     if (cell.kind === 'payg' || cell.fill === null) continue;
     const detail = view.details[cell.id];
+    const defaultGroup = detail?.groups && detail.groups.length >= 2
+      ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
+      : undefined;
+    const widgetPlan = detail
+      ? (defaultGroup ? (detail.plan ? `${detail.plan} · ${defaultGroup.label}` : defaultGroup.label) : detail.plan)
+      : '';
     sources.push({
       id: cell.id,
       kind: cell.kind,
@@ -68,7 +74,7 @@ export function buildUsageWidgetSnapshot(
       ...(detail ? {
         detail: {
           title: detail.title,
-          plan: detail.plan,
+          plan: widgetPlan,
           rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color) })),
           bigValue: detail.bigValue,
           bigUnit: detail.bigUnit,
