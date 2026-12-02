@@ -134,7 +134,11 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
   try {
     if (native?.clearSnapshot(snapshot)) return;
     // False normally means a newer share replaced this one. Never clear it.
-    if (native?.readSnapshot() !== snapshot) return;
+    // A missing read-back is not proof of release: Android drops the key from
+    // memory even when its commit fails, so the bytes can still be on disk.
+    // Only a different, present snapshot proves these exact bytes are gone.
+    const current = native?.readSnapshot();
+    if (current != null && current !== snapshot) return;
   } catch {
     mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
   }

@@ -236,6 +236,28 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
+// Bug／规则依据：Android SharedPreferences.commit() 失败时键已从内存移除，第二次 clearSnapshot
+// 返回 false 且回读为空；这不能证明磁盘快照已删除，否则 composer 会填入内容且冷启动后同一分享重现。
+// 最小失败输入：clearSnapshot 返回 false、回读为 null。tier：unit。
+it('does not accept a missing read-back as proof that a failed clear persisted', () => {
+  const bytes = '[{"type":"text","value":"A passage"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
+  const payloads = getSharedPayloads();
+  native.clearSnapshot.mockReturnValue(false);
+  expect(() => clearSharedPayloads(payloads)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
+it('treats a false clear as released only when a newer share replaced the bytes', () => {
+  const bytes = '[{"type":"text","value":"A passage"}]';
+  const newer = '[{"type":"text","value":"next"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(newer);
+  const payloads = getSharedPayloads();
+  native.clearSnapshot.mockReturnValue(false);
+  expect(() => clearSharedPayloads(payloads)).not.toThrow();
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
+});
+
 // A shared string that looks like a managed path is still content, not a file capability.
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
   fs.listings.set(root, []);
