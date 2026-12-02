@@ -22,6 +22,7 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  deleteAsync: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
 
@@ -49,7 +50,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  deleteAsync: async () => undefined,
+  deleteAsync: runtime.deleteAsync,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
   retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
@@ -87,6 +88,7 @@ beforeEach(() => {
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
+  runtime.deleteAsync.mockClear();
   runtime.durablePreviewUri = null;
   root = createRoot(document.createElement('div'));
 });
@@ -265,6 +267,7 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
       await picking;
     });
     if (source === 'library') expect(abandoned).toHaveBeenCalledOnce();
+    if (source === 'document') expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///late.jpg', { idempotent: true });
     expect(harness.latest().pendingUploads).toEqual([]);
     expect(harness.options.onPicked).not.toHaveBeenCalled();
     expect(runtime.uploads).toHaveLength(0);
@@ -513,4 +516,81 @@ it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy',
   expect(harness.options.onError).toHaveBeenCalledWith(
     signInPrompt, { uploadLocalId: expect.any(String) },
   );
+});
+
+// DocumentPicker multi-select: real addDocument hook entry; covers multi-file batch order under
+// concurrent uploads, remaining-slot cap + cache cleanup, and partial/all unreadable selections.
+describe('addDocument multi-select', () => {
+  it('picks multiple files and restores selected order when concurrent uploads finish out of order', async () => {
+    const harness = mount('session-a');
+    let attachments: RemoteSerializedAttachment[] = [];
+    vi.mocked(harness.options.onUploaded).mockImplementation((attachment) => {
+      attachments = harness.latest().insertUploadedAttachment(attachments, attachment);
+    });
+    runtime.pickDocument.mockResolvedValue({
+      canceled: false,
+      assets: [
+        { uri: 'file:///cache/first.pdf', name: 'first.pdf', size: 2048, mimeType: 'application/pdf' },
+        { uri: 'file:///cache/second.txt', name: 'second.txt', size: 128, mimeType: 'text/plain' },
+      ],
+    });
+    await act(async () => {
+      await harness.first.addDocument();
+      await flush();
+    });
+    expect(runtime.pickDocument).toHaveBeenCalledWith({ copyToCacheDirectory: true, multiple: true });
+    expect(harness.options.onPicked).toHaveBeenCalledOnce();
+    expect(harness.options.onError).toHaveBeenLastCalledWith(null);
+    expect(runtime.uploads.map((upload) => upload.name)).toEqual(['first.pdf', 'second.txt']);
+    await act(async () => { runtime.uploads[1].resolve(); await flush(); });
+    expect(attachments.map((item) => item.name)).toEqual(['second.txt']);
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    expect(attachments.map((item) => item.name)).toEqual(['first.pdf', 'second.txt']);
+  });
+
+  it('caps document selection to remaining slots, drops excess cache copies, and disables multi-select at 1 slot', async () => {
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 19;
+    harness.rerender('session-a');
+    runtime.pickDocument.mockResolvedValue({
+      canceled: false,
+      assets: [
+        { uri: 'file:///cache/keep.pdf', name: 'keep.pdf', size: 512, mimeType: 'application/pdf' },
+        { uri: 'file:///cache/overflow.pdf', name: 'overflow.pdf', size: 512, mimeType: 'application/pdf' },
+      ],
+    });
+    await act(async () => { await harness.first.addDocument(); });
+    expect(runtime.pickDocument).toHaveBeenCalledWith({ copyToCacheDirectory: true, multiple: false });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['keep.pdf']);
+    expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///cache/overflow.pdf', { idempotent: true });
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+    expect(harness.options.onPicked).toHaveBeenCalledOnce();
+  });
+
+  it('reports unreadable assets while still enqueuing valid files from the same batch', async () => {
+    const harness = mount('session-a');
+    runtime.pickDocument.mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'file:///cache/nameless', name: '   ', size: 10 }],
+    });
+    await act(async () => { await harness.first.addDocument(); });
+    expect(harness.latest().pendingUploads).toEqual([]);
+    expect(harness.options.onPicked).not.toHaveBeenCalled();
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
+    expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///cache/nameless', { idempotent: true });
+
+    runtime.deleteAsync.mockClear();
+    runtime.pickDocument.mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        { uri: 'file:///cache/broken', name: '', size: 10 },
+        { uri: 'file:///cache/valid.pdf', name: 'valid.pdf', size: 256, mimeType: 'application/pdf' },
+      ],
+    });
+    await act(async () => { await harness.latest().addDocument(); });
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['valid.pdf']);
+    expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///cache/broken', { idempotent: true });
+    expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
+    expect(harness.options.onPicked).toHaveBeenCalledOnce();
+  });
 });

@@ -89,6 +89,7 @@ export interface UseMobileLocalAttachmentsOptions {
  * 系统走网络拉数据,慢网下几十秒是真实场景,超时给足余量。
  */
 const PASTE_PLACEHOLDER_TIMEOUT_MS = 60_000;
+let documentPickBatchSequence = 0;
 
 async function deleteLocalUris(uris: readonly string[]): Promise<void> {
   await Promise.all(uris.map((uri) => (
@@ -550,30 +551,89 @@ export function useMobileLocalAttachments(
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
-        multiple: false,
+        multiple: begun.remainingSlots > 1,
       });
-      if (!isAttachmentScopeActive()) return;
+      const pickedAssets = picked.canceled ? [] : (picked.assets ?? []);
+      const cleanupFileUris = (uris: readonly string[]) => {
+        const files = [...new Set(uris.filter((uri) => uri.startsWith('file://')))];
+        if (files.length > 0) void deleteLocalUris(files);
+      };
+      if (!isAttachmentScopeActive()) {
+        cleanupFileUris(pickedAssets.map((asset) => asset?.uri?.trim() ?? ''));
+        return;
+      }
       if (picked.canceled) return;
 
-      const asset = picked.assets?.[0];
-      const uri = asset?.uri?.trim();
-      const name = asset?.name?.trim();
-      if (!asset || !uri || !name) {
+      const validAssets: Array<{
+        uri: string;
+        name: string;
+        size: number;
+        mimeType?: string;
+      }> = [];
+      const invalidUris: string[] = [];
+      let hasInvalidAsset = false;
+      for (const asset of pickedAssets) {
+        const uri = asset?.uri?.trim();
+        const name = asset?.name?.trim();
+        if (!asset || !uri || !name) {
+          hasInvalidAsset = true;
+          if (uri) invalidUris.push(uri);
+          continue;
+        }
+        const size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
+          ? asset.size
+          : 0;
+        validAssets.push({
+          uri,
+          name,
+          size,
+          mimeType: asset.mimeType || undefined,
+        });
+      }
+      if (validAssets.length === 0) {
+        cleanupFileUris(invalidUris);
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
-      const size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
-        ? asset.size
-        : 0;
-      if (!isAttachmentScopeActive()) return;
+
+      const remainingSlots = Math.max(
+        0,
+        MOBILE_MAX_ATTACHMENTS - optionsRef.current.getAttachmentCount() - getPendingSlotCount(),
+      );
+      const accepted = validAssets.slice(0, remainingSlots);
+      const rejected = validAssets.slice(remainingSlots);
+      const acceptedUris = new Set(accepted.map((asset) => asset.uri));
+      cleanupFileUris([
+        ...invalidUris,
+        ...rejected.map((asset) => asset.uri),
+      ].filter((uri) => !acceptedUris.has(uri)));
+
+      if (accepted.length === 0) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+        return;
+      }
+      if (rejected.length > 0) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+      } else if (hasInvalidAsset) {
+        optionsRef.current.onError(t('composer.upload.noFileRead'));
+      }
+      if (!isAttachmentScopeActive()) {
+        cleanupFileUris(accepted.map((asset) => asset.uri));
+        return;
+      }
+      // 一次选中的多个文件共用批次序号:并发上传先完成的可能是后选的小文件,
+      // 托盘与发件箱按 incomingShareOrder 恢复用户选中顺序(同最近照片多选)。
+      documentPickBatchSequence += 1;
+      const batchId = `document-pick-${documentPickBatchSequence}`;
       // 立即入 pending 托盘(带文件名 chip,不先 await token,同 addImages):大 PDF 不再卡住托盘。
-      enqueueUploads([{
+      enqueueUploads(accepted.map((asset, index) => ({
         kind: 'file',
-        uri,
-        name,
-        size,
-        mimeType: asset.mimeType || undefined,
-      }], { token: optionsRef.current.getAccessToken() });
+        uri: asset.uri,
+        name: asset.name,
+        size: asset.size,
+        mimeType: asset.mimeType,
+        ...(accepted.length > 1 ? { incomingShareOrder: { batchId, index } } : {}),
+      })), { token: optionsRef.current.getAccessToken() });
       optionsRef.current.onPicked?.();
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
