@@ -5884,7 +5884,45 @@
       "title": "Animation des réponses",
       "label": "Apparition progressive du texte",
       "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s'affiche immédiatement. Cet effet reste désactivé lorsque votre système réduit les animations.",
-      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses"
+      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses",
+      "runningIndicator": {
+        "label": "Animation d'état",
+        "hint": "L'animation à côté de l'état, au-dessus de la zone de saisie, pendant que Cindy répond. Elle change à chaque étape. Une image fixe s'affiche lorsque votre système réduit les animations.",
+        "aria": "Choisir l'animation d'état",
+        "options": {
+          "sparkle": "Étincelle",
+          "orb": "Orbe",
+          "cat": "Chat pixel"
+        }
+      },
+      "sparkleColor": {
+        "label": "Couleur de l'étincelle",
+        "presets": {
+          "orange": "Orange chaud",
+          "crimson": "Cramoisi",
+          "ocean": "Océan",
+          "aurora": "Aurore",
+          "violet": "Violet",
+          "silver": "Argent"
+        }
+      },
+      "orbColor": {
+        "label": "Couleur de l'orbe",
+        "presets": {
+          "crimson": "Cramoisi",
+          "aurora": "Aurore",
+          "ocean": "Océan",
+          "sunset": "Coucher de soleil",
+          "mint": "Menthe",
+          "silver": "Argent"
+        }
+      },
+      "colorPicker": {
+        "hue": "Teinte",
+        "hex": "Code couleur",
+        "custom": "Couleur personnalisée",
+        "customSelected": "Couleur personnalisée : {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9929,12 +9967,12 @@
         "cancel": "Annuler"
       },
       "library": {
-        "title": "Bibliothèque persistante",
+        "title": "Stockage du module",
         "loading": "Chargement des informations de la bibliothèque…",
         "loadFailed": "Échec du chargement des informations de la bibliothèque",
         "refresh": "Actualiser",
         "locationLabel": "Emplacement de stockage",
-        "locationDefault": "Emplacement géré par Cindy (dossier de données du système)",
+        "locationDefault": "Emplacement par défaut de Cindy",
         "locationCustomPrefix": "Personnalisé :",
         "usageLabel": "Espace utilisé",
         "filesUnit": "fichiers",
@@ -9961,7 +9999,7 @@
         "cloudWarningTitle": "Rappel : dossier synchronisé dans le cloud",
         "cloudWarningProceed": "Utiliser cet emplacement quand même",
         "cloudWarningToast": "Un dossier synchronisé dans le cloud est utilisé ; la synchronisation peut corrompre les fichiers de base de données. Envisagez de changer rapidement d'emplacement.",
-        "deleteData": "Supprimer les données de travail…",
+        "deleteData": "Supprimer les données stockées…",
         "deleteBusy": "Suppression…",
         "deleteConfirmTitle": "Supprimer toutes les données de travail de ce plugin ?",
         "deleteConfirmDescription": "Cette opération est distincte de la désinstallation du plugin. Les données supprimées sont déplacées vers un dossier corbeille et conservées 30 jours, puis supprimées définitivement. Désinstaller ou réinstaller le plugin n'affecte pas ces données.",
@@ -16008,7 +16046,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Création du worktree · saisie désactivée",
       "subtitle": "Branche cible {{branch}} · déverrouillage automatique",
-      "elapsed": "En attente depuis {{duration}}"
+      "elapsed": "En attente depuis {{duration}}",
+      "progressCloningFiles": "Clonage de {{count}} fichiers",
+      "progressCloning": "Clonage des fichiers",
+      "progressCheckout": "Extraction des fichiers",
+      "progressRefreshingIndex": "Actualisation de l'index"
     },
     "worktree": {
       "detecting": "Détection de l'environnement…",

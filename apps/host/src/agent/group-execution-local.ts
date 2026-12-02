@@ -45,6 +45,9 @@ export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['
     reportTaskCreated(sessionId: string, clientId: string, task: Parameters<typeof registry.reportGroupTaskCreated>[1]) {
       registry.reportGroupTaskCreated(key(sessionId, clientId), task);
     },
+    readOwnerSource(sessionId: string, clientId: string) {
+      return registry.readGroupToolSource(key(sessionId, clientId));
+    },
   };
 }
 

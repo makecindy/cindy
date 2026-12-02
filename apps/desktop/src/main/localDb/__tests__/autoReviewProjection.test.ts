@@ -433,4 +433,27 @@ describe('durable Auto authority projection', () => {
     add(db, 'restriction', 'worker', 2, 'never publish');
     expect(JSON.stringify(inline(db, { sessionId: 'worker', leadId: 'lead' }, factory).reviewIntent)).toContain('never publish');
   });
+
+  // PR #14735 review / db: raw plain-text JSON replies ('{"ok":true}', '[1,2]') persisted verbatim by
+  // IM/hook must preserve prior restrictions in both incremental UDF and full-rebuild SQLite projections.
+  it.each(['{"ok":true}', '[1,2]'])('preserves prior restrictions across verbatim JSON reply %j in incremental and full projection', (reply) => {
+    const db = open();
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'm1', 'worker', 'm1', 'user', '帮我起草，不要发群里', 1,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: '帮我起草，不要发群里' }),
+    );
+    expect(read(db).sessionIntent).toBe('帮我起草，不要发群里');
+    // Incremental UDF path (projection is already materialized at revision 1).
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'm2', 'worker', 'm2', 'user', reply, 2,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: reply }),
+    );
+    const expected = { earlierUserMessages: ['帮我起草，不要发群里'], currentUserMessage: reply };
+    expect(read(db).sessionIntent).toEqual(expected);
+    expect(read(db).reviewIntent).toEqual(expected);
+    // Force full rebuild path and verify identical result.
+    db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
+    expect(read(db).sessionIntent).toEqual(expected);
+    expect(read(db).reviewIntent).toEqual(expected);
+  });
 });

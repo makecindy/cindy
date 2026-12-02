@@ -5884,7 +5884,45 @@
       "title": "Animação de resposta",
       "label": "Exibir texto gradualmente",
       "hint": "Quando ativado, o texto das novas respostas aparece gradualmente; quando desativado, aparece imediatamente. Este efeito permanece desativado quando o sistema reduz animações.",
-      "toggleAria": "Alternar exibição gradual do texto das respostas"
+      "toggleAria": "Alternar exibição gradual do texto das respostas",
+      "runningIndicator": {
+        "label": "Animação de status",
+        "hint": "A animação ao lado do status, acima da caixa de entrada, enquanto a Cindy responde. Ela muda a cada etapa. Uma imagem estática aparece quando o sistema reduz animações.",
+        "aria": "Escolher a animação de status",
+        "options": {
+          "sparkle": "Brilho",
+          "orb": "Orbe",
+          "cat": "Gato pixelado"
+        }
+      },
+      "sparkleColor": {
+        "label": "Cor do brilho",
+        "presets": {
+          "orange": "Laranja quente",
+          "crimson": "Carmesim",
+          "ocean": "Oceano",
+          "aurora": "Aurora",
+          "violet": "Violeta",
+          "silver": "Prata"
+        }
+      },
+      "orbColor": {
+        "label": "Cor do orbe",
+        "presets": {
+          "crimson": "Carmesim",
+          "aurora": "Aurora",
+          "ocean": "Oceano",
+          "sunset": "Pôr do sol",
+          "mint": "Menta",
+          "silver": "Prata"
+        }
+      },
+      "colorPicker": {
+        "hue": "Matiz",
+        "hex": "Código da cor",
+        "custom": "Cor personalizada",
+        "customSelected": "Cor personalizada: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9929,12 +9967,12 @@
         "cancel": "Cancelar"
       },
       "library": {
-        "title": "Biblioteca persistente",
+        "title": "Armazenamento do plugin",
         "loading": "Carregando informações da biblioteca…",
         "loadFailed": "Falha ao carregar informações da biblioteca",
         "refresh": "Atualizar",
         "locationLabel": "Local de armazenamento",
-        "locationDefault": "Local gerenciado pelo Cindy (pasta de dados do sistema)",
+        "locationDefault": "Local padrão do Cindy",
         "locationCustomPrefix": "Personalizado:",
         "usageLabel": "Uso",
         "filesUnit": "arquivos",
@@ -9961,7 +9999,7 @@
         "cloudWarningTitle": "Lembrete sobre pasta sincronizada na nuvem",
         "cloudWarningProceed": "Usar este local mesmo assim",
         "cloudWarningToast": "Uma pasta sincronizada na nuvem está em uso; a sincronização pode corromper os arquivos de banco de dados. Considere alterar o local em breve.",
-        "deleteData": "Excluir dados de trabalho…",
+        "deleteData": "Excluir dados armazenados…",
         "deleteBusy": "Excluindo…",
         "deleteConfirmTitle": "Excluir todos os dados de trabalho deste plugin?",
         "deleteConfirmDescription": "Isso é independente da desinstalação do plugin. Os dados excluídos são movidos para uma pasta de lixeira e mantidos por 30 dias, depois são removidos permanentemente. Desinstalar ou reinstalar o plugin não afeta esses dados.",
@@ -16008,7 +16046,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Criando worktree · entrada desativada",
       "subtitle": "Branch de destino {{branch}} · a entrada será desbloqueada automaticamente",
-      "elapsed": "Aguardando há {{duration}}"
+      "elapsed": "Aguardando há {{duration}}",
+      "progressCloningFiles": "Clonando {{count}} arquivos",
+      "progressCloning": "Clonando arquivos",
+      "progressCheckout": "Fazendo checkout",
+      "progressRefreshingIndex": "Atualizando o índice"
     },
     "worktree": {
       "detecting": "Detectando ambiente…",
