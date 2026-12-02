@@ -15939,7 +15939,6 @@
       "waitingForDevice": "Nicht gesendet · Wird gesendet, sobald der andere Computer wieder verbunden ist",
       "stopping": "Wird gestoppt",
       "queued": "In der Warteschlange",
-      "queuedWaiting": "In Warteschlange · wartet seit {{minutes}} Min.",
       "editingInComposer": "Wird im Eingabefeld unten bearbeitet…",
       "moveUp": "Nach vorne verschieben",
       "moveDown": "Nach hinten verschieben",

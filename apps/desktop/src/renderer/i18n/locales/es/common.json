@@ -16065,7 +16065,6 @@
       "waitingForDevice": "Sin enviar · Se enviará cuando el otro equipo se reconecte",
       "stopping": "Parando",
       "queued": "En cola",
-      "queuedWaiting": "En cola · esperando {{minutes}} min",
       "editingInComposer": "Editando en el cuadro de entrada a continuación…",
       "moveUp": "Mover antes",
       "moveDown": "Mover más tarde",

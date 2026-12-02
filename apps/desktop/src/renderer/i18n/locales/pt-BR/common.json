@@ -16065,7 +16065,6 @@
       "waitingForDevice": "Não enviada · Será enviada quando o outro computador se reconectar",
       "stopping": "Parando",
       "queued": "Na fila",
-      "queuedWaiting": "Na fila · aguardando {{minutes}} min",
       "editingInComposer": "Editando na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",

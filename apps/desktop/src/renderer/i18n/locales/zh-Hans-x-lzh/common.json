@@ -15880,7 +15880,6 @@
       "waitingForDevice": "尚未发，俟彼机复通乃发",
       "stopping": "方止",
       "queued": "方候",
-      "queuedWaiting": "候遣 · 已待 {{minutes}} 分",
       "editingInComposer": "方于下方输入框修之…",
       "moveUp": "前移一位",
       "moveDown": "后移一位",
