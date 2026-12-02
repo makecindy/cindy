@@ -296,8 +296,8 @@ export interface RemoteHandleDeps {
   listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
   /** 停止本机执行器管理的一条后台命令；不属于本执行器时返回 false。 */
   stopLocalBackgroundTask?(taskId: string): boolean;
-  /** 远端重连成功后取一次性说明，告知模型本机 cindy_exec 后台命令未被远端重启中断。 */
-  takeReconnectLocalBackgroundJobsNote?(): string | undefined;
+  /** 远端重连成功后读取一次性本机后台命令说明；仅在 send 被确认受理后调用 consume() 消费。 */
+  peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
 }
 
 /** 本机自己发起的确认的内容(确认卡上显示的工具、参数与说明)。 */
@@ -525,18 +525,18 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     // 连回成功后才取供应商组的「新一轮」标记：连不回时消息没发出，标记要留给重试。
     if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
     // 远端重连后若本机执行器仍有活跃或未读后台命令，随首条 send 附一次性客观说明，避免远端引擎的
-    // "server restart" 提示误导模型重复启动或误判本机命令已被中断；常态回合与无作业时零开销。
-    if (method === 'send') {
-      const localBackgroundNote = deps.takeReconnectLocalBackgroundJobsNote?.();
-      if (localBackgroundNote) {
-        // 追加在消息末尾，避免打断开头的斜杠命令或前缀解析。
-        if (typeof wireMessage.content === 'string') {
-          wireMessage.content = wireMessage.content
-            ? `${wireMessage.content}\n\n${localBackgroundNote}`
-            : localBackgroundNote;
-        } else {
-          wireMessage.content = [...wireMessage.content, { type: 'text', text: localBackgroundNote }];
-        }
+    // "server restart" 提示误导模型重复启动或误判本机命令已被中断；仅在 send 确认受理后消费，常态零开销。
+    const localBackgroundNotice = method === 'send'
+      ? deps.peekReconnectLocalBackgroundJobsNote?.()
+      : undefined;
+    if (localBackgroundNotice) {
+      // 追加在消息末尾，避免打断开头的斜杠命令或前缀解析。
+      if (typeof wireMessage.content === 'string') {
+        wireMessage.content = wireMessage.content
+          ? `${wireMessage.content}\n\n${localBackgroundNotice.note}`
+          : localBackgroundNotice.note;
+      } else {
+        wireMessage.content = [...wireMessage.content, { type: 'text', text: localBackgroundNotice.note }];
       }
     }
     // 连回之后才转换路径：让出期间改过的目录要等连回补发后才有虚拟路径。
@@ -556,7 +556,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       // Keep Session cancellation and delivery evidence local.
       await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
         evidence && (() => { evidence.handedToTransport = true; }));
-      if (method === 'send') terminalOwnership.acceptSend(callId);
+      if (method === 'send') {
+        terminalOwnership.acceptSend(callId);
+        localBackgroundNotice?.consume();
+      }
     } catch (error) {
       const rejected = error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED';
       if (evidence?.handedToTransport) {

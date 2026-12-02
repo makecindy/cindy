@@ -623,7 +623,7 @@ async function prepareAndStartRemoteAgentSession(
     onBackgroundTaskUpdate: (update) => {
       controller?.emitLocalEvent({
         type: 'agent_task_update',
-        source: pluginEngine ? 'acp' : builtinKind,
+        ...(pluginEngine ? {} : { source: builtinKind }),
         data: {
           provider: 'claude-code',
           taskId: update.taskId,
@@ -1528,12 +1528,21 @@ async function prepareAndStartRemoteAgentSession(
         listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
         stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
         // 仅插件引擎(ACP，如 Antigravity)冷重连时会注入误导性的远端 "server restart" 提示；
-        // 内置引擎不需要且保持用户消息原文逐字节不变。
+        // 内置引擎不需要且保持用户消息原文逐字节不变。说明仅在 send 确认受理后消费，被拒绝/取消时保留给下次重试。
         ...(pluginEngine ? {
-          takeReconnectLocalBackgroundJobsNote: () => {
+          peekReconnectLocalBackgroundJobsNote: () => {
             if (!reconnectLocalBgNoticePending) return undefined;
-            reconnectLocalBgNoticePending = false;
-            return formatReconnectLocalBackgroundJobsNote(executor.listLocalBackgroundJobsForReconnectNotice());
+            const note = formatReconnectLocalBackgroundJobsNote(executor.listLocalBackgroundJobsForReconnectNotice());
+            if (!note) {
+              reconnectLocalBgNoticePending = false;
+              return undefined;
+            }
+            return {
+              note,
+              consume: () => {
+                reconnectLocalBgNoticePending = false;
+              },
+            };
           },
         } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,

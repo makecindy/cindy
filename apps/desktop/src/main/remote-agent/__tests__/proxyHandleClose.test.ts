@@ -829,11 +829,14 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
         }
         return false;
       },
-      takeReconnectLocalBackgroundJobsNote: () => {
-        const note = pendingNote;
-        pendingNote = undefined;
-        return note;
-      },
+      peekReconnectLocalBackgroundJobsNote: () => (pendingNote
+        ? {
+            note: pendingNote,
+            consume: () => {
+              pendingNote = undefined;
+            },
+          }
+        : undefined),
     });
 
     try {
@@ -856,18 +859,30 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
       const iterator = controller.handle.events()[Symbol.asyncIterator]();
       controller.emitLocalEvent({
         type: 'agent_task_update',
-        source: 'acp',
         data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
       });
       const nextEvent = await iterator.next();
       expect(nextEvent.value).toEqual({
         type: 'agent_task_update',
-        source: 'acp',
         data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
       });
 
-      // 重连后首条 send 附带一次性本机后台命令说明，后续 send 零额外开销。
+      // 首条 send 被拒（TURN_DISPATCH_REJECTED）时不得消费重连说明；后续成功 send 仍附带，之后零额外开销。
+      invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const req = args[0] as { callId: string };
+        deliver({
+          t: 'result',
+          callId: req.callId,
+          ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: 'busy' },
+        });
+        return {};
+      });
+      await expect(controller.handle.send({ type: 'user', content: 'rejected first' })).rejects.toThrow('busy');
+      expect(pendingNote).toBe('[Note: local bash_11112222 (running)]');
+
       await controller.handle.send({ type: 'user', content: 'continue task' });
+      expect(pendingNote).toBeUndefined();
       controller.onEvent({ type: 'done', source: 'acp', data: {} });
       await controller.handle.send({ type: 'user', content: 'second turn' });
 
