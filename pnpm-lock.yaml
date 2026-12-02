@@ -1403,6 +1403,9 @@ importers:
       '@cindy/maker-shared':
         specifier: workspace:*
         version: link:../maker-shared
+      '@cindy/remote-file-service':
+        specifier: workspace:*
+        version: link:../remote-file-service
       '@googleapis/calendar':
         specifier: ^15.0.0
         version: 15.0.0

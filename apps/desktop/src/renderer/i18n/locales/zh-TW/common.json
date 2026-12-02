@@ -23988,6 +23988,9 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "允許傳送檔案到 Slack",
+    "slackAccess": "允許在 {{team}} 工作區傳送檔案。",
+    "slackSend": "授權後會將 {{file}} 傳送到 {{team}} 工作區的 {{target}}。",
     "title": "授權插件登入",
     "description": "在這台裝置開啟 {{host}}，為執行此任務的插件授權。憑證保存在發起授權的裝置上。"
   },

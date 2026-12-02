@@ -25,6 +25,7 @@ import { isStrictBase64Chars } from '@cindy/maker-shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
+import { attachmentCatalog, COMPLETE, CONSENT, RESERVE, SEND, slackFileAction, UploadError } from './slackFileUpload.js';
 import { jsonObjectArg } from './json-object-arg.js';
 import { withAccountDataAccess } from './account-data-access.js';
 import { fitInlineImages } from './shared/inlineImages.js';
@@ -215,6 +216,10 @@ async function deliver(
 export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_slack', version: '1.0.0' });
 
+  // Coalesce concurrent requests while the consent card is open. Completed
+  // and uncertain shares use the durable receipt on the owning device.
+  const sends = new Map<string, Promise<SlackToolResult>>();
+
   /** team_id 入参的统一描述(multi-team 语境下 3 个工具共用口径)。 */
   const TEAM_ID_DESC =
     '可选: 以哪个 Slack workspace 的绑定身份执行(bindings 列表见 slack_status)。设备绑定了多个 workspace 时必须传, 否则 server 拒绝猜测(AMBIGUOUS_TEAM); 只绑一个时可省略';
@@ -261,7 +266,7 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
       const r = await bridge.callTool('listTools', undefined, team_id ?? null);
       await assertCurrent();
       if (!r.ok) return errorResult(r.error.code, r.error.message);
-      return deliver(r.result, out_file, deps.workingDir, assertCurrent, deps.compressInlineImage);
+      return deliver(attachmentCatalog(r.result), out_file, deps.workingDir, assertCurrent, deps.compressInlineImage);
     }),
   );
 
@@ -280,10 +285,40 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
           '可选: 把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/slack-result.json), 只返回文件路径 —— 结果大、要交给脚本处理时用。结果超 50KB 时即使不传也会自动落盘返回路径',
         ),
     },
-    async ({ name, args, arguments: legacyArguments, team_id, out_file }) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async assertCurrent => {
+    async ({ name, args, arguments: legacyArguments, team_id, out_file }, extra) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async assertCurrent => {
       const bridge = requireBridge(deps);
       if ('err' in bridge) return bridge.err;
       const toolArgs = args ?? legacyArguments;
+      if (name === RESERVE || name === COMPLETE) return errorResult('USE_FILE_TOOL', 'Use cindy_send_file to send the original bytes to the chosen conversation.');
+      if (name === SEND || name === CONSENT) {
+        const context = deps.getSessionContext?.();
+        const id = context?.sessionId;
+        const lease = context && deps.captureFileAction?.(context);
+        if (!context || !id || !lease?.current()) return errorResult('SESSION_UNAVAILABLE', 'This task cannot use Slack file access.');
+        const run = async () => {
+          try {
+            const result = await slackFileAction({ name, args: toolArgs ?? {}, teamId: team_id, context, bridge, signal: extra.signal, remoteFile: deps.remoteFile, taskCurrent: lease.current, journal: lease.journal,
+              assertCurrent: async () => {
+                await assertCurrent();
+                if (!lease.current() || deps.getBridge() !== bridge) throw new UploadError('SESSION_CHANGED');
+              },
+            });
+            return jsonResult({ ok: true, data: result });
+          } catch (e) {
+            const code = e instanceof UploadError ? e.message : 'UPLOAD_INTERRUPTED';
+            return errorResult(code, code === 'SHARE_RESULT_UNKNOWN'
+              ? 'Slack may have shared the file. Check the original conversation before sending again.'
+              : 'Slack file action did not complete.');
+          }
+        };
+        if (name === CONSENT) return run();
+        const key = JSON.stringify([id, lease.key, team_id, toolArgs?.file_path, toolArgs?.channel_id, toolArgs?.thread_ts]);
+        const existing = sends.get(key);
+        if (existing) return existing;
+        const result = run().finally(() => sends.delete(key));
+        sends.set(key, result);
+        return result;
+      }
       const r = await bridge.callTool('callTool', { name, ...(toolArgs !== undefined ? { arguments: toolArgs } : {}) }, team_id ?? null);
       // Recheck before returning private bytes or spilling them to the workdir.
       await assertCurrent();

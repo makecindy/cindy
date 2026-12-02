@@ -23988,6 +23988,9 @@
     "presetReference": "備考"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "准傳文件至 Slack",
+    "slackAccess": "准於 {{team}} 傳文件。",
+    "slackSend": "既允，將傳 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登門",
     "description": "於此裝置啟 {{host}}，為行此差事之法器授權。憑證存於發起授權之裝置。"
   },

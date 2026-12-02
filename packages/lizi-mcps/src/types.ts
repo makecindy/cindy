@@ -260,7 +260,20 @@ export type SlackToolBridgeResult =
  * status 工具必须带 teamId, server 拒绝猜测(AMBIGUOUS_TEAM)。旧 host 实现
  * 可能缺这两个字段, 消费方按 undefined 宽松处理。
  */
+export type SlackUploadConsentResult = 'authorized' | 'denied' | 'expired' | 'cancelled' | 'account_changed' | 'unavailable';
+export interface SlackUploadConsent {
+  current(): boolean;
+  sessionId: string;
+  teamId: string;
+  slackUserId: string;
+  filename?: string;
+  channelId?: string;
+  threadTs?: string;
+  signal: AbortSignal;
+}
+
 export interface SlackToolBridgeLike {
+  authorizeUpload?(input: SlackUploadConsent): Promise<SlackUploadConsentResult>;
   availability(): {
     connected: boolean;
     bound: boolean;
@@ -280,7 +293,18 @@ export interface SlackToolBridgeLike {
  * dispose 时为 null, 工具 fail-closed); workingDir 由 provider 从 ctx 绑定
  * (大结果落盘的钳制根)。
  */
+export interface SlackShareJournal {
+  lookup(key: string): Promise<string | null>;
+  claim(key: string): Promise<boolean>;
+  confirm(key: string, fileId: string): Promise<void>;
+}
+
 export interface SlackHookMcpDeps {
+  remoteFile?: {
+    inspect(host: string, root: string, file: string, beforeSend: () => Promise<void>): Promise<import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot>;
+    post(host: string, root: string, file: string, snapshot: import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot, url: string, beforeSend: () => Promise<void>): Promise<void>;
+  };
+  captureFileAction?(context: LiziMcpSessionContext): { key: string; current(): boolean; journal?: SlackShareJournal };
   compressInlineImage?: CompressInlineImageFn;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;

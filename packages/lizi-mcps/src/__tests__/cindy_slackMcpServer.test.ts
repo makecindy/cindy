@@ -7,11 +7,12 @@
  *   - 大结果泄洪: >50k 自动落盘 / 显式 out_file / 路径越界拒绝 / 无 workdir 截断
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { inspectSlackFile, postSlackFile } from '@cindy/remote-file-service/slack-upload';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -292,4 +293,97 @@ describe('cindy_slack MCP server', () => {
     expect(r.preview.length).toBeLessThanOrEqual(50_000);
     expect(r.hint).toContain('无工作目录');
   });
+});
+
+// Unit, user-requested Slack attachment flow: the existing gateway tests only
+// exercise JSON forwarding. A binary bill, a DM and one parent message prove
+// which bytes reached which upload, and that a replay cannot post it twice.
+describe('Slack personal file delivery', () => {
+  it.each(['grant', 'ready', 'decline', 'account_changed', 'no_thread', 'unknown', 'access_only', 'legacy', 'ssh', 'ssh_ready'] as const)(
+    '%s through MCP discovery and call', async scenario => {
+      const dir = tmpWorkdir();
+      const bytes = Buffer.from([0, 255, 128, 13, 10]);
+      writeFileSync(path.join(dir, 'bill.pdf'), bytes);
+      const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+      let authorized = ['ready', 'no_thread', 'unknown', 'ssh', 'ssh_ready'].includes(scenario);
+      let user = 'U1';
+      const shares: unknown[] = [];
+      const schema = (name: string, properties: Record<string, unknown>) => ({ name, inputSchema: { type: 'object', properties } });
+      const string = { type: 'string' };
+      const ok = (result: unknown) => ({ ok: true as const, result });
+      const catalog = () => ({ tools: authorized ? [
+        schema('slack_get_file_upload_url', { filename: string, length: { type: 'integer' } }),
+        schema('slack_complete_file_upload', { file_id: string, channel_id: string, ...(scenario !== 'no_thread' && { thread_ts: string }) }),
+      ] : scenario === 'legacy' ? [] : [{ name: 'cindy_request_file_upload_access' }] });
+      const { bridge } = makeBridge();
+      bridge.authorizeUpload = vi.fn(async consent => {
+        expect(consent).toMatchObject({ sessionId: 'session', teamId: 'T1', slackUserId: 'U1' });
+        authorized = scenario !== 'decline';
+        if (scenario === 'account_changed') user = 'U2';
+        return authorized ? 'authorized' as const : 'denied' as const;
+      });
+      bridge.callTool = async (tool, args, team) => {
+        expect(team).toBe('T1');
+        if (tool === 'status') return ok({ teamId: 'T1', slackUserId: user, communicationsEnabled: true,
+          ...(scenario !== 'legacy' && { scopes: authorized ? ['files:write'] : [] }) });
+        if (tool === 'listTools') return ok(catalog());
+        const body = args?.name === 'slack_get_file_upload_url'
+          ? { upload_url: 'https://files.slack.com/upload/private-test', file_id: 'F1' }
+          : { ok: true, files: [{ id: 'F1' }] };
+        if (args?.name === 'slack_get_file_upload_url') expect(args.arguments).toEqual({ filename: 'bill.pdf', length: bytes.length });
+        else {
+          shares.push(args);
+          if (scenario === 'unknown') return { ok: false, error: { code: 'TIMEOUT', message: 'private-test' } };
+        }
+        return ok({ content: [{ type: 'text', text: JSON.stringify(body) }] });
+      };
+      const remoteDir = tmpWorkdir();
+      if (scenario === 'ssh_ready') {
+        writeFileSync(path.join(remoteDir, 'bill.pdf'), bytes);
+        writeFileSync(path.join(dir, 'bill.pdf'), 'different local file');
+      }
+      let recorded: string | null = null;
+      const journal = {
+        lookup: async () => recorded,
+        claim: async () => { if (recorded) return false; recorded = 'unknown'; return true; },
+        confirm: async (_key: string, fileId: string) => { recorded = fileId; },
+      };
+      const client = await connectServer({ getBridge: () => bridge,
+        ...(scenario === 'ssh_ready' && { remoteFile: {
+          inspect: async (host, _root, file, check) => {
+            expect(host).toBe('other-device'); await check(); return inspectSlackFile(remoteDir, file);
+          },
+          post: (host, _root, file, snapshot, url, check) => {
+            expect(host).toBe('other-device'); return postSlackFile(remoteDir, file, snapshot, url, check);
+          },
+        } satisfies SlackHookMcpDeps['remoteFile'] }),
+        captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+        getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: dir,
+          ...(['ssh', 'ssh_ready'].includes(scenario) && { remoteHostId: 'other-device' }) }),
+      });
+      try {
+        const list = await client.callTool({ name: 'slack_list_tools', arguments: { team_id: 'T1' } });
+        expect(JSON.stringify(list).includes('cindy_send_file')).toBe(scenario !== 'legacy');
+        const call = () => client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+          name: scenario === 'access_only' ? 'cindy_request_file_upload_access' : 'cindy_send_file',
+          args: scenario === 'access_only' ? {} : { file_path: 'bill.pdf', channel_id: 'D1', thread_ts: '123.456' },
+        } });
+        const result = firstText(await call());
+        expect(JSON.stringify(result)).not.toContain('private-test');
+        if (scenario === 'ready' || scenario === 'grant' || scenario === 'unknown' || scenario === 'ssh_ready') {
+          expect(post).toHaveBeenCalledTimes(1);
+          expect(post.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', body: bytes });
+          expect(shares).toEqual([{ name: 'slack_complete_file_upload', arguments: { file_id: 'F1', channel_id: 'D1', thread_ts: '123.456' } }]);
+          expect(result).toMatchObject(scenario === 'unknown' ? { errorCode: 'SHARE_RESULT_UNKNOWN' } :
+            { ok: true, data: { status: 'shared', file_id: 'F1' } });
+          expect(firstText(await call())).toEqual(result);
+          expect(shares).toHaveLength(1);
+        } else {
+          expect(post).not.toHaveBeenCalled();
+          expect(shares).toHaveLength(0);
+          expect(result).toMatchObject(scenario === 'access_only' ? { ok: true, data: { status: 'authorized' } } : { ok: false });
+        }
+      } finally { post.mockRestore(); await client.close(); }
+    },
+  );
 });
