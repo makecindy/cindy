@@ -31,6 +31,8 @@ import { isShareableThreadReply, threadPreviewAttachments, threadPreviewText } f
 const MAX_ROOM_PAGES = 10;
 const MAX_FALLBACK_ROOMS = 6;
 const MAX_FALLBACK_IDS_CONCURRENCY = 6;
+const MAX_BATCH_READ_IDS = 50;
+const seqParam = z.string().regex(/^\d+$/, 'seq 必须是非负整数字符串');
 
 class AgentGroupToolError extends Error {
   constructor(
@@ -685,6 +687,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const emptyMembers: Member[] = [];
         const collected: Array<{ group_id: string; group_name: string; raw: Message }> = [];
         const failedRooms: Array<{ group_id: string; group_name: string; error: unknown }> = [];
+        const truncatedGroupIds: string[] = [];
         let singleRoomRawCount = 0;
         let singleRoomTailSeq: string | null = null;
 
@@ -701,6 +704,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               if (singleRoomId) {
                 singleRoomRawCount = rows.length;
                 singleRoomTailSeq = rows.at(-1)?.seq ?? null;
+              } else if (rows.length === limit) {
+                truncatedGroupIds.push(room.id);
               }
               const visible = ports.projection.shownMessages(rows, emptyMembers, null);
               for (const msg of visible) {
@@ -737,7 +742,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           collected.sort((a, b) => Date.parse(b.raw.createdAt) - Date.parse(a.raw.createdAt));
         }
         const sliced = collected.slice(0, limit);
-        const incomplete = omittedRooms.length > 0 || failedRooms.length > 0;
+        const resultsTruncated = !singleRoomId && (collected.length > limit || truncatedGroupIds.length > 0);
+        const incomplete = omittedRooms.length > 0 || failedRooms.length > 0 || resultsTruncated;
         return {
           hits: sliced.map(entry => ({
             group_id: entry.group_id,
@@ -753,6 +759,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                 incomplete: true,
                 searched_group_count: targetRooms.length - failedRooms.length,
                 total_group_count: allRooms.length,
+                ...(resultsTruncated
+                  ? {
+                      truncated: true,
+                      total_collected_hits: collected.length,
+                      ...(truncatedGroupIds.length > 0 ? { truncated_group_ids: truncatedGroupIds } : {}),
+                      hint: '旧版服务端跨群搜索不支持跨群翻页；如需完整匹配请指定 group_id 逐群调用 search_group_messages。',
+                    }
+                  : {}),
                 ...(omittedRooms.length > 0
                   ? {
                       omitted_group_count: omittedRooms.length,
@@ -796,10 +810,10 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
 
         // Mode 1: Batch read by explicit message IDs.
         if (input.messageIds?.length) {
-          const uniqueIds = [...new Set(input.messageIds.map(id => chatId.parse(id)))];
+          const uniqueIds = [...new Set(input.messageIds.map(id => chatId.parse(id)))].slice(0, MAX_BATCH_READ_IDS);
           let raw: Message[];
           if (ports.supportsMessageSearch()) {
-            const params = new URLSearchParams({ ids: uniqueIds.join(','), limit: String(Math.min(uniqueIds.length, 50)) });
+            const params = new URLSearchParams({ ids: uniqueIds.join(','), limit: String(uniqueIds.length) });
             raw = await ports.api<Message[]>(`/conversations/${roomId}/messages?${params}`);
           } else {
             const results: Array<Message | null> = [];
@@ -837,7 +851,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
 
         // Mode 2: Context window around a target message or sequence.
         if (input.aroundMessageId || input.aroundSeq) {
-          let anchorSeq = input.aroundSeq;
+          let anchorSeq = input.aroundSeq ? seqParam.parse(input.aroundSeq) : undefined;
           let anchorRootId = normalizedRootId;
           if (input.aroundMessageId) {
             const anchor = await readSingleMessage(roomId, input.aroundMessageId);
@@ -890,14 +904,17 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         }
 
         // Mode 3 & 4: Thread messages or main timeline pagination.
+        const beforeSeq = input.beforeSeq ? seqParam.parse(input.beforeSeq) : undefined;
+        const afterSeq = input.afterSeq ? seqParam.parse(input.afterSeq) : undefined;
         const params = new URLSearchParams({
           limit: String(limit),
           ...(normalizedRootId ? { threadRootId: normalizedRootId } : {}),
-          ...(input.beforeSeq ? { before: input.beforeSeq } : {}),
-          ...(input.afterSeq ? { after: input.afterSeq } : {}),
+          ...(beforeSeq ? { before: beforeSeq } : {}),
+          ...(afterSeq ? { after: afterSeq } : {}),
           ...(input.includeThreads && !normalizedRootId ? { all: 'true' } : {}),
         });
         const page = await readChatMessages(ports.api, roomId, params);
+        const rawOrdered = sortAsc(page);
         const ordered = sortAsc(ports.projection.shownMessages(page, s.members, assistantDevice));
         const visibleRoot = rootMessage
           ? ports.projection.shownMessages([rootMessage], s.members, assistantDevice)[0] ?? null
@@ -910,8 +927,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(visibleRoot ? { thread_root: projectMessage(roomId, visibleRoot, s.members, assistantDevice) } : {}),
           messages: ordered.map(m => projectMessage(roomId, m, s.members, assistantDevice)),
           has_more: page.length === limit,
-          oldest_seq: ordered[0]?.seq ?? null,
-          newest_seq: ordered.at(-1)?.seq ?? null,
+          oldest_seq: rawOrdered[0]?.seq ?? null,
+          newest_seq: rawOrdered.at(-1)?.seq ?? null,
         };
       }),
 
@@ -923,11 +940,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         const assistantDevice = s.room.assistant_device_id ?? null;
         const limit = Math.min(Math.max(input.limit ?? 20, 1), 50);
+        const beforeSeq = input.beforeSeq ? seqParam.parse(input.beforeSeq) : undefined;
 
         if (ports.supportsMessageSearch()) {
           const params = new URLSearchParams({
             limit: String(limit),
-            ...(input.beforeSeq ? { before: input.beforeSeq } : {}),
+            ...(beforeSeq ? { before: beforeSeq } : {}),
           });
           const res = await ports.api<ServerThreadListResponse>(`/conversations/${roomId}/threads?${params}`);
           const threadRows = Array.isArray(res.threads) ? res.threads : [];
@@ -949,7 +967,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         // Legacy fallback: inspect roots with replyCount > 0 from main timeline.
         const params = new URLSearchParams({
           limit: '100',
-          ...(input.beforeSeq ? { before: input.beforeSeq } : {}),
+          ...(beforeSeq ? { before: beforeSeq } : {}),
         });
         const page = await readChatMessages(ports.api, roomId, params);
         const allRoots = ports.projection

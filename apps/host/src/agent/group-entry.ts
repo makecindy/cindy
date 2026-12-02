@@ -583,13 +583,17 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
-    supportsPublicAddress: () => latestIdentity?.capabilities.supportsPublicAddress === true,
-    caps: () => ({
-      independentReplies: latestIdentity?.capabilities.independentReplies === true,
-      supportsMemberMentionAll: latestIdentity?.capabilities.supportsMemberMentionAll === true,
-      supportsMentionAudiences: latestIdentity?.capabilities.supportsMentionAudiences === true,
-      supportsPersonalMentionHistory: latestIdentity?.capabilities.supportsPersonalMentionHistory === true,
-    }),
+    supportsListRemoval: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsListRemoval : false,
+    supportsPublicAddress: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsPublicAddress : false,
+    caps: () => {
+      const serverCaps = latestIdentity ? chatGroupCapabilities(latestIdentity.me) : null;
+      return {
+        independentReplies: serverCaps?.independentReplies === true,
+        supportsMemberMentionAll: serverCaps?.supportsMemberMentionAll === true,
+        supportsMentionAudiences: serverCaps?.supportsMentionAudiences === true,
+        supportsPersonalMentionHistory: serverCaps?.supportsPersonalMentionHistory === true,
+      };
+    },
     api: agentRequest,
     changed: emitChanged,
     recentSnapshot: id => validatedSnapshot(agentRequest, id),

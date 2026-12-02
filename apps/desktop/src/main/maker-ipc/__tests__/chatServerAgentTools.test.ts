@@ -845,5 +845,70 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       threads: [{ thread_root_id: r3.id }],
       next_before_seq: '33',
     });
+
+    // 6. Legacy cross-group search marks truncated hits as incomplete even when <= 6 rooms all succeed.
+    const truncHarness = createHarness({
+      supportsMessageSearch: false,
+      legacySearchOverride: roomId => [
+        makeMessage({
+          id: roomId === ROOM_ALPHA ? '30000000-0000-4000-8000-000000000091' : '30000000-0000-4000-8000-000000000093',
+          seq: '41',
+          authorId: PEER_HUMAN_ID,
+          content: [{ type: 'text', text: '命中 A' }],
+          createdAt: '2026-04-12T10:00:00.000Z',
+        }),
+        makeMessage({
+          id: roomId === ROOM_ALPHA ? '30000000-0000-4000-8000-000000000092' : '30000000-0000-4000-8000-000000000094',
+          seq: '40',
+          authorId: PEER_HUMAN_ID,
+          content: [{ type: 'text', text: '命中 B' }],
+          createdAt: '2026-04-11T10:00:00.000Z',
+        }),
+      ],
+    });
+    const truncRes = await truncHarness.callbacks.searchMessages({
+      callerSessionId: 'bot-private',
+      query: '命中',
+      limit: 2,
+    });
+    expect(truncRes).toMatchObject({
+      ok: true,
+      server_search: false,
+      incomplete: true,
+      truncated: true,
+      total_collected_hits: 4,
+      next_cursor: null,
+    });
+
+    // 7. read_group_messages preserves raw page oldest_seq/newest_seq even when all messages on the page are hidden by shownMessages.
+    const hiddenNotice = makeMessage({
+      id: '30000000-0000-4000-8000-000000000099',
+      seq: '99',
+      authorId: ASSISTANT_ID,
+      content: [
+        {
+          type: 'card',
+          namespace: 'cindy.group-assistant',
+          schemaRevision: 1,
+          fallback: 'Choose a computer',
+          data: { type: 'executor_unavailable', reason: 'unbound', sourceMessageId: MSG_MAIN_USER, requesterId: PEER_HUMAN_ID },
+        },
+      ],
+    });
+    const hiddenPageHarness = createHarness({
+      listMessagesOverride: () => [hiddenNotice],
+    });
+    const hiddenPage = await hiddenPageHarness.callbacks.readMessages({
+      callerSessionId: 'cindy-group-session',
+      limit: 1,
+    });
+    expect(hiddenPage).toMatchObject({
+      ok: true,
+      mode: 'timeline',
+      messages: [],
+      has_more: true,
+      oldest_seq: '99',
+      newest_seq: '99',
+    });
   });
 });
