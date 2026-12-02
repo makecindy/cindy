@@ -10,6 +10,7 @@ import type {
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import {
   sectionCollapseDurationMs,
@@ -96,13 +97,31 @@ function HostedVoiceCall({
 }: HostedCallProps) {
   const navigate = useNavigate();
   const pageKey = voiceCallPageKey(sessionId, bot.deviceId);
+  // The chat page can unmount while this window still owns the microphone.
+  const [remoteSubscribed, setRemoteSubscribed] = useState(false);
+  useEffect(() => {
+    if (!open || !bot.deviceId) {
+      setRemoteSubscribed(false);
+      return;
+    }
+    let current = true;
+    const subscription = createRemoteSessionSubscription(bot.deviceId, sessionId);
+    void subscription.subscribe().then(
+      () => { if (current) setRemoteSubscribed(true); },
+      () => { if (current) onClose(); },
+    );
+    return () => {
+      current = false;
+      subscription.release();
+    };
+  }, [open, bot.deviceId, sessionId, onClose]);
   const light = useSyncExternalStore(
-    (listener) => makerChatStore.subscribeLight(pageKey, listener),
-    () => makerChatStore.getLightSnapshot(pageKey),
+    (listener) => makerChatStore.subscribeLight(sessionId, listener),
+    () => makerChatStore.getLightSnapshot(sessionId),
   );
   const { messages } = useSyncExternalStore(
-    (listener) => makerChatStore.subscribe(pageKey, listener),
-    () => makerChatStore.getSnapshot(pageKey),
+    (listener) => makerChatStore.subscribe(sessionId, listener),
+    () => makerChatStore.getSnapshot(sessionId),
   );
   const binding = useSessionBinding(bot.deviceId ? undefined : sessionId);
   const slot = useVoiceCallSlot(pageKey);
@@ -143,7 +162,7 @@ function HostedVoiceCall({
   );
   return (
     <CompanionVoicePanel
-      open={open}
+      open={open && (!bot.deviceId || remoteSubscribed)}
       bot={bot}
       sessionId={sessionId}
       messages={messages}

@@ -41,17 +41,19 @@ vi.mock('../PcmSpeechPlayer', () => ({
 }));
 const chat = vi.hoisted(() => ({
   light: { pendingPermission: null as unknown, pendingAskUser: null as unknown },
+  empty: { pendingPermission: null, pendingAskUser: null },
   full: { messages: [] },
   listeners: new Set<() => void>(),
 }));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
-    subscribeLight: (_id: string, listener: () => void) => {
+    subscribeLight: (id: string, listener: () => void) => {
+      if (id !== 'a') return () => {};
       chat.listeners.add(listener);
       return () => chat.listeners.delete(listener);
     },
     subscribe: () => () => {},
-    getLightSnapshot: () => chat.light,
+    getLightSnapshot: (id: string) => id === 'a' ? chat.light : chat.empty,
     getSnapshot: () => chat.full,
   },
 }));
@@ -99,6 +101,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      deviceLink: { subscribe: vi.fn(async () => {}), unsubscribe: vi.fn(async () => {}) },
       voiceConversation: {
         models: async () => [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }],
         preference: async () => ({ selection: null, customized: false }),
@@ -320,6 +323,44 @@ it('pauses for a permission prompt of a task that is not on screen', async () =>
   });
   expect(phase()).toBe('bots.voiceMode.status.confirmation');
   expect(audio.stop).toHaveBeenCalled();
+});
+
+it('stops a remote microphone for the home chat approval and waits for an explicit resume', async () => {
+  const choice = { mode: 'realtime', providerId: 'mine', agent: 'codex',
+    modelId: 'gpt-realtime', protocol: 'openai-realtime', voice: 'marin' } as const;
+  const api = window.electronAPI.voiceConversation;
+  api.preference = async () => ({ selection: null, customized: true, realtimeSelection: choice });
+  api.realtimeModels = async () => [{ ...choice, id: choice.modelId, name: 'Realtime',
+    providerName: 'Mine', protocolLocked: true }];
+  const link = window.electronAPI.deviceLink;
+  let acknowledge!: () => void;
+  vi.mocked(link.subscribe).mockReturnValueOnce(new Promise<{ ok: true }>((resolve) => { acknowledge = () => resolve({ ok: true }); }));
+  render(<MainWindow />);
+  await act(async () => {
+    await sendVoiceCallCommand({ type: 'start', sessionId: 'a', bot: { id: 'partner', deviceId: 'home', name: 'Partner' } });
+  });
+  expect(link.subscribe).toHaveBeenCalledWith('home', ['session:a']);
+  expect(audio.start).not.toHaveBeenCalled();
+  await act(async () => { acknowledge(); });
+  expect(audio.start).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('go-settings'));
+  expect(link.unsubscribe).not.toHaveBeenCalled();
+  const setPermission = async (pendingPermission: unknown) => act(async () => {
+    chat.light = { ...chat.light, pendingPermission };
+    for (const listener of chat.listeners) listener();
+  });
+  await setPermission({ id: 'approval' });
+  expect(phase()).toBe('bots.voiceMode.status.confirmation');
+  expect(audio.stop).toHaveBeenCalledTimes(1);
+  const resume = () => screen.getByRole('button', { name: /bots.voiceMode.resume/ }) as HTMLButtonElement;
+  expect(resume().disabled).toBe(true);
+  await setPermission(null);
+  expect(resume().disabled).toBe(false);
+  expect(audio.start).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.click(resume()); });
+  expect(audio.start).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button', { name: /bots.voiceMode.end/ }));
+  expect(link.unsubscribe).toHaveBeenCalledWith('home', ['session:a']);
 });
 
 it('routes speech normally while the question card is off screen', async () => {
