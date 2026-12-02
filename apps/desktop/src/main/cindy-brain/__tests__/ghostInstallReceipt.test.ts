@@ -560,6 +560,21 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedHarnesses: ['dsh'], revision: old.receipt.revision } });
   });
 
+  // 测试价值：真实 receipt 写读只保留用户同意过的默认生效标记；没有该字段的旧 receipt 照常是已批准安装，
+  // 只是不默认生效（plugin-security-and-authoring.md §5，最小输入为缺字段的旧 receipt；unit）。
+  it('round trips the runtime default-on consent and keeps older receipts approved without it', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hello', name: 'Hello', version: '1.0.0',
+      entry: 'main.js', subscribe: { hooks: ['will-model-request'], defaultOn: true } });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    await store.write(createGhostInstallReceipt({ ...base, manifest: parsed.manifest, localeResources: {}, skillContentSha256: {} }));
+    const old = store.read('hello');
+    if (old.state !== 'approved') throw new Error('fixture not approved');
+    expect(old.receipt.approvedRuntimeDefaultOn).toBeUndefined();
+    await store.write({ ...old.receipt, approvedRuntimeDefaultOn: true });
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedRuntimeDefaultOn: true, revision: old.receipt.revision } });
+  });
+
   it('round trips independent observe approval without inferring it from tasks or targets grants', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.agent = { tasks: true, targets: true, observe: true };

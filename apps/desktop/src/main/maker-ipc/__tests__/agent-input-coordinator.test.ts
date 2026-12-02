@@ -19378,7 +19378,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // 其余终态错误也打开 errorCanContinue 避免横幅无按钮；依据 usage-limit-auto-continue.md 与真实 #14052 过载截图事故；
   // 此前仅测试了 LIMIT_SIGNALS，直投过载和非限额失败均会落空；生产入口 AgentInputCoordinator.onTurnEvent；
   // 最小失败输入为 rememberDirectSessionInput + upstream-overload / invalid_request 终态；tier: unit。
-  it.each(['overload-resumable', 'script-overload', 'originless-overload', 'provider-group-switch', 'non-resumable', 'originless-non-resumable'] as const)(
+  it.each(['overload-resumable', 'script-overload', 'originless-overload', 'bot-direct-overload', 'provider-group-switch', 'non-resumable', 'originless-non-resumable'] as const)(
     'handles direct send_to_session terminal errors for %s without losing retry or authority fences',
     async scenario => {
       const sid = `direct-send-${scenario}`;
@@ -19392,16 +19392,28 @@ describe('usage-limit wait (ordinary tasks)', () => {
       h.setResumableTurnErrorCandidate(signals =>
         resumable && signals.reason === 'upstream-overload');
       if (resumable) h.setResumableTurnErrorTakeover(INFO);
-      const item = makeItem('mail-direct', 'follow up PR #14052', {
-        ...(scenario.startsWith('originless-') ? {} : {
-          origin: scenario === 'script-overload'
-            ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
-            : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
-        }),
-        autoReviewUserText: { kind: 'agent-request' },
-      });
-      h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
-        { permissionMode: 'auto', planMode: false });
+      const item = makeItem(
+        scenario === 'bot-direct-overload' ? 'chat-direct:bot-1' : 'mail-direct',
+        'follow up PR #14052',
+        scenario === 'bot-direct-overload'
+          ? {}
+          : {
+              ...(scenario.startsWith('originless-') ? {} : {
+                origin: scenario === 'script-overload'
+                  ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+                  : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+              }),
+              autoReviewUserText: { kind: 'agent-request' },
+            },
+      );
+      h.coordinator.rememberDirectSessionInput(
+        runtime,
+        2,
+        item,
+        h.coordinator.getInputAbortSignal(sid),
+        { permissionMode: 'auto', planMode: false },
+        scenario === 'bot-direct-overload' ? { allowTrustedHostDirect: true } : undefined,
+      );
       h.setRunning(false);
       const signals = nonResumable
         ? { sdkError: 'invalid_request', errorStatus: 400 }

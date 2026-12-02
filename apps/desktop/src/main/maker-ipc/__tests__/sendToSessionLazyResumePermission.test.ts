@@ -301,7 +301,12 @@ function botTaskDispatchHarness(
     waitForSendToSessionLock: async () => undefined,
     trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
     handoffProvisioningHolder: null,
-    inputCoordinator: { ensureQueueRestored: asyncNoop, shouldQueueNewTurn: () => false },
+    inputCoordinator: {
+      ensureQueueRestored: asyncNoop,
+      shouldQueueNewTurn: () => false,
+      getInputAbortSignal: () => new AbortController().signal,
+      rememberDirectSessionInput: () => noop,
+    },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     agentSwitchPending: new Map(),
@@ -337,6 +342,7 @@ function botTaskDispatchHarness(
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
+    tagDirectSessionBotFallbackInput: asyncNoop,
     getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
   };
