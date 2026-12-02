@@ -765,7 +765,7 @@ function InteractionItem({
       ? null
       : inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
     const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey, replyOrigin) : null;
-    if (replyRowKey) notifyMobileSessionReplyStarted(replyRowKey, replyOrigin);
+    if (replyRowKey && replyAttempt) notifyMobileSessionReplyStarted(replyRowKey, replyAttempt);
     if (optimisticDismiss) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId);
     let replyAccepted = false;
     try {

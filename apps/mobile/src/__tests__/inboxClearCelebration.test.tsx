@@ -20,7 +20,9 @@ import {
   subscribeMobileSessionReplyStarts,
   takeInboxClear,
   trackMobileOutboxReplyDisposition,
+  watchMobileInboxReplyClear,
 } from '@/session/inboxClearCelebration';
+import { INBOX_PENDING_DISPOSITION_TTL_MS } from '@cindy/maker-shared/inbox-clear-celebration';
 import { ConfettiBurst, createConfettiParticles } from '@/components/ConfettiBurst';
 import { INBOX_CLEARED_MOODS, TaskInboxClearedState, randomClearedMood } from '@/session/TaskInboxClearedState';
 
@@ -255,10 +257,68 @@ describe('inboxClearCelebration state machine', () => {
 
     const started = vi.fn();
     const unsub = subscribeMobileSessionReplyStarts(started);
-    notifyMobileSessionReplyStarted('inbox:mac-1:task-1', { x: 320, y: 600 });
-    expect(started).toHaveBeenCalledWith('inbox:mac-1:task-1', { x: 320, y: 600 });
+    const rowKey = 'inbox:mac-1:task-1';
+    const attempt = markInboxDisposition(rowKey, { x: 320, y: 600 });
+    notifyMobileSessionReplyStarted(rowKey, attempt);
+    expect(started).toHaveBeenCalledWith(rowKey, attempt);
     unsub();
   });
+
+  it.each(['clear before receipt', 'clear after receipt', 'failure', 'scope change', 'no receipt', 'late clear'] as const)(
+    'uses the reply receipt deadline and cleans up once: %s', (scenario) => {
+      vi.useFakeTimers();
+      const rowKey = 'inbox:mac-1:task-1';
+      const origin = { x: 320, y: 600 };
+      const onClear = vi.fn();
+      const onStop = vi.fn();
+      const listeners = new Set<() => void>();
+      let pendingKeys: readonly string[] | null = [rowKey];
+      const updatePendingKeys = (keys: typeof pendingKeys) => {
+        pendingKeys = keys;
+        for (const listener of listeners) listener();
+      };
+      try {
+        const attempt = markInboxDisposition(rowKey, origin);
+        trackMobileOutboxReplyDisposition('queued', rowKey, attempt);
+        const stop = watchMobileInboxReplyClear(rowKey, attempt, () => pendingKeys, (listener) => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        }, onClear, onStop);
+        expect(stop).not.toBeNull();
+        vi.advanceTimersByTime(2 * INBOX_DISPOSITION_TTL_MS);
+        expect(listeners.size).toBe(1);
+        if (scenario === 'clear before receipt') updatePendingKeys([]);
+        if (scenario === 'scope change') updatePendingKeys(null);
+        expect(onClear).not.toHaveBeenCalled();
+
+        if (scenario === 'no receipt') {
+          vi.advanceTimersByTime(INBOX_PENDING_DISPOSITION_TTL_MS);
+          settleMobileOutboxReplyDisposition('queued', true);
+          updatePendingKeys([]);
+          expect(takeInboxClear([rowKey])).toEqual({ status: 'invalid' });
+        } else {
+          settleMobileOutboxReplyDisposition('queued', scenario !== 'failure');
+          if (scenario !== 'clear before receipt') {
+            vi.advanceTimersByTime(INBOX_DISPOSITION_TTL_MS + (scenario === 'late clear' ? 1 : -1));
+            updatePendingKeys([]);
+          }
+        }
+
+        if (scenario === 'clear before receipt' || scenario === 'clear after receipt') {
+          expect(onClear).toHaveBeenCalledExactlyOnceWith(origin);
+        } else {
+          expect(onClear).not.toHaveBeenCalled();
+        }
+        expect(onStop).toHaveBeenCalledTimes(1);
+        expect(listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        stop?.();
+        expect(onStop).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe('ConfettiBurst and TaskInboxClearedState', () => {

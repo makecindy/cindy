@@ -34,7 +34,7 @@ const outboxReplyDispositions = new Map<
   string,
   { rowKey: string; attempt: InboxDisposition }
 >();
-const sessionReplyStartListeners = new Set<(rowKey: string, origin: InboxClearOrigin | null) => void>();
+const sessionReplyStartListeners = new Set<(rowKey: string, attempt: InboxDisposition) => void>();
 
 export function inboxCelebrationRowKey(session: {
   id: string;
@@ -79,7 +79,7 @@ export function getMobileInboxCelebrationContext(
 }
 
 export function subscribeMobileSessionReplyStarts(
-  listener: (rowKey: string, origin: InboxClearOrigin | null) => void,
+  listener: (rowKey: string, attempt: InboxDisposition) => void,
 ): () => void {
   sessionReplyStartListeners.add(listener);
   return () => {
@@ -89,9 +89,63 @@ export function subscribeMobileSessionReplyStarts(
 
 export function notifyMobileSessionReplyStarted(
   rowKey: string,
-  origin: InboxClearOrigin | null,
+  attempt: InboxDisposition,
 ): void {
-  for (const listener of sessionReplyStartListeners) listener(rowKey, origin);
+  for (const listener of sessionReplyStartListeners) listener(rowKey, attempt);
+}
+
+export function watchMobileInboxReplyClear(
+  rowKey: string,
+  attempt: InboxDisposition,
+  readPendingKeys: () => readonly string[] | null,
+  subscribePendingKeys: (listener: () => void) => () => void,
+  onClear: (origin: InboxClearOrigin | null) => void,
+  onStop: () => void,
+): (() => void) | null {
+  const initialKeys = readPendingKeys();
+  if (!initialKeys?.includes(rowKey)) return null;
+  let previousKeys = initialKeys;
+  const departures = new Map<string, InboxDisposition | null>();
+  let deadline: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    unsubscribePendingKeys();
+    unsubscribeDispositions();
+    onStop();
+  };
+  const updateDeadline = (now: number) => {
+    const nextDeadline = tracker.deadline(rowKey, attempt);
+    if (nextDeadline === null || now > nextDeadline) return false;
+    if (deadline !== nextDeadline) {
+      deadline = nextDeadline;
+      clearTimeout(timer);
+      timer = setTimeout(stop, nextDeadline - now + 1);
+    }
+    return true;
+  };
+  const evaluate = () => {
+    if (stopped) return;
+    const now = Date.now();
+    if (!updateDeadline(now)) return stop();
+    const nextKeys = readPendingKeys();
+    if (!nextKeys) return stop();
+    const clear = tracker.observe(departures, previousKeys, nextKeys, now);
+    previousKeys = nextKeys;
+    if (clear?.status === 'success') {
+      stop();
+      onClear(clear.origin);
+    } else if (clear?.status === 'invalid' || (departures.size === 0 && !nextKeys.includes(rowKey))) {
+      stop();
+    }
+  };
+  if (!updateDeadline(Date.now())) return null;
+  const unsubscribePendingKeys = subscribePendingKeys(evaluate);
+  const unsubscribeDispositions = tracker.subscribe(evaluate);
+  return stop;
 }
 
 export function trackMobileOutboxReplyDisposition(

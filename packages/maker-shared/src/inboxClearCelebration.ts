@@ -51,6 +51,7 @@ export interface InboxClearTracker {
     options?: SettleInboxDispositionOptions,
   ): void;
   forget(rowKey: string): void;
+  deadline(rowKey: string, attempt: InboxDisposition): number | null;
   subscribe(listener: () => void): () => void;
   takeClear(departedKeys: readonly string[], now?: number): InboxClearResult;
   observe(
@@ -62,11 +63,10 @@ export interface InboxClearTracker {
   reset(): void;
 }
 
-function isExpired(entry: InboxDisposition, now: number): boolean {
-  const ttl = entry.status === 'pending'
+function dispositionDeadline(entry: InboxDisposition): number {
+  return entry.at + (entry.status === 'pending'
     ? INBOX_PENDING_DISPOSITION_TTL_MS
-    : INBOX_DISPOSITION_TTL_MS;
-  return now - entry.at > ttl;
+    : INBOX_DISPOSITION_TTL_MS);
 }
 
 export function createInboxClearTracker(): InboxClearTracker {
@@ -76,7 +76,7 @@ export function createInboxClearTracker(): InboxClearTracker {
   const currentDisposition = (rowKey: string, now: number): InboxDisposition | null => {
     const entry = dispositions.get(rowKey);
     if (!entry) return null;
-    if (isExpired(entry, now)) {
+    if (now > dispositionDeadline(entry)) {
       dispositions.delete(rowKey);
       return null;
     }
@@ -93,7 +93,7 @@ export function createInboxClearTracker(): InboxClearTracker {
     now = Date.now(),
   ): InboxDisposition => {
     for (const [key, entry] of dispositions) {
-      if (isExpired(entry, now)) dispositions.delete(key);
+      if (now > dispositionDeadline(entry)) dispositions.delete(key);
     }
     const disposition: InboxDisposition = {
       at: now,
@@ -112,9 +112,9 @@ export function createInboxClearTracker(): InboxClearTracker {
     options?: SettleInboxDispositionOptions,
   ): void => {
     const disposition = dispositions.get(rowKey);
-    if (disposition !== attempt) return;
-    if (succeeded) {
-      const settledAt = options?.now ?? Date.now();
+    if (disposition !== attempt || disposition.status !== 'pending') return;
+    const settledAt = options?.now ?? Date.now();
+    if (succeeded && settledAt <= dispositionDeadline(disposition)) {
       disposition.status = 'success';
       disposition.at = settledAt;
       if (options?.origin !== undefined) {
@@ -216,5 +216,8 @@ export function createInboxClearTracker(): InboxClearTracker {
     listeners.clear();
   };
 
-  return { mark, settle, forget, subscribe, takeClear, observe, reset };
+  const deadline = (rowKey: string, attempt: InboxDisposition): number | null =>
+    dispositions.get(rowKey) === attempt ? dispositionDeadline(attempt) : null;
+
+  return { mark, settle, forget, deadline, subscribe, takeClear, observe, reset };
 }

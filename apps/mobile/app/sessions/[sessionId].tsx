@@ -223,15 +223,13 @@ import { InteractionPanel, type MobilePlanViewerState } from '@/session/Interact
 import { ConfettiBurst } from '@/components/ConfettiBurst';
 import {
   getMobileInboxCelebrationContext,
-  INBOX_DISPOSITION_TTL_MS,
   inboxCelebrationRowKey,
   markInboxDisposition,
-  observeInboxClear,
   settleInboxDisposition,
   settleMobileOutboxReplyDisposition,
-  subscribeInboxDispositions,
   subscribeMobileSessionReplyStarts,
   trackMobileOutboxReplyDisposition,
+  watchMobileInboxReplyClear,
   type InboxClearOrigin,
   type InboxDisposition,
 } from '@/session/inboxClearCelebration';
@@ -3582,7 +3580,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
   const armReplyInboxClearWatch = useCallback((
     rowKey: string,
-    fallbackOrigin: InboxClearOrigin | null,
+    attempt: InboxDisposition,
   ) => {
     replyCelebrationWatchStopRef.current?.();
     replyCelebrationWatchStopRef.current = null;
@@ -3590,37 +3588,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!context || !context.eligible || context.homeObserving || !liveScreensFocusedRef.current || AppState.currentState !== 'active') {
       return;
     }
-    let previousKeys = context.readLivePendingKeys();
-    if (!previousKeys.includes(rowKey)) return;
-    const departures = new Map<string, InboxDisposition | null>();
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let unsubStore: (() => void) | undefined;
-    let unsubDispositions: (() => void) | undefined;
-    const stop = () => {
-      if (stopped) return;
-      stopped = true;
-      if (timer !== undefined) clearTimeout(timer);
-      unsubStore?.();
-      unsubDispositions?.();
-      if (replyCelebrationWatchStopRef.current === stop) {
-        replyCelebrationWatchStopRef.current = null;
-      }
-    };
-    const evaluate = () => {
-      if (stopped) return;
-      const current = getMobileInboxCelebrationContext(accountGenerationRef.current);
-      if (current !== context || !liveScreensFocusedRef.current || AppState.currentState !== 'active') {
-        stop();
-        return;
-      }
-      const nextKeys = current.readLivePendingKeys();
-      const clear = observeInboxClear(departures, previousKeys, nextKeys);
-      previousKeys = nextKeys;
-      if (clear?.status === 'success') {
-        stop();
+    const fallbackOrigin = attempt.origin;
+    replyCelebrationWatchStopRef.current = watchMobileInboxReplyClear(
+      rowKey,
+      attempt,
+      () => getMobileInboxCelebrationContext(accountGenerationRef.current) === context
+        && liveScreensFocusedRef.current && AppState.currentState === 'active'
+        ? context.readLivePendingKeys()
+        : null,
+      remoteSessionStore.subscribe,
+      (origin) => {
         const win = adaptiveWindowRef.current;
-        const resolvedOrigin = clear.origin
+        const resolvedOrigin = origin
           ?? fallbackOrigin
           ?? readSendButtonOrigin()
           ?? { x: win.width - 36, y: win.height - Math.max(48, win.insets.bottom + 28) };
@@ -3629,16 +3608,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           nonce: (previous?.nonce ?? 0) + 1,
           origin: resolvedOrigin,
         }));
-        return;
-      }
-      if (clear?.status === 'invalid' || (departures.size === 0 && !nextKeys.includes(rowKey))) {
-        stop();
-      }
-    };
-    unsubStore = remoteSessionStore.subscribe(evaluate);
-    unsubDispositions = subscribeInboxDispositions(evaluate);
-    timer = setTimeout(stop, INBOX_DISPOSITION_TTL_MS + 5_000);
-    replyCelebrationWatchStopRef.current = stop;
+      },
+      () => { replyCelebrationWatchStopRef.current = null; },
+    );
   }, [readSendButtonOrigin]);
   useEffect(() => {
     setReplyInboxCelebration(null);
@@ -3648,9 +3620,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const expectedKey = deviceId
       ? inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId })
       : null;
-    const unsub = subscribeMobileSessionReplyStarts((rowKey, origin) => {
+    const unsub = subscribeMobileSessionReplyStarts((rowKey, attempt) => {
       if (expectedKey && rowKey === expectedKey) {
-        armReplyInboxClearWatch(rowKey, origin);
+        armReplyInboxClearWatch(rowKey, attempt);
       }
     });
     return () => {
@@ -7820,7 +7792,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             const replyRowKey = inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
             const replyAttempt = markInboxDisposition(replyRowKey, replySendOrigin);
             trackMobileOutboxReplyDisposition(outboxClientId, replyRowKey, replyAttempt);
-            armReplyInboxClearWatch(replyRowKey, replySendOrigin);
+            armReplyInboxClearWatch(replyRowKey, replyAttempt);
           }
           try {
             await mobileDurableOutbox.add(record);
@@ -8188,7 +8160,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const directReplyAttempt = directReplyRowKey
         ? markInboxDisposition(directReplyRowKey, replySendOrigin)
         : null;
-      if (directReplyRowKey) armReplyInboxClearWatch(directReplyRowKey, replySendOrigin);
+      if (directReplyRowKey && directReplyAttempt) armReplyInboxClearWatch(directReplyRowKey, directReplyAttempt);
       noteLocalSend(queued.clientId);
       markQueueItemSending(queued);
       remoteSessionStore.setInputProjectionOptimistically(sessionId, {
