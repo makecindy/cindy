@@ -1,11 +1,11 @@
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 /** Group progress stays with the timeline. Each execution opens its original standard
  * task, locally or on its authenticated home computer; confirmations stay inline. */
 import { useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -85,7 +85,7 @@ export function BotGroupSpeakingLine({ speaker, showStatus = true }: { speaker: 
               <span className="flex min-w-0 items-center gap-1 text-[var(--text-secondary)]">
                 {/* 呼吸只挂在 HTML 包装层上(DESIGN §7:常驻动画 compositor-only)。 */}
                 <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-                  <Sparkles size={12} />
+                  <RunningSparkle size={12} />
                 </span>
                 <span className="min-w-0 truncate">
                   {speakerActivity === 'planning' ? (
@@ -124,6 +124,19 @@ export function BotGroupSpeakerInteraction({ speaker }: { speaker: BotGroupLiveS
 }
 
 /**
+ * Several of my teammates at once: only the newest run I can read opens by itself; the others
+ * stay one line until clicked (bot-group-chat.md「群里显示什么」第 3 条). Each run sits at its
+ * own place in the timeline, so callers pass every live speaker and compare against the result.
+ */
+export function botGroupAutoOpenSpeaker<T extends Pick<BotGroupLiveSpeaker, 'activity' | 'sessionId' | 'executionStatus' | 'startedAt'>>(
+  speakers: readonly T[],
+): T | undefined {
+  // A run with a readable process (my teammate's Session), whoever asked for it.
+  return speakers.filter(speaker => speaker.activity !== 'planning' && speaker.sessionId && speaker.executionStatus !== 'queued')
+    .reduce<T | undefined>((newest, speaker) => !newest || (speaker.startedAt ?? 0) >= (newest.startedAt ?? 0) ? speaker : newest, undefined);
+}
+
+/**
  * Execution progress at its original position in the message timeline.
  */
 export function BotGroupProgressStrip(props: BotGroupProgressStripProps) {
@@ -135,15 +148,19 @@ export function BotGroupProgressStrip(props: BotGroupProgressStripProps) {
   const hasStoppableExecution = active.some(speaker => !speaker.stopping && speaker.executionStatus !== 'stopping');
   const stopPending = props.stopPending ?? (props.stopping || !hasStoppableExecution);
   if (active.length <= 1) return <BotGroupSingleProgressStrip {...props} />;
+  const openOnItsOwn = botGroupAutoOpenSpeaker(active);
   return <>{active.map((speaker, index) => <BotGroupSingleProgressStrip
     key={speaker.executionId ?? `${speaker.member.botId}:${speaker.activity}`}
     {...props} step={props.step?.step.botId === speaker.member.botId && speaker.activity === 'step' ? props.step : null} speakers={[speaker]} showStop={!!props.onStop && index === active.length - 1} stopPending={stopPending}
+    autoExpand={props.autoExpand !== false && speaker === openOnItsOwn}
   />)}</>;
 }
 
 interface BotGroupProgressStripProps {
   showStop?: boolean;
   stopPending?: boolean;
+  /** Whether this run may open by itself; see `botGroupAutoOpenSpeaker`. */
+  autoExpand?: boolean;
   step: (BotGroupRunningStep & { member: BotGroupMemberView | undefined; displayName: string }) | null;
   speakers: readonly BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
@@ -159,6 +176,7 @@ function BotGroupSingleProgressStrip({
   stopping,
   showStop = !!onStop,
   stopPending,
+  autoExpand = true,
 }: BotGroupProgressStripProps & { showStop?: boolean; stopPending?: boolean }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -211,7 +229,9 @@ function BotGroupSingleProgressStrip({
   return <div data-testid="bot-group-work" className="mt-3 flex min-w-0 items-start gap-2.5">
     {member ? <div className="flex h-8 w-7 shrink-0 items-center"><BotAvatar bot={member} size="sm" /></div> : null}
     <div data-testid="bot-group-progress" className="min-w-0 flex-1">
+      {/* Another member's teammate has nothing to open here: one status line (bot-group-chat.md「群里显示什么」第 3 条). */}
       <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} journal isStreaming blockId={`group-process:${lead?.executionId ?? sessionId ?? name}`}
+        autoExpand={autoExpand} expandable={!!workStep || (!!sessionId && processSince !== undefined) || !!action}
         journalTitle={title} childItems={[{ kind: 'rendered', key: 'notes', renderNode: () => <>
           {workStep ? <p className="text-13 text-[var(--text-secondary)]">{t('bots.groupChat.progress.step', { step: workStep.index, total: workStep.total })} · {workStep.step.task}</p> : null}
           {sessionId && processSince !== undefined ? lead?.target ? <BotGroupRemoteProcessNotes sessionId={sessionId} executionId={lead?.executionId} deviceId={lead.target.deviceId} since={processSince} />
@@ -276,7 +296,7 @@ export function BotGroupHeaderStatusText({ text, className }: { text: string; cl
   return (
     <span className={cn('flex min-w-0 items-center gap-1 text-[var(--status-bar-accent)]', className)}>
       <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-        <Sparkles size={11} />
+        <RunningSparkle size={11} />
       </span>
       <span className="min-w-0 truncate">{text}</span>
     </span>

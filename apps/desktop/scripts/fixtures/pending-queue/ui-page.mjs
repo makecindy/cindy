@@ -9,21 +9,36 @@ export default {
   stubs: companion.stubs,
   cases: {
     default: { about: 'Queue bubbles: reorder, edit lock and cancel from the status menu' },
+    unsent: { about: 'The earlier message stays visible as Not sent, with Retry and Delete' },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
+    if (ui.case === 'unsent') {
+      const retained = row('unsent-first');
+      await retained.getByText(await ui.t('newChat.remoteOutbox.notSent'), { exact: true }).waitFor();
+      await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.retry'), exact: true }).waitFor();
+      await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.delete'), exact: true }).waitFor();
+      return;
+    }
     assert.equal(await row('question-reply:answered:fixture').count(), 0);
+    assert.equal(await row('remote-exec-bg:fixture-job').count(), 0);
+    assert.equal(
+      await page.getByText(await ui.t('newChat.pendingQueue.syntheticTriggerLabel'), { exact: true }).count(),
+      0,
+    );
     const visibleOrder = () => page.locator('[data-pending-queue-message]')
       .evaluateAll((rows) => rows.map((item) => item.getAttribute('data-pending-queue-message')));
     const menu = () => page.getByRole('menu');
     const action = async (key) =>
       page.getByRole('menuitem', { name: await ui.t(`newChat.pendingQueue.${key}`), exact: true });
-    // Worker messages must expose steering and both reorder directions, without editing.
+    // Worker messages must expose steering and reorder directions, without editing
+    // or a bogus moveUp across the hidden leading item.
     await row('worker')
       .getByRole('button', { name: await ui.t('newChat.pendingQueue.queued'), exact: true })
       .click();
     await menu().waitFor();
     assert.equal(await (await action('editAction')).count(), 0);
+    assert.equal(await (await action('moveUp')).count(), 0);
     await ui.capture('worker-menu');
     await (await action('moveDown')).click();
     assert.deepEqual(await visibleOrder(), ['first', 'worker', 'second']);

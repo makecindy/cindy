@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildChatExecutionContext } from '../chatExecutionCore.js';
+import { chatExecutionOperationId, createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
+import { createGroupTaskCards } from '../groupTaskCards.js';
+import type { ChatLiveTaskCardRecord } from '../chatServerWorkspaces.js';
+
+describe('chat execution core', () => {
+  it('keeps one terminal result for duplicate settlement and late callbacks', () => {
+    const lifecycle = createChatExecutionLifecycle<{ outcome: string }>({ id: 'execution-1', epoch: 3 });
+    expect(lifecycle.state).toBe('claimed');
+    expect(lifecycle.markDispatched()).toBe(true);
+    expect(lifecycle.markDispatched()).toBe(false);
+    expect(lifecycle.beginSettlement({ outcome: 'done' })).toBe(true);
+    expect(lifecycle.beginSettlement({ outcome: 'error' })).toBe(false);
+    expect(lifecycle.terminal).toEqual({ outcome: 'done' });
+    expect(lifecycle.markSettled()).toBe(true);
+    expect(lifecycle.markSettled()).toBe(false);
+  });
+
+  it('keeps a recorded cancellation terminal after the receipt', () => {
+    const lifecycle = createChatExecutionLifecycle<string>({ id: 'execution-2', epoch: 1 });
+    expect(lifecycle.beginSettlement('stopped', true)).toBe(true);
+    expect(lifecycle.state).toBe('cancelled');
+    expect(lifecycle.beginSettlement('completed')).toBe(false);
+    expect(lifecycle.markSettled()).toBe(true);
+    expect(lifecycle.state).toBe('cancelled');
+  });
+
+  it('allows a remote stop to replace an in-flight settlement', () => {
+    const lifecycle = createChatExecutionLifecycle<string>({ id: 'execution-3', epoch: 1 });
+    expect(lifecycle.beginSettlement('completed')).toBe(true);
+    expect(lifecycle.beginSettlement('stopped', true)).toBe(true);
+    expect(lifecycle.state).toBe('cancelled');
+    expect(lifecycle.terminal).toBe('stopped');
+  });
+
+  it('builds the same bounded context for repeated adapter implementations', () => {
+    const messages = [
+      { author: '甲', text: ' 第一条 ' },
+      { author: '乙', text: '' },
+      { author: '丙', text: '这是一段很长的内容' },
+    ];
+    const expected = {
+      lines: ['甲：第一条', '丙：这是一段很长…'],
+      included: [messages[0], messages[2]],
+      omitted: false,
+    };
+    expect(buildChatExecutionContext(messages, { maxMessages: 3, maxChars: 6 })).toEqual(expected);
+    expect(buildChatExecutionContext(messages, { maxMessages: 2, maxChars: 6 })).toEqual({
+      lines: ['丙：这是一段很长…'], included: [messages[2]], omitted: true,
+    });
+  });
+
+  it('uses the execution epoch in stable operation IDs', () => {
+    expect(chatExecutionOperationId({ id: 'execution-1', epoch: 4 }, 'complete'))
+      .toBe('chat:execution-1:4:complete');
+  });
+});
+
+
+// Unit regression for #14792: the task-card terminal entry itself starts a refresh. Existing Desktop
+// tests cover success and cadence, but do not throw from the first scope check after saving an outbox item.
+describe('group task card refresh', () => {
+  it.each([
+    { sessionId: 'child', kind: 'reply', threadRootId: 'card' },
+    { sessionId: 'opener', kind: 'result', threadRootId: undefined },
+  ])('keeps a $kind when the terminal-triggered refresh cannot read the owner scope', async ({ sessionId, kind, threadRootId }) => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
+        title: 'Review', requesterName: 'Owner', botName: 'Assistant', state: 'running',
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: null, revision: 1, createdAt: Date.now(),
+      },
+    };
+    let failOnFirstSave = true;
+    let scopeUnavailable = false;
+    const warn = vi.fn();
+    const post = vi.fn(async () => ({ id: 'posted' }));
+    const cards = createGroupTaskCards({
+      current() {
+        if (scopeUnavailable) {
+          scopeUnavailable = false;
+          throw new Error('Could not read /private/profile.json');
+        }
+        return true;
+      },
+      store: () => ({
+        read: () => ({ ...stored }),
+        save(value) {
+          stored = value;
+          scopeUnavailable = failOnFirstSave;
+          failOnFirstSave = false;
+        },
+      }),
+      deviceId: () => 'desktop', post, edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Review', state: 'idle' }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {}, log: { warn },
+    });
+    const terminal = { sessionId, activeInputClientId: 'input', outcome: 'done' as const, resultText: 'Review complete' };
+
+    await cards.noteTurn(terminal, false);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Group task cards could not be refreshed', { code: 'UNKNOWN', phase: 'task cards' });
+    const [pending] = stored.card.outbox ?? [];
+    expect(pending).toMatchObject({ kind, text: 'Review complete' });
+    expect(post).not.toHaveBeenCalled();
+
+    await cards.sync();
+    await cards.noteTurn(terminal, false);
+    expect(post).toHaveBeenCalledExactlyOnceWith('room', 'bot', {
+      operationId: pending!.op, content: [{ type: 'text', text: 'Review complete' }], mentions: [],
+      ...(threadRootId ? { threadRootId } : {}),
+    });
+    expect(stored.card.outbox).toEqual([]);
+    expect(stored.card.state).toBe('idle');
+  });
+});

@@ -448,6 +448,59 @@ describe('PrStatusService', () => {
     expect(fetchPr).toHaveBeenCalledTimes(2);
   });
 
+  // 回归依据：无效/缺权限凭证返回 403 时无退避会导致 20 小时内数千次重复 403 请求风暴。
+  // 覆盖缺口：原单测仅覆盖瞬时网络错不缓存，未覆盖 403 短退避窗、stale 保护及 invalidate/refresh 穿透。
+  // 最小失败输入：连续两次 getStatuses 命中 403，第二次在退避窗内仍重新打 fetchPr（tier: unit）。
+  it('403 / 限流走短退避窗防止请求风暴,保留有效 stale 且 invalidate 或 refresh 立即重试', async () => {
+    let now = 1_000_000;
+    let should403 = true;
+    const fetchPr = vi.fn(async () => {
+      if (should403) throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      cacheTtlMs: 60_000,
+      staleTtlMs: 600_000,
+      forbiddenCacheTtlMs: 30_000,
+      now: () => now,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    // 退避窗内普通查询与 getCachedOrWarmStatuses 均不再重复打远端
+    now += 10_000;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    const warmed = await svc.getCachedOrWarmStatuses([Q]);
+    expect(warmed[0].warmed).toBeUndefined();
+    expect(warmed[0].status).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    // 显式 refresh 立即穿透退避窗
+    should403 = false;
+    expect((await svc.getStatuses([Q], { refresh: true }))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+
+    // 已有缓存进入 stale 后后台复核遇 403：保留原 stale 值，退避窗内不再触发后台复核
+    now += 70_000;
+    should403 = true;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    now += 5_000;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    await Promise.resolve();
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    // invalidate（切换凭证/重新登录）立即清退避窗
+    should403 = false;
+    svc.invalidate();
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(4);
+  });
+
   it('not-found 会被缓存(确定性结果,避免对已删 PR 反复打 API)', async () => {
     const fetchPr = vi.fn(async () => {
       throw Object.assign(new Error('nf'), { status: 404 });
@@ -525,7 +578,11 @@ describe('GitLab MR status', () => {
       return 'fixture';
     })).toMatchObject({ ok: false });
     cli.rejectToken(q.host);
-    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({ ok: false, reason: 'glab-not-logged-in' });
+    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({
+      ok: false,
+      reason: 'glab-not-logged-in',
+      authExpired: true,
+    });
   });
 
   // The title bar should remain usable on self-managed instances with an older GraphQL schema.
@@ -729,7 +786,10 @@ describe('GitLab MR status', () => {
     expect(gitlab).not.toHaveBeenCalled();
     read.mockResolvedValue({ ok: true, token: 'fake-token' });
     expect(await service.getStatuses([q])).toEqual([
-      { ...q, ok: false, reason: 'glab-not-logged-in' },
+      { ...q, ok: false, reason: 'glab-not-logged-in', authExpired: true },
+    ]);
+    expect(await service.getStatuses([q], { remote: true })).toEqual([
+      { ...q, ok: false, reason: 'no-token' },
     ]);
     expect(read).toHaveBeenCalledWith(q.host);
     expect(reject).toHaveBeenCalledWith(q.host);
@@ -2116,5 +2176,69 @@ describe('PR follow watch', () => {
     scope = 'account-2';
     resolveScoped(remote({ state: 'closed', merged: true }));
     expect(await coldScoped.warmed).toMatchObject({ result: { ok: false, reason: 'no-token' }, changed: false });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：PrFollowWatch.observe 收到 GitHub PR 状态更新时，决定是否经 runNow 唤醒跟进任务。
+  // - Bug／规则依据：docs/dev-rules/server-channel-review.md（40 项 CI 跑动期间每分钟 pending 递减与草稿 PR CI 变动触发高频全量快照风暴）。
+  // - 现有覆盖缺口：既有测试仅验证单次 pending 1 -> passed 1 完结触发，未覆盖运行中 pending 递减静默、失败新增/全完/合并态变化即时唤醒、以及草稿态 CI 静默与转正/评论唤醒边界。
+  // - 最小失败输入：同 head 上 pending 从 40→39→38 的运行中计数跳动，及 draft 状态下 checks 计数变化。
+  // - tier：unit（纯内存 PrFollowWatch，无 I/O 或真实等待）。
+  it('suppresses mid-flight CI count ticks and draft CI churn while waking immediately on failures, completion, mergeState, or draft exit', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/85';
+    const tasks = (['ci', 'review', 'any'] as const).map((change) =>
+      schedule(change, url, { manual: true, preRunHook: undefined, prTrigger: { url, change } }),
+    );
+    const runNow = vi.fn(async (_id: string) => null);
+    let now = 0;
+    const watch = new PrFollowWatch({
+      listActive: async () => tasks,
+      runNow,
+      inflight: () => 0,
+      autoRunAllowed: () => true,
+      hasCapacity: () => true,
+      now: () => now,
+    });
+    const observe = async (patch: Record<string, unknown>) => {
+      now += 120_000;
+      runNow.mockClear();
+      watch.observe(Q, {
+        ok: true,
+        status: 'open',
+        headSha: 'h1',
+        mergeState: 'BLOCKED',
+        conflicts: false,
+        unresolvedCount: 0,
+        reviewDecision: 'REVIEW_REQUIRED',
+        checks: { total: 40, failed: 0, passed: 0, pending: 40, skipped: 0 },
+        ...patch,
+      } as never);
+      await new Promise((resolve) => setImmediate(resolve));
+      return runNow.mock.calls.map(([id]) => id);
+    };
+
+    // Baseline establishes initial state without waking.
+    expect(await observe({})).toEqual([]);
+    // Mid-flight CI count ticks (pending 40 -> 39 -> 10) stay quiet.
+    expect(await observe({ checks: { total: 40, failed: 0, passed: 1, pending: 39, skipped: 0 } })).toEqual([]);
+    expect(await observe({ checks: { total: 40, failed: 0, passed: 30, pending: 10, skipped: 0 } })).toEqual([]);
+    // New check failure while other jobs remain pending wakes immediately.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 30, pending: 9, skipped: 0 } })).toEqual(['ci', 'any']);
+    // Subsequent passing ticks while failure count stays 1 and pending > 0 stay quiet.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 35, pending: 4, skipped: 0 } })).toEqual([]);
+    // All remaining checks finishing (pending: 4 -> 0) wakes immediately.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 39, pending: 0, skipped: 0 } })).toEqual(['ci', 'any']);
+    // Starting a rerun (pending: 0 -> 1 with same failed count) stays quiet until result lands.
+    expect(await observe({ checks: { total: 40, failed: 1, passed: 38, pending: 1, skipped: 0 } })).toEqual([]);
+    // Rerun clears the failure (failed: 1 -> 0) -> wakes immediately even if another check is pending.
+    expect(await observe({ checks: { total: 40, failed: 0, passed: 38, pending: 2, skipped: 0 } })).toEqual(['ci', 'any']);
+    // Required checks passing flips mergeState BLOCKED -> CLEAN while optional check still pending -> wakes immediately.
+    expect(await observe({ mergeState: 'CLEAN', checks: { total: 40, failed: 0, passed: 39, pending: 1, skipped: 0 } })).toEqual(['ci', 'any']);
+
+    // Draft PR: CI and mergeState churn stay quiet; review/thread changes and leaving draft wake immediately.
+    expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'BLOCKED', checks: { total: 2, failed: 0, passed: 0, pending: 2, skipped: 0 } })).toEqual(['ci', 'any']);
+    expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual([]);
+    expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['review', 'any']);
+    expect(await observe({ status: 'open', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['any']);
   });
 });

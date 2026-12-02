@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { BotGroupMessageView } from '../../../shared/botGroupChat';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createRecentGroupReactions } from '@cindy/maker-shared/recent-group-reactions';
+
+export function createDesktopRecentGroupReactions() {
+  return createRecentGroupReactions({
+    getItem: key => window.localStorage.getItem(key),
+    setItem: (key, value) => window.localStorage.setItem(key, value),
+    withWriteLock: globalThis.navigator?.locks ? async (key, write) => await navigator.locks.request(key, write) : undefined,
+  });
+}
+export const recentGroupReactions = createDesktopRecentGroupReactions();
 
 type Reactions = NonNullable<BotGroupMessageView['reactions']>;
 const empty: Reactions = [];
@@ -36,7 +46,7 @@ export class ChatReactionReads {
 
 type ReactionView = (emoji: string, desired: boolean, accepted?: boolean) => void;
 type MessageWrites = {
-  pending: Map<string, { desired: boolean; sent: boolean }>;
+  pending: Map<string, { desired: boolean; sent: boolean; added?: () => void }>;
   views: Set<ReactionView>;
 };
 const messageWrites = new Map<string, MessageWrites>();
@@ -122,7 +132,8 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     if (!writes) return;
     const pending = writes.pending.get(emoji);
     const mine = pending?.desired ?? edits.get(emoji)?.desired ?? server.some(r => r.emoji === emoji && r.me);
-    const write = pending ?? { desired: !mine, sent: !mine };
+    const write = pending ?? { desired: !mine, sent: !mine, added: undefined };
+    write.added = mine ? undefined : recentGroupReactions.addition(owner.dataOwnerId, emoji);
     write.desired = !mine;
     writes.pending.set(emoji, write);
     setGesture(mine ? null : { emoji, from, scope: edits });
@@ -130,8 +141,10 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     if (pending) return;
 
     let accepted: boolean;
+    let sentAddition: (() => void) | undefined;
     do {
       write.sent = write.desired;
+      sentAddition = write.added;
       try {
         const result = await window.electronAPI.maker.chatServer.react({ groupId, messageId, emoji, present: write.sent });
         accepted = result.ok;
@@ -143,6 +156,8 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     writes.pending.delete(emoji);
     if (!writes.views.size && !writes.pending.size) messageWrites.delete(scope);
     if (isDataOwnerGenerationCurrent(owner)) {
+      // Navigation can discard an unsent undo while the original addition is in flight.
+      if (accepted && write.sent) (write.added ?? sentAddition)?.();
       for (const view of writes.views) view(emoji, write.sent, accepted);
     }
   }

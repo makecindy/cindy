@@ -63,6 +63,7 @@ const render = (ui: ReactNode) => renderUI(<Tooltip.Provider>{ui}</Tooltip.Provi
 beforeEach(() => {
   vi.clearAllMocks(); mocks.ownerCurrent = true;
   mocks.reply.mockReset();
+  window.localStorage.clear();
   shareSelectionStore.reset();
   // The thread reply keeps a draft per thread; one test's unsent text must not start the next.
   discardDraft(botGroupThreadDraftKey(group.id, 'root'));
@@ -1285,14 +1286,20 @@ describe('chat interaction controls', () => {
       mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
       const view = render(<ChatThreadPanel group={{ ...group, members: namesakes, supportsMentionAudiences: true, allowMentionAllBots: true }} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
-      type(input, '@');
+      type(input, '@all');
+      const everyone = 'bots.groupChat.mention.allbots.groupChat.mention.allHint';
+      expect(labels()).toEqual(['bots.groupChat.mention.allBotsbots.groupChat.mention.allBotsHint', everyone]);
+      const divider = () => screen.getByRole('listbox').querySelector('hr');
+      expect(divider()?.nextElementSibling?.textContent).toBe(everyone);
       fireEvent.click(screen.getByRole('option', { name: /bots.groupChat.mention.allBots.*allBotsHint/ }));
       fireEvent.click(screen.getByRole('button', { name: k('sendReply') }));
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, allBots: true, botIds: [] });
-      view.rerender(<ChatThreadPanel group={{ ...group, members: namesakes, supportsMentionAudiences: true, allowMentionAllBots: false }} rootId="root" onClose={vi.fn()} />);
-      type(input, '@');
-      expect(labels().some(label => label?.includes('allBots'))).toBe(false);
+      view.rerender(<Tooltip.Provider><ChatThreadPanel group={{ ...group, members: namesakes, supportsMentionAudiences: true, allowMentionAllBots: false }} rootId="root" onClose={vi.fn()} /></Tooltip.Provider>);
+      act(() => input.focus());
+      type(input, '@all');
+      expect(labels()).toEqual([everyone]);
+      expect(divider()).toBeNull();
     });
 
     it('hides @everyone from ordinary members when restricted to managers, while keeping it for owners and admins', () => {
@@ -1320,7 +1327,7 @@ describe('chat interaction controls', () => {
       const input = renderThread();
       type(input, '@');
       const listbox = screen.getByRole('listbox', { name: 'bots.groupChat.mention.label' });
-      // Everyone first, then active teammates only (the departed one is not offered).
+      // This section contains the human broadcast and active members only.
       expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Ann', 'Ann', 'Bo']);
       expect(input.getAttribute('aria-controls')).toBe(listbox.id);
       expect(input.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[0]!.id);
@@ -1470,6 +1477,65 @@ describe('chat interaction controls', () => {
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, botIds: ['me', 'bo'] });
+    });
+
+    // A successful thread reply must keep the same role order the next time the picker opens.
+    it('keeps thread mention order after sending and preserves role order in search', async () => {
+      mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
+      const roster = [
+        { botId: 'h-kate', actorId: 'h-kate', name: 'Kate', actorKind: 'human' as const, role: 'member' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human' as const, role: 'owner' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot' as const, isOwned: false, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human' as const, role: 'admin' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: '小满', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'cindy', actorId: 'cindy', name: 'Kimi', actorKind: 'bot' as const, assistant: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'owner-kevin', actorId: 'owner-kevin', name: 'K', actorKind: 'human' as const, role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+      ];
+      const panel = (assistantEnabled: boolean) => <ChatThreadPanel group={{ ...group, members: roster, assistantEnabled } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />;
+      const { rerender } = render(panel(true));
+      const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
+      type(input, '@');
+      const expectedOrder = [
+        'Kimibots.groupChat.mention.groupBuddyTag',
+        '小满bots.groupChat.server.settings.teammateTag',
+        'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
+        'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+        'Mebots.groupChat.server.settings.owner',
+        'Kbots.groupChat.server.settings.owner',
+        'Timonbots.groupChat.server.settings.admin',
+        'Kate',
+      ];
+      expect(labels()).toEqual(expectedOrder);
+      // §9, unit: a buddy prefix stays first visually while the exact human is the keyboard default.
+      type(input, '@k');
+      expect(labels()).toEqual([
+        'Kimibots.groupChat.mention.groupBuddyTag',
+        'Kbots.groupChat.server.settings.owner',
+        'Kate',
+      ]);
+      const divider = () => screen.getByRole('listbox').querySelector('hr');
+      expect(divider()?.nextElementSibling?.textContent).toContain('Kbots.');
+      expect(screen.getByRole('option', { selected: true }).textContent).toContain('Kbots.');
+      fireEvent.keyDown(input, { key: 'Tab' });
+      expect(input.value).toBe('@K ');
+      type(input, '@Ｋ');
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(input.value).toBe('@Kimi ');
+      type(input, '@小满');
+      expect(divider()).toBeNull();
+      type(input, '@k');
+      // §9: a switch update can arrive before the member list changes, even with search open.
+      rerender(<Tooltip.Provider>{panel(false)}</Tooltip.Provider>);
+      expect(labels()).toEqual(['Kbots.groupChat.server.settings.owner', 'Kate']);
+      expect(divider()).toBeNull();
+      rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
+      type(input, '@Kate 帮我看一下');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+      await waitFor(() => expect(input.value).toBe(''));
+      type(input, '@');
+      expect(labels()).toEqual(expectedOrder);
     });
 
     // One retry rule (bot-group-chat.md): a failed reply is retried with the same clientId only when the

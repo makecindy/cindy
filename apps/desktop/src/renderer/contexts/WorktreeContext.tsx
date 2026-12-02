@@ -332,9 +332,16 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
         void refreshSession(sessionId);
       }
     });
+    const unsubscribeCreateProgress = window.electronAPI?.onWorktreeCreateProgress?.(
+      ({ sessionId, progress }) => {
+        if (!sessionId || !progress) return;
+        worktreeCreationStore.updateProgress(sessionId, progress);
+      },
+    );
     return () => {
       active = false;
       unsubscribe?.();
+      unsubscribeCreateProgress?.();
     };
   }, [refreshSession]);
 

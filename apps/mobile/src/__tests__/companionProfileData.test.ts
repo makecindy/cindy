@@ -114,4 +114,28 @@ describe('host model groups', () => {
       effort: 'high', fallback: { harness: 'pi', model: 'glm', providerId: 'xd' } }]);
     expect(parseCompanionProfileData(raw(), ref).panels[0]).not.toHaveProperty('modelGroups');
   });
+
+  // 回归：模型组首项为插件引擎（acp）时，伙伴内置兜底应继续向后取首个启用的内置来源，不因首项为 acp 丢失 fallback。tier: unit。
+  it('picks the first enabled built-in candidate as fallback when the leading candidate is acp', () => {
+    const input = raw() as any;
+    input.blocks[0].id = 'models';
+    input.blocks[0].data.modelGroups = {
+      routes: [{
+        id: 'mixed',
+        name: 'Mixed',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+        ],
+      }],
+    };
+    expect(parseCompanionProfileData(input, ref).panels[0].modelGroups).toEqual([{
+      id: 'mixed',
+      name: 'Mixed',
+      strategy: 'order',
+      sources: 2,
+      fallback: { harness: 'codex', model: 'gpt-6', providerId: 'openai' },
+    }]);
+  });
 });

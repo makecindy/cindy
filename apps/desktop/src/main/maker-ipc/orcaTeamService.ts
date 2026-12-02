@@ -22,6 +22,7 @@ import { rebuildQueuedOrcaLeadMessage } from './orcaInterAgentDispatcher.js';
 import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import {
   createSessionQueueControlService,
+  type UnsupportedQueueSnapshot,
   type QueuedSteerFallbackReason,
   type QueuedSteerOutcome,
 } from './sessionQueueControl.js';
@@ -236,6 +237,7 @@ export type UpdateWorkerResult =
 
 /** worker 排队消息控制(list/update/cancel)对外暴露的失败码。 */
 export type WorkerQueuedMessageFailureCode =
+  | 'UNSUPPORTED_CAPABILITY'
   | 'WORKER_NOT_FOUND'
   | 'QUEUED_MESSAGE_NOT_FOUND'
   | 'NOT_LEAD_MESSAGE'
@@ -284,6 +286,7 @@ export type MoveWorkerQueuedMessageResult =
   | WorkerQueuedMessageFailure;
 
 export type ListWorkerQueuedMessagesResult =
+  | UnsupportedQueueSnapshot
   | {
       ok: true;
       /** null = Lead 自己的输入队列。 */
@@ -550,9 +553,9 @@ export interface OrcaTeamServiceDeps {
     isWorking: boolean;
     willQueue: boolean;
     queuePaused: boolean;
-  }>;
+  } | UnsupportedQueueSnapshot>;
   /** Strict restore gate for atomic merge; false means no mutation is allowed. */
-  ensureWorkerQueueRestored(sessionId: string): Promise<boolean>;
+  ensureWorkerQueueRestored(sessionId: string): Promise<boolean | UnsupportedQueueSnapshot>;
   /** 从队列移除一条排队消息;实现方必须走 coordinator.remove(带 discard settle)。返回是否真的移除。 */
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   /** 整条替换一条排队消息(同 clientId 原位替换);steering / 已派发返回 false。 */
@@ -745,13 +748,7 @@ export function findFocusTargetWorker<
 export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamService {
   const autoBridge = new Map<string, AutoBridgeState>();
   const queueControl = createSessionQueueControlService({
-    getSnapshot: async (sessionId) => {
-      const snapshot = await deps.getSessionQueueSnapshot(sessionId);
-      return {
-        pendingQueue: snapshot.pendingQueue,
-        consumingClientIds: snapshot.consumingClientIds,
-      };
-    },
+    getSnapshot: deps.getSessionQueueSnapshot,
     replaceQueuedMessage: deps.replaceQueuedMessage,
     removeQueuedMessage: deps.removeQueuedMessage,
     steerQueuedMessage: deps.steerStoredQueuedMessage,
@@ -998,6 +995,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerSessionId: string,
   ): Promise<AgentInputQueuedMessage[]> {
     const snapshot = await deps.getSessionQueueSnapshot(leadSessionId);
+    if ('errorCode' in snapshot) throw new Error(snapshot.message);
     const busy = new Set([...snapshot.consumingClientIds, ...snapshot.steeringClientIds]);
     return snapshot.pendingQueue.filter((item) =>
       !busy.has(item.clientId)
@@ -2004,6 +2002,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     const target = await resolveQueueTarget(params.callerLeadSessionId, params.workerRef);
     if (!target.ok) return target;
     const snapshot = await deps.getSessionQueueSnapshot(target.sessionId);
+    if ('errorCode' in snapshot) return snapshot;
     const messages = (
       snapshot.inspectionMessages ??
       snapshot.pendingQueue.map((item, index): WorkerQueuedMessageSnapshot => {
@@ -2205,7 +2204,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     // Ensure restoration completes before the synchronous coordinator-side
     // re-read. The builder performs ownership validation inside the same
     // no-await critical section as the one-shot queue replacement.
-    if (!(await deps.ensureWorkerQueueRestored(found.worker.sessionId))) {
+    const restored = await deps.ensureWorkerQueueRestored(found.worker.sessionId);
+    if (typeof restored !== 'boolean') return restored;
+    if (!restored) {
       return {
         ok: false,
         errorCode: 'INTERNAL',
@@ -2533,11 +2534,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       noteWorkerProductTerminal(capture);
       let manualInterruptOwnership = capture.manualInterrupt;
       const autoBridgeAtEntry = capture.autoBridgeIdentity;
-      const ownsRuntime = () => capture.runtime === undefined || (capture.runtime === null
-        ? !deps.getLiveSession(params.sessionId) : (
-        deps.getLiveSession(params.sessionId) === capture.runtime
-        && capture.runtime.getTurnGeneration?.() === capture.turnGeneration
-      ));
+      const ownsRuntime = () => {
+        if (capture.runtime === undefined) return true;
+        const live = deps.getLiveSession(params.sessionId);
+        if (capture.runtime === null) return !live;
+        // A runtime that closed without being replaced (e.g. unexpected stream EOF) still
+        // owns this terminal; only a replacement runtime or newer generation supersedes it.
+        if (live && live !== capture.runtime) return false;
+        return capture.runtime.getTurnGeneration?.() === capture.turnGeneration;
+      };
       const link = await deps.getWorkerLinkBySessionId(params.sessionId);
       if (!link) return;
 

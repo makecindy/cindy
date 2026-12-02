@@ -23,6 +23,10 @@ import {
 } from '../broadcastTargets.js';
 import { markAppContentWindow } from '../../windowFocusClassifier.js';
 import { markResourceUsageWebContentsId } from '../../resource-usage-window/registry.js';
+import {
+  markPrewarmedSecondaryWindow,
+  unmarkPrewarmedSecondaryWindow,
+} from '../../secondaryWindowRegistry.js';
 
 function fakeWindow(id: number, opts?: { destroyed?: boolean; wcDestroyed?: boolean }): BrowserWindow {
   return {
@@ -70,5 +74,25 @@ describe('selectMakerBroadcastTargets', () => {
     expect(shouldReceiveMakerBroadcast(resourceUsageWin)).toBe(false);
     expect(shouldReceiveMakerBroadcast(destroyedWin)).toBe(false);
     expect(shouldReceiveMakerBroadcast(disposedWcWin)).toBe(false);
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: selectMakerBroadcastTargets / shouldReceiveMakerBroadcast；验证未指派的隐藏预热副窗
+  //   被排除在高频 maker:* 广播之外，指派摘除预热标记后恢复接收广播。
+  // - Bug／规则依据: docs/dev-rules/electron-security-and-process-boundaries.md §3.1（隐藏预热窗口不接收高频流式广播）。
+  // - 现有覆盖缺口: 原用例仅覆盖 resource-usage 窗口，未覆盖预热 spare 副窗的状态切换。
+  // - 最小失败输入: 标记为 app-content 且 markPrewarmedSecondaryWindow 的存活窗口。
+  // - tier: unit。
+  it('skips prewarmed spare secondary windows until they are assigned', () => {
+    const spareWin = fakeWindow(9199);
+    markAppContentWindow(spareWin);
+    markPrewarmedSecondaryWindow(spareWin);
+
+    expect(shouldReceiveMakerBroadcast(spareWin)).toBe(false);
+    expect(selectMakerBroadcastTargets([spareWin])).toEqual([]);
+
+    unmarkPrewarmedSecondaryWindow(spareWin);
+    expect(shouldReceiveMakerBroadcast(spareWin)).toBe(true);
+    expect(selectMakerBroadcastTargets([spareWin])).toEqual([spareWin]);
   });
 });

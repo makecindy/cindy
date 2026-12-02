@@ -120,4 +120,15 @@ describe('makerChatStore.mirrorSessionFields', () => {
     expect(makerChatStore.getSnapshot(s).agentKind).toBe('claude-code');
     expect(makerChatStore.getSnapshot(s).agentSwitchIntent).toBeNull();
   });
+
+  it('未建切片的会话收到默认/无变化 patch 时不创建空壳 slice', () => {
+    const s = sid();
+    makerChatStore.mirrorSessionFields(s, {
+      fastMode: false,
+      agentKind: 'cc',
+      planModeEnabled: false,
+      agentSwitchIntentCanceled: true,
+    });
+    expect(makerChatStore.__hasSessionForTest(s)).toBe(false);
+  });
 });

@@ -85,6 +85,8 @@ export interface MobileUsageWidgetDetail {
 export interface MobileUsageWidgetDay {
   /** Subscription-equivalent value by harness: claude-code, codex, pi. */
   money: [number, number, number];
+  acpEstimate?: number;
+  acpMissingPrice?: boolean;
   paid: number;
   tokens: [number, number, number, ...number[]];
   /** Value per `usage.models` entry, then everything else (one more than the model count). */
@@ -532,6 +534,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   // 旧端拒绝时只列内置角色，不能增删也不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   'local-db:orca-workflows:list-workers-by-lead',
   'local-db:orca-workflows:get-by-worker-session',
   'maker:schedule:list',
@@ -811,6 +814,20 @@ export function isDeviceUnresponsiveRemoteError(error: unknown): boolean {
   if (code === 'DEVICE_UNRESPONSIVE') return true;
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return message.includes('DEVICE_UNRESPONSIVE');
+}
+
+/**
+ * Interpret only a known create refusal within the existing IPC error envelope.
+ * Desktop can supply the code separately after decoding the Electron wrapper.
+ */
+export function remoteCreateEngineFailureReason(error: string, code?: string): 'binary_not_ready' | 'pi_selection_invalid' | null {
+  if (code !== undefined && code !== 'PRECONDITION_FAILED') return null;
+  const envelope = /^(?:\[IPC_ERROR\]\s*)?\[PRECONDITION_FAILED\]\s*/.exec(error);
+  if (!envelope && code === undefined) return null;
+  const message = envelope ? error.slice(envelope[0].length) : error;
+  if (message.startsWith('binary_not_ready:')) return 'binary_not_ready';
+  if (message.startsWith('pi_selection_invalid:')) return 'pi_selection_invalid';
+  return null;
 }
 
 export function isPreconditionFailedRemoteError(error: unknown): boolean {

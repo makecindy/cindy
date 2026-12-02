@@ -21,7 +21,7 @@
  *     `botCommands.test.ts` 的内联清单守住。
  */
 
-import { imText } from './imText.desktop';
+import { imText } from './imText';
 import type { TelegramCommandMenu } from '@cindy/slack-hook-protocol';
 import type { SupportedLocale } from '../../../shared/locale';
 
