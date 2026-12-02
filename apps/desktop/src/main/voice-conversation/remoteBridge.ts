@@ -547,15 +547,6 @@ export class RemoteVoiceCallBridge {
     const speech = call.speech;
     if (!speech) return;
 
-    if (inner.type === 'speech-started') {
-      // Mobile may still be draining its trailing 24 kHz playback buffer after Desktop finished
-      // pushing chunks, so forward barge-in interrupt once per dispatched TTS playback.
-      if (speech.speaking || speech.queue.length > 0 || speech.hasDispatchedAudio) {
-        this.interruptSpeech(call, true);
-      }
-      return;
-    }
-
     if (inner.type === 'ended') {
       this.pushWireEvent(call, { type: 'ended' }, event.inputGeneration);
       this.clearActive(call);
@@ -571,6 +562,8 @@ export class RemoteVoiceCallBridge {
       this.pushWireEvent(call, inner, event.inputGeneration);
       const text = inner.text.trim();
       if (!text || speech.questionPending) return;
+      // An acoustic onset can be noise. Keep the reply and its buffered audio
+      // until ASR confirms an utterance that can replace it.
       this.interruptSpeech(call, true);
       if (remoteVoiceExitIntent(text)) return;
       speech.activeInputId = inner.id;
@@ -1045,7 +1038,9 @@ export class RemoteVoiceCallBridge {
         const call = this.requireActive(controllerDeviceId, req.callId);
         this.armWatchdog(call);
         if (call.mode === 'speech') {
-          this.interruptSpeech(call, false);
+          // Older mobile clients echo our stop event with its response boundary.
+          // That playback receipt cannot stop a newer reply.
+          if (req.throughResponse === undefined) this.interruptSpeech(call, false);
         } else {
           this.cancelPumps(call);
           this.deps.service.interrupt(sender, req.callId, req.position, req.throughResponse);

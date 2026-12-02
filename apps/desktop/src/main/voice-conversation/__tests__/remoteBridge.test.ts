@@ -590,6 +590,16 @@ describe('RemoteVoiceCallBridge', () => {
       handoffs: [],
     };
     bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: partial } });
+    // ASR can detect a brief sound during synthesis and settle with no text.
+    const beforeNoise = interrupt.mock.calls.length;
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'speech-started' } });
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'speech-idle' } });
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'utterance', id: 'noise', text: ' ' },
+    });
+    expect(interrupt).toHaveBeenCalledTimes(beforeNoise);
+
     // The final record arrives before the incremental synthesis returns deferred.
     bridge.handleServiceEvent(sender, {
       callId: 'call-speech-1',
@@ -629,20 +639,29 @@ describe('RemoteVoiceCallBridge', () => {
     await bridge.handleInvoke('mobile-1', { op: 'finish-utterance', callId: 'call-speech-1' }, sendPush);
     expect(finishUtterance).toHaveBeenCalledWith(sender, 'call-speech-1');
 
-    // speech-started barge-in stops TTS and notifies mobile.
-    bridge.handleServiceEvent(sender, {
-      callId: 'call-speech-1',
-      event: { type: 'speech-started' },
-    });
-    expect(pushed.some((p) => p.payload.event.type === 'realtime-interrupt')).toBe(true);
-    expect(interrupt).toHaveBeenCalled();
-
-    // Stopping playback suppresses the rest of the interrupted reply and result,
-    // while the bridge continues forwarding records, including their final text.
+    // A confirmed utterance stops audio still buffered on Mobile. An older
+    // client can acknowledge it after the new turn is already active.
     bridge.handleServiceEvent(sender, {
       callId: partial.callId,
       event: { type: 'utterance', id: 'u2', text: '再检查一次' },
     });
+    const stopEvent = pushed.map((push) => push.payload.event).reverse().find(
+      (event) => event.type === 'realtime-interrupt',
+    );
+    expect(stopEvent).toMatchObject({ type: 'realtime-interrupt' });
+    if (stopEvent?.type !== 'realtime-interrupt') throw new Error('missing stop event');
+    const beforeAck = interrupt.mock.calls.length;
+    for (let i = 0; i < 2; i += 1) {
+      await expect(bridge.handleInvoke('mobile-1', {
+        op: 'interrupt', callId: partial.callId,
+        throughResponse: stopEvent.throughResponse,
+        position: { itemId: 'sp-2', playedMs: 50 },
+      }, sendPush)).resolves.toEqual({ ok: true });
+    }
+    expect(interrupt).toHaveBeenCalledTimes(beforeAck);
+
+    // A new explicit stop suppresses the interrupted reply and result, while
+    // the bridge continues forwarding their final text.
     const streaming = {
       ...partial,
       turns: [
