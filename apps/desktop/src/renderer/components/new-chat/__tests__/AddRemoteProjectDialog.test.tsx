@@ -5,7 +5,7 @@ import type { BrowseListResult } from '../remoteBrowseAdapters';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string }>,
-  sessions: [],
+  sessions: [] as Array<{ remoteHostId: string | null; workspaceKind: 'project' | 'dialogue'; workingDir: string | null }>,
   t: (key: string) => key,
   listDir: vi.fn(async (): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
   statPath: vi.fn(),
@@ -27,21 +27,25 @@ import { AddRemoteProjectDialog } from '../AddRemoteProjectDialog';
 afterEach(() => {
   cleanup();
   mocks.devices = [];
+  mocks.sessions = [];
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  mocks.statPath.mockReset();
 });
+
+function stubReadySshHost() {
+  vi.stubGlobal('electronAPI', {
+    remoteSsh: {
+      list: async () => ({
+        hosts: [{ status: 'ready', config: { id: 'audit', user: 'test', hostname: 'example.test' } }],
+      }),
+    },
+  });
+}
 
 describe('remote project mode selection', () => {
   it('browses lazily, clears the old path on return, and locks both modes while adding', async () => {
-    vi.stubGlobal('electronAPI', {
-      remoteSsh: {
-        list: async () => ({
-          hosts: [
-            { status: 'ready', config: { id: 'audit', user: 'test', hostname: 'example.test' } },
-          ],
-        }),
-      },
-    });
+    stubReadySshHost();
     // The production code reads window.electronAPI; this stub never connects to a remote.
     const onProjectAdded = vi.fn();
     render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
@@ -82,6 +86,96 @@ describe('remote project mode selection', () => {
       path: '/home/test',
     });
   });
+});
+
+// Unit: the existing-project picker must distinguish and submit exact SSH paths.
+// PR #12334 covered browse rows, but not two existing sessions differing only in a trailing space.
+it.each([
+  { path: '/srv/project', action: 'select and add' },
+  { path: '/srv/project ', action: 'select and add' },
+  { path: '/srv/project ', action: 'double-click' },
+])('adds existing SSH project $path via $action without changing its path', async ({ path, action }) => {
+  stubReadySshHost();
+  mocks.sessions = [
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/srv/project' },
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/srv/project ' },
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/srv/project ' },
+    { remoteHostId: 'other', workspaceKind: 'project', workingDir: '/srv/other' },
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '   ' },
+  ];
+  mocks.statPath.mockImplementationOnce(async (input: string) => ({ kind: 'dir', resolvedPath: input }));
+  const onProjectAdded = vi.fn();
+  render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+
+  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'));
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('button[title]'));
+  const ordinary = rows.find((row) => row.getAttribute('title') === '/srv/project');
+  const trailingSpace = rows.find((row) => row.getAttribute('title') === '/srv/project ');
+  expect(rows).toHaveLength(2);
+  expect(ordinary?.querySelector('span span')?.textContent).toBe('project');
+  expect(trailingSpace?.querySelector('span span')?.textContent).toBe('"project "');
+  const selected = path.endsWith(' ') ? trailingSpace : ordinary;
+  if (!selected) throw new Error(`Existing project ${JSON.stringify(path)} was not listed`);
+  if (action === 'double-click') {
+    fireEvent.doubleClick(selected);
+  } else {
+    fireEvent.click(selected);
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  }
+  await waitFor(() => expect(onProjectAdded).toHaveBeenCalledWith({ kind: 'ssh', hostId: 'audit', path }));
+  expect(mocks.statPath).toHaveBeenCalledWith(path);
+});
+
+it.each([
+  { source: 'directory row', rowName: 'project ', expectedPath: '/srv/project ' },
+  { source: 'ordinary sibling row', rowName: 'project', expectedPath: '/srv/project' },
+  { source: 'manually edited input', rowName: 'project ', typedPath: '  /srv/project  ', expectedPath: '/srv/project' },
+  { source: 'manually edited input after Enter', rowName: 'project', typedPath: '/srv/project ', refresh: true, expectedPath: '/srv/project' },
+  { source: 'recreated directory row', rowName: 'project ', missing: true, expectedPath: '/srv/project ' },
+])('uses the SSH path from the $source when adding a project', async ({ rowName, typedPath, refresh, missing, expectedPath }) => {
+  stubReadySshHost();
+  mocks.listDir.mockResolvedValueOnce({
+    resolvedPath: '/srv',
+    parent: '/',
+    entries: [
+      { name: 'project', kind: 'dir', childPath: '/srv/project' },
+      { name: 'project ', kind: 'dir', childPath: '/srv/project ' },
+    ],
+  });
+  mocks.statPath.mockImplementationOnce(async (path: string) => ({
+    kind: missing ? 'missing' : 'dir',
+    resolvedPath: path,
+  }));
+  if (missing) {
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.mkdirP.mockResolvedValueOnce({ resolvedPath: expectedPath });
+  }
+  const onProjectAdded = vi.fn();
+  render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+
+  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'));
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' }));
+  const rows = await screen.findAllByRole('button', { name: 'project' });
+  const row = rows.find((candidate) => candidate.textContent === rowName);
+  if (!row) throw new Error(`Directory row ${JSON.stringify(rowName)} was not listed`);
+  fireEvent.click(row);
+  const input = screen.getByPlaceholderText('~/projects/my-repo') as HTMLInputElement;
+  expect(input.value).toBe(`/srv/${rowName}`);
+  if (typedPath) fireEvent.change(input, { target: { value: typedPath } });
+  if (refresh) {
+    mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv/project ', parent: '/srv', entries: [] });
+    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    expect(mocks.listDir).toHaveBeenLastCalledWith(typedPath);
+  }
+
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  await waitFor(() => expect(onProjectAdded).toHaveBeenCalledWith({
+    kind: 'ssh',
+    hostId: 'audit',
+    path: expectedPath,
+  }));
+  if (missing) expect(mocks.mkdirP).toHaveBeenCalledWith(expectedPath);
 });
 
 it('locks the move folder picker to the task host and never falls back to another computer', async () => {
