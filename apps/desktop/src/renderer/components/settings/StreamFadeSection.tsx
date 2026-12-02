@@ -27,6 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useStreamFadePreference } from '@/hooks/useStreamFadePreference';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useInViewport } from '@/hooks/useInViewport';
 import {
   useOrbColorPreference,
   useRunningIndicatorPreference,
@@ -71,6 +72,9 @@ function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const accent = useSparkleAccent(style);
+  // 预览滚出设置页可视区(挂载但看不见)时,图标、文字动画与轮播一并停。
+  const [previewEl, setPreviewEl] = useState<HTMLDivElement | null>(null);
+  const inViewport = useInViewport(previewEl);
   const [step, setStep] = useState(0);
   useEffect(() => {
     // 减少动效时不轮播:停在「思考」的静态画面。
@@ -78,21 +82,23 @@ function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
       setStep(0);
       return;
     }
+    if (!inViewport) return;
     const timer = setInterval(() => setStep((n) => (n + 1) % PREVIEW_STEPS.length), PREVIEW_STEP_MS);
     return () => clearInterval(timer);
-  }, [style, reducedMotion]);
+  }, [style, reducedMotion, inViewport]);
   const current = PREVIEW_STEPS[step];
   const textState = current.phase === 'done' ? 'done' : 'active';
 
   return (
     <div
+      ref={setPreviewEl}
       aria-hidden
       // 与运行状态栏左段同一套字号、间距与配色(文字见 RunningStatusText)。
       className="flex h-8 select-none items-center gap-[6px] text-13 font-medium text-[var(--status-bar-accent)]"
       style={accent}
     >
-      <RunningIndicator variant={style} phase={current.phase} reducedMotion={reducedMotion} />
-      <span className={cn('truncate', runningTextClass(style, textState))}>
+      <RunningIndicator variant={style} phase={current.phase} reducedMotion={reducedMotion || !inViewport} />
+      <span className={cn('truncate', inViewport && runningTextClass(style, textState))}>
         <RunningText style={style} state={textState} text={t(current.labelKey)} />
       </span>
     </div>
