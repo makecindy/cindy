@@ -1,7 +1,7 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { CompanionImportSheet } from './CompanionImportSheet';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +20,12 @@ import { CompanionSettingsRow as ContextSheetRow } from './CompanionSettingsRow'
 import { CompanionChoice } from './CompanionChoice';
 import { CompanionSheet } from './CompanionSheet';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import {
+  companionWallpaperKey,
+  supportsAppWallpaper,
+  useClearCompanionWallpaper,
+  useCompanionWallpaperSummary,
+} from '@/theme/wallpaper';
 import { CompanionModelChain, CompanionModelPicker, readCompanionModelChain } from './CompanionModelChain';
 import { CompanionCreateNativeView } from './CompanionCreateNativeView';
 import { CompanionPortraitPicker, randomCompanionPortrait } from './CompanionPortraitPicker';
@@ -50,6 +56,8 @@ export interface CompanionProfileSheetProps {
   deviceId: string;
   deviceName: string;
   online: boolean;
+  /** Cloud companions keep a device-independent buddy wallpaper key. */
+  isCloudCompanion?: boolean;
   onDeleted?: () => void;
   beginDeletion?: () => () => void;
   onOpenSearch?: () => void;
@@ -68,8 +76,16 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const { visible, resource, collectionId, deviceId, deviceName, online, onClose, onOpenSearch, onOpenHome } = props;
   const { t, i18n } = useTranslation();
   const router = useRouter();
+  const screenFocused = useIsFocused();
   const pendingTask = useRef<string | null>(null);
   const pendingDeleted = useRef<string | null>(null);
+  const pendingWallpaper = useRef<{ key: string; name: string } | null>(null);
+  const wallpaperKey =
+    resource?.ref.kind === 'bot'
+      ? companionWallpaperKey(resource.ref.id, deviceId, props.isCloudCompanion)
+      : null;
+  const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
+  const clearCompanionWallpaper = useClearCompanionWallpaper();
   const { invoke, openLink } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const styles = useThemedStyles(makeStyles);
@@ -206,6 +222,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       setConfirmation(null); setEditing(false); setModelSelection(false);
       if (target.id === 'delete') {
         deletionAccepted = true;
+        if (wallpaperKey) void clearCompanionWallpaper(wallpaperKey).catch(() => undefined);
         pendingDeleted.current = toast?.kind === 'toast' ? label(toast.message) : t('devices.companionProfile.deleteSucceeded');
         setDeleted(true);
         onClose();
@@ -347,13 +364,14 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const models = <View style={{ gap: spacing.lg }}>
     {unsupportedModelSelection ? note('hostUpgrade') : null}
     <CompanionModelChain deviceId={deviceId} values={modelValues} disabled={busy || !online || !panel?.action} onChange={next => { setModelSelection(true); changeValues(next); }}
-      onPick={pickModel} modelGroups={hostModelGroups} />
+      onPick={pickModel} modelGroups={hostModelGroups} pushRefreshActive={visible && screenFocused} />
     {/* An older host still lists the retired task model fields; they are not shown and go back unchanged. */}
   </View>;
   const afterClosed = () => {
     if (modelStage === 'closing-profile') { setModelStage('picker'); return; }
     if (modelStage === 'closing-profile-voice') { setModelStage('voice'); return; }
     const taskId = pendingTask.current; pendingTask.current = null;
+    const wallpaperTarget = pendingWallpaper.current; pendingWallpaper.current = null;
     const deletionNotice = pendingDeleted.current;
     pendingDeleted.current = null;
     if (deletionNotice) {
@@ -362,8 +380,24 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       return;
     }
     props.onClosed?.();
+    if (wallpaperTarget) {
+      router.push({
+        pathname: '/settings/wallpaper',
+        params: { companionKey: wallpaperTarget.key, companionName: wallpaperTarget.name },
+      });
+      return;
+    }
     if (taskId) router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId } });
   };
+  const wallpaperValue = wallpaperSummary.customized && wallpaperSummary.selected
+    ? t(`settings.appearance.wallpaper.options.${wallpaperSummary.selected}`)
+    : t('settings.appearance.wallpaper.followApp');
+  const openWallpaper = supportsAppWallpaper(Platform.OS) && wallpaperKey
+    ? () => {
+        pendingWallpaper.current = { key: wallpaperKey, name };
+        onClose();
+      }
+    : undefined;
   const openVoiceSettings = resource?.ref.kind === 'bot' ? () => setModelStage('closing-profile-voice') : undefined;
   const voiceSettingsSheet = resource?.ref.kind === 'bot' ? (
     <MobileVoiceSettingsSheet
@@ -385,6 +419,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
   const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
     modelGroups={hostModelGroups}
+    pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
     onSelect={route => {
       const chain = readCompanionModelChain(modelValues.modelChain);
@@ -403,6 +438,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     onClose={dismiss} onClosed={afterClosed} onBack={page !== 'home' || confirmation ? () => void leave(false) : undefined}
     onOpen={open}
     onOpenVoice={openVoiceSettings}
+    onOpenWallpaper={openWallpaper}
+    wallpaperValue={openWallpaper ? wallpaperValue : undefined}
     onChange={changeValues}
     onSubmit={(target, confirmed) => { void submit(target, confirmed); }}
     onConfirm={confirm}
@@ -523,6 +560,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
+  const screenFocused = useIsFocused();
   const [modelStage, setModelStage] = useState<'form' | 'closing-form' | 'picker' | 'closing-picker'>('form');
   const [modelValues, setModelValues] = useState<ProfileValues>({ followsDefault: true, modelChain: '[]' });
   const [importing, setImporting] = useState(false);
@@ -618,9 +656,11 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   };
   const models = supportsModel ? <CompanionModelChain deviceId={deviceId} values={modelValues}
     disabled={busy || !online || unconfirmed} onChange={next => { if (!unconfirmed) setModelValues(next); }}
-    onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups} /> : null;
+    onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups}
+    pushRefreshActive={visible && screenFocused} /> : null;
   const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={modelChain[0]}
     modelGroups={data?.panels[0]?.modelGroups}
+    pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}
     onSelect={route => { setModelValues({ followsDefault: false, modelChain: serializeModelRoutes([route]) }); return true; }} />;
   if (importing) return <CompanionImportSheet visible={visible} onClose={onClose} onClosed={onClosed} deviceId={deviceId} deviceName={deviceName} online={online} onCreated={onCreated} />;

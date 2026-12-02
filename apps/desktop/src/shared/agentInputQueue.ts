@@ -18,7 +18,7 @@ import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
 import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@cindy/maker-shared/mention-ref';
 import {
   formatAnnotationRegion,
@@ -766,7 +766,7 @@ export function canEditQueuedMessage(
     && origin !== 'orca' && origin !== 'scheduler' && origin !== 'session'
     && !entry.sourcePlugin?.pluginId
     && !entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX)
-    && !isAnsweredAsyncQuestionClientId(entry.clientId);
+    && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
 export function updateQueuedMessageText(

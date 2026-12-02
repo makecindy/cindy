@@ -1,6 +1,10 @@
 import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale.js';
+import { forwardedRequestCopyTable } from '../i18n.js';
 import type { AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
-import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, setForwardedRequestCopyTable, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+
+// This facade also serves the headless Host; both processes already load these catalogs for i18n.
+setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
 export interface RequestInputEvidence {
   clientId: string;
@@ -52,7 +56,10 @@ export async function ownerChannelInputEvidence(
 ): Promise<RequestInputEvidence | null> {
   if (!lane?.requesterIsOwner || !lane.inputClientId) return null;
   const text = await readUserText(lane.inputClientId);
-  return text?.trim() ? { clientId: lane.inputClientId, authoredText: text } : null;
+  return {
+    clientId: lane.inputClientId,
+    ...(text?.trim() ? { authoredText: text } : {}),
+  };
 }
 
 /**
@@ -90,8 +97,28 @@ export async function captureAgentRequest(
       ...(delegated ? { delegatedRequest: delegated } : {}),
     }) : { userText: null };
   }
-  if (source.userText === null || !source.sessionId || !source.clientId)
+  if (source.userText === null || !source.sessionId || !source.clientId) {
+    // When the Host already verified this turn speaks for the owner (e.g. an IM owner turn
+    // or attachment-only owner input), preserve delegation continuity via a plainBody
+    // provenance receipt instead of silently dropping ownerVerified.
+    if (ownerVerified && active?.clientId && !active.clientId.startsWith('teammate-bridge:')) {
+      const fallbackProvenance: ForwardedRequestSource = {
+        sessionId,
+        clientId: active.clientId,
+        plainBody: true,
+      };
+      const legacy = { message: supplement, autoReviewUserText: { kind: 'agent-request' as const } };
+      if (targetSessionId && targetSessionId === fallbackProvenance.sessionId) {
+        return { message: supplement, legacy, autoReviewUserText: { kind: 'agent-request', request: fallbackProvenance } };
+      }
+      return {
+        message: supplement,
+        legacy,
+        autoReviewUserText: { kind: 'agent-request', request: { ...fallbackProvenance, delegatedText: supplement } },
+      };
+    }
     return { message: supplement, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } };
+  }
   // Where the owner's request started; the words themselves are not carried forward.
   const provenance: ForwardedRequestSource = { sessionId: source.sessionId, clientId: source.clientId, plainBody: true };
   // An accepted relay still names the same owner request. Only the current

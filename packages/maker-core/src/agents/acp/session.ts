@@ -8,6 +8,7 @@
  * Maker / Desktop is a separate step; this module has no host dependencies.
  */
 
+import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
 import { basename, extname, resolve as resolvePath } from 'node:path';
@@ -44,6 +45,7 @@ import {
   isSystemPermissionDenialReason,
   normalizeAutoReviewUserIntent,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   toolAutoReviewAction,
   withAutoReviewContext,
   type AutoReviewDecision,
@@ -416,13 +418,21 @@ class AcpRouter {
   private target: AcpSession | null = null;
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
+  private announced = new Set<string>();
 
   notification(method: string, params: AcpRecord): void {
     if (this.target) {
       this.target.handleNotification(method, params);
       return;
     }
-    if (method === 'session/update' && STATE_UPDATES.has(asRecord(params.update).sessionUpdate)) this.buffered.push(params);
+    if (method !== 'session/update') return;
+    const update = asRecord(params.update);
+    if (update.sessionUpdate === 'subagent_update') {
+      const childId = asNonEmptyString(update.sessionId);
+      if (childId && this.announced.size < 1024) this.announced.add(childId);
+    }
+    if (STATE_UPDATES.has(update.sessionUpdate) || update.sessionUpdate === 'subagent_update'
+      || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
   async request(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
@@ -442,13 +452,16 @@ class AcpRouter {
     const buffered = this.buffered;
     const cutoff = this.replayCutoff;
     this.buffered = [];
+    this.announced.clear();
     this.replayCutoff = 0;
     for (let i = 0; i < buffered.length; i += 1) {
       const params = buffered[i]!;
       // The handshake response carries the newest configuration up to cutoff; only earlier updates are stale replay.
       const kind = asRecord(params.update).sessionUpdate;
       if (dropConfigUpdates && i < cutoff && (kind === 'config_option_update' || kind === 'current_mode_update')) continue;
-      session.handleNotification('session/update', params);
+      const history = session.resumeOutcome === 'loaded' && i < cutoff;
+      if (history && params.sessionId !== session.id && kind !== 'subagent_update') continue;
+      session.handleNotification('session/update', params, history);
     }
   }
 }
@@ -490,6 +503,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        subagents: {},
         elicitation: { form: {} },
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
@@ -813,6 +827,7 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly subagents: AcpSubagents;
   private readonly acceptedMcpServers: readonly string[];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
@@ -981,11 +996,13 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
-    this.translator = new AcpUpdateTranslator({
-      blockIdPrefix: `acp-${init.sessionId}`,
+    const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
+      blockIdPrefix,
       ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
+    this.translator = createTranslator(`acp-${init.sessionId}`);
+    this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
     const emitAutoReviewRuntimeNotice = (message: string): void => {
       if (this.ended) return;
       this.queue.push({ type: 'error', data: { message, isTerminal: false } });
@@ -1101,7 +1118,7 @@ export class AcpSession {
 
   private hasBackgroundWork(): boolean {
     if (this.ended || this.turn) return false;
-    if (this.translator.openToolCount() > 0) return true;
+    if (this.translator.openToolCount() > 0 || this.subagents.hasRunningChild) return true;
     return this.lastBackgroundAt > 0 && this.now() - this.lastBackgroundAt <= ACP_BACKGROUND_QUIET_MS;
   }
 
@@ -1757,9 +1774,14 @@ export class AcpSession {
   }
 
   /** @internal Called by the connection router. */
-  handleNotification(method: string, params: AcpRecord): void {
-    if (method !== 'session/update' || params.sessionId !== this.id) return;
+  handleNotification(method: string, params: AcpRecord, replay = false): void {
+    if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    if (replay && update.sessionUpdate === 'subagent_update') {
+      this.subagents.announce(this.id, params.sessionId, update, true);
+      return;
+    }
+    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -1834,11 +1856,11 @@ export class AcpSession {
 
   /** @internal Called by the connection router. */
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
-    if (method === 'session/request_permission' && params.sessionId === this.id) {
+    if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return { outcome: await this.decidePermission(params, signal) };
     }
     if (method === ACP_ELICITATION_CREATE_METHOD
-      && (params.sessionId === undefined || params.sessionId === this.id)) {
+      && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return this.handleElicitation(params, signal);
     }
     // fs/* and terminal/* are not advertised in phase 1.
@@ -2406,7 +2428,7 @@ export class AcpSession {
     nextAuthority: TurnPermissionPolicy['autoReviewContext'],
   ): AutoReviewUserIntent | undefined {
     if (!this.autoReviewIntentInitialized) return undefined;
-    return JSON.stringify(this.currentAutoReviewAuthority ?? null) === JSON.stringify(nextAuthority ?? null)
+    return sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority)
       ? this.currentAutoReviewIntent
       : '';
   }
@@ -2419,7 +2441,7 @@ export class AcpSession {
     const nextAuthority = source ? source.authority : this.currentAutoReviewAuthority;
     this.autoReviewActionContext.advance(
       typeof content !== 'string'
-      && JSON.stringify(this.currentAutoReviewAuthority ?? null) === JSON.stringify(nextAuthority ?? null),
+      && sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority),
     );
     if (newUserInput) this.autoReviewAgentText.beginUserInput();
     this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
@@ -2562,9 +2584,16 @@ export class AcpSession {
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
     if ((gate?.policy || this.reviewMode) && !fields) return selected(reject);
-    const { events, toolCall } = this.translator.noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
-    this.emit(events);
-    if (this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
+    const child = this.subagents.get(params.sessionId);
+    // A relative path in a different child cwd cannot be authorized as a path in the root.
+    if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
+      || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) return selected(reject);
+    const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
+      .noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
+    if (child) this.subagents.tools(child, events);
+    else this.emit(events);
+    const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
+    if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
       this.emitRunningStatus();
     }
     const rejectDecision = (): AcpPermissionOutcome => {
@@ -3258,6 +3287,7 @@ export class AcpSession {
 
   private endEvents(): void {
     if (this.ended) return;
+    this.subagents.close();
     this.ended = true;
     this.generationTiming.dispose();
     this.autoReviewDecisionCache.clear();

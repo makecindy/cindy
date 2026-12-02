@@ -1,3 +1,4 @@
+import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
@@ -19,6 +20,7 @@ import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudConte
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 /**
  * CCAgentSessionView
@@ -58,7 +60,7 @@ import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
-import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   findPluginEngine,
@@ -109,17 +111,13 @@ import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-work
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
 import {
-  Activity,
   AlertCircle,
   ArrowDown,
   ArrowLeft,
   Brain,
-  Check,
   CircleDashed,
   CornerUpLeft,
-  Layers,
   Monitor,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -193,6 +191,8 @@ import { GhostGrantConfirmCard } from './GhostGrantConfirmCard';
 import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 import { RemoteDesktopConfirmationNotice } from './RemoteDesktopConfirmationNotice';
 import { AskUserQuestionPrompt } from '@/components/new-chat/AskUserQuestionPrompt';
+import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionBubble';
+import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
 import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
@@ -200,6 +200,7 @@ import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
+import { useInViewport } from '@/hooks/useInViewport';
 import {
   MessageStream,
   RENDER_WINDOW_INITIAL_ITEMS,
@@ -228,6 +229,7 @@ import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleS
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { countWorkingBashTasks, useBackgroundBashTasks } from '@/hooks/useBackgroundBashTasks';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
+import { useBackgroundCommandWorkSessionIds } from '@/lib/sessionBackgroundActivityStore';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
 import { workflowAgentVisualState } from '@/features/right-sidebar/plugins/background-tasks/workflowProgressModel';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
@@ -330,6 +332,7 @@ import {
   type UnifiedCommand,
 } from '@/lib/slashCommands';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPreference';
 import * as sessionService from '@/lib/sessionService';
 import { emitRefresh } from '@/lib/sessionsBus';
 import type { Session } from '@/lib/ccAgent.types';
@@ -365,7 +368,11 @@ import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuot
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
-import { useWorktreeCreation, worktreeCreationStore } from '@/lib/worktreeCreationStore';
+import {
+  formatWorktreeCreationProgress,
+  useWorktreeCreation,
+  worktreeCreationStore,
+} from '@/lib/worktreeCreationStore';
 import {
   composerWorkingDirPath,
   formatWorktreeChipText,
@@ -460,8 +467,15 @@ import {
 } from './deferredUiAssignment';
 import { shouldFallbackVendorModel } from './lib/vendorModelFallback';
 import { hasTurnResponse, localizeAgentStatus, remoteResponsePendingStatus, statusAgentLocation } from './lib/localizeAgentStatus';
-import { hasUnpausedQueuedInput, resolveComposerRuntimeStatus } from './lib/queuedInputStatus';
+import {
+  hasUnpausedQueuedInput,
+  resolveComposerBackgroundWork,
+  resolveComposerRuntimeStatus,
+} from './lib/queuedInputStatus';
 import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
+import { resolveRunningIndicatorPhase } from './lib/runningIndicatorPhase';
+import { RunningIndicator } from './RunningIndicator';
+import { RunningText, runningTextClass, useSparkleAccent } from './RunningStatusText';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
@@ -1343,7 +1357,7 @@ function CCAgentSessionContent({
   });
 
   /**
-   * Does this task own durable Pi Subagent runs?
+   * Does this task own visible Subagent runs?
    *
    * The entry used to be decided by the parent's *current* harness, which is
    * not what owns the children. Switching a Pi task to Claude Code or Codex
@@ -1352,17 +1366,17 @@ function CCAgentSessionContent({
    * sidebar tab that monitors them and offers the per-child stop disappeared
    * the moment the harness changed.
    */
-  const [sessionOwningDurablePiRuns, setSessionOwningDurablePiRuns] = useState<string | null>(null);
+  const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
   // Keyed by the session it was observed for, so navigating to another task
   // cannot inherit the previous one's answer while its own read is still out.
-  const durablePiRunsPresent = Boolean(sessionId) && sessionOwningDurablePiRuns === sessionId;
+  const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;
 
   // A task that has Subagents owns one durable Subagent tab. Both on history
   // mount and on the first live child we only ensure the tab exists — never
   // stealing OS focus, replacing an already-active tab, or opening the sidebar.
   //
   // Not gated on `agentKind`: discovery decides by what is actually on disk. It
-  // registers nothing for a task with no Pi runs, so widening the gate costs a
+  // registers nothing for a task with no visible runs, so widening the gate costs a
   // non-Pi task one list read (plus a session-filtered change subscription) and
   // opens no tab.
   //
@@ -1405,7 +1419,7 @@ function CCAgentSessionContent({
         }),
       registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
       isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
-      onPresenceChange: (present) => setSessionOwningDurablePiRuns(present ? sessionId : null),
+      onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
     });
   }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
 
@@ -2104,6 +2118,7 @@ function CCAgentSessionContent({
     lastExpandedPlanViewerState,
     updatePlanContent,
     historyLoaded,
+    historyReadSource,
     fastMode,
     setFastMode,
     resetFastMode,
@@ -2873,17 +2888,24 @@ function CCAgentSessionContent({
     ? remoteBackground.active
     : backgroundActivity.active;
   const backgroundBashTasks = remoteDeviceId ? remoteBackground.tasks : backgroundBash.tasks;
+  // Agent 在另一台电脑上运行时,后台 Bash 经 cindy_exec 在本机跑:没有本机任务事件,只有 main 按
+  // 执行器上报广播的「后台命令仍在工作」(跑完会自动唤醒会话续跑)。
+  const backgroundCommandWorkSessionIds = useBackgroundCommandWorkSessionIds();
   // 与运行态互斥(turn 一开跑 main 即广播熄灭,这里再加一道渲染守卫防瞬时竞态):
-  // 只在「无 turn 在跑」时才把状态栏切到后台子任务模式。
-  const backgroundTasksActive =
-    (backgroundModelActive || backgroundBashTasks.length > 0) &&
-    !agentStatus.isRunning &&
-    !isStreaming &&
-    Boolean(sessionId);
-  // 插件引擎回答完仍在自己干活:状态栏用插件引擎文案,消息流按进行中显示
-  // (Agent 还没报完成的工具调用带转圈)。内置引擎的后台子任务 / 命令不走这里。
-  const pluginEngineBackgroundWork =
-    backgroundTasksActive && backgroundModelActive && isPluginEngineKind(session?.agentKind);
+  // 只在「无 turn 在跑」时才把状态栏切到后台子任务模式。插件引擎回答完仍在自己干活、或
+  // cindy_exec 后台命令还在跑时,状态栏写「正在后台继续工作」;插件引擎那种消息流还按进行中显示
+  // (Agent 还没报完成的工具调用带转圈)。
+  const composerBackground = resolveComposerBackgroundWork({
+    hasSession: Boolean(sessionId),
+    foregroundRunning: agentStatus.isRunning || isStreaming,
+    modelActive: backgroundModelActive,
+    bashTaskCount: backgroundBashTasks.length,
+    pluginEngine: isPluginEngineKind(session?.agentKind),
+    agentOnAnotherComputer: Boolean(session?.agentDeviceId) && !remoteDeviceId,
+    commandWorkActive: Boolean(sessionId && backgroundCommandWorkSessionIds.has(sessionId)),
+  });
+  const backgroundTasksActive = composerBackground.active;
+  const pluginEngineBackgroundWork = composerBackground.pluginEngineWork;
   // SSH 与 device-link 镜像的 task 终态都可能在断连窗口丢失，不能用本地事件永久撑住状态栏。
   const runningWorkflow = useMemo(
     () => (isRemoteSession || remoteDeviceId ? null : summarizeRunningWorkflow(taskUpdates)),
@@ -2930,6 +2952,10 @@ function CCAgentSessionContent({
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
   // 队列里还有没派发的输入 → 会话不是空闲(#11299)。气泡已经标了「排队中」,
+  const visiblePendingQueue = useMemo(
+    () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [pendingQueue],
+  );
   // 底部状态栏不能按空闲收起,否则「气泡说排队、会话说空闲」两边矛盾。
   // 用户 Stop 暂停的队列是有意搁置,不算等待;已经在跑 / 在准备 / 有后台任务 /
   // 有 workflow 时各有各的状态文案,排队提示让位。
@@ -2941,7 +2967,7 @@ function CCAgentSessionContent({
     backgroundTasksActive,
     hasRunningWorkflow: runningWorkflow !== null,
     hasQueuedInput: hasUnpausedQueuedInput({
-      queuedCount: pendingQueue.length,
+      queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
     }),
@@ -3129,15 +3155,34 @@ function CCAgentSessionContent({
     ? sessionManagedBinding
     : null;
   // 右下角用量指示器的混合余额(features/model-groups/TaskMixedBalance.tsx)：任务在本机运行、账号也读本机的时才给；绑着本机的路由按路由查，
-  // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号。看不见的任务视图不读。
+  // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号；同时带上当前模型，按该模型筛成员与配额窗口。看不见的任务视图不读。
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
+  const allowManagedSourceSwitch = effectiveManagedBinding?.autoSwitch === true && !usageSwitchPending;
   const taskMixedRouteId = !usageSwitchPending && effectiveManagedBinding && !effectiveManagedBinding.selection.deviceId
     ? effectiveManagedBinding.selection.id : null;
+  const taskMixedModelId = pluginUsageKey
+    ? (pluginEngineSwitchIntent?.model ?? session?.model ?? null)
+    : (agentSwitchIntent?.model ?? session?.model ?? null);
+  const taskMixedModelName = useMemo(() => {
+    if (!taskMixedModelId) return null;
+    if (pluginUsageKey) return pluginEngineModelName(usageEngine, taskMixedModelId) ?? null;
+    const provider = usageChipProviderId ? localProviders.find((item) => item.id === usageChipProviderId) : undefined;
+    return (provider ? getModel(provider, taskMixedModelId, displayAgentKind)?.name : undefined)
+      ?? getModelById(taskMixedModelId)?.label
+      ?? null;
+  }, [taskMixedModelId, pluginUsageKey, usageEngine, usageChipProviderId, localProviders, displayAgentKind]);
   const taskMixedBalance = useMemo(() => (viewVisible && !!sessionId && !remoteDeviceId && !session?.remoteHostId
     && usageAccount.kind === 'task' && !modelGroupsTaskDeviceId
-    ? { config: modelGroupsConfig, routeId: taskMixedRouteId, providerId: usageChipProviderId ?? null, running: agentStatus.isRunning }
+    ? {
+        config: modelGroupsConfig,
+        routeId: taskMixedRouteId,
+        providerId: usageChipProviderId ?? null,
+        modelId: taskMixedModelId,
+        modelName: taskMixedModelName,
+        running: agentStatus.isRunning,
+      }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
-    taskMixedRouteId, usageChipProviderId, agentStatus.isRunning]);
+    taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
   const detachTaskModelGroup = useCallback(() => {
     if (!sessionId) return;
     if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
@@ -3171,7 +3216,9 @@ function CCAgentSessionContent({
         if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
         return false;
       }
-      if (result.supportsDeferredSessionSelection) {
+      if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
+        agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
+      }, result.route)) {
         const saved = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
@@ -3206,14 +3253,16 @@ function CCAgentSessionContent({
       if (!applied) return false;
       setDetachedBindingKey(null);
       // 记下是经哪个智能路由切入的：之后每轮按该路由持续托管(预检、图片切视觉、缓存过期重评、故障接替)。
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result);
-      else await bindModelGroupSession(sessionId, selection, result);
+      // 用户从选择器主动选路由（含重选同一路由）时显式清掉旧的任务级思考强度覆盖，恢复路由默认。
+      const bindOptions = { taskEffort: false };
+      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
+      else await bindModelGroupSession(sessionId, selection, result, bindOptions);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, t, modelGroupsTaskDeviceId]);
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, t, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
@@ -4068,7 +4117,12 @@ function CCAgentSessionContent({
 
   // 同引擎换模型走任务所属电脑。带当前 providerId，由主进程核对所选模型仍属于此引擎。
   const handlePluginEngineModelSelect = useCallback(
-    async (modelId: string, effort?: string, expectedRevision?: number): Promise<boolean> => {
+    async (
+      modelId: string,
+      effort?: string,
+      expectedRevision?: number,
+      options?: { taskChoice?: true },
+    ): Promise<boolean> => {
       if (!sessionId || !session?.providerId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
       try {
         const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
@@ -4077,7 +4131,11 @@ function CCAgentSessionContent({
           modelId,
           session.providerId,
           expectedRevision,
-          { effort: (effort || null) as Effort | null, fastMode: false },
+          {
+            effort: (effort || null) as Effort | null,
+            fastMode: false,
+            ...(options?.taskChoice ? { taskChoice: true as const } : {}),
+          },
         );
         if (result?.superseded) return false;
         // Device Link publishes the authoritative task patch from the controlled computer.
@@ -4092,6 +4150,16 @@ function CCAgentSessionContent({
     [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
       pluginEngineDeviceId, refreshServerSession, t],
   );
+  const handlePluginEngineEffortSelect = useCallback(
+    (effort: PluginEngineEffort): Promise<boolean> =>
+      handlePluginEngineModelSelect(
+        session?.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+        effort,
+        undefined,
+        { taskChoice: true },
+      ),
+    [handlePluginEngineModelSelect, session?.model],
+  );
   const pluginEngineSessionPicker = useMemo<PluginEngineSessionPickerProps | undefined>(
     () =>
       pluginEngineTask && session
@@ -4104,6 +4172,7 @@ function CCAgentSessionContent({
             modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
             effort: session.effort,
             onSelectModel: handlePluginEngineModelSelect,
+            onSelectEffort: handlePluginEngineEffortSelect,
             // 引擎在另一台电脑上：打开模型菜单时请那台重报模型并复读列表；就在这台时沿用本机的刷新。
             readCatalogue: pluginEngineAgentDeviceId
               ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
@@ -4113,7 +4182,8 @@ function CCAgentSessionContent({
               : !!pluginEngineDeviceId && remotePluginCatalogue.engines === null,
           }
         : undefined,
-    [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, refreshPluginEngineCatalogue,
+    [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect,
+      handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
       refreshAgentPluginCatalogue, agentDevicePluginEngines, t],
   );
@@ -4896,6 +4966,7 @@ function CCAgentSessionContent({
       deliveryMode?: MessageDeliveryMode;
       providerId?: string | null;
       baselineRecovery?: boolean;
+      managedSourceRecovery?: boolean;
       literalText?: boolean;
       independent?: boolean;
       beforeEnqueue?: () => Promise<boolean>;
@@ -4961,6 +5032,7 @@ function CCAgentSessionContent({
         deliveryMode?: MessageDeliveryMode;
         providerId?: string | null;
         baselineRecovery?: boolean;
+        managedSourceRecovery?: boolean;
         literalText?: boolean;
         independent?: boolean;
         beforeEnqueue?: () => Promise<boolean>;
@@ -5211,6 +5283,13 @@ function CCAgentSessionContent({
         (opts.providerId ?? null) === (session.runtimeEffective.providerId ?? null) &&
         ((session.source === 'bot' && session.runtimeBaselineRecoveryPending === true) ||
           (allowGatewaySilentSwitch && deliveryMode !== 'steer' && !isRunningRef.current));
+      // A managed next turn may choose a different vendor. Checking the previous
+      // vendor here would reject the message before the host can evaluate that route.
+      const managedNextTurn = opts?.managedSourceRecovery === true && allowManagedSourceSwitch && deliveryMode !== 'steer' && !!session &&
+        !session.runtimePending && model === (session.runtimeEffective?.model ?? session.model) &&
+        displayAgentKind === (session.runtimeEffective?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
+        (opts?.providerId ?? null) === (session.runtimeEffective
+          ? session.runtimeEffective.providerId ?? null : session.providerId ?? null);
       const authAgentKind = deliveryMode === 'steer' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
       // Steer joins the current turn; only the next send applies a location switch.
@@ -5223,7 +5302,7 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
-      const passesVendorAuthGate = async () => pluginEngineRoute || (await vendorAuthGate.checkAndConfirm(authVendor, {
+      const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         // 已建会话:suspended 来源计入(停用不打断运行中会话,门禁只看凭证连接态,
         // PR #744 review 第十七轮)。
@@ -5455,6 +5534,7 @@ function CCAgentSessionContent({
       catalogDeviceId,
       controlledModelRoute.catalogHostDeviceId,
       allowGatewaySilentSwitch,
+      allowManagedSourceSwitch,
       sessionHandoffPreparing,
       cindyMakeInputLocked,
       botChatIdentity,
@@ -6481,10 +6561,20 @@ function CCAgentSessionContent({
     })),
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
+  const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskSourceTarget = useMemo(() => {
+    if (!pendingAskUser) return null;
+    return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
+      persistId: pendingAskUser.persistId,
+      requestId: pendingAskUser.requestId,
+      questions: pendingAskUser.questions,
+      isPending: true,
+    });
+  }, [pendingAskUser, timelineMessages]);
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
     const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
-    const index = pendingQueue.findIndex((entry) => entry.clientId === message.clientId);
-    let entry: QueuedMessage | undefined = pendingQueue[index];
+    const visibleIndex = visiblePendingQueue.findIndex((entry) => entry.clientId === message.clientId);
+    let entry: QueuedMessage | undefined = visiblePendingQueue[visibleIndex];
     if (retained) {
       const { images, files } = parseUserContent(retained.item.persistedContent);
       entry = { ...retained.item, chatMessage: {
@@ -6498,13 +6588,16 @@ function CCAgentSessionContent({
       void makerChatStore.mutateUnsentInput(sessionId, { action, clientId: retained.item.clientId, generation: retained.generation })
         .catch(() => toast.error(t('newChat.remoteOutbox.other')));
     };
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={index} count={pendingQueue.length}
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       retainedUnsent={!!retained}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
-      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue} onMove={moveQueueItem}
+      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
+      onMove={(clientId, visibleTargetIndex) => {
+        moveQueueItem(clientId, mapVisibleQueueTargetIndex(pendingQueue, visiblePendingQueue, visibleTargetIndex));
+      }}
       onRetryDelivery={(clientId) => {
         if (retained) mutate('retry');
         else if (sessionId) void makerChatStore.retryRemotePendingMessage(sessionId, clientId);
@@ -6704,11 +6797,11 @@ function CCAgentSessionContent({
       footer={<>
         {queueNotices}
         {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
-        {queuePaused && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
+        {queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
           <span>{t('newChat.pendingQueue.pausedFooter')}</span>
           <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
         </div>}
-        {steerUnsupported && pendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
+        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}
           </div>
@@ -6727,6 +6820,7 @@ function CCAgentSessionContent({
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
+      readOnly={readOnly || remoteWritesBlocked}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       // text-lightbox-trigger-extension F1/F2: cwd flows from session
       // owner down through MessageStream → AssistantMessage / UserMessage.
@@ -6749,6 +6843,7 @@ function CCAgentSessionContent({
       cindyMakeSessionId={session?.source === 'cindy-make' ? sessionId : undefined}
       cindyMakeCompletionInComposer={session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function'))}
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
+      historyReadSource={historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
@@ -6765,6 +6860,8 @@ function CCAgentSessionContent({
       getContentWidth={getMessageWidth}
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
+      onJumpToMessage={requestFocusMessage}
+      pendingQueueClientIds={pendingQueueClientIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}
@@ -6829,22 +6926,6 @@ function CCAgentSessionContent({
     // in that case so the card catches scroll/click events without a wrapper
     // swap that would flash the layout.
     <>
-      {/* ContentHeader 注入：仅 ownsRoute 实例注册。普通路由仍由历史判据获得主权；
-          SplitGroup 则把主权交给活动 pane，非活动 pane 不覆盖 header。 */}
-      {ownsRoute && session ? (
-        // 伙伴对话不是用户经营的任务:它拿的是「跟谁说话 + 进 TA 的设置」,
-        // 不是重命名/置顶/归档/导出那一套任务菜单。
-        botChatIdentity ? (
-          <BotSessionContentHeaderRegistration bot={botChatIdentity} />
-        ) : (
-          <SessionContentHeaderRegistration
-            session={session}
-            remoteSessionUnavailable={remoteSessionUnavailable}
-            remoteSyncing={remoteLoading === 'syncing'}
-            readOnly={readOnly}
-          />
-        )
-      ) : null}
       {/* 右栏在场声明：与上方 header 注册同一「主实例」判据。仅全屏聊天视图声明，
           内嵌实例不声明（否则会在 doc rail / 协同面板上误开右栏）。 */}
       {ownsRoute && !readOnly && setRightSidebarAvailable && (
@@ -6870,14 +6951,14 @@ function CCAgentSessionContent({
           // protocol to own the run files end-to-end and is out of scope here;
           // this only stops advertising an entry the capability gate disabled.
           //
-          // `durablePiRunsPresent` is deliberately left ungated: device-link is
+          // `subagentRunsPresent` is deliberately left ungated: device-link is
           // a supported path and discovers through `listRemote`, while an SSH
           // task has no deviceId (`remoteHostId` and `deviceLinkDeviceId` are
           // separate fields) so its local list is always empty and presence
           // always false — it cannot leak back in through this branch.
           subagentsAvailable={
             session
-              ? (session.agentKind === 'pi' && !session.remoteHostId) || durablePiRunsPresent
+              ? (session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent
               : undefined
           }
           initialCollapsed={shouldFirstFrameRevealOrcaWorkers ? false : undefined}
@@ -6970,6 +7051,22 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {/* ContentHeader 注入：仅 ownsRoute 实例注册。普通路由仍由历史判据获得主权；
+            SplitGroup 则把主权交给活动 pane，非活动 pane 不覆盖 header。 */}
+        {ownsRoute && session ? (
+          // 伙伴对话不是用户经营的任务:它拿的是「跟谁说话 + 进 TA 的设置」,
+          // 不是重命名/置顶/归档/导出那一套任务菜单。
+          botChatIdentity ? (
+            <BotSessionContentHeaderRegistration bot={botChatIdentity} />
+          ) : (
+            <SessionContentHeaderRegistration
+              session={session}
+              remoteSessionUnavailable={remoteSessionUnavailable}
+              remoteSyncing={remoteLoading === 'syncing'}
+              readOnly={readOnly}
+            />
+          )
+        ) : null}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
             key={JSON.stringify([session.id, session.parentSessionId, originDeviceId, originAccessAvailable])}
@@ -7132,7 +7229,7 @@ function CCAgentSessionContent({
                   inputWidth={inputWidth}
                   sideTaskRunning={agentStatus.sideTaskRunning ?? false}
                   backgroundTasksRunning={backgroundTasksActive}
-                  backgroundPluginEngine={pluginEngineBackgroundWork}
+                  backgroundPluginEngine={composerBackground.continuingWork}
                   workflowStatus={runningWorkflow ? composerStatus : undefined}
                   // 仅后台 Bash 在跑(无模型调用)时换专属文案 + 温和停止语义:
                   // 逐任务 stopTask,不关常驻子进程。proxy 信号在时维持原语义
@@ -7150,9 +7247,12 @@ function CCAgentSessionContent({
                     remoteBackground.stopping
                   }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  viewVisible={viewVisible}
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
-                    else if (backgroundActivity.active) void backgroundActivity.stopAll();
+                    // cindy_exec 后台命令没有逐个停止的本机任务:与插件引擎一样关闭任务进程,执行器随之
+                    // 结束这些命令(任务可继续)。
+                    else if (backgroundActivity.active || composerBackground.executorWork) void backgroundActivity.stopAll();
                     else void backgroundBash.stopAll();
                   }}
                   rightLeadingSlot={
@@ -7290,6 +7390,8 @@ function CCAgentSessionContent({
                     pending={pendingAskUser}
                     pendingQuestions={pendingAskUserQueue}
                     onSelectQuestion={selectAskUserQuestion}
+                    sourceContextTarget={pendingAskSourceTarget}
+                    onJumpToMessage={requestFocusMessage}
                     onAnswer={answerUserQuestion}
                     viewerState={askUserViewerState}
                     onViewerStateChange={setAskUserViewerState}
@@ -7324,6 +7426,8 @@ function CCAgentSessionContent({
                     key={pendingGhostGrantConfirm.requestId}
                     pending={pendingGhostGrantConfirm}
                     onRespond={respondToGhostGrantConfirm}
+                    readOnly={readOnly}
+                    shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (
                   <InputHandoffCard
@@ -7361,7 +7465,7 @@ function CCAgentSessionContent({
               pendingPluginSetup ||
               (pendingIssueConfirm && !remoteDeviceId) ||
               pendingRenameSessionsConfirm ||
-              pendingGhostGrantConfirm) ? null : sessionBinding.attached && sessionId ? (
+              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : sessionBinding.attached && sessionId ? (
                 <TakeoverMask
                   sessionId={sessionId}
                   channel={sessionBinding.identity?.channel ?? 'feishu'}
@@ -7442,6 +7546,7 @@ function CCAgentSessionContent({
                   {...(pluginEngineSessionPicker ? { pluginEngineSession: pluginEngineSessionPicker } : {})}
                   {...(pluginEngineSwitchPicker ? { pluginEngines: pluginEngineSwitchPicker } : {})}
                   runtimeEffective={session?.runtimeEffective}
+                  allowManagedSourceSwitch={allowManagedSourceSwitch}
                   allowBaselineRecovery={allowGatewaySilentSwitch ||
                     (session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true)}
                   silentSwitchTarget={silentSwitchTarget || undefined}
@@ -7476,6 +7581,7 @@ function CCAgentSessionContent({
                   onWorkingDirChange={handleWorkingDirChange}
                   isStreaming={isStreaming}
                   isAgentBusy={isAgentBusy}
+                  manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
@@ -7626,6 +7732,14 @@ function CCAgentSessionContent({
                             </code>
                           </>
                         ) : null}
+                        {(() => {
+                          const progressLabel = formatWorktreeCreationProgress(worktreeCreation.progress, t);
+                          return progressLabel ? (
+                            <span className="ml-1.5 font-normal tabular-nums text-[var(--text-tertiary)]">
+                              · {progressLabel}
+                            </span>
+                          ) : null;
+                        })()}
                       </span>
                     </div>
                   ) : worktreeCreation?.status === 'failed' ? (
@@ -7995,6 +8109,7 @@ export function RunningStatusBar({
   centeredSlot,
   composerHeaderRef,
   suppressContent = false,
+  viewVisible: viewVisibleProp = true,
   sessionKey = null,
   clockDeviceId = null,
   clockOnline = true,
@@ -8030,14 +8145,15 @@ export function RunningStatusBar({
   sideTaskRunning?: boolean;
   /**
    * 后台子任务模式:turn 已结束但该会话 CC 子进程仍在调模型(后台子 agent 持续
-   * 消耗用量)。true 时状态栏保持点亮:左段换 Activity 图标 + 后台运行文案(shimmer
+   * 消耗用量)。true 时状态栏保持点亮:左段换后台阶段的状态动画 + 后台运行文案(shimmer
    * 呼吸沿用),右段把 elapsed / tokens 换成「全部停止」入口 —— 上一轮的残留计时 /
    * 计数在此语义下都是误导信息。替代原独立横幅(2026-07-13 假停止治理)。
    */
   backgroundTasksRunning?: boolean;
   /**
-   * 后台模式来自插件引擎:Agent 回答完自己接着干活(不是子任务)。左段换成「正在后台继续工作」
-   * 文案,停止语义不变(关闭插件进程,任务可继续)。
+   * 后台模式是 Agent 自己接着干活(不是子任务):插件引擎回答完仍在工作,或 Agent 在另一台电脑上
+   * 运行时经 cindy_exec 在本机起的后台命令还在跑(跑完会自动续跑)。左段换成「正在后台继续工作」
+   * 文案,停止语义不变(关闭任务进程,任务可继续)。
    */
   backgroundPluginEngine?: boolean;
   /** 本机 Workflow 在运行时的专属状态文案；保留后台停止语义，但优先解释等待进度。 */
@@ -8065,6 +8181,8 @@ export function RunningStatusBar({
   composerHeaderRef?: Ref<HTMLDivElement>;
   /** 交互卡接管 composer 时立即隐藏旧运行文案/token，只保留折叠呼吸灯。 */
   suppressContent?: boolean;
+  /** 会话视图是否可见(rail 收起等入口);面板撑满等没上报的隐藏,由状态栏自己的视口检测兜住。 */
+  viewVisible?: boolean;
   /** 会话身份：速度历史按它做进程内缓存，切任务再切回图表不清零。 */
   sessionKey?: string | null;
   clockDeviceId?: string | null;
@@ -8075,6 +8193,11 @@ export function RunningStatusBar({
 }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  // 设置 → 外观 → 回复动效 → 状态动画:左侧图标按样式与运行阶段换动作,文字配色见 RunningStatusText。
+  // 文字的 cadenced 呼吸只在闪光下保留;光球 / 像素猫自己的动画已足够醒目。
+  const { style: indicatorStyle } = useRunningIndicatorPreference();
+  const shimmerText = indicatorStyle === 'sparkle';
+  const sparkleAccent = useSparkleAccent(indicatorStyle);
   // `showContent` controls whether real content is rendered. During the short
   // linger/fade window we keep the row's height stable; once it is fully idle the
   // component returns null below so the composer does not retain an empty line.
@@ -8101,6 +8224,10 @@ export function RunningStatusBar({
     }
   }, [visible]);
 
+  // 不可见(rail 收起、面板撑满、被 0 宽容器裁掉)时图标和文字动画一并停:既看入口上报,也看自己是否真在视口。
+  const [rowEl, setRowEl] = useState<HTMLDivElement | null>(null);
+  const inViewport = useInViewport(rowEl);
+  const viewVisible = viewVisibleProp && inViewport;
   const isHidden = suppressContent || (!showContent && !visible);
   const elapsed = useTurnElapsed({
     sessionId: sessionKey,
@@ -8134,11 +8261,12 @@ export function RunningStatusBar({
   // 只剩长驻服务:任务已经做完,不再呼吸,免得看起来还在干活。
   const backgroundServiceOnly =
     backgroundTasksRunning && backgroundBashOnlyCount > 0 && backgroundBashWorkCount === 0;
-  // F-COMPACT-1: when SDK is auto-summarizing the conversation, give the
-  // status bar a distinct icon so the user can tell "Compacting..." apart
-  // from "Thinking..." — both share the shimmer animation by design, but
-  // the icon answers "what is it doing right now".
-  const isCompacting = typeof status === 'string' && status.toLowerCase().startsWith('compact');
+  // 运行中且不是「只剩长驻服务」:文字取强调色,闪光模式下按产出呼吸。
+  // 压缩上下文 / 后台子任务的区分(F-COMPACT-1)由状态动画按阶段换动作表达。
+  const statusActive = !isHidden && viewVisible && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly;
+  // 完成那一刻(隐藏时一律摘动画类,见左段 className 注释)。
+  const showDone = !isHidden && isDone;
+  const textState = statusActive ? 'active' : showDone ? 'done' : null;
 
   const elapsedText = elapsed === null ? null : formatSessionDuration(Math.floor(elapsed / 1000) * 1000, t, {
     minimumSeconds: 0,
@@ -8163,10 +8291,10 @@ export function RunningStatusBar({
     }
   }, []);
   useEffect(() => {
-    // suppressContent 或 reduced-motion 期间 shimmer 类/动画被摘，
+    // suppressContent、会话视图不可见或 reduced-motion 期间 shimmer 类/动画被摘，
     // onAnimationEnd 不会到来。立即清零播放态，确保运行期关闭减弱动效后
     // 下一次真实动静能重新触发呼吸，不必等 visible 先变 false。
-    if (!visible || suppressContent || reducedMotion || reconnecting || queuedWaiting) {
+    if (!visible || !viewVisible || suppressContent || reducedMotion || reconnecting || queuedWaiting || !shimmerText) {
       // 运行结束把播放态清零,下一轮 turn 的首次动静立即触发而不是误判在播。
       shimmerPlayingRef.current = false;
       shimmerPendingRef.current = false;
@@ -8180,10 +8308,12 @@ export function RunningStatusBar({
     setShimmerCycle((n) => n + 1);
   }, [
     visible,
+    viewVisible,
     suppressContent,
     reducedMotion,
     reconnecting,
     queuedWaiting,
+    shimmerText,
     status,
     tokenUsage,
     outputTokens,
@@ -8260,6 +8390,7 @@ export function RunningStatusBar({
 
   return (
     <div
+      ref={setRowEl}
       data-composer-status-row
       className={cn(
         'group/composer-status mx-auto grid select-none grid-cols-[minmax(0,1fr)_auto] items-center',
@@ -8269,59 +8400,53 @@ export function RunningStatusBar({
       style={{ width: inputWidth }}
     >
       {showRuntime && <div
-        // cadenced shimmer:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
-        // 左段只有 icon + 一行文字,1.5s 一次的重挂载成本可忽略。
-        key={shimmerCycle}
-        onAnimationEnd={handleShimmerEnd}
         className={cn(
           // min-w-0(非 shrink-0):让内部 status span 的 truncate 真正生效 —— status 可变长
           // (turn-start 带用户名 / tool 进度长串),窄宽时左段截断而非把右段顶出界。
           'col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 py-1.5 pl-2 group-has-[[data-header-control]:not(:empty)]/composer-status:max-w-[40%]',
           isHidden && 'group-has-[[data-header-control]:not(:empty)]/composer-status:hidden',
-          reconnecting && 'text-[var(--status-bar-accent)]',
-          // 隐藏时一律摘所有动画类:动画即便 visibility:hidden 不画也照算样式/合成层，
+          (reconnecting || statusActive) && 'text-[var(--status-bar-accent)]',
+          // 隐藏时一律摘动画类:动画即便 visibility:hidden 不画也照算样式/合成层，
           // 长期累积会复刻 0f8fa84 那次 breathing 在 :root 的内存泄漏。
-          // 非隐藏时 done 与 shimmer 区别对待:
-          // - shimmer 现在是 cadenced 一次性呼吸(1 → 0.45 → 1),终态回满不会盖住
-          //   fadeStyle 的 inline opacity;linger / fade 阶段照旧摘掉,保证淡出干净。
-          // - done 是 0.4s 一次性 pop(keyframe 已去掉 opacity、只动 transform)，turn
-          //   结束那一刻(isDone 必伴随 !visible)要弹一下，故保持 !isHidden gate;
-          //   不动 opacity 所以不会盖 fade。
-          isHidden
-            ? ''
-            : isDone
-              ? 'status-bar-done'
-              : visible && !queuedWaiting && !reconnecting && !backgroundServiceOnly
-                ? 'status-bar-shimmer'
-                : '',
+          // 完成:闪光整段取强调色,对勾自己淡入;光球 / 猫在自己的动画里收尾。整段不缩放——
+          // 段落很宽,以中心缩放会让图标往左一跳。
+          showDone && shimmerText && 'status-bar-done',
         )}
-        style={fadeStyle}
+        // 闪光颜色改写 --status-bar-accent:星星、呼吸与完成都取这个变量,一处生效。
+        style={textState && sparkleAccent ? { ...fadeStyle, ...sparkleAccent } : fadeStyle}
         aria-hidden={isHidden}
         data-running-status-label
       >
         {reconnecting ? (
           <Spinner size={14} />
-        ) : isDone ? (
-          <Check size={14} className="shrink-0" strokeWidth={2.5} />
-        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」的转圈区分开 ——
-        // 一个在等,一个在干活(#11299)。
-        queuedWaiting ? (
+        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
+        // 一个在等,一个在干活(#11299)。等待时不放状态动画。
+        queuedWaiting && !isDone ? (
           <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
-        ) : // 后台子任务模式换 Activity 图标(与 Compacting 换 Layers 同一设计逻辑:
-        // 图标回答"现在在干嘛")。优先于 isCompacting —— 后者按残留 status 文本
-        // 判断,turn 在 compact 阶段结束时会错配出 Layers + 后台文案。
-        backgroundTasksRunning ? (
-          <Activity size={14} className="shrink-0 -translate-y-px" />
-        ) : isCompacting ? (
-          <Layers size={14} className="shrink-0 -translate-y-px" />
         ) : (
-          // -translate-y-px: lucide Sparkles' visual center sits slightly below
-          // its geometric center (the lower-right tail biases mass downward),
-          // so flex items-center alignment looks off — nudging the icon up 1px
-          // restores optical alignment with the text baseline.
-          <Sparkles size={14} className="shrink-0 -translate-y-px" />
+          // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
+          // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
+          // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
+          <RunningIndicator
+            variant={indicatorStyle}
+            phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
+            reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
+          />
         )}
-        <span className="truncate text-13 font-medium">{displayStatus}</span>
+        <span
+          // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
+          // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
+          key={shimmerCycle}
+          onAnimationEnd={handleShimmerEnd}
+          data-running-status-text
+          className={cn(
+            'truncate text-13 font-medium',
+            statusActive && shimmerText && 'status-bar-shimmer',
+            textState && runningTextClass(indicatorStyle, textState),
+          )}
+        >
+          <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
+        </span>
       </div>}
       {centeredSlot && <ComposerCenterGroup>{centeredSlot}</ComposerCenterGroup>}
       {composerHeaderRef && <div ref={composerHeaderRef}

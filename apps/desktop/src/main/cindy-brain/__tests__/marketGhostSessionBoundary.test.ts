@@ -482,18 +482,30 @@ describe('market Ghost session boundary', () => {
     );
     // 竞态守卫：最终忙碌复核、runtime.stop 与 broker 停止之间不能有 await。
     const finalBusyCheck = body.indexOf('expected.beforeRuntimeStopInLock?.();');
+    const interruptionCheck = body.indexOf('assertGhostEngineInterruptionConsent(expected.consent, installed);');
     const runtimeStop = body.indexOf('runtime.stop(installedGhostStoragePart(installed));');
     const nodeStop = body.indexOf('await stopGhostNodeRuntimeForUpdate(installed);');
     const appStop = body.indexOf('await stopPluginAppInstance(installedGhostStoragePart(installed));');
     expect(finalBusyCheck).toBeGreaterThan(-1);
-    expect(finalBusyCheck).toBeLessThan(runtimeStop);
+    expect(finalBusyCheck).toBeLessThan(interruptionCheck);
+    expect(interruptionCheck).toBeLessThan(runtimeStop);
     expect(runtimeStop).toBeLessThan(nodeStop);
     expect(nodeStop).toBeLessThan(appStop);
+    expect(body.slice(finalBusyCheck, nodeStop)).not.toMatch(/await/);
     expect(body).toContain('runtime.resetFuse(installedGhostStoragePart(result.ghost));');
     expect(body).toContain('...(!previousRelId ? { expectedInstalledInstanceId: installedGhostStoragePart(installed) } : {}),');
     const confirmNamespace = body.indexOf('await manager.confirmUpdatedInstanceNamespace(result.ghost,');
     expect(confirmNamespace).toBeGreaterThan(body.indexOf('await expected.afterCommitInLock?.(result.ghost, commitEvidence)'));
-    expect(confirmNamespace).toBeLessThan(body.indexOf('spawnIfResident(result.ghost)'));
+    const clearStaleActivity = body.indexOf('await clearStalePluginPageActivityOnKeyChange(');
+    const pageSource = body.indexOf('const previousPageSourceKey = getPluginSessionCleanupKey(installed);');
+    const updateCommitCheck = body.indexOf('expected.beforeCommitInLock?.();', pageSource);
+    expect(pageSource).toBeGreaterThan(-1);
+    expect(updateCommitCheck).toBeGreaterThan(pageSource);
+    expect(updateCommitCheck).toBeLessThan(finalBusyCheck);
+    expect(body).toContain('const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};');
+    expect(body).toContain('archivedPluginId: archiveUpdateOption.sourceStateArchiveId');
+    expect(clearStaleActivity).toBeGreaterThan(confirmNamespace);
+    expect(clearStaleActivity).toBeLessThan(body.indexOf('spawnIfResident(result.ghost)'));
     expect(body).not.toContain(
       'pluginStoragePart(createPluginLogicalIdentity(expected.namespace ?? null, expected.ghostId))',
     );

@@ -42,10 +42,10 @@
 
 | 组 | 服务 | 用途 |
 | --- | --- | --- |
-| `history` | `cindy_helper` | 任务列表、历史与搜索 |
-| `control` | `cindy_helper` | 任务运行与管理 |
+| `history` | `cindy_helper` | 任务列表、历史、搜索与标签读取 |
+| `control` | `cindy_helper` | 任务运行、改名、移动、标签写入与项目管理 |
 | `handoff` | `cindy_helper` | 工具目录中归属此组的协作能力 |
-| `settings` | `cindy_helper` | 应用设置与运行配置 |
+| `settings` | `cindy_helper` | 应用设置与运行配置，包括普通任务的应用默认模型 |
 | `usage` | `cindy_helper` | 本机订阅配额、任务额度、已记录用量与供应商组状态，只读；任务额度可包含已授权的同账号电脑与分享供应商 |
 | `scheduler` | `cindy_scheduler` | 定时任务管理 |
 | `terminal` | `cindy_helper` | 宿主管理的命令、交互终端与后台作业 |
@@ -56,6 +56,7 @@
 | `ssh` | `cindy_ssh` | 已配置 SSH 连接与远程命令 |
 | `docs` | `cindy_docs` | 插件私有目录内的文档生成、转换与读取 |
 | `discovery` | `cindy_helper` | 查询执行宿主提供的服务与本插件声明 |
+| `github` | `cindy_helper` | 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联 |
 
 各组在安装、更新确认和详情页展示。安装或更新确认是整体决定：接受即授予该版本 manifest 声明的全部已知能力，拒绝则不安装或不更新。已启用且整体安装批准有效的插件可直接调用已声明组，不另存分组批准，也没有补批入口。旧 receipt 中的分项批准字段读取时忽略，不迁移或清理数据。未知组按 Manifest v3 原样保存，当前宿主不支持。
 
@@ -74,7 +75,7 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 返回值是原始 MCP 工具结果，包括 `content`、`isError` 和工具提供的其它字段；不添加 `data` 包装。可解析文本内容中的 JSON，但须先检查错误。接口不存在时提示宿主不支持；不要改用插件读写宿主文件。
 
-依赖当前任务的工具必须显式传其目标参数（例如 `session_id` 或 `target_session_id`，以工具参数定义为准）。省略时保留 `NO_SESSION_CONTEXT` 等原工具错误；宿主不会替插件挑选任务。参数、设备寻址与返回结构均沿用对应 Agent 工具，可查该版本的 `list_tools` / `tool_schema`。插件能见的范围与普通用户任务一致，包含工具本身支持的跨设备范围。
+需要目标任务的工具必须显式传目标参数（例如 `session_id` 或 `target_session_id`，以工具定义为准）。缺少目标时按工具返回参数错误或 `NO_SESSION_CONTEXT`，宿主不会替插件挑选任务。参数、设备寻址与返回结构均沿用对应 Agent 工具，可查该版本的 `list_tools` / `tool_schema`。插件能见的范围与普通用户任务一致，包含工具本身支持的跨设备范围。
 
 整体安装批准有效、已启用且 manifest 声明对应组时，插件直接进入同一个 Host 工具处理器，不套用 Agent 的 MCP Full/Auto/Ask 逐次策略，也不自动弹出确认框或权限卡。真实 Agent 执行继续使用它自己的权限机制。调用仍核对账号、安装目录与批准版本、启用状态和声明组；停用、卸载、撤销安装批准或账号变化使旧请求失效，Host 原有业务准入与写入检查继续执行。
 
@@ -83,6 +84,28 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 其他 AI 工具历史的 `scan_importable_sessions`、`get_session_import_status`、`import_sessions` 对插件统一返回 `UNSUPPORTED_CAPABILITY`，即使已批准 `control` 或 `history`。扫描和状态查询会触发宿主既有的中断导入恢复，因此本入口不将它们作为只读查询开放；Agent 和设置页保留原行为。
 
 底层管子消息为 `{type:'host-tool-request',server,tool,args}`。身份由宿主从逻辑页或 Node 私有通道核验，不接受参数中的 `pluginId`、`sessionId` 或账号作为调用方身份。旧宿主和未提供此能力的执行宿主应按不支持处理。
+
+大工具结果或大上下文请求的原文用独立服务名读回，不占上面任何能力组：
+
+```js
+const page = await cindy.host.call('lifecycle', 'original', {
+  token: msg.data.retained.token, offset: 0, limit: 20000
+});
+// content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
+```
+
+只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务
+仍选中该插件时可调用；每页最多 20 000 字符，越界、跨账号或已淘汰的句柄返回空串 + `nextOffset: null`
+（不是错误）。原文由宿主私有受控目录保存并按会话隔离，不暴露宿主机路径，退出最近一次模型请求、触及全宿主磁盘限额跳过、任务关闭、切号或宿主重启后失效。
+完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
+
+## 项目、任务和应用默认模型
+
+- 已声明 `control` 的插件用 `list_projects`、`create_project`、`get_project_info`、`get_project_icon`、`update_project_info` 管理当前账号项目。需要时用 `device` 选择同账号已授权电脑，能力以目标宿主的版本为准。`rename_project` 和 `remove_project` 管理本机项目，使用 `list_projects` 返回的 `working_dir`。移除只改变项目的可见性。
+- `move_session` 接收本机目标 `session_id` 和已登记项目的 `working_dir`，用 `null` 移出项目。`rename_sessions` 接收 `changes[].session_id`，先预览，再用同一批变更和返回的 `confirmation_token` 确认写入。
+- `history` 读取标签，`control` 写入标签。`get_task_tags`、`add_task_tags`、`remove_task_tags` 必须提供非空 `session_ids`，省略返回 `INVALID_ARGS`。`find_tasks_by_tag` 与指定任务的标签操作沿用 Agent 的普通任务范围，排除伙伴任务。全局删除标签沿用预览与确认流程，换插件或账号后需要重新预览。
+- `get_app_default_model` 与 `set_app_default_model` 使用 `settings` 组。先读取可用的模型 ID，再修改执行电脑的普通任务默认值。已有任务覆盖和伙伴模型配置保持原样。
+- `set_current_session_title`、`create_task_worktree`、`get_shared_task_state`、`create_shared_task_invitation` 只作用于调用任务。插件调用返回 `UNSUPPORTED_CAPABILITY`。例如调用 `set_current_session_title` 时，合法的 `{ title: '计划' }` 也会得到该错误。
 
 ## 查询执行宿主的能力
 
@@ -100,6 +123,31 @@ const { scope, services } = JSON.parse(result.content.find(item => item.type ===
 `available:true` 只说明宿主已接入且允许使用该服务；外部账号、浏览器连接、驱动安装和系统权限仍由原工具检查。
 服务注册替换后目录重建，开关、声明和整体安装批准每次现查。Node Host 缺少生产调度器等服务时明确返回不可用。
 普通 Agent 使用同一个 helper 工具查询服务，不附插件批准字段。查询能力不会赋予安装、停用或撤销其他插件的权限。
+
+## 查询 GitHub PR 与任务关联
+
+在 manifest 中声明 `agent.hostTools: ["github"]`。整包安装或更新批准后，Desktop 逻辑页与随包 Node 工作进程可以调用
+`get_pr_status`、`get_pr_changes`、`get_pr_details`、`find_pr_sessions` 和 `manage_session_prs`。
+PR 选择器为 `{url: "https://github.com/owner/repo/pull/123"}` 或 `{repo: "owner/repo", number: 123}`。
+省略 `device` 时使用本机，指定同账号已连接电脑的 ID 时由目标电脑执行。GitHub 数据读取使用目标电脑的现有 GitHub 登录。
+
+```js
+const result = await cindy.host.call('cindy_helper', 'find_pr_sessions', {
+  pr: {repo: 'owner/repo', number: 123},
+  device: selectedDeviceId,
+});
+```
+
+反查只读目标 Cindy 任务库，无需 GitHub 登录。返回 `source_device`，以及零条或多条 `sessions`，
+每条含 `session_id`、`title`、`status` 和可打开的 `sessionUrl`。远端的任务 ID 带 `deviceId::` 前缀。
+每页默认 50 条、最多 100 条，`has_more` 为真时传回 `next_cursor` 作为同一查询的 `after`。
+结果仅包含当前可见任务的有效关联。查询不会建立关联或启动自动跟进。
+
+调用 `manage_session_prs` 必须明确传 `session_id`，操作有 `list`、`attach`、`detach`、`restore`、`pin`、`unpin`、`reorder`。
+可以同时传 `device` 指定电脑，或用 `deviceId::sessionId` 指定任务归属。关联变更由目标宿主记录真实插件来源。
+目标电脑只支持原方法时，反查和插件写入的调用端会收到 `GITHUB_READ_UNSUPPORTED`，目标不会执行写入。
+旧执行宿主和当前 Node Host 未提供这组工具时，按执行宿主不支持处理。
+离线或不可用的电脑须按失败处理，只有成功回包中的空列表表示没有关联。
 
 ## 服务依赖与生命周期
 
@@ -280,8 +328,14 @@ const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', {
 `scheduler` 组直接复用 `cindy_scheduler` 的完整管理工具：`schedule_create`、`schedule_update`、
 `schedule_pause`、`schedule_resume`、`schedule_delete`、`schedule_run_now` 与 `schedule_list_runs`。
 参数和执行位置沿用原工具；插件没有当前任务，不能用 `bindToCurrentSession:true`，
-需要绑定时显式传 `targetSessionId`。运行记录由 `schedule_list_runs({scheduleId})` 读取。
+需要绑定已有任务时显式传 `targetSessionId`。需要为新自动化原子建一条独立专属任务并直接绑定时，
+传 `dedicatedSession:{sourceSessionId,title?,useWorktree?:"auto"|true|false,workingDir?,baseRef?}`
+（插件必须显式传 `sourceSessionId`；宿主沿用来源任务的项目、工作目录、默认模型路由与权限档且绝不提权，
+不耗 LLM token；需要 worktree 时，宿主等检出就绪再注册调度，检出失败不创建调度，调度创建失败则回滚新任务与 worktree；
+旧宿主不支持时返回 `UNSUPPORTED_CAPABILITY` 或 `INVALID_ARGS`）。
+运行记录由 `schedule_list_runs({scheduleId})` 读取。
 调用使用整体安装授予的 `scheduler` 声明和 Host 业务准入；回执不明时先查询，不自动重试写操作。
+在工具调用处理函数（`tool-call`）内收尾调用 `schedule_delete` / `schedule_pause` 时，可传第 4 个参数 `{ callId }` 精确绑定当前在途调用，让宿主仅豁免发起方这一轮 run 不被中断；卡片或面板的手动停止不要传 `callId`。
 
 没有已批准 `node` 能力的插件，不支持提交或修改脚本、前置命令，以及运行或恢复已有脚本或前置命令的调度，
 统一返回 `UNSUPPORTED_CAPABILITY`，不提供额外确认放行。更新时也检查任务实际配置，不能通过只改 `recurring` 等字段重新激活脚本。

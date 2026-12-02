@@ -4,6 +4,7 @@
  * 产品规则见 docs/product-rules/model-groups.md。
  */
 
+import { clampEffortToSupported, nearestSupportedEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
@@ -48,14 +49,21 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 
-export type ModelGroupDeferredChoice = { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+export type ModelGroupDeferredChoice = {
+  effort?: string;
+  taskEffort?: true;
+  fastMode?: boolean | 'ultrafast';
+  location?: { agentDeviceId: string | null };
+};
 
 export interface ModelGroupBindSessionRequest {
   sessionId: string;
   selection: ModelGroupSelection;
   route?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
-  /** Keep the task’s own reasoning effort for later turns on this route. */
-  taskEffort?: true;
+  /** true = 记住本任务手动指定的推理强度；false = 显式清除旧的任务级覆盖，恢复路由默认；缺省 = 同路由沿用。 */
+  taskEffort?: boolean;
+  /** 用户在本任务中手动选定的目标推理强度（跨源切到不支持该档的模型后，再切回支持模型时仍能恢复）。 */
+  taskEffortLevel?: string;
   /** Existing task picker. Send only when the host advertises support. */
   deferSelection?: ModelGroupDeferredChoice;
 }
@@ -83,6 +91,12 @@ export interface ModelGroupSessionBindingView {
   autoSwitch: boolean;
   /** 命中待生效的切换意图而非当前已落库行。 */
   pendingSwitch?: boolean;
+  /** 本任务是否覆盖了路由默认的思考强度。 */
+  taskEffort?: true;
+  /** 用户在本任务中手动选定的目标思考强度。 */
+  taskEffortLevel?: string;
+  /** 延迟切换待生效时，用户暂存的目标思考强度。 */
+  deferredEffort?: string;
 }
 
 /** 供应商提示缓存默认有效期：未知供应商统一按 5 分钟(model-groups.md §7.1)。 */
@@ -687,6 +701,30 @@ export function modelGroupEffortChain(
     route.parent ? context?.effort : undefined,
   ];
   return chain.filter((value, index): value is string => !!value && chain.indexOf(value) === index);
+}
+
+/**
+ * 为候选模型解析最终推理强度（2026-12-02 用户裁决）：
+ * - 当任务带有用户手动指定的 `taskEffort` 时，先精确匹配目标模型支持档；若目标模型不支持该精确档名，
+ *   按强弱序就近钳位（先做跨厂商等价映射如 xhigh ↔ max / minimal → low，再向下钳位至最高兼容档），
+ *   保住用户意图而不跳回路由默认；仅当目标模型完全不支持思考档位（supportedEfforts 为空）时返回 undefined。
+ * - 未设置 `taskEffort` 时沿用 `modelGroupEffortChain`（来源 → 路由 → 合并路由行内所选）精确匹配。
+ */
+export function resolveModelGroupCandidateEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+  supportedEfforts: readonly string[],
+  context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
+): string | undefined {
+  if (supportedEfforts.length === 0) return undefined;
+  if (context?.taskEffort && context.effort) {
+    if (supportedEfforts.includes(context.effort)) return context.effort;
+    const clamped = nearestSupportedEffort(context.effort, supportedEfforts)
+      ?? clampEffortToSupported(context.effort, supportedEfforts);
+    if (clamped) return clamped;
+  }
+  return modelGroupEffortChain(route, candidate, context)
+    .find((value) => supportedEfforts.includes(value));
 }
 
 /** 权重：1–1000 的整数；没设、格式不对按 1，超出范围的收到边界。 */

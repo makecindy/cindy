@@ -7,7 +7,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { GhostInstallConsentContent, ghostInstallConsentSourceLabel } from '@/cindy-brain/GhostInstallConsentHost';
+import { GHOST_INSTALL_CONSENT_TEXT_CLASS, GhostInstallConsentContent, ghostInstallConsentSourceLabel, validRunningEngineTurnCount } from '@/cindy-brain/GhostInstallConsentHost';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { extractIpcError } from '@/utils/ipcError';
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -153,6 +153,7 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
     const abort = new AbortController(); dialog.current = abort;
     try {
       const consent = next.consent;
+      const interruptEngineTurns = validRunningEngineTurnCount(consent.runningEngineTurnCount) > 0;
       const replacement = consent.purpose === 'share-replace' && consent.facts.kind === 'update';
       const confirmed = await confirm({
         title: t('settings.ghosts.remote.confirmOn', { device: device.name, name: consent.facts.name }),
@@ -160,13 +161,19 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
           ? t('settings.ghosts.installConsent.installMeta', { version: consent.facts.version, source: ghostInstallConsentSourceLabel(t, consent) })
           : t('settings.ghosts.installConsent.updateMeta', { from: consent.facts.previousVersion, to: consent.facts.version, source: ghostInstallConsentSourceLabel(t, consent) })}`,
         content: <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
-          replacement={replacement} sourceChanged={consent.target?.sourceChanged} />,
-        confirmText: t(replacement ? 'sharing.localReplaceButton' : consent.facts.kind === 'install'
-          ? 'settings.ghosts.installConsent.confirmInstall' : 'settings.ghosts.installConsent.confirmUpdate'),
-        cancelText: t('settings.ghosts.installConsent.cancel'), maxWidth: 460, contentSelectable: true,
+          replacement={replacement} sourceChanged={consent.target?.sourceChanged}
+          originSourceChanged={consent.originSourceChanged === true} originSource={consent.originSource}
+          runningEngineTurnCount={consent.runningEngineTurnCount} />,
+        confirmText: t(interruptEngineTurns ? 'settings.ghosts.installConsent.confirmUpdateRunningEngine'
+          : replacement ? 'sharing.localReplaceButton' : consent.facts.kind === 'install'
+          ? 'settings.ghosts.installConsent.confirmInstall'
+          : 'settings.ghosts.installConsent.confirmUpdate'),
+        cancelText: t('settings.ghosts.installConsent.cancel'), maxWidth: 460,
+        textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS, contentSelectable: true,
       }, abort.signal);
       if (writable() && !abort.signal.aborted && operation.current === next.operationId)
-        await invoke('answer', { operationId: next.operationId, requestId: consent.requestId, confirmed });
+        await invoke('answer', { operationId: next.operationId, requestId: consent.requestId, confirmed,
+          ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}) });
     } catch { if (writable()) setStatus('unknown'); }
     finally { if (dialog.current === abort) dialog.current = null; }
   }, [confirm, device.name, invoke, onBusy, onError, onInstalled, t, writable]);

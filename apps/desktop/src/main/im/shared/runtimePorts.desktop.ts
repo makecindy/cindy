@@ -22,6 +22,8 @@ import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../share
 import { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
 import { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
+import { tryGetDbClient } from '../../localDb/client/current.js';
+import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
@@ -35,6 +37,10 @@ export function bindDesktopImRuntime(): void {
     readDefaults: channel => readImDefaultSettings(channel),
     sessionControl,
     persistUserMessage: input => persistUserMessage(input),
+    readAutoReviewHistory: async (sessionId) => {
+      if (!tryGetDbClient()) return [];
+      return readAutoReviewHistoryPage(sessionId);
+    },
     enqueueDurableWrite: (_sessionId, label, write) => enqueueDurableWrite(label, write),
     redactToolInputForUntrustedBoundary: (...args) => redactToolInputForUntrustedBoundary(...args),
     resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveMedia(url) : resolveImage(url)).absPath,

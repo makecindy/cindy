@@ -125,6 +125,7 @@ import {
   isReceivedSharesReady,
   getReceivedSharesSnapshot,
   leaveProviderShare,
+  notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
   refreshReceivedShares,
@@ -150,6 +151,7 @@ import {
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
+  getProviderShareHostCompleteSnapshot,
   getProviderShareHostSnapshot,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
@@ -363,21 +365,32 @@ const reshareEvents: ProviderShareReshareEvents = {
 };
 
 /** 设备互联连上(本实例持有连接)时启动；断开、登出或失去持有权时停止。 */
+const POLICY_CHANGE_DEBOUNCE_MS = 500;
 let stopAvailabilityPublisher: (() => void) | undefined;
 let availabilityPublishing = false;
-let availabilityPublishPending = false;
+let availabilityPendingPublish = false;
+let availabilityPendingGuests = false;
+let availabilityPendingUsage = false;
 let availabilityPublisherEpoch = 0;
 let availabilitySnapshot: string | undefined;
 let availabilityShareSnapshots = new Map<string, string>();
-function queueAvailabilityPublish(): void {
+function queueAvailabilitySync(reasons: { publish?: boolean; guests?: boolean; usage?: boolean }): void {
   if (!running) return;
-  availabilityPublishPending = true;
+  if (reasons.publish) availabilityPendingPublish = true;
+  if (reasons.guests) availabilityPendingGuests = true;
+  if (reasons.usage) availabilityPendingUsage = true;
+  if (!availabilityPendingPublish && !availabilityPendingGuests && !availabilityPendingUsage) return;
   if (availabilityPublishing) return;
   availabilityPublishing = true;
   void (async () => {
     try {
-      while (running && availabilityPublishPending) {
-        availabilityPublishPending = false;
+      while (running && (availabilityPendingPublish || availabilityPendingGuests || availabilityPendingUsage)) {
+        const doPublish = availabilityPendingPublish;
+        const doGuests = availabilityPendingGuests;
+        const doUsage = availabilityPendingUsage;
+        availabilityPendingPublish = false;
+        availabilityPendingGuests = false;
+        availabilityPendingUsage = false;
         const epoch = availabilityPublisherEpoch;
         const selfDeviceId = getDeviceId();
         const shares = getProviderShareHostSnapshot();
@@ -388,8 +401,14 @@ function queueAvailabilityPublish(): void {
           && !isAgentNetProviderShare(share.shareId)
           && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
         );
-        for (const work of [refreshStandbyGuests, () => publishShareAvailability(standbyShares), flushStandbyUsage,
-          ...standbyShares.map(share => () => importStandbyUsage(share.shareId))]) {
+        const tasks: Array<() => Promise<void>> = [];
+        if (doGuests) tasks.push(refreshStandbyGuests);
+        if (doPublish) tasks.push(() => publishShareAvailability(standbyShares));
+        if (doUsage) {
+          tasks.push(flushStandbyUsage);
+          for (const share of standbyShares) tasks.push(() => importStandbyUsage(share.shareId));
+        }
+        for (const work of tasks) {
           if (!running || epoch !== availabilityPublisherEpoch) break;
           try { await work(); }
           catch (error) { log.warn('shared standby synchronization unavailable', { error: String(error) }); }
@@ -424,21 +443,39 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     }
   };
   syncSharedPluginCatalogs({ notify: false });
-  const queuePolicyChangePublish = () => {
-    resetStandbyPublishBackoff({ kind: 'bad_request' });
-    queueAvailabilityPublish();
+  let policyDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const queuePolicyChangePublish = (providerId?: string) => {
+    if (providerId) {
+      const affectedShareIds = getProviderShareHostSnapshot()
+        .filter(share => share.providerId === providerId && share.shareId)
+        .map(share => share.shareId);
+      for (const shareId of affectedShareIds) {
+        resetStandbyPublishBackoff({ kind: 'bad_request', shareId });
+        resetStandbyPublishBackoff({ kind: 'conflict', shareId });
+      }
+    } else {
+      resetStandbyPublishBackoff({ kind: 'bad_request' });
+      resetStandbyPublishBackoff({ kind: 'conflict' });
+    }
+    if (!running) return;
+    if (policyDebounceTimer) clearTimeout(policyDebounceTimer);
+    policyDebounceTimer = setTimeout(() => {
+      policyDebounceTimer = null;
+      queueAvailabilitySync({ publish: true });
+    }, POLICY_CHANGE_DEBOUNCE_MS);
+    policyDebounceTimer.unref?.();
   };
-  const stopGroup = onProviderGroupChanged(() => {
+  const stopGroup = onProviderGroupChanged((providerId) => {
     invalidateSharedProviderCatalogCache();
-    queuePolicyChangePublish();
+    queuePolicyChangePublish(providerId);
   });
   const stopModels = remoteModelAccess.subscribe(() => {
     invalidateSharedProviderCatalogCache();
     queuePolicyChangePublish();
   });
-  const stopAccess = onRemoteProviderAccessChanged(() => {
+  const stopAccess = onRemoteProviderAccessChanged((providerId) => {
     invalidateSharedProviderCatalogCache();
-    queuePolicyChangePublish();
+    queuePolicyChangePublish(providerId);
     syncSharedPluginCatalogs();
   });
   const stopPluginRegistry = getPluginHarnessRegistry().onChange(() => syncSharedPluginCatalogs());
@@ -446,15 +483,25 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   // The owner renamed or turned off a shared engine (or some of its models) in Settings → Model providers:
   // friends it is shared with read its list again. Plugin engine shares have no cloud standby to publish.
   const stopPluginSettings = onPluginEnginePrefsChanged(() => syncSharedPluginCatalogs());
-  const stopSettings = onDeviceLinkSettingChanged(key => { if (key === 'remoteControlEnabled') queuePolicyChangePublish(); });
-  const timer = setInterval(queueAvailabilityPublish, 60_000);
+  const stopSettings = onDeviceLinkSettingChanged(key => {
+    if (key === 'remoteControlEnabled' || key === 'disabledControlDeviceIds' || key === 'revokedControllers') {
+      queuePolicyChangePublish();
+    }
+  });
+  const timer = setInterval(() => queueAvailabilitySync({ publish: true, guests: true, usage: true }), 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
   availabilityShareSnapshots = new Map();
   availabilityPublisherEpoch += 1;
   stopAvailabilityPublisher = () => {
     availabilityPublisherEpoch += 1;
-    availabilityPublishPending = false;
+    availabilityPendingPublish = false;
+    availabilityPendingGuests = false;
+    availabilityPendingUsage = false;
+    if (policyDebounceTimer) {
+      clearTimeout(policyDebounceTimer);
+      policyDebounceTimer = null;
+    }
     availabilityShareSnapshots = new Map();
     pluginCatalogSnapshots.clear();
     clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
@@ -535,7 +582,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
         availabilityShareSnapshots = nextByShare;
         availabilitySnapshot = snapshot;
         syncSharedPluginCatalogs({ notify: false });
-        queueAvailabilityPublish();
+        queueAvailabilitySync({ publish: true, usage: true });
       }
       emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
     },
@@ -587,6 +634,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   startProviderShareGuest({
     catalogChanged(deviceId) {
       emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
+      notifyReceivedShareCatalogChanged(deviceId);
       notifyControlledModelCatalogChanged();
     },
     changed(received, changed) {
@@ -1181,8 +1229,46 @@ function insightsFailureCode(error: { code: unknown; message?: string }): IpcErr
     : 'DEVICE_LINK_UNAVAILABLE';
 }
 
-async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined): Promise<unknown> {
+function requireCompleteProviderShareSnapshot() {
+  const shares = getProviderShareHostCompleteSnapshot();
+  if (!shares) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share authority unavailable');
+  return shares;
+}
+
+/** Persist a member setting only for the same completely confirmed incarnation. */
+function captureProviderShareMemberWrite(memberId: string, providerId?: string): () => void {
+  const read = () => {
+    for (const share of requireCompleteProviderShareSnapshot()) {
+      if (providerId !== undefined && share.providerId !== providerId) continue;
+      const member = share.members.find(item => item.memberId === memberId);
+      if (member) return { share, member };
+    }
+    throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+  };
+  const { share: original, member } = read();
+  const identity = { shareId: original.shareId, providerId: original.providerId, hostDeviceId: original.hostDeviceId, joinedAt: member.joinedAt };
+  return () => {
+    const share = requireCompleteProviderShareSnapshot().find(row => row.shareId === identity.shareId);
+    const current = share?.members.find(row => row.memberId === memberId);
+    if (!share || !current) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+    if (share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId || current.joinedAt !== identity.joinedAt) {
+      throwIpcError('PRECONDITION_FAILED', 'Provider share membership changed');
+    }
+  };
+}
+
+async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined, membershipFresh = false): Promise<unknown> {
   assertCurrent();
+  if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
+    requireRunning();
+    if (!membershipFresh) {
+      const assertOwner = captureProviderManagementScope();
+      await refreshProviderShareHost('management');
+      assertOwner();
+      assertCurrent();
+    }
+    requireCompleteProviderShareSnapshot();
+  }
   switch (command.action) {
     case 'get-fast-policy':
     case 'set-fast-policy': {
@@ -1215,11 +1301,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-model-access':
     case 'set-model-access': {
       const assertOwner = captureProviderManagementScope();
-      const assertScope = () => { assertCurrent(); assertOwner(); };
+      let assertMember: () => void = () => undefined;
+      const assertScope = () => { assertCurrent(); assertOwner(); assertMember(); };
       if (command.memberId) {
         requireRunning();
         await refreshProviderShareHost('management');
         assertScope();
+        if (command.action === 'set-model-access') assertMember = captureProviderShareMemberWrite(command.memberId, command.providerId);
         const found = getProviderShareHostSnapshot().some((share) => share.providerId === command.providerId
           && share.members.some((member) => member.memberId === command.memberId));
         if (!found) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
@@ -1384,7 +1472,7 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       requireRunning();
       const result = await providerShareApi.setMember(command.memberId, command.status);
       assertCurrent();
-      applyLocalMemberChange(command.memberId, result.status);
+      applyLocalMemberChange(command.memberId, result.status, result.authorityCommit);
       void refreshProviderShareHost('member');
       return { ok: true };
     }
@@ -1395,9 +1483,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       await refreshProviderShareHost('management');
       assertCurrent();
       assertOwner();
-      const member = getProviderShareHostSnapshot().some((share) => share.members.some((item) => item.memberId === command.memberId));
-      if (!member) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
-      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); });
+      const assertMember = captureProviderShareMemberWrite(command.memberId);
+      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); assertMember(); });
       emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
       return { ok: true };
     }
@@ -1478,6 +1565,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     requireRunning();
     await refreshProviderShareHost('management');
     assertCurrent();
+    requireCompleteProviderShareSnapshot();
     const shares = getProviderShareHostSnapshot();
     const found = command.action === 'set-member'
       ? shares.some((share) => share.members.some((member) => member.memberId === command.memberId))
@@ -1495,7 +1583,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   // A committed server mutation must finish owner-local revocation/cleanup even
   // if the caller stops while REST is in flight. Its result is still withheld.
   const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
-  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent);
+  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
     const { ready, shares, includeUsage } = result as ProviderShareOwnerState;

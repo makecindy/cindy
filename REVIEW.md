@@ -48,6 +48,10 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
 - scheduler 反向依赖、cron 三方库、scheduler renderer 色值白名单
   （`ci:scheduler-guard`）。
 - mobile 的 Issue Confirm 范围守门（`mobile test:scope`）。
+- 单测静态卫生门禁：未写理由的 `vi.resetModules()`、未在 fake timers 下的 `≥10ms` 真实等待
+  （`realWaits` / `shortRealWaits`）、普通单测读取生产源码做字面量断言，以及单测中直接或经单层
+  不变绑定调用同步／Promise `stat*` 未显式传 `{ bigint: true }` 却读取 `.ino`
+  （`check:test-hygiene`）。
 - typecheck、单测、DCO 签名、PR 正文「引用的设计规范」字段（`pr-design-basis`，
   仅在变更命中 UI 路径时校验该字段）。
 
@@ -113,8 +117,9 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   (b) 是否存在隐式 `else → claude-code` 回落或丢失 ACP 身份；(c) 触及新任务草稿或选择器时，
   是否同时核对插件执行引擎（ACP）与插件路由模型（`route`）的遮罩与互斥边界。见
   `docs/product-rules/plugin-engines-and-models.md` 与 `docs/dev-rules/acp-plugin-harness.md`。
-- **插件沙箱**：`.cindy` 运行时的权限、能力 slot、网络／凭证／文件交接。见
-  `docs/dev-rules/plugin-security-and-authoring.md`。
+- **插件沙箱与跨 Harness 基准能力**：`.cindy` 运行时的权限、能力 slot、网络／凭证／文件交接；
+  新增运行时插件能力须为跨 Harness 基准能力并进权限投影提示风险，共用主体同步核对 `apps/host`。见
+  `docs/dev-rules/plugin-security-and-authoring.md` 与 `docs/dev-rules/architecture-invariants.md` §5。
 - **存量插件兼容（红线，优先级等同凭证与安全）**：改了宿主侧批准状态记录（receipt 一类）
   的 schema／必填字段／落盘位置、指纹或摘要编码、manifest 校验、slot 形态、技能快照与
   链接命名、安装根／状态根路径、`.cindy` 包格式、管子协议或内置插件 id 时，必须按用户
@@ -141,7 +146,24 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   规范修订 PR 应按已授权的新裁决核对正文、摘要与登记的一致性，不把正在被取代的旧
   措辞当作保留它的理由；新条款自身的实际矛盾、遗漏与越界仍须报告。
 - **跨平台**：macOS 与 Windows 的路径、进程、文件系统差异。
-- **测试**：是否通过 skip、删除或弱化断言制造通过。
+- **测试确定性、隔离性与跨平台健壮性**（正本见 `docs/dev-rules/engineering-conventions.md`
+  §3.1–§3.4，聚焦 `check:test-hygiene` 静态扫描覆盖不到的部分；**按不确定性来源与分层原则审阅，
+  不限于下列典型表现**）：
+  - **断言完整性**：是否通过 skip、删除或弱化断言制造通过；
+  - **外部不确定性控制**：测试结果是否隐式依赖未受控的墙钟／时区／Locale、随机值（如 UUID）、
+    事件循环或外部响应速度、或真假混用时钟（例如只 `spyOn(Date, 'now')` 却混用真实定时器，
+    或以 `<10ms` 裸短睡眠、固定轮询次数、默认短 `waitFor` 赌真实磁盘／网络／IPC／子进程完成），
+    而非用完整 fake timers 或显式事件／Promise gate 同步；
+  - **资源生命周期与隔离闭环**：测试启动的子进程、后台异步任务、定时器、文件句柄、监听 socket
+    或全局单例状态，是否在断言边界和 `afterEach`／`afterAll` 清理（如 `rmSync`）前确定性等待
+    退出、关闭与落盘，避免跨用例污染或 Windows 文件锁 `EPERM`；
+  - **分层与执行面克制**：默认 `unit`（5 秒预算）测试是否把无关的重展示子组件、全树高开销查询，
+    或易受共享 CI 抖动放大的重 I/O／重复真实外部进程（如 `bash`/PowerShell）混入主流程验证
+    （应隔离无关依赖或按 §3.1 下沉专用 tier）；
+  - **跨平台系统语义**：生产代码、非 `unit` 测试，以及静态扫描未覆盖的 `unit` 路径（如动态
+    `options`、别名／重赋值传递、callback 形式或封装 helper）是否隐式依赖单一宿主平台的文件系统、
+    进程或系统 API 行为（例如比较物理文件身份 `.ino` 时未对 `stat`／`lstat`／`fstat` 传
+    `{ bigint: true }` 导致 64 位 inode 在 `Number` 下失真，或假设 POSIX 信号／大小写敏感／精细 mtime）。
 - **罕见边界不要求加机制**：只在极端时序下触发、后果是降级而非数据损坏或安全问题的边界
   （例如 App 恰好在某几秒内被杀），作者在 PR 描述里登记为已知边界即可；不要据此要求新增
   持久化、恢复、状态标记、重试这类机制。正确性、安全与常见路径照常要求修
