@@ -129,6 +129,7 @@ const waitFor = async (predicate, timeoutMs = 4_000) => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
+    // real-wait: poll loopback WebSocket push delivery across relay hops
     await new Promise(resolve => setTimeout(resolve, 15));
   }
   throw new Error('Timed out waiting for condition');
