@@ -253,17 +253,23 @@ export function resolveKnownLocalFileHref(
  * render and a URIError took down the whole route.
  */
 /**
- * Strip one or more URI-only leading slashes before a Windows drive letter
- * inside a hostless `file://` URL (`file:///C:/x`, `file:////C:/x`, `file:////C:`).
- * A drive letter with `:` can never be a UNC hostname, so collapsing extra
- * slashes before it never hides a real SMB share (`file:////nas/share/x`).
+ * Strip URI-only leading slashes before a Windows drive letter inside a
+ * hostless `file://` URL. Single-slash RFC 8089 forms (`file:///C:/x`) always
+ * unwrap via `stripWindowsDriveUriSlash`; extra leading slashes
+ * (`file:////C:/x`, `file:////C:`) are stripped only when the file owner is
+ * Windows so POSIX hosts keep `//C:/...` as an absolute path instead of a
+ * workspace-relative string. A drive letter with `:` can never be a UNC
+ * hostname, so real SMB shares (`file:////nas/share/x`) stay untouched.
  */
-function stripFileUrlDriveSlashes(decoded: string): string {
-  if (/^[\\/]+[A-Za-z]:$/.test(decoded)) return `${decoded.replace(/^[\\/]+/, '')}/`;
-  return /^[\\/]+[A-Za-z]:[\\/]/.test(decoded) ? decoded.replace(/^[\\/]+/, '') : decoded;
+function stripFileUrlDriveSlashes(decoded: string, windowsOwner: boolean): string {
+  if (windowsOwner) {
+    if (/^[\\/]+[A-Za-z]:$/.test(decoded)) return `${decoded.replace(/^[\\/]+/, '')}/`;
+    if (/^[\\/]+[A-Za-z]:[\\/]/.test(decoded)) return decoded.replace(/^[\\/]+/, '');
+  }
+  return stripWindowsDriveUriSlash(decoded);
 }
 
-function fileUrlToPath(href: string): string {
+function fileUrlToPath(href: string, windowsOwner = false): string {
   const rest = href.slice('file://'.length);
   // URL parsers treat `\` like `/` in file URLs, so either ends the authority.
   const authorityEnd = rest.search(/[\\/]/);
@@ -272,7 +278,7 @@ function fileUrlToPath(href: string): string {
   // boundary (`file://a%2Fb/share` names host `a%2Fb`, not host `a`).
   const decodedHost = safeDecodeURIComponent(host);
   if (!host) {
-    return stripFileUrlDriveSlashes(safeDecodeURIComponent(rest));
+    return stripFileUrlDriveSlashes(safeDecodeURIComponent(rest), windowsOwner);
   }
   if (/^(?:\.\.?|\?)$/.test(decodedHost)) {
     return stripWindowsDriveUriSlash(safeDecodeURIComponent(rest));
@@ -282,7 +288,7 @@ function fileUrlToPath(href: string): string {
     // localhost names this machine, never a share: `file://localhost//nas/x`
     // is the local `/nas/x`, not `//nas/x`.
     const localPath = safeDecodeURIComponent(rest.slice(host.length) || '/').replace(/^[\\/]+/, '/');
-    return stripFileUrlDriveSlashes(localPath);
+    return stripWindowsDriveUriSlash(localPath);
   }
   const uncHost = /[\\/]/.test(decodedHost) ? host : decodedHost;
   const sharePath = safeDecodeURIComponent(rest.slice(host.length)).replace(/\//g, '\\');
@@ -310,7 +316,7 @@ function fileUrlToPath(href: string): string {
  */
 export function resolveLocalPath(href: string, cwd: string): string {
   if (href.startsWith('file://')) {
-    const localPath = fileUrlToPath(href);
+    const localPath = fileUrlToPath(href, isWindowsPathLike(cwd));
     // Windows accepts slash-form UNC, but local media protocols reject the
     // canonical backslash form. Preserve that refusal before an automatic load.
     return /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(cwd) && /^[\\/]{2}/.test(localPath)
@@ -561,7 +567,9 @@ function settleSmartResult(
  * pre-checks and media loads skip it; only an explicit open asks for it.
  */
 export function isFileUrlHostHref(href: string, workingDir = ''): boolean {
-  if (!href.startsWith('file://') || !/^[\\/]{2}/.test(fileUrlToPath(href))) return false;
+  if (!href.startsWith('file://') || !/^[\\/]{2}/.test(fileUrlToPath(href, isWindowsPathLike(workingDir)))) {
+    return false;
+  }
   // file:////host/share and mixed separators also name a share on Windows.
   // Keep POSIX // paths local when the file owner has a POSIX workdir.
   return /^file:\/\/[^\\/]/.test(href) || /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(workingDir);

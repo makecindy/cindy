@@ -391,6 +391,9 @@ describe('resolveChatAbsPath', () => {
     ['file:////C:/x/a.ts', 'C:\\proj', 'C:/x/a.ts'],
     ['file://///d:/x/a.ts', 'C:\\proj', 'd:/x/a.ts'],
     ['file:////C:', 'C:\\proj', 'C:/'],
+    // POSIX 宿主下保留 `//C:/...` 绝对路径身份,不退化成相对路径。
+    ['file:////C:/x/a.ts', '/w', '//C:/x/a.ts'],
+    ['file:////C:', '/w', '//C:'],
     ['file://./docs/a.md', 'C:\\proj', './docs/a.md'],
     ['file://%2E%2E/a.md', '/w', '../a.md'],
     ['file://?/C:/x', 'C:\\proj', '?/C:/x'],

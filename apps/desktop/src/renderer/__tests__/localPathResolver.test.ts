@@ -273,6 +273,9 @@ describe('resolveLocalPath', () => {
     ['file:////C:/proj/server.ts', 'C:\\proj', 'C:/proj/server.ts'],
     ['file://///d:/proj/server.ts', 'C:\\proj', 'd:/proj/server.ts'],
     ['file:////C:', 'C:\\proj', 'C:/'],
+    // POSIX 宿主下 `file:////C:/...` 表示绝对路径 `//C:/...`,不能剥成相对路径 `C:/...` 触发 workspace 拼接/BFS。
+    ['file:////C:/proj/server.ts', '/repo', '//C:/proj/server.ts'],
+    ['file:////C:', '/repo', '//C:'],
     ['file://./docs/a.md', 'C:\\proj', './docs/a.md'],
     ['file://%3F/C:/x.png', 'C:\\proj', '?/C:/x.png'],
   ])('maps %s (cwd %s) to %s', (href, cwd, expected) => {

@@ -331,14 +331,18 @@ function safeDecodeChatPath(value: string): string {
  *     或 `?`:不当 UNC,维持改 UNC 前的解码原文——否则会拼出 Windows 设备命名空间
  *     `\\.\` / `\\?\`。
  */
-function fileUrlToChatPath(href: string): string {
+function fileUrlToChatPath(href: string, windowsWorkdir: boolean): string {
   const rest = href.slice('file://'.length);
   const authorityEnd = rest.search(/[\\/]/);
   const host = authorityEnd >= 0 ? rest.slice(0, authorityEnd) : rest;
-  // Windows 盘符带 `:` 绝不可能是 UNC 主机名,多余前导斜杠(`file:////C:/...`)安全剥离,不误伤 `file:////nas/share`。
+  // 仅在被控端为 Windows 时剥离盘符前的多余前导斜杠(`file:////C:/...`);
+  // POSIX 宿主下 `//C:/...` 是合法绝对路径,剥掉会退化成相对路径。
   const stripDriveSlash = (p: string) => {
-    if (/^[\\/]+[A-Za-z]:$/.test(p)) return `${p.replace(/^[\\/]+/, '')}/`;
-    return /^[\\/]+[A-Za-z]:[\\/]/.test(p) ? p.replace(/^[\\/]+/, '') : p;
+    if (windowsWorkdir) {
+      if (/^[\\/]+[A-Za-z]:$/.test(p)) return `${p.replace(/^[\\/]+/, '')}/`;
+      if (/^[\\/]+[A-Za-z]:[\\/]/.test(p)) return p.replace(/^[\\/]+/, '');
+    }
+    return /^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
   };
   if (!host) return stripDriveSlash(safeDecodeChatPath(rest));
   if (/^[A-Za-z]:$/.test(host)) return safeDecodeChatPath(rest);
@@ -362,10 +366,10 @@ function fileUrlToChatPath(href: string): string {
  * 不做存在性检查——那是 remotePathVerdict 的事。
  */
 export function resolveChatAbsPath(href: string, workdir: string): string {
-  if (href.startsWith('file://')) return fileUrlToChatPath(href);
   // Match Desktop's model-authored /C:/ compatibility using the file owner's
   // workdir, not the phone OS. POSIX hosts may have a literal /C: directory.
   const windowsWorkdir = WIN_ABS_RE.test(workdir) || workdir.startsWith('\\\\') || workdir.startsWith('//');
+  if (href.startsWith('file://')) return fileUrlToChatPath(href, windowsWorkdir);
   // Directory classification strips /C:/ to /C:; C: alone would be drive-relative.
   if (windowsWorkdir && /^\/[A-Za-z]:$/.test(href)) return `${href.slice(1)}/`;
   if (windowsWorkdir && /^\/[A-Za-z]:[\\/]/.test(href)) return href.slice(1);
