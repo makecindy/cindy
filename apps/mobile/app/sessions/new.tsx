@@ -1,3 +1,4 @@
+import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
@@ -659,15 +660,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const sessions = useRemoteSessions();
   const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
   const projectInfo = useProjectInfoSnapshots().get(selectedDeviceId);
-  const recentWorkspaces = useMemo(
+  useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
+  const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
+  const liveWorkspaces = useMemo(
     () => buildRecentWorkspaceOptions(
-      sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId),
+      sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
       selectedDeviceId,
       6,
       projectAliases,
     ),
     [selectedDeviceId, sessions, projectAliases],
   );
+  const recentWorkspaces = liveWorkspaces.length ? liveWorkspaces : cachedWorkspaces ?? liveWorkspaces;
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
   }));
@@ -2257,7 +2261,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           return;
         }
         if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
-        if (!normalized && cachedCapabilities) {
+        if (!normalized && getCachedAgentCapabilities(capabilitiesCacheKey)) {
           // 缓存已画时保留旧能力表,只报错。
           setCapabilitiesError(t('session.common.capabilitiesUnsupported'));
           return;
@@ -2268,7 +2272,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       .catch((err) => {
         if (capabilitiesSeqRef.current !== seq) return;
         if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
-        if (cachedCapabilities) {
+        if (getCachedAgentCapabilities(capabilitiesCacheKey)) {
           setCapabilitiesError(formatRemoteError(err));
           return;
         }

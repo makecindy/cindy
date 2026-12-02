@@ -43,6 +43,8 @@ import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { SessionStackActions, SessionStackHeader } from '@/session/SessionStackHeader';
 import { HomeNewTaskButton } from '@/session/HomeNewTaskButton';
 import { RecentMessageHistories, MessageHistoryOverlay } from '@/session/RecentMessageHistories';
+import { confirmRestoredSession, isRestoringSession } from '@/session/mobileSessionResume';
+import { useViewedSession } from '@/session/useViewedSession';
 import { rememberRecentTask } from '@/session/recentTasks';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { floatingTopRow, keyboardControlRegion, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, type LayoutRect } from '@/platform/windowGeometry';
@@ -1323,6 +1325,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     subscribe,
     unsubscribe,
   } = useDeviceLink(deviceId);
+  const { missing: returnFromMissingSession, returning: leavingMissingSession } = useViewedSession(deviceId, sessionId, status, readDeviceList);
   const revokedDevices = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const maker = useMobileMakerTransport(deviceId);
@@ -4190,7 +4193,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // in-flight load 在尾部发现代号已变,放弃落 key(它的数据不含触发点之后的内容)。
     const readAckGateGenAtStart = readAckGateGenRef.current;
     const fetchSessionMetadata = () => runConnectionScopedSessionMetadataRead(
-      () => maker.getSession(sessionId),
+      async () => {
+        try {
+          const meta = await maker.getSession(sessionId);
+          if (!subscriptionRetryIsStale() && messageAuthorityCurrent() && isRestoringSession(deviceId, sessionId) && (!meta || meta.status === 'deleted')) {
+            returnFromMissingSession();
+            throw new Error('Restored task removed');
+          }
+          return meta;
+        } catch (error) {
+          if (!subscriptionRetryIsStale() && messageAuthorityCurrent() && isExplicitRemoteNotFoundError(error)) returnFromMissingSession();
+          throw error;
+        }
+      },
       () =>
             !subscriptionRetryIsStale()
         && messageAuthorityCurrent()
@@ -4204,6 +4219,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             || (readRouteParam(params.resourceKind) === 'bot' && sessionMeta.source !== 'bot')
             || (origin && origin !== deviceId)) throw new Error(t('devices.resources.noConversation'));
         }
+        confirmRestoredSession(deviceId, sessionId);
         remoteSessionStore.upsertDeviceSession(deviceId, deviceName, sessionMeta);
         setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);
       },
@@ -4440,6 +4456,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setReadAckSyncedKey(`${sessionId}:${readAckEpochAtStart}`);
       }
     } catch (err) {
+      if (leavingMissingSession.current) return;
       if (!syncRun.isStale() && messageAuthorityCurrent()) {
         const formatted = formatRemoteError(err);
         setSyncError(formatted);
@@ -4452,7 +4469,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (!syncRun.isStale() && messageAuthorityCurrent()) setLoading(false);
     }
-  }, [deviceId, deviceName, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
+  }, [deviceId, deviceName, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
   // 任一连接恢复身份变化都会让旧读取失去提交资格。否则断线前启动的同步可能在
   // 新 hold 锁存后迟到，并从成功尾误清恢复屏障。
   const remoteSyncContextKey = JSON.stringify([
