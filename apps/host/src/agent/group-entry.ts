@@ -23,6 +23,7 @@ import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutio
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
+import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { settleBounded } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
 import type WebSocket from 'ws';
 import { createHostGroupChanges } from './group-changes.js';
@@ -95,10 +96,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { stopExecution(); identityCache.invalidate(); emitChanged(''); },
   }) : null;
+  let latestIdentity: Identity | undefined;
+  let personalList = createConversationListState();
+  let personalListSyncedAt = -Infinity;
   const invalidate = (refreshViews = false) => {
     authGeneration++;
     seenUnmatchedActiveBots.clear();
     identityCache.invalidate();
+    latestIdentity = undefined;
+    personalList = createConversationListState();
+    personalListSyncedAt = -Infinity;
     clearGroupReads();
     changes?.ownerChanged(refreshViews);
   };
@@ -566,7 +573,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return {};
     }),
   };
-  let latestIdentity: Identity | undefined;
   const agentRequest: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
     const current = captureScope();
     const assertCurrent = () => {
@@ -579,7 +585,19 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   };
   const agentTools = createChatServerAgentTools({
     async ensureReady() {
-      latestIdentity = await identity();
+      const nextIdentity = await identity();
+      if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
+        personalList = createConversationListState();
+        personalListSyncedAt = -Infinity;
+      }
+      latestIdentity = nextIdentity;
+      if (
+        chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
+        now() - personalListSyncedAt >= LIST_TTL_MS
+      ) {
+        await personalList.sync((route, method, body) => agentRequest(route, method, body));
+        personalListSyncedAt = now();
+      }
     },
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
@@ -596,6 +614,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     api: agentRequest,
     changed: emitChanged,
+    isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),
     quoteSnapshot: (roomId, messageId, members, direct) =>
       createChatGroupQuote(agentRequest, latestIdentity!.projection)(roomId, messageId, members, direct),

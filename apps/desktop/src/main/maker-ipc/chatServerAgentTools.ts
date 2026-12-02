@@ -85,7 +85,7 @@ export interface ChatServerAgentToolsPorts {
   readMessage?(roomId: string, messageId: string): Promise<Message | null | undefined>;
   projection: {
     memberName(member: Member, members: Member[]): string;
-    shownMessages(messages: Message[], members: Member[], assistantDeviceId: string | null): Message[];
+    shownMessages(messages: Message[], members: Member[], assistantDeviceId?: string | null): Message[];
     isAssistant(member: { id: string; kind: string; assistant?: boolean }): boolean;
     attachmentName?(block: Message['content'][number]): string;
   };
@@ -631,12 +631,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           // never fan out room snapshots or open realtime subscriptions for search hits.
           const emptyMembers: Member[] = [];
           const hits = serverHits.flatMap(item => {
-            const visibleHit = ports.projection.shownMessages([item.message], emptyMembers, null);
+            const visibleHit = ports.projection.shownMessages([item.message], emptyMembers, undefined);
             if (visibleHit.length === 0) return [];
             const hitMessage = visibleHit[0]!;
             const hitSeq = BigInt(hitMessage.seq);
             const visibleContext = ports.projection
-              .shownMessages(item.context ?? [], emptyMembers, null)
+              .shownMessages(item.context ?? [], emptyMembers, undefined)
               .filter(m => m.id !== hitMessage.id)
               .sort((a, b) => {
                 const diff = BigInt(a.seq) - BigInt(b.seq);
@@ -707,7 +707,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               } else if (rows.length === limit) {
                 truncatedGroupIds.push(room.id);
               }
-              const visible = ports.projection.shownMessages(rows, emptyMembers, null);
+              const visible = ports.projection.shownMessages(rows, emptyMembers, undefined);
               for (const msg of visible) {
                 if (authorId && msg.authorId !== authorId) continue;
                 if (mentionedActorId && !msg.mentions?.includes(mentionedActorId)) continue;

@@ -192,6 +192,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       onSnapshot?: (roomId: string) => void;
       onSharePost?: () => void;
       legacySearchOverride?: (roomId: string, url: URL) => Message[];
+      extraMessages?: Record<string, Message[]>;
       listMessagesOverride?: (roomId: string, url: URL) => Message[] | undefined;
     } = {},
   ) {
@@ -227,9 +228,10 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
             threadRootId: MSG_MAIN_USER,
             content: [{ type: 'text', text: '客户端验证通过就可以发。' }],
           }),
+          ...(opts.extraMessages?.[ROOM_ALPHA] ?? []),
         ],
       ],
-      [ROOM_BETA, []],
+      [ROOM_BETA, [...(opts.extraMessages?.[ROOM_BETA] ?? [])]],
     ]);
 
     let postCounter = 50;
@@ -265,7 +267,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         const authorId = url.searchParams.get('authorId');
         const mentioned = url.searchParams.get('mentionsActorId');
         const matched = list.filter(m => {
-          const text = m.content.map(c => c.text ?? '').join(' ').toLowerCase();
+          const text = m.content.map(c => c.text ?? c.fallback ?? '').join(' ').toLowerCase();
           if (q && !text.includes(q)) return false;
           if (authorId && m.authorId !== authorId) return false;
           if (mentioned && !m.mentions?.includes(mentioned)) return false;
@@ -909,6 +911,54 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       has_more: true,
       oldest_seq: '99',
       newest_seq: '99',
+    });
+
+    // 8. Search without room snapshots passes undefined (unknown) for assistantDeviceId so a legacy
+    //    executor_unavailable notice without an explicit reason is not dropped for its own requester.
+    const ownLegacyNotice = makeMessage({
+      id: '30000000-0000-4000-8000-000000000100',
+      seq: '100',
+      authorId: ASSISTANT_ID,
+      content: [
+        {
+          type: 'card',
+          namespace: 'cindy.group-assistant',
+          schemaRevision: 1,
+          fallback: 'Legacy notice for requester',
+          data: { type: 'executor_unavailable', sourceMessageId: MSG_MAIN_USER, requesterId: SELF_ID },
+        },
+      ],
+    });
+    const cloudNoticeHarness = createHarness({
+      supportsMessageSearch: true,
+      extraMessages: { [ROOM_ALPHA]: [ownLegacyNotice] },
+    });
+    const cloudNoticeRes = await cloudNoticeHarness.callbacks.searchMessages({
+      callerSessionId: 'cindy-group-session',
+      query: 'Legacy notice',
+    });
+    expect(cloudNoticeRes).toMatchObject({
+      ok: true,
+      server_search: true,
+      hits: expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ id: ownLegacyNotice.id }) }),
+      ]),
+    });
+
+    const legacyNoticeHarness = createHarness({
+      supportsMessageSearch: false,
+      legacySearchOverride: roomId => (roomId === ROOM_ALPHA ? [ownLegacyNotice] : []),
+    });
+    const legacyNoticeRes = await legacyNoticeHarness.callbacks.searchMessages({
+      callerSessionId: 'cindy-group-session',
+      query: 'Legacy notice',
+    });
+    expect(legacyNoticeRes).toMatchObject({
+      ok: true,
+      server_search: false,
+      hits: expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ id: ownLegacyNotice.id }) }),
+      ]),
     });
   });
 });
