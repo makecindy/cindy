@@ -658,19 +658,55 @@ function timerScopes(code, timerEvents) {
     if (ts.isTaggedTemplateExpression(expression)) return frameworkName(expression.tag);
     return '';
   }
+  // Scope boundary: timerScopes models local Vitest clock calls, static literal
+  // `toFake` lists, and direct control-flow branches. Cross-module wrappers or
+  // runtime-dynamic clock switching are intentionally left to REVIEW.md §4.
+  function enclosingBranches(node) {
+    const ranges = [];
+    for (let current = node, parent = node?.parent; parent && !isFunction(parent); current = parent, parent = parent.parent) {
+      if (ts.isIfStatement(parent)) {
+        if (current === parent.thenStatement) ranges.push({ start: parent.thenStatement.getStart(source), end: parent.thenStatement.end });
+        else if (current === parent.elseStatement) ranges.push({ start: parent.elseStatement.getStart(source), end: parent.elseStatement.end });
+      } else if (ts.isConditionalExpression(parent)) {
+        if (current === parent.whenTrue) ranges.push({ start: parent.whenTrue.getStart(source), end: parent.whenTrue.end });
+        else if (current === parent.whenFalse) ranges.push({ start: parent.whenFalse.getStart(source), end: parent.whenFalse.end });
+      } else if (ts.isBinaryExpression(parent) && current === parent.right
+        && (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken
+          || parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+        ranges.push({ start: parent.right.getStart(source), end: parent.right.end });
+      } else if (ts.isCaseClause(parent) || ts.isDefaultClause(parent) || ts.isCatchClause(parent)
+        || ts.isForStatement(parent) || ts.isForInStatement(parent) || ts.isForOfStatement(parent)
+        || ts.isWhileStatement(parent)) {
+        ranges.push({ start: parent.getStart(source), end: parent.end });
+      }
+    }
+    return ranges;
+  }
+  const callbackBranches = new WeakMap();
   for (const call of calls) {
     const kind = frameworkName(call.expression);
     if (!isFramework(kind)) continue;
+    const regBranches = enclosingBranches(call);
     for (const argument of call.arguments) {
-      if (isFunction(argument)) callbackKinds.set(argument, kind);
-      else if (ts.isIdentifier(argument) || isTimer(identity(argument))) {
-        const scope = { kind, start: argument.getStart(source), end: argument.end };
+      if (isFunction(argument)) {
+        callbackKinds.set(argument, kind);
+        if (regBranches.length) callbackBranches.set(argument, regBranches);
+      } else if (ts.isIdentifier(argument) || isTimer(identity(argument))) {
+        const scope = { kind, start: argument.getStart(source), end: argument.end, branches: regBranches };
         scopes.push(scope);
         registeredHelpers.push({ argument, scope });
       }
     }
   }
-  for (const node of functions) scopes.push({ kind: callbackKinds.get(node) ?? 'helper', start: node.getStart(source), end: node.end });
+  for (const node of functions) {
+    scopes.push({
+      kind: callbackKinds.get(node) ?? 'helper',
+      start: node.getStart(source),
+      end: node.end,
+      branches: callbackBranches.get(node) ?? [],
+    });
+  }
   scopes.sort((a, b) => (a.end - a.start) - (b.end - b.start));
   function helper(expression, seen = new Set()) {
     expression = unwrap(expression);
@@ -716,28 +752,6 @@ function timerScopes(code, timerEvents) {
     if (name === 'useFakeTimers' && call && !fakesSetTimeout(call)) return 'useRealTimers';
     return name;
   }
-  function enclosingBranches(node) {
-    const ranges = [];
-    for (let current = node, parent = node?.parent; parent && !isFunction(parent); current = parent, parent = parent.parent) {
-      if (ts.isIfStatement(parent)) {
-        if (current === parent.thenStatement) ranges.push({ start: parent.thenStatement.getStart(source), end: parent.thenStatement.end });
-        else if (current === parent.elseStatement) ranges.push({ start: parent.elseStatement.getStart(source), end: parent.elseStatement.end });
-      } else if (ts.isConditionalExpression(parent)) {
-        if (current === parent.whenTrue) ranges.push({ start: parent.whenTrue.getStart(source), end: parent.whenTrue.end });
-        else if (current === parent.whenFalse) ranges.push({ start: parent.whenFalse.getStart(source), end: parent.whenFalse.end });
-      } else if (ts.isBinaryExpression(parent) && current === parent.right
-        && (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
-          || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken
-          || parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
-        ranges.push({ start: parent.right.getStart(source), end: parent.right.end });
-      } else if (ts.isCaseClause(parent) || ts.isDefaultClause(parent) || ts.isCatchClause(parent)
-        || ts.isForStatement(parent) || ts.isForInStatement(parent) || ts.isForOfStatement(parent)
-        || ts.isWhileStatement(parent)) {
-        ranges.push({ start: parent.getStart(source), end: parent.end });
-      }
-    }
-    return ranges;
-  }
   function helperEvents(fn, seen = new Set()) {
     if (!fn?.body || seen.has(fn)) return [];
     seen = new Set(seen).add(fn);
@@ -779,7 +793,7 @@ function timerScopes(code, timerEvents) {
   }
   for (const { argument, scope } of registeredHelpers) {
     const name = identity(argument);
-    addEvents(isTimer(name) ? [{ name, conditional: false }] : helperEvents(helper(argument)), scope.start);
+    addEvents(isTimer(name) ? [{ name, conditional: false }] : helperEvents(helper(argument)), scope.start, scope.branches);
   }
   timerEvents.sort((a, b) => a.index - b.index);
   return scopes;
@@ -797,11 +811,12 @@ function timerStateAt(index, timerEvents, scopes) {
   let fake = false;
   // Conditional useFakeTimers() only guarantees fake timers inside its own
   // branch; conditional useRealTimers() conservatively clears fake timers.
-  const applyEvent = (event) => {
+  const applyEvent = (event, extraBranches = []) => {
     if (event[1] === 'useRealTimers') {
       fake = false;
     } else if (event[1] === 'useFakeTimers') {
-      if (!event.branches?.length || event.branches.every(branch => branch.start <= index && index < branch.end)) {
+      const branches = [...(event.branches ?? []), ...extraBranches];
+      if (!branches.length || branches.every(branch => branch.start <= index && index < branch.end)) {
         fake = true;
       }
     }
@@ -809,7 +824,7 @@ function timerStateAt(index, timerEvents, scopes) {
   // Registration-time calls and before hooks are distinct from calls in a
   // sibling test or an after hook. Inherit hooks from outer describes first.
   const inherited = events.filter(({ event, scope }) => event.index < index && belongsToWait(scope));
-  for (const { event } of inherited) applyEvent(event);
+  for (const { event, scope } of inherited) applyEvent(event, scope?.branches);
   if (waitScope && /^(?:it|test)$/.test(waitScope.kind)) {
     // Registration-time setup, like beforeAll, runs only once. An afterEach
     // restoring real timers can invalidate it before a later test runs.
@@ -832,7 +847,7 @@ function timerStateAt(index, timerEvents, scopes) {
       // An afterEach restoring real timers invalidates beforeAll-only setup
       // for subsequent tests. Be conservative rather than exempt a real wait.
       if (scope.kind === 'beforeAll' && hasRestoredTimers(describeAt(scope))) continue;
-      applyEvent(event);
+      applyEvent(event, scope.branches);
     }
   }
   for (const { event, scope } of events) {
@@ -1011,9 +1026,14 @@ function countNonBigintInodes(sourceCode) {
     }
     return false;
   }
+  // Scope boundary: statically tracks literal `import`, unbound `require`,
+  // `createRequire`, and literal `import('node:fs*')` calls on direct or single-
+  // hop immutable bindings. Dynamic options, reassigned bindings, callback fs
+  // APIs, and cross-function helpers are intentionally left to REVIEW.md §4.
   function requireModuleKind(node) {
     node = unwrap(node);
-    if (!node || !ts.isCallExpression(node) || !isRealRequireFunction(node.expression)) return null;
+    if (!node || !ts.isCallExpression(node)) return null;
+    if (node.expression.kind !== ts.SyntaxKind.ImportKeyword && !isRealRequireFunction(node.expression)) return null;
     const arg = node.arguments[0];
     if (!arg || !ts.isStringLiteralLike(arg)) return null;
     if (/^(?:node:)?fs$/.test(arg.text)) return 'fs';

@@ -372,6 +372,9 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		["conditional useFakeTimers does not exempt a wait outside its branch", "it.each([false, true])('x', async (fake) => { if (fake) vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
 		["conditional useFakeTimers still exempts a wait inside the same branch", "it('x', async () => { if (fake) { vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25)); } });", { realWaits: 0, shortRealWaits: 0 }],
 		["conditional useFakeTimers inside helper does not exempt caller wait", "function setup(fake) { if (fake) vi.useFakeTimers(); } it('x', async () => { setup(flag); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditionally registered beforeEach hook does not exempt sibling test wait", "if (flag) beforeEach(() => vi.useFakeTimers()); it('x', async () => { await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditionally registered beforeAll helper reference does not exempt sibling test wait", "if (flag) beforeAll(vi.useFakeTimers); it('x', async () => { await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["beforeEach and test inside the same conditional branch stay exempt", "if (flag) { beforeEach(() => vi.useFakeTimers()); it('x', async () => { await new Promise(r => setTimeout(r, 25)); }); }", { realWaits: 0, shortRealWaits: 0 }],
 		// nonBigintInode (stat/lstat/fstat .ino reads without { bigint: true })
 		["inline fs.statSync().ino without bigint counts", "import fs from 'node:fs'; expect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
 		["explicit undefined options argument still counts", "import fs from 'node:fs'; expect(fs.statSync(p, undefined).ino).toBe(1);", { nonBigintInode: 1 }],
@@ -397,6 +400,7 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		["shadowed local require binding is not treated as CommonJS fs loader", "const require = () => ({ statSync: () => ({ ino: 1 }) }); expect(require('fs').statSync(p).ino).toBe(1);", { nonBigintInode: 0 }],
 		["unbound CommonJS require('node:fs') still counts non-bigint .ino", "expect(require('node:fs').statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
 		["createRequire from node:module still counts non-bigint .ino", "import { createRequire } from 'node:module'; const req = createRequire(import.meta.url); expect(req('node:fs').statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
+		["dynamic import('node:fs') and destructured import('node:fs/promises') count non-bigint .ino", "const fs = await import('node:fs'); expect(fs.statSync(p).ino).toBe(1); const { stat } = await import('node:fs/promises'); expect((await stat(p)).ino).toBe(1);", { nonBigintInode: 2 }],
 		["reassigned stat variable overwritten with bigint: true is not flagged", "import { statSync } from 'node:fs'; let st = statSync(p); st = statSync(p, { bigint: true }); expect(st.ino).toBe(1n);", { nonBigintInode: 0 }],
 		["reassigned fs alias overwritten with local fake is not flagged", "import fs from 'node:fs'; let api = fs; api = { statSync: () => ({ ino: 1 }) }; expect(api.statSync(p).ino).toBe(1);", { nonBigintInode: 0 }],
 		["computed string literal bigint: true key is safe", "import fs from 'node:fs'; expect(fs.statSync(p, { ['bigint']: true }).ino).toBe(1n);", { nonBigintInode: 0 }],
