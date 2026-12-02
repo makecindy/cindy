@@ -74,17 +74,17 @@ export function BotGroupQuote({ display, align = 'left', surface = 'plain', onPr
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   // Same neutral rail as companion DM quotes (and Markdown quotes in BotGroupMessageText).
   plain: { maxWidth: '86%', borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: spacing.md, gap: 2 },
-  card: { position: 'relative', overflow: 'hidden', maxWidth: '92%', minHeight: 44, justifyContent: 'center', borderRadius: radius.control, backgroundColor: `${colors.botUnread}14`, paddingHorizontal: spacing.sm + 2, paddingVertical: 5 },
+  card: { position: 'relative', overflow: 'hidden', maxWidth: '92%', minHeight: 44, justifyContent: 'center', borderRadius: radius.control, backgroundColor: `${colors.botUnread}0A`, paddingHorizontal: spacing.sm + 2, paddingVertical: 5 },
   inline: { flexDirection: 'row', alignItems: 'stretch', gap: spacing.sm },
-  accentBarCard: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, backgroundColor: colors.botUnread },
-  accentBarInline: { width: 3, borderRadius: radius.pill, backgroundColor: colors.botUnread, marginVertical: 2 },
+  accentBarCard: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, backgroundColor: `${colors.botUnread}66` },
+  accentBarInline: { width: 3, borderRadius: radius.pill, backgroundColor: `${colors.botUnread}66`, marginVertical: 2 },
   textColumn: { flexShrink: 1, minWidth: 0, gap: 1 },
   right: { alignSelf: 'flex-end' },
   fill: { maxWidth: '100%' },
   pressed: { opacity: 0.72 },
   authorPlain: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   excerptPlain: { color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
-  author: { color: colors.groupMentionText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold },
+  author: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   excerpt: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
   deleted: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
 });

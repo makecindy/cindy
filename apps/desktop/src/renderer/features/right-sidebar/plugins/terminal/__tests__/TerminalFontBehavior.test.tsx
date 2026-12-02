@@ -8,7 +8,7 @@ import type { TabKindHostContext } from '../../../types';
 import type { TerminalState } from '../index';
 import type { XtermEntry } from '../lib/xtermPool';
 
-const poolMocks = vi.hoisted(() => ({ getOrCreateXterm: vi.fn(), detachXterm: vi.fn(), getXtermExit: vi.fn(() => null), setXtermExit: vi.fn(), onXtermExit: vi.fn(() => () => undefined), needsXtermAttach: vi.fn(() => false), restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id), attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params) }));
+const poolMocks = vi.hoisted(() => ({ getOrCreateXterm: vi.fn(), detachXterm: vi.fn(), getXtermExit: vi.fn(() => null), setXtermExit: vi.fn(), onXtermExit: vi.fn(() => () => undefined), restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id), attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params) }));
 vi.mock('../lib/xtermPool', () => poolMocks);
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -60,7 +60,7 @@ function installBridge() {
     create: vi.fn(async () => ({ shellId: 'zsh', shellDisplayName: 'zsh' })),
     restart: vi.fn(async () => ({ shellId: 'zsh', shellDisplayName: 'zsh' })),
     dispose: vi.fn(async () => undefined),
-    resize: vi.fn(async (_id: string, _cols: number, _rows: number) => undefined),
+    resize: vi.fn<(_id: string, _cols: number, _rows: number) => Promise<void>>(async () => undefined),
     write: vi.fn(async () => undefined),
     onData: vi.fn((listener: Listener) => {
       dataListeners.add(listener);

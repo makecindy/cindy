@@ -126,6 +126,7 @@ export function createAutoResumeRuntime(ports: AutoResumeRuntimePorts) {
     interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, attemptToken);
     autoResumeBookkeeping.finalizeSuppressedError(sessionId, attemptToken, {
       surfaceBanner: restored,
+      restoredRecovery: restored,
     });
     return true;
   }

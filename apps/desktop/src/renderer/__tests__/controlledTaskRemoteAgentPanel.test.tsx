@@ -35,6 +35,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.customize': '自定义',
         'newChat.modelSelector.unified.railAll': '全部',
         'newChat.modelSelector.unified.railRemoteProvider': `${options?.provider ?? ''} · ${options?.device ?? ''}`,
+        'modelGroups.picker.mergedLabel': `${options?.name ?? ''} · 路由（${options?.count ?? ''} 个来源）`,
         'effortLevels.low': '低',
         'effortLevels.medium': '中',
         'effortLevels.high': '高',
@@ -862,12 +863,16 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     expect(readDevices).toHaveBeenCalledTimes(2);
     const railKeys = Array.from(document.querySelectorAll('[data-rail-item]')).map((el) => el.getAttribute('data-rail-item'));
     expect(railKeys).toContain('model-groups');
-    expect(railKeys).toContain('provider:sroute:auto:openai');
-    expect(railKeys).not.toContain('provider:openai-1');
-    expect(railKeys).not.toContain('provider:openai-2');
-    expect(railKeys).not.toContain('provider:openai-3');
-    expect(railKeys.some((key) => key?.startsWith('remote:'))).toBe(false);
+    expect(railKeys).not.toContain('provider:sroute:auto:openai');
+    expect(railKeys).toEqual(expect.arrayContaining(['provider:openai-1', 'provider:openai-2', 'provider:openai-3']));
+    expect(railKeys.some((key) => key?.startsWith('remote:') && key.endsWith(':openai-peer'))).toBe(true);
 
+    fireEvent.click(document.querySelector('[data-rail-item="model-groups"]')!);
+    const mergedTab = document.querySelector('[data-picker-sub-tab="sroute:auto:openai"]');
+    expect(mergedTab).not.toBeNull();
+    fireEvent.click(mergedTab!);
+    expect(mergedTab!.textContent?.trim()).toBe('OpenAI');
+    expect(mergedTab!.getAttribute('aria-label')).toBe('OpenAI · 路由（4 个来源）');
     const row = within(list()).getByText('GPT-6.2-Astra').closest('[data-unified-anchor]') as HTMLElement;
     await act(async () => {
       fireEvent.click(row);
@@ -913,6 +918,8 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     );
 
     expect(received.sourceRoutes).toBeUndefined();
+    // 面板按当前选中模型默认停在对应供应商栏；切到「全部」可同时看到自定义路由与全部独立供应商。
+    fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
     expect(within(list()).getByText('自动化任务')).toBeTruthy();
     expect(within(list()).getAllByText('GPT-6.2-Astra').length).toBe(3);
   });
