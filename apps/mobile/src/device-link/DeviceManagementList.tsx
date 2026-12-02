@@ -13,6 +13,7 @@ import {
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
+  deviceManagementDot,
   deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
@@ -165,8 +166,7 @@ function DeviceRow({
         <View style={styles.labels}>
           <Text numberOfLines={1} style={styles.name}>{name}</Text>
           <View style={styles.status}>
-            {/* 状态点:可控用品牌 teal,其余(离线 / 未开远控 / 已撤销)用 muted(borderStrong)。 */}
-            <StatusDot tone={row.canOpen ? 'ready' : 'muted'} />
+            <StatusDot tone={deviceManagementDot(row).tone} />
             <Text numberOfLines={1} style={styles.statusText}>
               {deviceManagementStatusText(row)}
             </Text>

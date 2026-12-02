@@ -20,6 +20,7 @@ import { Monitor } from 'lucide-react-native';
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
+  deviceManagementDot,
   deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
@@ -65,11 +66,10 @@ export function DeviceManagementList({
           }
           supportingText={
             <HStack spacing={spacing.xs} alignment="center">
-              {/* 状态点:可控用品牌 teal,其余(离线 / 未开远控 / 已撤销)用 borderStrong(次要图标点)。 */}
               <Circle
                 modifiers={[
                   frame({ width: 6, height: 6 }),
-                  foregroundStyle(row.canOpen ? colors.statusReady : colors.borderStrong),
+                  foregroundStyle(colors[deviceManagementDot(row).ink]),
                 ]}
               />
               <Text
