@@ -276,6 +276,13 @@ export class AcpUpdateTranslator {
     return events;
   }
 
+  /** Closes only the open assistant text segment without disturbing an active thinking block or turn. */
+  flushPendingText(): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    this.flushText(events);
+    return events;
+  }
+
   /**
    * Ends the current turn: closes segments, emits `done` or a terminal `error`.
    *

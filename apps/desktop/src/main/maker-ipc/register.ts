@@ -19701,8 +19701,51 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
     return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
   };
+  const readSessionRuntimeWithAcp = createLocalSessionRuntimeReader({
+    readAcpTask: async (id) => {
+      const [row] = await getDbClient().drizzle.select({
+        model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
+        permissionMode: sessions.permissionMode, agentDeviceId: sessions.agentDeviceId,
+      }).from(sessions).where(and(eq(sessions.id, id), eq(sessions.agentKind, 'acp'),
+        eq(sessions.source, 'desktop'), ne(sessions.status, 'deleted'),
+        isNull(sessions.remoteHostId))).limit(1);
+      return row ?? null;
+    },
+    readActivity: readCanonicalSessionActivity,
+    live: (id) => maker.getSession(id),
+    readControl: async (id, agentDeviceId) => {
+      const control = getSessionRuntimeControlSnapshot(id);
+      const group = readModelGroupSessionBinding(id, { repair: false });
+      const [locked, change] = await Promise.all([
+        hasExplicitSessionTaskModel(id),
+        control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
+      ]);
+      const locationKind: 'local' | 'device' | 'share' = !agentDeviceId
+        ? 'local'
+        : isProviderShareAgentDeviceId(agentDeviceId)
+          ? 'share'
+          : 'device';
+      return {
+        runtimeGeneration: control.generation,
+        fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
+        lastRouteChange: visibleRouteChange(id, change),
+        pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
+        routeSource: {
+          kind: locationKind,
+          providerDeviceId: agentDeviceId ?? 'local',
+          providerDeviceName: locationKind === 'share' ? null : describeAgentDevice(agentDeviceId),
+          managedBy: group ? 'model-group' : readProviderGroupBinding(id) ? 'provider-group' : null,
+        },
+      };
+    },
+    ownerGuard: () => {
+      const scope = captureDataOwnerBroadcastScope();
+      return () => isDataOwnerBroadcastScopeCurrent(scope);
+    },
+    readOther: (params) => getSessionRuntimeForControl(params),
+  });
   handoffSessionControl = {
-    getSessionRuntime: getSessionRuntimeForControl,
+    getSessionRuntime: readSessionRuntimeWithAcp,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     controlSession: (params) => sessionControlService.controlSession(params),
@@ -19728,40 +19771,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureTargetScope: () => captureOrcaCatalogAuthority(),
   });
   orcaCollabServiceHolder = {
-    getLocalSessionRuntime: createLocalSessionRuntimeReader({
-      readAcpTask: async (id) => {
-        const [row] = await getDbClient().drizzle.select({
-          model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
-          permissionMode: sessions.permissionMode,
-        }).from(sessions).where(and(eq(sessions.id, id), eq(sessions.agentKind, 'acp'),
-          eq(sessions.source, 'desktop'), ne(sessions.status, 'deleted'),
-          isNull(sessions.agentDeviceId), isNull(sessions.remoteHostId))).limit(1);
-        return row ?? null;
-      },
-      readActivity: readCanonicalSessionActivity,
-      live: (id) => maker.getSession(id),
-      readControl: async (id) => {
-        const control = getSessionRuntimeControlSnapshot(id);
-        const group = readModelGroupSessionBinding(id, { repair: false });
-        const [locked, change] = await Promise.all([
-          hasExplicitSessionTaskModel(id),
-          control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
-        ]);
-        return {
-          runtimeGeneration: control.generation,
-          fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
-          lastRouteChange: visibleRouteChange(id, change),
-          pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, null),
-          routeSource: { kind: 'local', providerDeviceId: 'local', providerDeviceName: describeAgentDevice(null),
-            managedBy: group ? 'model-group' : readProviderGroupBinding(id) ? 'provider-group' : null },
-        };
-      },
-      ownerGuard: () => {
-        const scope = captureDataOwnerBroadcastScope();
-        return () => isDataOwnerBroadcastScopeCurrent(scope);
-      },
-      readOther: (params) => getSessionRuntimeForControl(params),
-    }),
+    getLocalSessionRuntime: readSessionRuntimeWithAcp,
     workerApprovalCatalog: orcaWorkerApproval.catalogLookups,
     listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
@@ -24681,6 +24691,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ? (prov.status === 'provisioning' ? 'running' : 'error')
             : (activity?.phase ?? 'idle'),
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
+          ...(typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
+          ...(typeof activity?.lastActivityAtMs === 'number' ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
         } : {}),
         ...(prov ? {
           worktreeProvisioningStatus: prov.status,

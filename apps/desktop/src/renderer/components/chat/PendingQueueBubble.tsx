@@ -78,6 +78,16 @@ function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery
   );
 }
 
+const LONG_QUEUE_WAIT_MIN_MINUTES = 5;
+const LONG_QUEUE_WAIT_MAX_MINUTES = 24 * 60;
+const LONG_QUEUE_TICK_MS = 60_000;
+
+export function queuedWaitingMinutes(sentAtMs: number, nowMs: number): number | null {
+  if (!Number.isFinite(sentAtMs) || sentAtMs <= 0) return null;
+  const minutes = Math.floor((nowMs - sentAtMs) / 60_000);
+  return minutes >= LONG_QUEUE_WAIT_MIN_MINUTES && minutes <= LONG_QUEUE_WAIT_MAX_MINUTES ? minutes : null;
+}
+
 /** Same full-content bubble as delivered input, with mobile's single queue menu. */
 export function PendingQueueBubble({
   pluginUi,
@@ -103,7 +113,6 @@ export function PendingQueueBubble({
   const { t } = useTranslation();
   const presentation = getPendingQueueRowPresentation(entry);
   const editing = editingClientId === entry.clientId;
-  const queueStatus = t(entry.waitingForRemoteAccount ? 'newChat.pendingQueue.waitingForDevice' : 'newChat.pendingQueue.queued');
   const sending = entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId);
   const availability = buildQueueRowPresentation({
     item: entry,
@@ -121,14 +130,30 @@ export function PendingQueueBubble({
   const [open, setOpen] = useState(false);
   const sentAt = new Date(entry.chatMessage.createdAt ?? 0).getTime();
   const [statusShown, setStatusShown] = useState(!localSend || Date.now() - sentAt >= 600);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (statusShown) return;
     const timer = setTimeout(() => setStatusShown(true), Math.max(0, sentAt + 600 - Date.now()));
     return () => clearTimeout(timer);
   }, [sentAt, statusShown]);
+  const trackLongWait = !entry.waitingForRemoteAccount && !entry.remoteDelivery && !editing && !sending
+    && Number.isFinite(sentAt) && sentAt > 0;
+  useEffect(() => {
+    if (!trackLongWait) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), LONG_QUEUE_TICK_MS);
+    return () => clearInterval(timer);
+  }, [trackLongWait, sentAt]);
   useEffect(() => {
     if (busy) setOpen(false);
   }, [busy]);
+  const waitedMinutes = trackLongWait ? queuedWaitingMinutes(sentAt, nowMs) : null;
+  const queueStatusAria = t(entry.waitingForRemoteAccount ? 'newChat.pendingQueue.waitingForDevice' : 'newChat.pendingQueue.queued');
+  const queueStatus = entry.waitingForRemoteAccount
+    ? queueStatusAria
+    : waitedMinutes !== null
+      ? t('newChat.pendingQueue.queuedWaiting', { minutes: waitedMinutes })
+      : queueStatusAria;
   const senderLabel =
     presentation.senderLabel ??
     (presentation.isSession
@@ -161,8 +186,8 @@ export function PendingQueueBubble({
             <button
               type="button"
               disabled={busy}
-              className={`flex items-center gap-1 rounded-lg px-1 hover:bg-[var(--surface-hover)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}
-              aria-label={queueStatus}
+              className={`flex items-center gap-1 rounded-lg px-1 hover:bg-[var(--surface-hover)] ${waitedMinutes !== null ? 'text-[var(--warning-fg)] ' : ''}${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}
+              aria-label={queueStatusAria}
             >
               <ListEnd size={14} />
               <span>{queueStatus}</span>

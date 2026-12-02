@@ -70,6 +70,7 @@ export {
 } from './acp-agent.js';
 export {
   CINDY_PLUGIN_GATEWAY_MCP_SERVER,
+  CINDY_SCHEDULER_MCP_SERVER,
   collectPluginEngineSkillNames,
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,

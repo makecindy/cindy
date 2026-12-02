@@ -33,6 +33,7 @@ import { LIBRARY_READ_ROOT } from '../shared/library-native-read.js';
 import { normalizeAcpToolCallForAutoReview, resolveAcpMcpApprovalTarget } from './auto-review.js';
 import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTransportClosed } from './line-transport.js';
 import {
+  ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpAuthRequiredError,
   AcpResumeUnavailableError,
@@ -5422,5 +5423,56 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(reviewRefresh).not.toHaveBeenCalled();
     reviewAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
     await reviewSession.close();
+  });
+
+  // Unit: in-turn text emitted before a long silent pause (e.g. engine-internal timer) must flush
+  // so persistence sees it before `done`, without duplicating the segment or closing the turn.
+  // Existing tests only exercised background (between-turn) idle flushing.
+  it('flushes an open in-turn text segment after prolonged silence without ending the turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent);
+      await session.send({ type: 'user', content: 'monitor tasks' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const finalTexts = () => events.filter(
+        (e) => e.type === 'text' && (e.data as { isFinal?: unknown } | null)?.isFinal === true,
+      );
+      agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Progress update before sleep.' } });
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS - 1);
+      expect(finalTexts()).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const flushed = finalTexts();
+      expect(flushed).toHaveLength(1);
+      expect(flushed[0]).toMatchObject({
+        type: 'text',
+        data: { text: 'Progress update before sleep.', isFinal: true, isFullText: true },
+      });
+      expect(events.some((e) => e.type === 'done')).toBe(false);
+      expect(session.isTurnRunning()).toBe(true);
+
+      // Ending the turn later preserves the flushed text as `done.result` without duplicating text events.
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'done')).toBe(true));
+      expect(finalTexts()).toHaveLength(1);
+      expect(events.find((e) => e.type === 'done')).toMatchObject({
+        type: 'done',
+        data: { result: 'Progress update before sleep.' },
+      });
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit: capability briefing warns ACP engines with `cindy_scheduler` not to keep turns open via built-in timers.
+  it('includes cindy_scheduler turn-lifecycle guidance only when cindy_scheduler is accepted', () => {
+    const withScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy_scheduler']);
+    expect(withScheduler).toContain('finish your turn');
+    expect(withScheduler).toContain('cindy_scheduler');
+    const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
+    expect(withoutScheduler).not.toContain('cindy_scheduler');
   });
 });

@@ -153,6 +153,13 @@ export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
  * instead of streaming forever and being lost on reload.
  */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
+/**
+ * A reply segment emitted inside a long-running turn (for example before the agent
+ * waits on an internal timer or background subagent) has no `done` yet. Closing the
+ * open text segment after this much silence persists it without ending the turn or
+ * splitting ordinary streaming pauses.
+ */
+export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
 /** A native `/compact` still running after this long is cancelled and reported as failed. */
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -903,6 +910,7 @@ export class AcpSession {
   private lastBackgroundAt = 0;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
+  private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private currentAutoReviewIntent: AutoReviewUserIntent = '';
   private autoReviewIntentInitialized = false;
   private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
@@ -1268,6 +1276,7 @@ export class AcpSession {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
           if (reply.outcome === 'injected' && this.turn === turn) {
+            this.clearInTurnTextIdleClose();
             this.generationTiming.noteSteerInjected(this.now());
             this.emit(this.translator.flushPending());
           }
@@ -1590,6 +1599,7 @@ export class AcpSession {
     // Output the agent wrote between turns is closed off first, as before an ordinary turn.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
@@ -1817,6 +1827,11 @@ export class AcpSession {
         }
         this.emit(this.translator.handleUpdate(update));
         if (this.turn) {
+          if (update.sessionUpdate === 'agent_message_chunk') {
+            this.armInTurnTextIdleClose(this.turn);
+          } else {
+            this.clearInTurnTextIdleClose();
+          }
           if (this.observeTurnSpeedUpdate(update)) {
             this.emitRunningStatus();
           }
@@ -1852,6 +1867,24 @@ export class AcpSession {
     if (!this.backgroundSegmentTimer) return;
     clearTimeout(this.backgroundSegmentTimer);
     this.backgroundSegmentTimer = null;
+  }
+
+  /** Closes an open in-turn text segment after prolonged silence so it persists without ending the turn. */
+  private armInTurnTextIdleClose(turn: ActiveTurn): void {
+    this.clearInTurnTextIdleClose();
+    this.inTurnTextIdleTimer = setTimeout(() => {
+      this.inTurnTextIdleTimer = null;
+      if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
+        this.emit(this.translator.flushPendingText());
+      }
+    }, ACP_IN_TURN_TEXT_IDLE_MS);
+    this.inTurnTextIdleTimer.unref?.();
+  }
+
+  private clearInTurnTextIdleClose(): void {
+    if (!this.inTurnTextIdleTimer) return;
+    clearTimeout(this.inTurnTextIdleTimer);
+    this.inTurnTextIdleTimer = null;
   }
 
   /** @internal Called by the connection router. */
@@ -1987,6 +2020,7 @@ export class AcpSession {
     // Only an admitted turn supersedes ongoing background work.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
@@ -2118,6 +2152,7 @@ export class AcpSession {
     const turn = this.turn;
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
+    this.clearInTurnTextIdleClose();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
@@ -3248,6 +3283,7 @@ export class AcpSession {
       this.emit(this.translator.settleOpenTools('interrupted'));
     }
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     if (info.reason === 'protocol-error') this.retireEndpoint();
   }
@@ -3294,6 +3330,7 @@ export class AcpSession {
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.detachTransportClose?.();
     this.queue.end();

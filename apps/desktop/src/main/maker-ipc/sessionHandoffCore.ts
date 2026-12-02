@@ -1,5 +1,6 @@
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import type { AgentKind, Effort, PermissionMode } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
+import type { SessionRuntimeSnapshot } from '@cindy/mcps';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { z } from 'zod';
 import { remoteSessionCreationSchema, creationOperation, type RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
@@ -76,7 +77,11 @@ type SessionHandoffHostFailure = {
 };
 
 export interface SessionHandoffControlDeps {
-  getSessionRuntime(params: { targetSessionId: string }): Promise<SessionRuntimeResult | SessionHandoffHostFailure>;
+  getSessionRuntime(params: { targetSessionId: string }): Promise<
+    | SessionRuntimeResult
+    | { ok: true; runtime: SessionRuntimeSnapshot<EngineKind> }
+    | SessionHandoffHostFailure
+  >;
   setSessionRuntime(params: {
     targetSessionId: string;
     expectedGeneration?: number;

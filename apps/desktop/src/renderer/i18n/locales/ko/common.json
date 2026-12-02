@@ -15880,6 +15880,7 @@
       "waitingForDevice": "미전송 · 다른 컴퓨터가 다시 연결되면 보냅니다",
       "stopping": "중지 처리 중",
       "queued": "대기 중",
+      "queuedWaiting": "대기 중 · {{minutes}}분 경과",
       "editingInComposer": "아래 입력창에서 편집 중…",
       "moveUp": "한 칸 앞으로",
       "moveDown": "한 칸 뒤로",

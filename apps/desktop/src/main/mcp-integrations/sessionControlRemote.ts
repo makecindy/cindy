@@ -6,6 +6,7 @@ import {
 import type {
   AgentKind,
   Effort,
+  EngineKind,
   PermissionMode,
 } from '@cindy/maker-core';
 import type {
@@ -496,13 +497,13 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
 
   return {
     getSessionRuntime(deviceId: string, sessionId: string) {
-      return invokeRead<{ ok: true; runtime: SessionRuntimeSnapshot }>(
+      return invokeRead<{ ok: true; runtime: SessionRuntimeSnapshot<EngineKind> }>(
         deviceId,
         sessionId,
         { action: 'get-runtime', sessionId },
         (raw) =>
           raw.ok === true && raw.runtime && typeof raw.runtime === 'object' && !Array.isArray(raw.runtime)
-            ? { ok: true, runtime: raw.runtime as SessionRuntimeSnapshot }
+            ? { ok: true, runtime: raw.runtime as SessionRuntimeSnapshot<EngineKind> }
             : null,
       );
     },
