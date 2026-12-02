@@ -9,9 +9,10 @@
  * - tier:unit,fake WebSocket,无真实等待。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeviceLinkClientOptions, WsLike } from '../client.js';
+import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
 import { PROTOCOL_VERSION, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -740,4 +741,151 @@ describe('RoutedDeviceLinkClient', () => {
     expect(primary.sent.some((frame) => frame.kind === 'link-open')).toBe(false);
     client.stop();
   });
+
+  // 依据：PR #14634 第十轮复审回归（自建中转/兼容连接启用 peerChallenge 认证队列时，等待对端认证期间若调用方授权失效，队列放行前必须复验并取消待发建链帧）。
+  // 覆盖缺口：此前 DeviceLinkClient.openLink 仅在入口复验 preSend，flushRelayChallenge 放行建链帧时未复验。
+  // 最小失败输入（unit）：peerChallenge 初始 needed，openLink 入队后撤销 preSend，认证 ready 后断言拒绝且 socket 未写出 link-open。
+  it.each([true, false])(
+    'rechecks openLink preSend when draining the relay peerChallenge auth queue (revoked=%s)',
+    async (revoked) => {
+      const sockets: FakeWs[] = [];
+      let ready = false;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => true,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      let authorized = true;
+      const opening = client.openLink('legacy-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+        preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+
+      if (revoked) authorized = false;
+      ready = true;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'auth-resp-1',
+        src: 'legacy-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+
+      if (revoked) {
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
+      } else {
+        const sentOpen = ws.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'legacy-peer')!;
+        expect(sentOpen).toBeDefined();
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: sentOpen.id,
+          src: 'legacy-peer',
+          payload: { appVersion: '1', allowlistHash: 'unit' },
+        });
+        await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+      }
+      client.stop();
+    },
+  );
+
+  // 依据：PR #14634 第十轮复审回归（自建中转签名恢复重发 recoverRelayLinkOpen 也必须复验 preSend，撤权后取消待发请求且不再重发 link-open）。
+  // 覆盖缺口：此前 recoverRelayLinkOpen 直接把旧 link-open 重新送进认证队列，未检查调用方是否仍获授权。
+  // 最小失败输入（unit）：首次 link-open 已写出后对端发起认证挑战恢复，分别在恢复前/放行前撤权，断言 link-open 仍仅为首次 1 帧。
+  it.each(['revoked-before-recover', 'revoked-before-recovery-flush', 'still-valid'] as const)(
+    'rechecks openLink preSend during relay signature recovery resend (%s)',
+    async (mode) => {
+      const sockets: FakeWs[] = [];
+      let ready = true;
+      const session = {};
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://self-hosted-relay',
+        getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => {
+          const socket = new FakeWs(address, headers);
+          sockets.push(socket);
+          return socket;
+        },
+        frameAuth: () => ({
+          sign: () => ({ signature: 'unit' }),
+          verify: () => true,
+          peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+        }),
+      });
+      client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = sockets[0]!;
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(1);
+
+      let authorized = true;
+      const opening = client.openLink('legacy-peer', { controllerName: 'unit', protocolVersion: 1, appVersion: '1' }, 30_000, {
+        preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
+
+      // Peer restarts / resets challenge and asks for relay auth; triggers recoverRelayLinkOpen.
+      ready = false;
+      if (mode === 'revoked-before-recover') authorized = false;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        id: 'peer-auth-req-1',
+        src: 'legacy-peer',
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'request' } },
+      });
+
+      if (mode === 'revoked-before-recover') {
+        await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+        expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
+      } else {
+        if (mode === 'revoked-before-recovery-flush') authorized = false;
+        ready = true;
+        ws.push({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          id: 'peer-auth-resp-1',
+          src: 'legacy-peer',
+          payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+        });
+        if (mode === 'revoked-before-recovery-flush') {
+          await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+          expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
+        } else {
+          const opens = ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'legacy-peer');
+          expect(opens).toHaveLength(2);
+          ws.push({
+            v: PROTOCOL_VERSION,
+            kind: 'link-accept',
+            id: opens[1]!.id,
+            src: 'legacy-peer',
+            payload: { appVersion: '1', allowlistHash: 'unit' },
+          });
+          await expect(opening).resolves.toMatchObject({ appVersion: '1' });
+        }
+      }
+      client.stop();
+    },
+  );
 });

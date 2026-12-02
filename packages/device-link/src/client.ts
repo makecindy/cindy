@@ -755,6 +755,9 @@ interface PendingRequest {
   hasWritten(): boolean;
   resolve(env: Envelope): void;
   reject(err: DeviceLinkError): void;
+  /** Caller guard rechecked before queued relay-auth writes and signature recovery resends. */
+  preSend?: () => void;
+  failWith?: (err: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
   /** 期望的响应 kind —— 配对时除 id 外还要 kind 一致,挡 id 撞但 kind 不符的帧。 */
   expectKind: 'invoke-result' | 'link-accept';
@@ -2252,6 +2255,10 @@ export class DeviceLinkClient {
       { v: PROTOCOL_VERSION, kind: 'link-open', id, dst, payload: attestation && isRecord(linkPayload) ? { ...linkPayload, transportAttestation: attestation } : linkPayload },
       'link-accept',
       timeoutMs,
+      undefined,
+      undefined,
+      undefined,
+      options?.preSend ? { preSend: options.preSend } : undefined,
     );
     // link-accept 在 dispatchEnvelope 中已经原子提交收发方向并只重放一次；
     // 这里不要重复 replay，否则每次重开都会立刻把全部 pending 再发第二遍并消耗重试预算。
@@ -2766,7 +2773,7 @@ export class DeviceLinkClient {
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
-    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
+    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void; preSend?: () => void },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
@@ -2890,6 +2897,19 @@ export class DeviceLinkClient {
           failure.inFlight = firstWriteAt !== undefined;
           logFinished('error', failure);
           reject(failure);
+        },
+        preSend: lifecycle?.preSend,
+        failWith: (err) => {
+          clearTimeout(timer);
+          if (err instanceof DeviceLinkError) {
+            const failure = new DeviceLinkError(err.code, err.message);
+            failure.inFlight = firstWriteAt !== undefined;
+            logFinished('error', failure);
+            reject(failure);
+            return;
+          }
+          logFinished('error');
+          reject(err);
         },
         timer,
         expectKind,
@@ -5589,6 +5609,50 @@ export class DeviceLinkClient {
     this.rejectedSignatureCount = 0;
   }
 
+  private rejectPendingPreSend(dst: string, id: string, pending: PendingRequest, error: unknown): void {
+    if (this.pending.get(id) !== pending) return;
+    this.pending.delete(id);
+    this.settleOutboundRouteAttemptsForId(dst, id);
+    this.dropReliablePendingForRequest(dst, id);
+    if (pending.failWith) {
+      pending.failWith(error);
+      return;
+    }
+    pending.reject(
+      error instanceof DeviceLinkError
+        ? error
+        : new DeviceLinkError('LINK_NOT_OPEN', error instanceof Error ? error.message : String(error)),
+    );
+  }
+
+  private pruneRelayChallengeQueue(dst: string, queue: RelayChallengeQueue): boolean {
+    for (const [key, { env, bytes, pending }] of queue.frames) {
+      if (!pending || !env.id) continue;
+      if (this.pending.get(env.id) !== pending || pending.expireIfOverdue?.()) {
+        if (queue.frames.delete(key)) {
+          this.relayChallengeBytes -= bytes;
+          this.relayChallengeFrames--;
+        }
+        continue;
+      }
+      if (!pending.preSend) continue;
+      try {
+        pending.preSend();
+      } catch (error) {
+        if (queue.frames.delete(key)) {
+          this.relayChallengeBytes -= bytes;
+          this.relayChallengeFrames--;
+        }
+        this.rejectPendingPreSend(dst, env.id, pending, error);
+      }
+    }
+    if (queue.frames.size === 0 && this.relayChallenges.get(dst) === queue) {
+      this.clearRelayChallenge(dst);
+      return false;
+    }
+    return this.relayChallenges.get(dst) === queue;
+  }
+
   private recoverRelayLinkOpen(dst: string, auth: DeviceLinkFrameAuth): void {
     const challenge = auth.peerChallenge;
     if (!challenge || challenge.state(dst) === 'ready') return;
@@ -5600,6 +5664,14 @@ export class DeviceLinkClient {
         this.settleOutboundRouteAttemptsForId(dst, id);
         pending.reject(new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         continue;
+      }
+      if (pending.preSend) {
+        try {
+          pending.preSend();
+        } catch (error) {
+          this.rejectPendingPreSend(dst, id, pending, error);
+          continue;
+        }
       }
       try {
         // 先进入原有认证队列，双方挑战确认后再重签发送；首次写入时间不变，不延长预算。
@@ -5633,6 +5705,7 @@ export class DeviceLinkClient {
         this.clearRelayChallenge(dst, new DeviceLinkError('BACKPRESSURE', 'relay authentication timed out before socket write'));
         return;
       }
+      if (!this.pruneRelayChallengeQueue(dst, queue!)) return;
       try {
         if (current.peerChallenge?.state(dst) === 'ready') this.flushRelayChallenge(dst, current);
         else this.probeRelayChallenge(dst, queue!);
@@ -5710,6 +5783,15 @@ export class DeviceLinkClient {
       if (pending && (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.())) {
         remove(key, bytes);
         continue;
+      }
+      if (pending?.preSend) {
+        try {
+          pending.preSend();
+        } catch (error) {
+          remove(key, bytes);
+          if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
+          continue;
+        }
       }
       try {
         if (this.sendEnvelope(env)) {
