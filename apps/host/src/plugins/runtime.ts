@@ -104,7 +104,7 @@ interface PluginRuntimeOptions {
   publish(channel: string, payload: unknown): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
-  onTaskRevealed?(id: string, time: string): void;
+  onTaskRevealed?(id: string, time: string, status: string): void;
   log?: Logger;
   chromium?: HostChromiumReadiness;
   chromiumExecutable?: string;
@@ -502,6 +502,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     broadcastGhostWindowPush: (channel, payload, stamp) => {
       if (current() && (!stamp || stampCurrent(stamp))) publish(channel, payload);
     },
+    warmNodeWorker: ghost => node.warmOnDemand(ghost),
     modelRouteSources: options.modelRouteSources,
     log,
   });
@@ -707,8 +708,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       pause.resuming = false;
     }
   }
-  const setSessionHidden = createSetSessionHidden((sessionId, hidden, time) => {
-    if (!hidden) options.onTaskRevealed?.(sessionId, time);
+  const setSessionHidden = createSetSessionHidden((sessionId, hidden, time, status) => {
+    if (!hidden) options.onTaskRevealed?.(sessionId, time, status);
   });
   function captureManagementMutation() {
     assertPluginAvailable();

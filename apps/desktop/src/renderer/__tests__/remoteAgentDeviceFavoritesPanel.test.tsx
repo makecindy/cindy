@@ -249,6 +249,11 @@ function renderPanel(
       ...props,
     }),
   );
+  // 2026-12-02：默认打开停在当前选中模型所在供应商栏；未指定远端设备时，本套用例聚焦「全部」视图下的跨电脑收藏行为。
+  if (!remoteAgent.selectedDeviceId) {
+    const allTab = document.querySelector<HTMLElement>('[data-rail-item="all"]');
+    if (allTab && allTab.getAttribute('aria-pressed') !== 'true') fireEvent.click(allTab);
+  }
   return { onUnifiedSelect, onRelocate, onProviderChange };
 }
 
@@ -533,7 +538,10 @@ describe('插件临时收藏保留执行来源', () => {
     }} onAnswer={onAnswer} />);
     await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="remote:${deviceId}:a-local"]`)!));
     await act(async () => fireEvent.click(within(rowOf(list(), 'Temporary Remote Model')).getByRole('button', { name: '收藏' })));
-    await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${rail}"]`)!));
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+    if (rail === 'favorites') {
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
+    }
     await act(async () => fireEvent.click(rowOf(favoritesGroup(), 'Temporary Remote Model')));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.modelPicker.useConfiguration' })));
     expect(onAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -557,7 +565,16 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
     received, confirmedRegions: ['global'], ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 },
   });
   const clickRail = async (key: string) => {
+    if (key === 'favorites') {
+      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
+      return;
+    }
     await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${key}"]`)!));
+    if (key === 'all') {
+      const allSub = document.querySelector('[data-picker-sub-tab=":all"]');
+      if (allSub) await act(async () => fireEvent.click(allSub));
+    }
   };
   const favoriteNames = () => [...favoritesGroup().querySelectorAll('[data-unified-anchor]')]
     .map((row) => row.textContent);
@@ -737,7 +754,16 @@ describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显�
   let saved: { local: unknown[]; byDevice: Record<string, unknown[]> };
 
   const clickRail = async (key: string) => {
+    if (key === 'favorites') {
+      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
+      return;
+    }
     await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${key}"]`)!));
+    if (key === 'all') {
+      const allSub = document.querySelector('[data-picker-sub-tab=":all"]');
+      if (allSub) await act(async () => fireEvent.click(allSub));
+    }
   };
   const sourceOf = (row: HTMLElement) => row.querySelector('[data-model-source-details]')?.textContent ?? null;
   const rowsOf = (scope: HTMLElement, name: string) =>

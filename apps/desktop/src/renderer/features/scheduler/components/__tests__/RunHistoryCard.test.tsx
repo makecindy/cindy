@@ -39,7 +39,7 @@ vi.mock('../../hooks/useProjectLabel', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, options?: { id?: string }) => options?.id ? `${key} ${options.id}` : key, i18n: { exists: () => true } }),
+  useTranslation: () => ({ t: (key: string, options?: { id?: string; name?: string }) => options?.id || options?.name ? `${key} ${options.id ?? options.name}` : key, i18n: { exists: () => true } }),
 }));
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
@@ -55,6 +55,29 @@ function renderRun(run: ScheduleRun, sessionReference?: SessionReference) {
     </MemoryRouter>,
   );
 }
+
+// Unit regression: persisted host diagnoses must distinguish refusals even when
+// resultText is identical; the old card hid them with the absent script output.
+describe('RunHistoryCard automation host refusals', () => {
+  it.each([
+    ['HOST_NOT_SELECTED', 'notSelected', null], ['HOST_MISMATCH', 'mismatch', 'Selected computer'],
+    ['HOST_LEASE_DENIED', 'leaseDenied', 'Selected computer'], ['HOST_UNAVAILABLE', 'unavailable', null],
+    ['HOST_EXECUTION_TARGET_INVALID', 'targetInvalid', null], ['HOST_CONTEXT_CHANGED', 'contextChanged', null],
+  ] as const)('shows the saved %s diagnosis without script details', (reason, key, selectedDeviceName) => {
+    const { container } = renderRun({
+      id: 'host-refusal', scheduleId: 'schedule-1', status: 'skipped', firedAt: 1, finishedAt: 2, readAt: 2,
+      resultText: 'Only the selected primary computer can start this automation.',
+      preRunHookResult: { status: 'skipped', decision: 'skip', exitCode: null, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        automationHost: { reason, attemptedDeviceId: 'test-executor', selectedDeviceName, hostOnly: true } },
+    });
+    expect(screen.getByText(`scheduler.runs.automationHost.${key}`, { exact: false })).toBeTruthy();
+    if (selectedDeviceName) expect(screen.getByText(`scheduler.runs.automationHost.selectedDevice ${selectedDeviceName}`, { exact: false })).toBeTruthy();
+    else expect(screen.queryByText('scheduler.runs.automationHost.selectedDevice', { exact: false })).toBeNull();
+    expect(screen.getByText('scheduler.runs.automationHost.attemptedDevice test-executor', { exact: false })).toBeTruthy();
+    expect(container.querySelector('details')).toBeNull();
+  });
+});
 
 describe('RunHistoryPane diagnosis ownership', () => {
   const actions = { onRunNow: vi.fn(), onTogglePause: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() };

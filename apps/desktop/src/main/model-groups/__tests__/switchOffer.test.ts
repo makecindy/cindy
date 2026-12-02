@@ -57,7 +57,7 @@ import {
 import { createModelGroupHandlers } from '../handlersCore.js';
 import * as modelGroupStore from '../store.js';
 import { runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import { runModelGroupBeforeSend, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import {
   applyPendingAgentSwitchIfIdle,
@@ -66,6 +66,12 @@ import {
   projectPendingModelGroupTarget,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../../maker-ipc/sessionAgentSwitchHandler.js';
+
+import {
+  clearSessionRuntimeControlState,
+  getSessionRuntimeControlSnapshot,
+  recordSessionRuntimeRouteChange,
+} from '../../maker-ipc/sessionRuntimeControl.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -586,35 +592,59 @@ describe('model group session bindings', () => {
     expect(await readModelGroupBindingForDispatch('other')).toBeNull();
   });
 
-  // 2026-11-29「只改这一个任务」：新建时调过的推理强度记在绑定上。每轮换来源、出错接替都会重绑同一条路由
-  // (不带标记)，标记要留着；改选别的路由时随之清掉。最小失败输入：带标记绑定后同路由重绑。tier: unit(临时目录)。
-  it('keeps the task-effort mark when the same route rebinds and drops it for another route', () => {
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true });
-    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true });
+  // 2026-11-29 / 2026-12-02「只改这一个任务」：记住用户手动选的目标档位（taskEffortLevel），
+  // 同路由重绑（发前重选、出错接替）保留原目标档；显式重选路由（taskEffort: false）或换路由时清掉。
+  it('keeps taskEffortLevel across same-route rebinds, clears on explicit reset or route change', () => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true, taskEffortLevel: 'xhigh' });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true, taskEffortLevel: 'xhigh' });
     bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 6);
-    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
-    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
-    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true, taskEffortLevel: 'xhigh' });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 7, { taskEffort: false });
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: 7 });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 8, { taskEffort: true, taskEffortLevel: 'max' });
+    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 9);
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 9 });
   });
 
-  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
-  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
-    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记与目标档位；没有托管绑定时不建绑定。
+  it('marks a managed task and remembers its target effort level, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none', 'high')).toBe(false);
     expect(readModelGroupSessionBinding('none')).toBeNull();
     bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
-    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
-    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
+    expect(markModelGroupSessionTaskEffort('s2', 'xhigh')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true, taskEffortLevel: 'xhigh' });
+    // 投影带出 taskEffort / taskEffortLevel / deferredEffort。
+    expect(projectModelGroupSessionBinding({
+      binding: readModelGroupSessionBinding('s2'),
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+    });
+    expect(projectModelGroupSessionBinding({
+      binding: null,
+      deferredRoute: { type: 'route', id: 'r1' },
+      deferredEffort: 'max',
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    });
   });
 
-  // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。
-  it.each([true, false])('passes the task effort to the next turn only for a marked binding (marked=%s)', async (marked) => {
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true } : {});
+  // 多跳换源恢复原目标档位：即使上一跳因模型上限被钳位到 high，发前重选仍按记住的 taskEffortLevel='xhigh' 传给选路。
+  it.each([true, false])('passes stored taskEffortLevel (or current effort) to the next turn only for a marked binding (marked=%s)', async (marked) => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true, taskEffortLevel: 'xhigh' } : {});
     const contexts: unknown[] = [];
     await evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch, config: () => ({ routes: [route('expiring')] }), now: () => NOW,
       candidateFacts: async (_route, context) => { contexts.push(context); return FACTS; },
     }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', effort: 'high' });
-    expect(contexts[0]).toEqual(marked ? { effort: 'high', taskEffort: true } : { effort: 'high' });
+    expect(contexts[0]).toEqual(marked ? { effort: 'xhigh', taskEffort: true } : { effort: 'high' });
   });
 
   it('neither reads nor writes before an account is signed in', () => {
@@ -816,6 +846,94 @@ describe('model group session bindings', () => {
     expect(Boolean(readModelGroupSessionBinding(sessionId))).toBe(routed);
   });
 
+  // #14225, unit: dispatch a saved route to a different model or computer and
+  // observe runtime attribution and the cross-computer history boundary. The
+  // pre-send tests previously checked only the target and binding. A normal
+  // unavailable-source fallback is the control for the same dispatch adapters.
+  it.each(['same engine', 'cross computer', 'automatic'] as const)(
+    'records the pre-send route change origin (%s)',
+    async (scenario) => {
+      const sessionId = 'presend-attribution';
+      const selection = { type: 'route', id: 'r1' } as const;
+      const from = { agentKind: 'pi', providerId: 'a', model: 'model-a', agentDeviceId: null } as const;
+      const target = {
+        agentKind: 'pi', providerId: 'b', model: 'model-b',
+        agentDeviceId: scenario === 'cross computer' ? 'computer-b' : null,
+      } as const;
+      const store = testModelChoiceStore(() => 'owner-1');
+      if (scenario !== 'automatic') {
+        await store.write(sessionId, { kind: 'route', selection, options: {} });
+      }
+      const insertBoundaryMessage = vi.fn<MakerSessionAgentSwitchHandlerDeps['insertBoundaryMessage']>(async () => 'boundary');
+      const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+        getSessionRow: async () => ({ id: sessionId, ...from, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null }),
+        getLiveSession: () => null,
+        assertAgentDeviceRouteUsable: async () => null,
+        closeSession: async () => {},
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (id, _patch, commit) => {
+          if (commit) store.land(id, commit);
+        },
+        setSessionProvider: () => {}, insertBoundaryMessage,
+        applyResumeFallbackAtomically: async () => {}, setPendingHandoff: () => {},
+        bootstrapSwitchedSession: async () => {},
+        withCloseSuppressed: async (_id, run) => run(),
+        log: { info: vi.fn(), warn: vi.fn() },
+      };
+      const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async ({
+        sessionId: id, model, providerId, routeChangeAttribution, modelChoiceCommit,
+      }) => {
+        if (modelChoiceCommit) store.land(id, modelChoiceCommit);
+        recordSessionRuntimeRouteChange(id, {
+          ...routeChangeAttribution, from, to: { ...from, model, providerId },
+        });
+        return {};
+      });
+
+      try {
+        const a = { agentKind: from.agentKind, providerId: from.providerId, model: from.model };
+        const b = { ...target, agentDeviceId: target.agentDeviceId ?? undefined };
+        const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+          evaluateModelGroupBeforeSend({
+            readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(a), at: NOW }),
+            config: () => ({ routes: [{ ...route('order'), candidates: [a, b] }] }),
+            candidateFacts: async () => [fact('A', null, false), fact('B', null)],
+            now: () => NOW,
+          }, id, current, turn),
+        );
+        const result = await runModelGroupBeforeSend({
+          applySameEngineRoute,
+          performCrossSwitch: (params) => performSessionAgentSwitch(switchDeps, {
+            ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+          }),
+          readSession: async () => ({ ...from, source: 'desktop' }),
+          readDeferredChoice: store.read,
+          resolveDeferredSelection: async () => ({
+            outcome: 'routed', groupName: 'Route', route: b,
+            modelName: b.model, sourceName: b.providerId, why: 'only', quota: null, trace: [],
+          }),
+          evaluateTurnRouting,
+        }, sessionId);
+        const attribution = scenario === 'automatic'
+          ? { by: 'model-group', reason: 'preflight-unavailable' }
+          : { by: 'user', reason: 'explicit' };
+        expect(result.switched).toBe(true);
+        expect(evaluateTurnRouting).toHaveBeenCalledTimes(scenario === 'automatic' ? 1 : 0);
+        if (scenario === 'cross computer') {
+          expect(applySameEngineRoute).not.toHaveBeenCalled();
+          expect(insertBoundaryMessage).toHaveBeenCalledTimes(1);
+          expect(insertBoundaryMessage.mock.calls[0]?.[1].attribution).toMatchObject(attribution);
+        } else {
+          expect(applySameEngineRoute).toHaveBeenCalledTimes(1);
+          expect(insertBoundaryMessage).not.toHaveBeenCalled();
+        }
+        expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toMatchObject({ ...attribution, from, to: target });
+      } finally {
+        clearSessionRuntimeControlState(sessionId);
+      }
+    },
+  );
+
   // #13658 review (unit): the task row has only the base route, but recovery needs
   // to recognize the binding and preserve the suffix when the provider has several accounts.
   it('keeps the selected account when matching an ordinary task for recovery', async () => {
@@ -977,6 +1095,50 @@ describe('model group session bindings', () => {
     // Explicitly re-binding clears the detached tombstone.
     bindModelGroupSession('bot-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
     expect(await isModelGroupSessionDetachedForDispatch('bot-s1')).toBe(false);
+  });
+
+  // 2026-12-01 回归(model-groups.md §6.3)：定时任务发到已有任务且未覆盖模型时，runModelGroupBeforeSend
+  // 不应因 scheduled=true 被整体跳过，并须向候选事实透传 scheduled: true；若 readSession 返回 null
+  // (如存在 scheduledModelBaseline 临时覆盖)，仍安全跳过。tier: unit。
+  it('evaluates and switches bound model group before send on scheduled runs without model override', async () => {
+    bindModelGroupSession('sched-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
+    const evaluateTurnRouting = vi.fn(async () => ({
+      action: 'switch' as const,
+      cause: 'preflight-unavailable' as const,
+      crossEngine: false,
+      crossLocation: false,
+      selection: { type: 'route' as const, id: 'r1' },
+      groupName: '主力',
+      fromLabel: 'GPT · A',
+      toLabel: 'GPT · B',
+      target: { ...CANDIDATES[3], agentDeviceId: null },
+    }));
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const switched = await runModelGroupBeforeSend({
+      readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'sched-s1', { scheduled: true });
+
+    expect(switched).toMatchObject({ switched: true });
+    expect(evaluateTurnRouting).toHaveBeenCalledWith(
+      'sched-s1',
+      expect.anything(),
+      expect.objectContaining({ scheduled: true }),
+    );
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'acct-b' }));
+
+    // When readSession returns null (e.g. active scheduledModelBaseline override), pre-send stays skipped.
+    evaluateTurnRouting.mockClear();
+    const skipped = await runModelGroupBeforeSend({
+      readSession: async () => null,
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'sched-s1', { scheduled: true });
+    expect(skipped).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
   });
 });
 

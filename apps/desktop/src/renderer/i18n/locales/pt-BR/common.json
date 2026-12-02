@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Os hooks de ferramentas são compatíveis apenas com Claude Code e Pi locais.",
     "title": "Plugins da tarefa",
     "description": "Selecione os plugins desta tarefa. As alterações valem a partir da próxima mensagem.",
-    "unsupported": "O processamento de cada solicitação só está disponível com Pi local. O mecanismo desta tarefa não oferece suporte.",
+    "unsupported": "O processamento de cada solicitação é compatível com Pi, Claude Code e Codex locais. O mecanismo ou o local desta tarefa não oferece suporte.",
     "failed": "Não foi possível carregar ou salvar as configurações. Reabra este painel para tentar novamente."
   },
   "sharedTaskRecovery": {
@@ -4797,6 +4797,7 @@
         "enableProvider": "Ativar este provedor",
         "icon": "Ícone da conexão",
         "appearance": "Nome e ícone",
+        "resetName": "Restaurar o nome padrão",
         "ownImage": "Escolher imagem",
         "imageError": "Escolha uma imagem PNG, JPG ou WebP com menos de 10 MB.",
         "connectionIcon": {
@@ -8981,7 +8982,6 @@
         "search": "Buscar plugins",
         "clearSearch": "Limpar busca de plugins",
         "secondaryTabsAria": "Seções da página do plugin",
-        "overviewTab": "Visão geral",
         "addPlugin": "Adicionar plugin",
         "addPluginAria": "Opções de adição de plugin",
         "githubInstall": {
@@ -9354,7 +9354,13 @@
         "localOidcUnavailable": "Esta cópia de desenvolvimento não pode usar a identidade da organização. Para testar, instale-a explicitamente na sua organização atual pelo Forge.",
         "personalTarget": "Pessoal",
         "sourceChanged": "Esta atualização muda para uma fonte local. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar.",
-        "otherCopies": "Há {{count}} outras cópias deste plugin. Elas permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada precisa de suas próprias conexões de conta."
+        "otherCopies": "Há {{count}} outras cópias deste plugin. Elas permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada precisa de suas próprias conexões de conta.",
+        "originRepository": "Repositório {{repository}}",
+        "originRepositoryRef": "Repositório {{repository}} ({{ref}})",
+        "originLocalFolder": "Pasta local",
+        "originSourceChanged": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar. Continue apenas se você confiar no repositório mostrado acima.",
+        "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar.",
+        "marketSourceChanged": "Esta atualização muda para a versão do marketplace de plugins. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar."
       },
       "trust": {
         "official": "Plugin oficial do Cindy",
@@ -9435,6 +9441,8 @@
         "hostTools_handoffDetail": "Usar as ferramentas da Cindy para enviar mensagens para tarefas existentes. Operações que precisam da tarefa atual exigem um destino explícito.",
         "hostTools_usage": "Ler o uso e o status dos grupos de fornecedores",
         "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de fornecedores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
+        "hostTools_github": "PRs do GitHub e vínculos com tarefas",
+        "hostTools_githubDetail": "Neste computador ou em outros computadores conectados à mesma conta Cindy, lê o status, as alterações e os detalhes dos pull requests do GitHub e busca ou gerencia os vínculos com tarefas.",
         "hostTools_settings": "Configurações do aplicativo",
         "hostTools_settingsDetail": "Usar as ferramentas da Cindy para ler e alterar a configuração. Os segredos não são retornados e os dados confidenciais são preenchidos por você.",
         "hostTools_scheduler": "Gerenciamento de automações",
@@ -9521,11 +9529,11 @@
         "subscribeStartTurn": "Pode escolher um modelo antes de cada resposta nas tarefas selecionadas",
         "subscribeStartTurnDetail": "Somente as tarefas em que você seleciona este plugin compartilham a mensagem atual com ele. Ele pode escolher um modelo conectado, o esforço de raciocínio e Fast. Os erros seguem a configuração da tarefa; ele não pode aprovar ações por você.",
         "subscribeModelRequest": "Pode processar cada solicitação ao modelo nas tarefas selecionadas",
-        "subscribeModelRequestDetail": "Somente as tarefas em que você seleciona este plugin compartilham com ele as solicitações ao modelo. Ele pode ajustar modelos, parâmetros e conteúdo. Atualmente, apenas o Pi local é compatível; os erros seguem a configuração da tarefa. As credenciais de conexão não são incluídas.",
+        "subscribeModelRequestDetail": "Somente as tarefas em que você seleciona este plugin compartilham com ele as solicitações ao modelo. Ele pode ler e reescrever o contexto completo da conversa, saídas de ferramentas e parâmetros enviados ao modelo (incluindo grandes volumes de dados) no Pi, Claude Code e Codex locais. Os erros seguem a configuração da tarefa. As credenciais de conexão não são incluídas.",
         "subscribeToolCall": "Pode processar chamadas de ferramentas nas tarefas selecionadas",
         "subscribeToolCallDetail": "Pode ler, alterar ou rejeitar parâmetros conforme os recursos do motor. Não pode aprovar operações por você.",
         "subscribeToolResult": "Pode processar resultados de ferramentas nas tarefas selecionadas",
-        "subscribeToolResultDetail": "Pode ler resultados e adicionar contexto ou substituir resultados se o motor permitir. Não desfaz operações já executadas.",
+        "subscribeToolResultDetail": "Pode ler resultados completos de ferramentas (incluindo saídas grandes) e adicionar contexto ou substituir resultados se o motor permitir. Não desfaz operações já executadas.",
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo oferecido por ele, ele lê a primeira mensagem e escolhe um dos seus modelos conectados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Renderiza cartões de mensagens",
@@ -10048,8 +10056,6 @@
         "skip": "Pular"
       },
       "publish": {
-        "section": "Minhas publicações",
-        "action": "Publicar plugin…",
         "confirmTitle": "Publicar {{name}}",
         "confirmDescription": "Após sua confirmação, o pacote será enviado para a organização atual.",
         "org": "Organização",
@@ -10058,33 +10064,25 @@
         "size": "Tamanho",
         "confirm": "Publicar",
         "cancel": "Cancelar",
-        "disabled": "Esta organização não habilitou a publicação por membros. Entre em contato com um administrador.",
-        "loadFailed": "Não foi possível carregar suas publicações",
-        "startFailed": "Não foi possível iniciar a publicação",
-        "empty": "Nenhuma publicação ainda",
-        "unknownPlugin": "Plugin",
-        "uploading": "Publicando",
-        "badge": {
-          "validating": "Verificando",
-          "processing": "Processando",
-          "pending": "Revisão pendente",
-          "approved": "Publicado",
-          "rejected": "Rejeitado",
-          "failed": "Falhou",
-          "expired": "Expirado"
+        "denied": {
+          "title": "Não é possível publicar este plugin",
+          "forbidden": "A publicação por membros está desativada na sua organização ou você não tem permissão para publicar. Fale com um administrador.",
+          "archived": "Este plugin está arquivado e não pode receber novas versões.",
+          "commonManaged": "Este plugin é gerenciado pelos administradores e não pode ser publicado nem alterado aqui.",
+          "repositoryManaged": "Este plugin é publicado pelo repositório de código. Publique novas versões por lá."
         },
-        "stage": {
-          "confirming": "Aguardando confirmação",
-          "hashing": "Verificando o arquivo",
-          "preparing": "Criando o envio",
-          "uploading": "Enviando",
-          "committing": "Submetendo",
-          "processing": "Processando",
-          "succeeded": "Concluído",
-          "failed": "Falhou",
-          "expired": "Expirado",
-          "cancelled": "Cancelado",
-          "cancelledTracking": "Acompanhamento interrompido. O servidor ainda está processando."
+        "progress": {
+          "title": "Publicações para a equipe",
+          "dismiss": "Dispensar este resultado",
+          "publishing": "Publicando {{name}}…",
+          "uploading": "Enviando {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} foi enviado para análise",
+          "published": "{{name}} {{version}} foi publicado",
+          "failed": "Não foi possível publicar {{name}}. Tente mais tarde.",
+          "networkUnreachable": "Não foi possível publicar {{name}}: sem conexão de rede. Você pode tentar de novo.",
+          "versionExists": "{{name}} {{version}}: Esta versão já foi enviada. Altere o número da versão e instale o plugin atualizado antes de enviar para análise novamente.",
+          "notAllowed": "{{name}} não foi publicado: este plugin não pode ser publicado agora",
+          "expired": "O envio de {{name}} expirou. Publique novamente."
         }
       },
       "retirement": {
@@ -10243,7 +10241,8 @@
           "superseded": "Substituído por um envio posterior",
           "legacy_unverified": "Revisão histórica indisponível",
           "current": "Resultado não confirmado",
-          "cancelled": "Cancelado"
+          "cancelled": "Cancelado",
+          "failed": "Falha no envio"
         },
         "reason": "Motivo",
         "rejectionReason": "Motivo da rejeição",
@@ -10319,7 +10318,15 @@
           "RELEASE_NOTES_REQUIRED": "Não enviado para análise: preencha ghost.json.releaseNotes no código-fonte do plugin, instale o plugin atualizado e envie-o para análise.",
           "VERSION_ALREADY_SUBMITTED": "Esta versão já foi enviada. Altere o número da versão e instale o plugin atualizado antes de enviar para análise novamente.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em análise. Visualize ou cancele essa análise primeiro.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado mudou após a exibição do resumo. Atualize e confira novamente."
+          "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado mudou após a exibição do resumo. Atualize e confira novamente.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador pode publicá-lo novamente.",
+          "PLUGIN_REVIEW_REQUIRED": "Ainda não há versão aprovada, então ele não pode ser publicado.",
+          "PLUGIN_REVIEW_FINAL": "Esta versão já foi analisada, então a análise não pode ser cancelada.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "O status da análise mudou. Atualize e tente novamente.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Não foi possível verificar a visibilidade agora. Tente novamente mais tarde.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Não foi possível confirmar o membro agora. Tente novamente mais tarde.",
+          "PLUGIN_MAINTAINER_EXISTS": "Este membro já é mantenedor.",
+          "COMMON_PLUGIN_MANAGED": "Este plugin é gerenciado pelos administradores e não pode ser publicado nem alterado aqui."
         },
         "installForAccount": "Não foi possível encontrar a instalação do plugin selecionada originalmente. Selecione o plugin novamente na conta atual e confira-o antes de enviar para análise.",
         "releaseSha": "SHA-256 do pacote da versão",
@@ -10336,7 +10343,9 @@
           "approvalRequired": "As permissões do plugin não foram aprovadas. Primeiro, conclua a verificação de permissões nestes detalhes.",
           "installationUnavailable": "Esta instalação do plugin está indisponível. Reabra os detalhes do plugin original.",
           "sourceUnverified": "Não foi possível verificar a origem da instalação deste plugin. Abra um plugin local que você desenvolveu.",
-          "publishingPermissionRequired": "Esta conta não tem permissão para enviar este plugin."
+          "publishingPermissionRequired": "Esta conta não tem permissão para enviar este plugin.",
+          "teamReviewing": "Esta versão está em análise",
+          "teamOtherReviewing": "A versão {{version}} está em análise"
         },
         "intro": "Gerencie versões, atualizações e análises de plugins do marketplace público",
         "pluginColumn": "Plugin",
@@ -10367,7 +10376,45 @@
         "cancelReviewCompleted": "Análise cancelada. A versão listada atualmente permanece inalterada.",
         "cancelReviewAlreadyFinal": "A análise já foi concluída e, por isso, não foi cancelada. O resultado real é exibido abaixo.",
         "submitFailed": "Falha no envio",
-        "viewDetails": "Ver detalhes"
+        "viewDetails": "Ver detalhes",
+        "publishTo": "Publicar em",
+        "pluginList": "Plugins",
+        "target": {
+          "team": "Da equipe",
+          "teamHint": "Membros de {{org}} podem instalar",
+          "publicHint": "Qualquer usuário do Cindy pode instalar",
+          "public": "Marketplace público"
+        },
+        "next": "Avançar",
+        "teamStartFailed": "Não foi possível iniciar a publicação. Tente novamente mais tarde.",
+        "team": {
+          "delist": "Retirar",
+          "list": "Publicar",
+          "delistTitle": "Retirar “{{name}}” da listagem?",
+          "delistDescription": "Os membros não verão este plugin nem poderão instalá-lo. As instalações existentes continuam funcionando, mas sem atualizações. Você pode listá-lo de novo depois.",
+          "delistedVersion": "Fora da listagem · {{version}}",
+          "delistedByAdminVersion": "Fora da listagem · {{version}}. Um administrador retirou; só um administrador pode listar de novo.",
+          "listTitle": "Publicar plugin",
+          "listDescription": "Publicar este plugin? Depois de publicado, os membros permitidos pela política de uso poderão usá-lo.",
+          "edit": "Editar",
+          "localDevelopment": "{{version}} · Desenvolvimento local",
+          "save": "Salvar",
+          "editAudienceTitle": "Editar a visibilidade",
+          "saveImpact": "Depois de salvar, {{audience}} poderá instalar. Membros fora da visibilidade mantêm o plugin instalado, mas não recebem mais atualizações.",
+          "audienceChangedElsewhere": "A visibilidade foi alterada em outro lugar e agora mostra a configuração mais recente. Revise-a novamente.",
+          "maintainers": "Mantenedores",
+          "self": " (você)",
+          "addMaintainer": "Adicionar mantenedor",
+          "add": "Adicionar",
+          "searchMaintainer": "Pesquise membros ou departamentos",
+          "removeMaintainer": "Remover",
+          "removeMaintainerTitle": "Remover o mantenedor {{name}}?",
+          "removeMaintainerDescription": "Você pode adicioná-lo de novo depois.",
+          "role": {
+            "creator": "Criador",
+            "maintainer": "Mantenedor"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Lendo arquivos",
@@ -10376,6 +10423,61 @@
         "importing": "Importando arquivos",
         "finished": "Operação de arquivo concluída",
         "importFinished": "Importação de arquivos concluída"
+      },
+      "audience": {
+        "title": "Visibilidade",
+        "all": "Todos os membros",
+        "allMembersOf": "Todos os membros de {{org}}",
+        "specified": "Departamentos e membros específicos",
+        "choose": "Escolher departamentos ou membros",
+        "add": "Adicionar",
+        "keepCurrent": "Manter a visibilidade atual",
+        "requireOne": "Escolha pelo menos um departamento ou membro",
+        "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "notFound": "Não encontrado",
+        "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
+        "unresolvedLabel": "Nomes não encontrados",
+        "selectedLabel": "Escopo selecionado",
+        "roleLabels": {
+          "owner": "Proprietário",
+          "admin": "Administrador",
+          "finance": "Financeiro",
+          "department_manager": "Administrador de departamento",
+          "member": "Membro"
+        },
+        "picker": {
+          "title": "Escolher a visibilidade",
+          "search": "Pesquise departamentos, nomes de membros ou e-mails",
+          "departments": "Departamentos",
+          "members": "Membros",
+          "emails": "E-mails",
+          "roles": "Funções",
+          "included": "Incluído",
+          "loadMore": "Carregar mais",
+          "retry": "Tentar novamente",
+          "loading": "Carregando…",
+          "loadFailed": "Não foi possível carregar",
+          "noMembers": "Nenhum membro correspondente",
+          "addEmail": "Adicionar por e-mail {{email}}",
+          "selected": "{{count}} selecionados",
+          "clear": "Limpar",
+          "noneSelected": "Ainda nada selecionado",
+          "remove": "Remover {{name}}",
+          "unknownDepartment": "Departamento removido",
+          "memberId": "Membro {{id}}",
+          "searchMembersOnly": "Pesquise membros por nome ou e-mail",
+          "expand": "Expandir {{name}}",
+          "collapse": "Recolher {{name}}",
+          "cancel": "Cancelar",
+          "done": "Concluir",
+          "confirm": "Usar seleção"
+        },
+        "namesMore": "{{names}} e {{count}} no total",
+        "separator": ", ",
+        "blocked": "Não é possível publicar com a visibilidade solicitada",
+        "blockedLocked": "Você não pode alterar a visibilidade deste plugin, ou ela não pôde ser lida agora. Cancele e publique sem defini-la, ou peça ao autor do plugin para alterá-la.",
+        "blockedLegacyRoles": "A visibilidade atual deste plugin inclui condições de função antigas e não pode ser alterada ao publicar. Cancele e publique sem defini-la, depois altere-a nos detalhes do plugin.",
+        "legacyRolesNote": "A visibilidade atual inclui condições de função antigas. Altere-a nos detalhes do plugin depois de publicar."
       }
     },
     "mcp": {
@@ -12499,7 +12601,7 @@
       "pinFailed": "Não foi possível alterar a fixação do amigo.",
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
-      "viewIcons": "Ícones",
+      "viewIcons": "Avatares",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -16128,6 +16230,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Mecanismo alterado, mas o novo mecanismo não iniciou; haverá uma nova tentativa quando você enviar uma mensagem",
+        "waitingForCompaction": "Aguardando o fim da compactação do contexto para trocar de modelo…",
         "failed": "Falha ao trocar o mecanismo; troca não aplicada",
         "deferred": "Troca agendada: mudará para {{agent}} · {{model}} quando sua próxima mensagem for enviada"
       }
@@ -19281,6 +19384,7 @@
           }
         },
         "unresolved": "Discussões de revisão não resolvidas: {{count}}",
+        "checksFailed": "Verificações com falha: {{count}}",
         "summaryAria": "Ver resumo do PR #{{number}}",
         "unresolvedLabel": "Discussões de revisão não resolvidas",
         "checks": "Verificações",
@@ -19783,6 +19887,16 @@
       "boundPluginEngineTaskLocationRecovery": "A automação não pode ser executada no local do mecanismo de plug-in da tarefa vinculada. Mova o mecanismo da tarefa para um computador compatível ou vincule uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As configurações de modelo da automação são incompatíveis com o mecanismo de plug-in da tarefa vinculada. Configure a automação para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes do envio da mensagem. Quando a sessão de destino estiver livre, escolha {{action}} para executá-la.",
+      "automationHost": {
+        "notSelected": "Nenhum computador de automação foi selecionado para este plugin.",
+        "mismatch": "Este computador não é o computador de automação selecionado.",
+        "leaseDenied": "Não foi possível obter permissão para esta execução no computador de automação.",
+        "unavailable": "Não foi possível confirmar o computador de automação.",
+        "targetInvalid": "Execute esta tarefa no computador de automação selecionado.",
+        "contextChanged": "O ambiente de execução mudou antes do início desta execução.",
+        "selectedDevice": "Computador selecionado: {{name}}",
+        "attemptedDevice": "Computador onde a execução foi tentada: {{id}}"
+      },
       "status": {
         "running": "Em execução",
         "success": "Sucesso",
@@ -19994,7 +20108,8 @@
         "onFailure": {
           "allow": "Executar normalmente",
           "skip": "Pular esta execução",
-          "block": "Parar e marcar como falha"
+          "block": "Parar e marcar como falha",
+          "skip-optimization": "Pular otimização e continuar"
         }
       },
       "validation": {
@@ -21958,6 +22073,19 @@
     },
     "rolePill": {
       "unread": "Atualização não lida",
+      "identifier": "ID do Worker",
+      "copyIdentifier": "Copiar ID do Worker",
+      "identifierCopied": "ID do Worker copiado",
+      "identifierCopyFailed": "Não foi possível copiar o ID do Worker.",
+      "deviceLabel": "Dispositivo de execução",
+      "modelLabel": "Modelo",
+      "statusAwaiting": "Requer ação",
+      "status": {
+        "idle": "Inativo",
+        "running": "Em execução",
+        "done": "Concluído",
+        "error": "Erro"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} em execução",
@@ -21976,9 +22104,8 @@
       "scrollWorkersRight": "Rolar para mais Workers",
       "scrollWorkersLeftEdge": "Já está no primeiro Worker",
       "scrollWorkersRightEdge": "Já está no último Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Um Worker está com erro",
-      "awaitingBadgeAria": "Um Worker está aguardando sua resposta",
+      "awaitingBadgeAria": "Um Worker requer uma ação",
       "executionDevice": "Executa em {{device}}",
       "deviceUnreachable": "Status indisponível",
       "unknownDevice": "Outro computador",
@@ -22833,7 +22960,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -23931,6 +24060,7 @@
     },
     "viewLimit": "Há muitas páginas abertas. Role outra página para fora da tela ou recolha-a para que esta abra automaticamente.",
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página não está mais disponível.",
+    "invalidCspDomain": "A prévia foi bloqueada porque a política de segurança de conteúdo do aplicativo inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
     "filesOnExecutionComputer": "Ver o conteúdo do arquivo no computador de execução",
     "awaitingApproval": "Aguardando sua aprovação",
@@ -24022,7 +24152,9 @@
         "offline": "Off-line. Abra o Cindy naquele computador para transferir dele",
         "remote-control-off": "Primeiro ative “Permitir que dispositivos da mesma conta controlem este computador” naquele computador",
         "control-disabled": "O controle daquele computador está desativado aqui. Ative-o novamente em Conexão remota"
-      }
+      },
+      "thisComputer": "este computador",
+      "refresh": "Atualizar"
     },
     "reading": "Lendo as configurações de “{{name}}”…",
     "errors": {
@@ -24108,7 +24240,9 @@
       "sshDescription": "Este computador cria uma nova chave SSH, “{{name}}” a adiciona a estes servidores depois de permitido lá e então cada servidor é testado. As chaves privadas nunca saem do respectivo computador.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · As credenciais podem ser copiadas com Chaves",
-      "checklistDescriptionWithKeys": "Logins e permissões do sistema ficam no computador original; as chaves só são copiadas depois que “{{name}}” permitir. Depois de transferir, conclua o restante por esta lista."
+      "checklistDescriptionWithKeys": "Logins e permissões do sistema ficam no computador original; as chaves só são copiadas depois que “{{name}}” permitir. Depois de transferir, conclua o restante por esta lista.",
+      "partialSections": "Parte do conteúdo daquele computador não pôde ser lida desta vez ({{sections}}). Abaixo aparece apenas o que foi lido.",
+      "skillLocalTransfer": "Transferência criptografada de “{{name}}” (confirmada lá)"
     },
     "permissions": {
       "title": "Confirmar permissões dos plugins",
@@ -24160,7 +24294,16 @@
       "SSH_HOST_NOT_FOUND": "Este servidor não está mais no outro computador",
       "SSH_AUTH_FAILED": "A chave foi adicionada, mas o servidor recusou este computador",
       "SSH_CONNECT_FAILED": "Este computador não alcança o servidor; talvez ele só seja acessível pela rede do outro computador",
-      "SSH_KEY_FILE_NOT_FOUND": "O novo arquivo de chave não foi encontrado neste computador"
+      "SSH_KEY_FILE_NOT_FOUND": "O novo arquivo de chave não foi encontrado neste computador",
+      "SKILL_TOO_LARGE": "O arquivo do Skill ultrapassa o limite de 10 MB; copie manualmente",
+      "SKILL_NOT_FOUND": "Este Skill não está mais no outro computador",
+      "SKILL_INVALID": "O pacote do Skill é inválido e não pôde ser importado",
+      "SKILL_INVALID_NAME": "O nome do Skill não pode ser importado automaticamente; copie manualmente",
+      "SKILL_INVALID_FRONTMATTER": "Os metadados de SKILL.md estão incompletos; copie manualmente",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md está ausente no pacote do Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Já existe um Skill com o mesmo nome aqui",
+      "SKILL_TRANSFER_FAILED": "Não foi possível transferir este Skill do outro computador; copie manualmente",
+      "SKILL_BUSY": "Este Skill está ocupado em outra instalação; tente novamente em breve"
     },
     "checklist": {
       "done": "Concluído",
@@ -24241,7 +24384,17 @@
       },
       "startAll_one": "Concluir {{count}} item em sequência",
       "startAll_other": "Concluir {{count}} itens em sequência",
-      "startAll_many": "Concluir {{count}} itens em sequência"
+      "startAll_many": "Concluir {{count}} itens em sequência",
+      "local-mcp": {
+        "title": "Configurar o MCP local “{{name}}” neste computador",
+        "detail": "Servidores MCP locais rodam no computador original; configure-o separadamente neste computador",
+        "action": "Abrir ferramentas"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Aparência",
@@ -24263,7 +24416,16 @@
       "modelCatalogOverrides": "Parâmetros de modelo alterados",
       "modelPriceOverrides": "Preços dos modelos",
       "autoUpdate": "Instalar atualizações quando ocioso",
-      "updateChannel": "Canal beta"
+      "updateChannel": "Canal beta",
+      "displayLanguage": "Idioma de exibição",
+      "appShortcuts": "Atalhos de teclado",
+      "screenshotTranslation": "Idioma de tradução de capturas",
+      "browserBackend": "Motor do navegador",
+      "lspMode": "Análise de código LSP",
+      "sharedGlobalSkills": "Compartilhar Skills globais entre Agents",
+      "pluginEnginePrefs": "Motores de plugins e modelos",
+      "providerFastPolicy": "Modo rápido",
+      "pluginConcurrency": "Limites de concorrência de plugins"
     },
     "settings": {
       "title": "Assistente de migração",
@@ -24295,8 +24457,21 @@
         "notice": "Se não for você quem está configurando um computador novo, recuse.",
         "more": "e mais {{count}}",
         "allow": "Permitir",
-        "deny": "Recusar"
+        "deny": "Recusar",
+        "skills": "Skills locais (cópia criptografada para aquele computador; os Skills aqui permanecem como estão):"
       }
+    },
+    "sections": {
+      "settings": "Configurações",
+      "rendererPrefs": "Preferências de interface",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Provedores de modelos",
+      "builtinTools": "Ferramentas integradas",
+      "access": "Configurações de acesso",
+      "hints": "Avisos de conexão",
+      "sshHosts": "Servidores SSH"
     }
   },
   "featureIntro": {
@@ -24758,7 +24933,7 @@
       },
       "order": {
         "title": "Em ordem",
-        "hint": "Só passa para a próxima fonte quando a de cima não pode ser usada."
+        "hint": "Usa sempre a primeira fonte primeiro; passa para a próxima só quando não pode ser usada e volta assim que ela se recuperar."
       },
       "rotate": {
         "title": "Em rodízio",
@@ -24769,7 +24944,7 @@
         "hint": "Usa primeiro as assinaturas com cota disponível, sem custo adicional; o restante segue do menor para o maior preço de tabela, e as fontes sem preço ficam por último."
       },
       "drain": {
-        "title": "Usar até esgotar",
+        "title": "Usar uma até esgotar",
         "hint": "Continua usando a última fonte até ela ficar sem cota ou indisponível e só então passa para a próxima; não volta quando as anteriores se recuperam."
       },
       "headroom": {
@@ -24777,8 +24952,8 @@
         "hint": "Usa a fonte com a maior proporção de cota restante (a cota semanal, se houver); fontes sem cota legível ficam por último."
       },
       "weighted": {
-        "title": "Por peso",
-        "hint": "Distribui as novas tarefas entre as fontes na proporção dos pesos, de forma intercalada; fontes indisponíveis ficam de fora desta vez."
+        "title": "Dividir por proporção",
+        "hint": "Distribui novas tarefas de forma intercalada conforme a proporção de cada fonte; fontes indisponíveis ficam de fora desta vez."
       }
     },
     "picker": {
@@ -24795,7 +24970,11 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
@@ -24818,7 +24997,7 @@
       "drainNext": "A fonte anterior se esgotou ou ficou indisponível, então passou para esta",
       "headroom": "Mais cota restante",
       "headroomQuota": "Restam {{left}}% da cota, mais do que em qualquer outra fonte",
-      "weighted": "É a vez dela pelo peso",
+      "weighted": "É a vez dela pela proporção",
       "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "exceptionImage": "A mensagem tem imagens, então só foram consideradas as fontes que conseguem vê-las",
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
@@ -24860,7 +25039,7 @@
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
-      "weightHint": "Com “Por peso”, um peso maior recebe mais tarefas novas. 1–1000.",
+      "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que ela pode usar",
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",

@@ -15,7 +15,7 @@ import { prNumberLabel } from '@cindy/maker-shared';
  * border-default + --shadow-menu 的浅色胶囊,与侧栏融进同一套调色板(规则 16)。
  */
 
-import { GitPullRequest, MessageSquare } from 'lucide-react';
+import { CircleX, GitPullRequest, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useEffect, type ReactNode } from 'react';
 
@@ -274,6 +274,10 @@ function PrLine({ prRef, status }: { prRef: SessionPrRef; status: PrStatusResult
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
   const color = prStatusColor(kind, status?.ok ? status.conflicts : null);
   const unresolved = status?.ok && status.unresolvedCount ? status.unresolvedCount : 0;
+  const failedChecks =
+    status?.ok && (kind === 'open' || kind === 'draft') && status.checks && status.checks.failed > 0
+      ? status.checks.failed
+      : 0;
   // 失败态与顶栏徽标同一句原因(gh 未登录 / 未安装 / 404 …),不再静默。
   // 侧栏行本身不承担引导动作,所以只说原因,不说"点击"。
   const failureCopyKey = prFailureCopyKey(status, { readOnly: prRef.provider === 'gitlab' });
@@ -300,6 +304,16 @@ function PrLine({ prRef, status }: { prRef: SessionPrRef; status: PrStatusResult
         >
           <MessageSquare size={10} strokeWidth={2} />
           {unresolved > 99 ? '99+' : unresolved}
+        </span>
+      )}
+      {failedChecks > 0 && (
+        <span
+          className="inline-flex shrink-0 items-center gap-0.5"
+          style={{ color: 'var(--error-fg)' }}
+          aria-label={t('ccAgent.gitContext.pr.checksFailed', { count: failedChecks })}
+        >
+          <CircleX size={10} strokeWidth={2} />
+          {failedChecks > 99 ? '99+' : failedChecks}
         </span>
       )}
       {status?.ok && <span className="min-w-0 truncate">· {status.title}</span>}

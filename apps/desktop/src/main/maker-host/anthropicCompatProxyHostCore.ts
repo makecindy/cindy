@@ -147,6 +147,8 @@ export interface AnthropicCompatProxyHostPorts {
   getResponsesBridgeHandler: typeof import('./anthropic-responses-bridge-host.js').getResponsesBridgeHandler;
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
   withSubscriptionFastRequestPolicy: typeof import('./subscription-fast-request-policy.js').withSubscriptionFastRequestPolicy;
+  /** Optional cross-Harness `will-model-request` payload transform for local Claude Code sessions. */
+  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withRuntimeModelRequestPolicy'];
   resolveDesktopOutboundProxy: typeof import('./outbound-proxy-resolver.js').resolveDesktopOutboundProxy;
   claudeUpstreamEndpoint: typeof import('./runtime-configs.js').claudeUpstreamEndpoint;
   readSilentEncryptedRetrySettings: typeof import('./silent-encrypted-retry-store.js').readSilentEncryptedRetrySettings;
@@ -636,6 +638,7 @@ function unavailablePiProviderRoute(providerId: string): RoutingDecision {
  */
 function createModelRoutingTransform(): RoutingTransform {
   const fastIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId?: string | null; providerId?: string | null }>();
+  const runtimePluginIdentities = new WeakMap<Readonly<Record<string, string>>, { sessionId: string; providerId?: string | null }>();
   // guest：供应商分享受邀者的 Claude Code 请求(带路由令牌，已核对模型)，按其会话显式来源路由，
   // 不走隐式推断与默认网关(分享的就是网关时除外)。缺省 = 本机用户自己的请求，路由不变。
   const route = async (
@@ -859,6 +862,9 @@ function createModelRoutingTransform(): RoutingTransform {
 
     const selectedProviderId = sessionId ? getSessionProvider(sessionId) : null;
     fastIdentities.set(ctx.headers, { sessionId, providerId: piSessionId ? piProviderId : selectedProviderId });
+    if (!piSessionId && !guest && ccSessionId && !hasHostedSessionModelAccess(ccSessionId)) {
+      runtimePluginIdentities.set(ctx.headers, { sessionId: ccSessionId, providerId: selectedProviderId });
+    }
     // CC may resolve a different provider for this request (subscriptions and
     // implicit child routes). Check the grant where the actual route is known.
     const authorizeClaudeRoute = (providerId: string | null | undefined, model = wireModel): RoutingDecision | null =>
@@ -1210,6 +1216,14 @@ function createModelRoutingTransform(): RoutingTransform {
       if (ownerBoundDispatchUnsafe(ctx)) return ownerBoundaryPendingRoute();
       requestSizeProviders.set(ctx.headers, fastIdentities.get(ctx.headers)?.providerId ?? 'xd');
       resolved = withSubscriptionFastRequestPolicy(resolved, fastIdentities.get(ctx.headers) ?? {}, ctx);
+      const runtimePluginIdentity = runtimePluginIdentities.get(ctx.headers);
+      if (ports.withRuntimeModelRequestPolicy && runtimePluginIdentity) {
+        resolved = ports.withRuntimeModelRequestPolicy(
+          resolved,
+          { sessionId: runtimePluginIdentity.sessionId, agentKind: 'cc', providerId: runtimePluginIdentity.providerId },
+          ctx,
+        );
+      }
       return withOwnerBoundaryDispatchGate(
         refuseUnsafePlaceholderPassthrough(stripGuestRouteHeader(stripInternalPiHeaders(resolved)), ctx),
         ctx,
