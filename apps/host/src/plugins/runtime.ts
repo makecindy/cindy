@@ -437,7 +437,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             'task.contextSnapshot': true,
             'scheduler.dedicatedSession': hasScheduler,
             'scheduler.modelGroup': hasScheduler,
-            'scheduler.prTrigger': hasScheduler,
+            'scheduler.prTrigger': false,
             'models.remoteRoutes': false,
             'tasks.hiddenTasks': false,
             'tasks.pluginDefaultModel': false,
