@@ -1034,23 +1034,32 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
               codexPorts.readRateLimits(id),
               codexPorts.readAccountIdentity(id),
             ]);
-            if (current() && scope === activeOwnerScopeKey() && !isProfileHeld()) {
+            const stillCurrent = () =>
+              current() && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !isProfileHeld();
+            if (stillCurrent()) {
               const now = Date.now();
               const projected = providerGroupCodexUsageFromReads(null, refreshed, now);
               const accountFingerprint = identityAfter.email && identityAfter.accountId
                 ? codexAccountDisplayKey(identityAfter.email, identityAfter.accountId)
                 : undefined;
               if (projected) {
-                await writeStoredAccountUsage('openai', pooled.accountId, {
-                  ...projected,
-                  ...(accountFingerprint ? { accountFingerprint } : {}),
-                  updatedAt: now,
+                await writeStoredAccountUsage(
+                  'openai',
+                  pooled.accountId,
+                  {
+                    ...projected,
+                    ...(accountFingerprint ? { accountFingerprint } : {}),
+                    updatedAt: now,
+                  },
+                  stillCurrent,
+                );
+              }
+              if (stillCurrent()) {
+                emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, {
+                  providerId: 'openai',
+                  resetAccountId: pooled.accountId,
                 });
               }
-              emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, {
-                providerId: 'openai',
-                resetAccountId: pooled.accountId,
-              });
             }
           }
         } catch (refreshError) {

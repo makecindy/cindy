@@ -636,6 +636,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
+      void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
       telegram?.start();
@@ -903,6 +904,7 @@ const usagePricing = createHostUsagePricing({
  * The desktop's turn usage recorders over this process's owner database (release table row 13, 3d;
  * agent/usage-recording.ts). Reads only in-memory credentials: the gateway key and the Codex proxy mode.
  */
+let flushPendingDefaultClaudeInvalidation: (() => Promise<void>) | null = null;
 let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;
 const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
@@ -3378,6 +3380,9 @@ function startDeviceLink(): void {
     const email = peekClaudeCliLoginStatus()?.email;
     return email ? createHash('sha256').update(`claude-usage:${email}`).digest('hex').slice(0, 16) : null;
   };
+  let lastDefaultClaudeOwner = activeOwnerScopeKey();
+  let lastDefaultClaudeFingerprint: string | null | undefined;
+  let defaultClaudeInvalidationPending = false;
   const claudeSubscriptionReader = createClaudeSubscriptionUsageReader({
     readAccount: () => (!inputQueue.isHeldForDesktop() && hasClaudeNativeLogin()
       ? currentClaudeAccountFingerprint() ?? ''
@@ -3398,8 +3403,12 @@ function startDeviceLink(): void {
         planDisplayName,
       };
     },
-    recordSnapshot: (snapshot) =>
-      inputQueue.isHeldForDesktop() ? Promise.resolve() : recordClaudeSubscriptionUsageSnapshot(snapshot),
+    recordSnapshot: (snapshot) => {
+      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+      lastDefaultClaudeOwner = activeOwnerScopeKey();
+      lastDefaultClaudeFingerprint = hasClaudeNativeLogin() ? (currentClaudeAccountFingerprint() ?? '') : null;
+      return recordClaudeSubscriptionUsageSnapshot(snapshot);
+    },
     clearSnapshot: () =>
       inputQueue.isHeldForDesktop() ? Promise.resolve() : clearClaudeSubscriptionUsageSnapshot(),
     readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
@@ -3408,6 +3417,26 @@ function startDeviceLink(): void {
       hostLog.warn('Claude subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
     },
   });
+  const syncDefaultClaudeIfAccountChanged = async () => {
+    const currentOwner = activeOwnerScopeKey();
+    const currentFp = hasClaudeNativeLogin() ? (currentClaudeAccountFingerprint() ?? '') : null;
+    const ownerChanged = currentOwner !== lastDefaultClaudeOwner;
+    const fpChanged = lastDefaultClaudeFingerprint !== undefined && currentFp !== lastDefaultClaudeFingerprint;
+    if (ownerChanged || fpChanged) {
+      defaultClaudeInvalidationPending = true;
+    }
+    if (defaultClaudeInvalidationPending) {
+      if (inputQueue.isHeldForDesktop()) return;
+      lastDefaultClaudeOwner = currentOwner;
+      lastDefaultClaudeFingerprint = currentFp;
+      defaultClaudeInvalidationPending = false;
+      await claudeSubscriptionReader.syncForCredentialChange().catch(() => {});
+      return;
+    }
+    lastDefaultClaudeOwner = currentOwner;
+    lastDefaultClaudeFingerprint = currentFp;
+  };
+  flushPendingDefaultClaudeInvalidation = () => syncDefaultClaudeIfAccountChanged();
   const peekXaiAccessToken = (providerId: string): string | null => (
     providerConfig?.grok.hasGrokOAuthLogin(providerId)
       ? (providerConfig.grok.peekGrokAccessToken(providerId) ?? null)
@@ -3555,11 +3584,15 @@ function startDeviceLink(): void {
           void entry.syncIfTokenChanged();
         }
       }
+      void syncDefaultClaudeIfAccountChanged();
       void syncDefaultXaiIfTokenChanged();
       return;
     }
     if (event.type === 'provider_changed' || event.channel === MAKER_PUSH.PROVIDER_CHANGED) {
       const changedId = typeof event.payload?.providerId === 'string' ? event.payload.providerId : undefined;
+      if (!changedId || changedId === 'anthropic') {
+        void syncDefaultClaudeIfAccountChanged();
+      }
       if (!changedId || changedId === 'xai') {
         void syncDefaultXaiIfTokenChanged();
       }
@@ -3579,10 +3612,12 @@ function startDeviceLink(): void {
       if (providerId && providerId !== 'anthropic') return;
       if (inputQueue.isHeldForDesktop()) return;
       const source = options?.source ?? 'turn';
-      if (source === 'turn') claudeSubscriptionReader.markActivity();
-      claudeSubscriptionReader.triggerRefresh(
-        source === 'manual' ? { manual: true } : { activity: source === 'turn' },
-      );
+      const refreshOpts = source === 'manual' ? { manual: true } : { activity: source === 'turn' };
+      void syncDefaultClaudeIfAccountChanged().then(() => {
+        if (inputQueue.isHeldForDesktop()) return;
+        if (source === 'turn') claudeSubscriptionReader.markActivity();
+        claudeSubscriptionReader.triggerRefresh(refreshOpts);
+      });
     },
     triggerXaiSubscriptionUsageRefresh: (providerId, options) => {
       if (inputQueue.isHeldForDesktop()) return;
@@ -3702,9 +3737,32 @@ function startDeviceLink(): void {
       triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
       readClaudeSubscriptionUsageSnapshot: async (providerId, options) => {
         if (providerId && providerId !== 'anthropic') return null;
-        if (inputQueue.isHeldForDesktop()) {
-          return options?.fresh === true ? null : readClaudeSubscriptionUsageSnapshot();
+        const currentOwner = activeOwnerScopeKey();
+        const loggedIn = hasClaudeNativeLogin();
+        const currentFp = loggedIn ? currentClaudeAccountFingerprint() : null;
+        if (lastDefaultClaudeFingerprint === undefined) {
+          lastDefaultClaudeOwner = currentOwner;
+          lastDefaultClaudeFingerprint = loggedIn ? (currentFp ?? '') : null;
         }
+        if (inputQueue.isHeldForDesktop()) {
+          if (
+            !loggedIn
+            || !currentFp
+            || defaultClaudeInvalidationPending
+            || currentOwner !== lastDefaultClaudeOwner
+            || currentFp !== lastDefaultClaudeFingerprint
+          ) {
+            defaultClaudeInvalidationPending = true;
+            return null;
+          }
+          if (options?.fresh === true) return null;
+          const cached = await readClaudeSubscriptionUsageSnapshot();
+          if (!cached || !cached.accountFingerprint || cached.accountFingerprint !== currentFp) {
+            return null;
+          }
+          return cached;
+        }
+        await syncDefaultClaudeIfAccountChanged();
         return claudeSubscriptionReader.read(options);
       },
       readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
