@@ -370,7 +370,7 @@ function PendingRequestRow({ approvalReady, claudeEmail, deciding, disabled, gro
   return (
     <View style={styles.block} testID={`providerShareDetail.request.${request.requestId}`}>
       <View style={styles.person}>
-        <MobileUserAvatar imageUrl={request.avatarUrl} name={name} size="small" />
+        <MobileUserAvatar imageUrl={request.avatarUrl} name={name} size="compact" />
         <View style={styles.personText}>
           <Text style={styles.personName}>{t('providerShare.manage.pending.heading', { name, provider })}</Text>
           <Text style={styles.detailLine}>
@@ -557,7 +557,7 @@ function MemberRow({ member }: { member: ShareManagementMember }) {
       testID={`providerShareDetail.member.${member.memberId}`}
     >
       <View style={rowStyles.rowLine}>
-        <MobileUserAvatar imageUrl={member.avatarUrl} name={member.displayName} size="small" />
+        <MobileUserAvatar imageUrl={member.avatarUrl} name={member.displayName} size="compact" />
         <Text style={rowStyles.rowLabel}>{name}</Text>
         <Text numberOfLines={2} style={rowStyles.rowValue}>{status}</Text>
       </View>
