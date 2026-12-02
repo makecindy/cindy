@@ -13,6 +13,11 @@ const page = (ids: string[], nextCursor: string | null = null): OfficialModelPlu
   items: ids.map(item), officialIds: ids, nextCursor, totalOfficial: null,
 });
 const read = vi.fn<(...args: unknown[]) => Promise<OfficialModelPluginPage>>();
+const hiddenListeners = new Set<(hidden: boolean) => void>();
+function setWindowHidden(hidden: boolean) {
+  document.documentElement.toggleAttribute('data-app-hidden', hidden);
+  for (const listener of hiddenListeners) listener(hidden);
+}
 const cancel = vi.fn(async () => undefined);
 const flush = () => act(async () => { await Promise.resolve(); });
 
@@ -21,13 +26,19 @@ describe('official model discovery cache', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
     setDataOwnerGeneration('owner');
+    hiddenListeners.clear();
+    document.documentElement.removeAttribute('data-app-hidden');
     read.mockReset().mockResolvedValue(page(['one'], 'next'));
     cancel.mockClear();
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
       pluginMarket: { officialModelPlugins: read, cancelOfficialModelPlugins: cancel },
+      onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+        hiddenListeners.add(listener);
+        return () => hiddenListeners.delete(listener);
+      },
     } });
   });
-  afterEach(() => { cleanup(); setDataOwnerGeneration(null); vi.useRealTimers(); });
+  afterEach(() => { cleanup(); setDataOwnerGeneration(null); document.documentElement.removeAttribute('data-app-hidden'); vi.useRealTimers(); });
 
   // Regression: cloud AddProviderWizard disables this feature and forbids local bridges.
   // The existing cloud setup test catches the crash; this unit case also proves a disabled
@@ -142,6 +153,50 @@ describe('official model discovery cache', () => {
     read.mockResolvedValue(page(['online']));
     await act(async () => window.dispatchEvent(new Event('online')));
     expect(hook.result.current.items).toEqual([item('online')]);
+  });
+
+  // A reconnect can arrive before the previous network read has settled. Preserve one
+  // recovery request, coalesce repeated events, and cancel it when the picker closes.
+  it.each(['failed', 'succeeded', 'closed'] as const)('handles reconnect overlapping a %s pending read', async outcome => {
+    let finish!: (value: OfficialModelPluginPage) => void;
+    let fail!: (error: Error) => void;
+    read.mockImplementationOnce(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+    const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('online')); });
+    expect(read).toHaveBeenCalledTimes(1);
+    if (outcome === 'closed') hook.unmount();
+    await act(async () => outcome === 'succeeded' ? finish(page(['fresh'])) : fail(new Error('offline interval')));
+    expect(read).toHaveBeenCalledTimes(outcome === 'failed' ? 2 : 1);
+    if (outcome !== 'closed') expect(hook.result.current.items).toEqual([item(outcome === 'failed' ? 'one' : 'fresh')]);
+  });
+
+  // Electron may keep document.visibilityState visible in a minimized window.
+  it.each([true, false])('defers native-hidden foreground reads until shown (reconnect %s)', async reconnect => {
+    const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    await flush();
+    act(() => setWindowHidden(true));
+    vi.setSystemTime(Date.now() + 300_000);
+    await act(async () => {
+      if (reconnect) window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce(page(['restored']));
+    await act(async () => setWindowHidden(false));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.items).toEqual([item('restored')]);
+  });
+
+  it('keeps an overlapping reconnect deferred if the window hides before the old read fails', async () => {
+    let fail!: (error: Error) => void;
+    read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    act(() => { window.dispatchEvent(new Event('online')); setWindowHidden(true); });
+    await act(async () => fail(new Error('offline interval')));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => setWindowHidden(false));
+    expect(hook.result.current.items).toEqual([item('one')]);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('invalidates a removed detail and reloads on return to the picker', async () => {

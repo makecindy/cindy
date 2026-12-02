@@ -255,6 +255,15 @@ describe('PluginMarketApi', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  // Response capabilities must match the originating request, including ordinary market sorts.
+  it.each([undefined, 'updated'])('rejects a filter acknowledgement for an unfiltered %s request', async sort => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, filterApplied: 'official-model-engines' });
+    await expect(new PluginMarketApi(fetcher).catalog({ scope: 'public', ...(sort ? { sort } : {}) }))
+      .rejects.toThrow(/filter/i);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   // Unit: the HTTP catalog adapter must preserve the new optional wire value
   // without treating legacy responses as sorted.
   it('accepts server-defined sort keys and keeps labels as trimmed text', async () => {

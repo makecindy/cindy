@@ -4,6 +4,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
   type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { marketDetailAccessRejected } from '@/features/plugin/lib/marketDetailCache';
 import { usePluginMarketForegroundRefresh } from '@/features/plugin/lib/usePluginMarketForegroundRefresh';
+import { isWindowShown } from '@/hooks/useWindowVisible';
 import { extractIpcError } from '@/utils/ipcError';
 import type { OfficialModelPlugin } from '../../../shared/pluginMarket';
 
@@ -23,7 +24,9 @@ type CatalogCache = {
   revision: number;
   users: number;
   lastRefreshAt: { current: number };
+  lastReadAt: number | null;
   listeners: Set<() => void>;
+  refreshRequested: boolean;
   pending?: Promise<void>;
   releaseTimer?: ReturnType<typeof setTimeout>;
 };
@@ -40,6 +43,7 @@ function cancel(cache: CatalogCache) {
   cache.revision++;
   if (cache.pending && active === cache) void cache.api.cancelOfficialModelPlugins().catch(() => undefined);
   cache.pending = undefined;
+  cache.refreshRequested = false;
   if (cache.releaseTimer) clearTimeout(cache.releaseTimer);
   publish(cache, { ...cache.snapshot, loading: false });
 }
@@ -61,7 +65,7 @@ function cacheFor(owner: DataOwnerGeneration, locale: string): CatalogCache {
     // Retire the previous view without notifying React during render. Its effect
     // cleanup releases it; the next Main read supersedes any old discovery work.
     active = { owner, locale, api, snapshot: EMPTY, updatedAt: null, ids: new Set(),
-      cursors: new Set(), total: null, failedCursor: null, revision: 0, users: 0, lastRefreshAt: { current: 0 }, listeners: new Set() };
+      cursors: new Set(), total: null, failedCursor: null, revision: 0, users: 0, lastRefreshAt: { current: 0 }, lastReadAt: null, refreshRequested: false, listeners: new Set() };
   }
   return active;
 }
@@ -72,10 +76,16 @@ function fresh(cache: CatalogCache) {
 function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'): Promise<void> {
   if (!cache.users || active !== cache || !isDataOwnerGenerationCurrent(cache.owner) || !cache.api?.officialModelPlugins)
     return Promise.resolve();
-  if (cache.pending) return cache.pending;
+  if (!isWindowShown()) return Promise.resolve();
+  if (cache.pending) {
+    if (mode === 'refresh') cache.refreshRequested = true;
+    return cache.pending;
+  }
   if (mode === 'open' && fresh(cache) && !cache.snapshot.failed) return Promise.resolve();
   const cursor = fresh(cache) ? mode === 'more' ? cache.snapshot.next : mode === 'retry' ? cache.failedCursor : null : null;
-  cache.lastRefreshAt.current = Date.now();
+  cache.refreshRequested = false;
+  cache.lastReadAt = Date.now();
+  cache.lastRefreshAt.current = cache.lastReadAt;
   const revision = ++cache.revision;
   const current = () => active === cache && cache.revision === revision && cache.users > 0 && isDataOwnerGenerationCurrent(cache.owner);
   publish(cache, { ...cache.snapshot, loading: true, failed: false });
@@ -117,7 +127,14 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
       return read(cache, 'refresh');
     }
   }).finally(() => {
-    if (cache.pending === pending) cache.pending = undefined;
+    if (cache.pending !== pending) return;
+    cache.pending = undefined;
+    if (cache.refreshRequested && current()) {
+      // A successful response already refreshed the list. A read spanning an
+      // offline interval can fail after reconnect, so recover once after it ends.
+      if (cache.snapshot.failed) return read(cache, 'refresh');
+      cache.refreshRequested = false;
+    }
   });
   cache.pending = pending;
   return pending;
@@ -154,12 +171,21 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
     if (cache.releaseTimer) clearTimeout(cache.releaseTimer);
     void read(cache, 'open');
     const online = () => {
-      if (document.visibilityState === 'visible') void read(cache, 'refresh');
-      else cache.updatedAt = null;
+      cache.updatedAt = null;
+      cache.refreshRequested = true;
+      void read(cache, 'refresh');
     };
+    const offHidden = window.electronAPI?.onWindowHiddenChange?.(hidden => {
+      if (hidden || !isWindowShown()) return;
+      if (cache.refreshRequested) void read(cache, 'refresh');
+      // The shared focus hook can claim its throttle while Main still reports
+      // hidden. Gate native restore on real reads so that claim cannot suppress recovery.
+      else if (cache.lastReadAt === null || Date.now() - cache.lastReadAt >= 30_000) void read(cache, 'open');
+    });
     window.addEventListener('online', online);
     return () => {
       window.removeEventListener('online', online);
+      offHidden?.();
       cache.users--;
       if (cache.users) return;
       cancel(cache);

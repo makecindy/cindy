@@ -16,6 +16,7 @@ import {
   type PluginUsageEventInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
+  PluginProtocolError,
   pluginCatalogPublisherGroup,
   parsePluginReadPage,
   parsePluginRecommendations,
@@ -273,6 +274,8 @@ export class PluginMarketApi {
       } : {}),
     });
     const page = parsePluginCatalogPage(response, pluginObjectUrlOptions());
+    if (page.filterApplied !== undefined && page.filterApplied !== options.filter)
+      throw new PluginProtocolError('Catalog filter acknowledgement does not match the request');
     if (!options.sort) return page;
     const sortFields = parsePluginMarketSortFields(response);
     const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
