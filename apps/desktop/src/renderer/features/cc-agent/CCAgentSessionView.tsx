@@ -20,6 +20,7 @@ import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudConte
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 /**
  * CCAgentSessionView
@@ -2951,6 +2952,10 @@ function CCAgentSessionContent({
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
   // 队列里还有没派发的输入 → 会话不是空闲(#11299)。气泡已经标了「排队中」,
+  const visiblePendingQueue = useMemo(
+    () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [pendingQueue],
+  );
   // 底部状态栏不能按空闲收起,否则「气泡说排队、会话说空闲」两边矛盾。
   // 用户 Stop 暂停的队列是有意搁置,不算等待;已经在跑 / 在准备 / 有后台任务 /
   // 有 workflow 时各有各的状态文案,排队提示让位。
@@ -2962,7 +2967,7 @@ function CCAgentSessionContent({
     backgroundTasksActive,
     hasRunningWorkflow: runningWorkflow !== null,
     hasQueuedInput: hasUnpausedQueuedInput({
-      queuedCount: pendingQueue.length,
+      queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
     }),
@@ -6564,8 +6569,8 @@ function CCAgentSessionContent({
   }, [pendingAskUser, timelineMessages]);
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
     const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
-    const index = pendingQueue.findIndex((entry) => entry.clientId === message.clientId);
-    let entry: QueuedMessage | undefined = pendingQueue[index];
+    const visibleIndex = visiblePendingQueue.findIndex((entry) => entry.clientId === message.clientId);
+    let entry: QueuedMessage | undefined = visiblePendingQueue[visibleIndex];
     if (retained) {
       const { images, files } = parseUserContent(retained.item.persistedContent);
       entry = { ...retained.item, chatMessage: {
@@ -6579,13 +6584,16 @@ function CCAgentSessionContent({
       void makerChatStore.mutateUnsentInput(sessionId, { action, clientId: retained.item.clientId, generation: retained.generation })
         .catch(() => toast.error(t('newChat.remoteOutbox.other')));
     };
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={index} count={pendingQueue.length}
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       retainedUnsent={!!retained}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
-      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue} onMove={moveQueueItem}
+      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
+      onMove={(clientId, visibleTargetIndex) => {
+        moveQueueItem(clientId, mapVisibleQueueTargetIndex(pendingQueue, visiblePendingQueue, visibleTargetIndex));
+      }}
       onRetryDelivery={(clientId) => {
         if (retained) mutate('retry');
         else if (sessionId) void makerChatStore.retryRemotePendingMessage(sessionId, clientId);
@@ -6785,11 +6793,11 @@ function CCAgentSessionContent({
       footer={<>
         {queueNotices}
         {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
-        {queuePaused && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
+        {queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
           <span>{t('newChat.pendingQueue.pausedFooter')}</span>
           <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
         </div>}
-        {steerUnsupported && pendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
+        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}
           </div>

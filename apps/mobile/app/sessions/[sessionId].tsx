@@ -516,6 +516,10 @@ import {
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
 import {
+  isHiddenPendingQueueClientId,
+  mapVisibleQueueTargetIndex,
+} from '@cindy/maker-shared/queue';
+import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
   buildQueueRowPresentation,
@@ -573,6 +577,7 @@ import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
   canContinueFailedTurn,
+  isRemoteExecBackgroundWakeupClientId,
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   ComposerToolbarLeftGroup,
@@ -6767,6 +6772,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ...settlingItemsForRender, ...inputProjection.pendingQueue, ...outboxDisplayItems,
     ...(inputProjection.unsentInputs ?? []).map(({ item }) => item),
   ].map((item) => item.clientId)), [settlingItemsForRender, inputProjection.pendingQueue, inputProjection.unsentInputs, outboxDisplayItems]);
+  const visiblePendingQueue = useMemo(
+    () => inputProjection.pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [inputProjection.pendingQueue],
+  );
   const pendingSendGroupKeys = useMemo(() => new Set([...livePendingSendClientIds].map(pendingSendItemKey)),
     [livePendingSendClientIds]);
   const pendingSendItems = useMemo(
@@ -6790,13 +6799,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         string,
         { actions: MobilePendingSendActions; hint: string | null }
       >();
-      inputProjection.pendingQueue.forEach((item, index) => {
+      visiblePendingQueue.forEach((item, index) => {
         const presentation = buildQueueRowPresentation({
           busy: queueBusy,
           item,
           originalIndex: index,
           projection: inputProjection,
-          queueLength: inputProjection.pendingQueue.length,
+          queueLength: visiblePendingQueue.length,
           readOnlyReason: queueAvailabilityReason,
         });
         presentationByClientId.set(item.clientId, {
@@ -6827,6 +6836,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       rememberSentAttachmentPreviews,
       sessionId,
       inputProjection,
+      visiblePendingQueue,
       livePendingSendClientIds,
       outboxItems,
       outboxDisplayItems, creationTask,
@@ -8767,17 +8777,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const moveQueueItem = useCallback((clientId: string, direction: 'up' | 'down') => {
     // 菜单打开期间队列可能变化：按最新位置重新判断方向和目标。
     const projection = remoteSessionStore.getInputProjection(sessionId);
-    const originalIndex = projection.pendingQueue.findIndex((entry) => entry.clientId === clientId);
-    const item = projection.pendingQueue[originalIndex];
+    const visibleQueue = projection.pendingQueue.filter(
+      (entry) => !isHiddenPendingQueueClientId(entry.clientId),
+    );
+    const visibleIndex = visibleQueue.findIndex((entry) => entry.clientId === clientId);
+    const item = visibleQueue[visibleIndex];
     if (!item) return;
     const { actions } = buildQueueRowPresentation({
-      busy: queueBusy, item, originalIndex, projection,
-      queueLength: projection.pendingQueue.length,
+      busy: queueBusy, item, originalIndex: visibleIndex, projection,
+      queueLength: visibleQueue.length,
       readOnlyReason: queueAvailabilityReason,
     });
     const action = actions[direction === 'up' ? 'moveUp' : 'moveDown'];
     if (action.disabled || action.targetIndex == null) return;
-    const targetIndex = action.targetIndex;
+    const targetIndex = mapVisibleQueueTargetIndex(
+      projection.pendingQueue,
+      visibleQueue,
+      action.targetIndex,
+    );
     setQueueSelectedClientId(null);
     void runQueueAction(() => maker.input.move(sessionId, clientId, targetIndex));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
@@ -8951,7 +8968,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 排队消息是针对回退前的旧上下文写的,重发会排到它们后面,顺序错乱;先让用户处理队列。
     if (
       queueEditingRef.current
-      || remoteSessionStore.getInputProjection(sessionId).pendingQueue.length > 0
+      || remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
       || outboxRef.current.length > 0
     ) {
       setError(t('session.messageEdit.queueNotEmpty'));
@@ -9016,11 +9035,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [cancelMessageEdit, latestLoadedUserClientId, messageEditing]);
 
   // 编辑期间另一台控制端往队列里加了消息 → 与「队列非空不可编辑」同口径,退出编辑。
-  const pendingQueueCount = inputProjection.pendingQueue.length;
+  // 忽略瞬态 remote-exec-bg 后台命令退出唤醒，避免打断用户正在输入的编辑内容。
+  const hasBlockingPendingQueue = useMemo(
+    () => inputProjection.pendingQueue.some((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId)),
+    [inputProjection.pendingQueue],
+  );
   useEffect(() => {
     if (!messageEditingRef.current || messageEditSubmittingRef.current) return;
-    if (pendingQueueCount > 0) cancelMessageEdit();
-  }, [cancelMessageEdit, messageEditing, pendingQueueCount]);
+    if (hasBlockingPendingQueue) cancelMessageEdit();
+  }, [cancelMessageEdit, hasBlockingPendingQueue, messageEditing]);
 
   /** 页面已不在前台的收尾:按该任务草稿库的现状幂等合并(见 mergeMessageEditDraft)。 */
   function persistMessageEditDraft(draftSessionId: string, input: { stash: ComposerDocument; replacement: ComposerDocument | null }) {
@@ -9055,7 +9078,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerDocumentHasContent(document) && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0) {
       return;
     }
-    if (remoteSessionStore.getInputProjection(sessionId).pendingQueue.length > 0 || outboxRef.current.length > 0) {
+    if (
+      remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
+      || outboxRef.current.length > 0
+    ) {
       setError(t('session.messageEdit.queueNotEmpty'));
       return;
     }
@@ -11666,8 +11694,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 else setSearchOpen(true);
               }}
               pendingCount={pending.length}
-              queueCount={inputProjection?.pendingQueue.length ?? 0}
-              queuePaused={inputProjection?.queuePaused ?? false}
+              queueCount={visiblePendingQueue.length}
+              queuePaused={(inputProjection?.queuePaused ?? false) && visiblePendingQueue.length > 0}
               remoteUnavailableReason={remoteUnavailableReason}
               searchOpen={searchOpen}
               title={isDeviceAccessRevoked
@@ -12969,7 +12997,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Pencil color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                   <Text numberOfLines={1} style={styles.queueEditBarText}>
                     {(() => {
-                      const index = inputProjection.pendingQueue
+                      const index = visiblePendingQueue
                         .findIndex((item) => item.clientId === queueEditing.clientId);
                       return index >= 0 ? t('session.screen.editingQueueMessageNumbered', { index: index + 1 }) : t('session.screen.editingQueueMessage');
                     })()}
