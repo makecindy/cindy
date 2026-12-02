@@ -146,11 +146,6 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
-      "off": "Nonaktif di rute ini",
-      "unavailable": "Belum tersambung atau model ini tidak bisa dipilih saat ini",
-      "limited": "Kuota habis",
-      "tight": "Kuota 5 jam hampir habis, jadi dilewati dulu",
-      "noVision": "Pesan berisi gambar, tetapi sumber ini tidak bisa membaca gambar",
       "expiringQuota": "Sisa kuota {{left}}%, direset {{reset}}; pakai ini dulu",
       "expiring": "Diurutkan paling atas berdasarkan kuota",
       "order": "Sumber tersedia yang paling atas",
@@ -174,12 +169,16 @@
       "autoBalance": "Mengambil beban saat sumber lain ketat atau sibuk",
       "autoBalanceQuota": "Diseimbangkan berdasarkan sisa kuota dan beban ({{left}}% kuota tersisa)",
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
-      "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai"
+      "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
+      "off": "Nonaktif di rute ini",
+      "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
+      "limited": "Kuota habis",
+      "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",
+      "noVision": "Pesan berisi gambar, dan model ini tidak bisa melihat gambar"
     },
     "picker": {
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai tugas ini; model tidak diganti.",
-      "selectedRouteUnavailable": "Rute yang dipilih tidak memiliki sumber yang bisa dipakai saat ini. Pesan tidak dikirim.",
       "chooseUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai; tidak dipilih.",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
@@ -187,7 +186,8 @@
       "autoTab": "Otomatis",
       "routeDefault": "Pengaturan default rute",
       "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan default rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan default rute \"{{name}}\" tetap tidak berubah"
+      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan default rute \"{{name}}\" tetap tidak berubah",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim."
     },
     "anotherDevice": "Komputer lain",
     "sourceRouteTitle_one": "{{name}} · Rute Pintar ({{count}} sumber)",
