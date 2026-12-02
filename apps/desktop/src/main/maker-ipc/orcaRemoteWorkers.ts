@@ -762,6 +762,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
    * 涉及会话的操作改走运行设备；其余依赖原样透传。
    */
   function wrapTeamDeps(base: OrcaTeamServiceDeps): OrcaTeamServiceDeps {
+    const unsupportedQueue = {
+      ok: false,
+      errorCode: 'UNSUPPORTED_CAPABILITY',
+      message: 'Lead 无法查看或修改远端 Worker 的待发队列。请在执行设备上打开已获授权的原任务，查看或处理待发消息。',
+    } as const;
     const remote = (sessionId: string) => runtime.isRemote(sessionId);
     const wrapped: OrcaTeamServiceDeps = {
       ...base,
@@ -948,18 +953,10 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         remote(sessionId) ? false : base.getWorkerQueuePaused(sessionId),
       getSessionQueueSnapshot: async (sessionId) =>
         (await isRemoteWorker(sessionId))
-          ? {
-              pendingQueue: [],
-              steeringClientIds: [],
-              consumingClientIds: [],
-              inspectionMessages: [],
-              isWorking: runtime.isTurnRunning(sessionId),
-              willQueue: runtime.isTurnRunning(sessionId),
-              queuePaused: false,
-            }
+          ? unsupportedQueue
           : base.getSessionQueueSnapshot(sessionId),
       ensureWorkerQueueRestored: async (sessionId) =>
-        (await isRemoteWorker(sessionId)) ? false : base.ensureWorkerQueueRestored(sessionId),
+        (await isRemoteWorker(sessionId)) ? unsupportedQueue : base.ensureWorkerQueueRestored(sessionId),
       removeQueuedMessage: (sessionId, clientId, expected) =>
         remote(sessionId) ? false : base.removeQueuedMessage(sessionId, clientId, expected),
       replaceQueuedMessage: (sessionId, clientId, next, expected) =>

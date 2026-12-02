@@ -712,7 +712,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   // ─── 被控端 ────────────────────────────────────────────────────────────────
 
-  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
     const session = this.requireSession(dst);
     const peer = this.peer(dst);
     const offer = peer.offers.get(requestId) ?? null;
@@ -727,6 +727,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const accepted = offer && !isScopedPeer(dst) && !this.pushDeflateRejected.has(dst) ? acceptedPushDeflateDictionaries(offer.capabilities) : [];
     peer.pushDictionary = accepted.length > 0 ? Math.max(...accepted) : undefined;
     peer.sentAt = performance.now();
+    return false;
   }
 
   sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
