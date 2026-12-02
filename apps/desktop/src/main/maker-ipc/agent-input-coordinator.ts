@@ -69,6 +69,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  canRecoverDirectSessionOrigin,
   isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -109,7 +110,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
@@ -654,7 +655,7 @@ export interface AgentInputCoordinatorDeps {
    * attemptToken is an existing automatic recovery owner: stash once in its
    * bookkeeping instead of persisting an error that recovery is still handling.
    */
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => void;
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => string | void;
   /** 已落库但 vendor reject：宿主可关掉卡住的原生会话，等用户重试再换窗。 */
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
@@ -1496,8 +1497,12 @@ export class AgentInputCoordinator {
   }
 
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
-    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
-    if (item.createOpts.orcaRole || (item.origin?.kind !== 'session' && !isIndependentSchedulerOrigin(item.origin))) return () => {};
+    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>,
+    options?: { allowTrustedHostDirect?: boolean }): () => void {
+    const trustedOrigin = canRecoverDirectSessionOrigin(item.origin)
+      || Boolean(item.sourcePlugin)
+      || options?.allowTrustedHostDirect === true;
+    if (item.createOpts.orcaRole || !trustedOrigin) return () => {};
     return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
   }
 
@@ -2072,11 +2077,10 @@ export class AgentInputCoordinator {
     // 排队/直发,不丢任务只丢陈旧副本。
     const restorable = boundaryFilteredItems.filter((item) => {
       if (existingIds.has(item.clientId)) return false;
-      // V1 private messages and delegation commands have no delivery owner in
-      // V2. Discard before transcript persistence/accepted callbacks: rejecting
-      // them there would leave a terminal error and block the following input
-      // (#10239). Completion receipts are still valid and must be retained.
-      if (isUnrestorableLegacyBotQueueClientId(item.clientId)) {
+      // V1 private messages, delegation commands, and ephemeral remote-exec
+      // background job wakeups (whose ShellSession dies on restart) cannot be
+      // meaningfully restored. Discard before persistence/accepted callbacks.
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId) || isRemoteExecBackgroundWakeupClientId(item.clientId)) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         return false;
       }
@@ -3839,6 +3843,17 @@ export class AgentInputCoordinator {
       );
       state.queueEditLocks = [];
     } else {
+      // Ephemeral remote-exec background job exit wakeups must not keep a
+      // stopped task paused (the UI hides them, and abort invalidates the job).
+      const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
+      if (droppedWakeups.length > 0) {
+        state.pendingQueue = state.pendingQueue.filter((q) => !isRemoteExecBackgroundWakeupClientId(q.clientId));
+        const droppedIds = new Set(droppedWakeups.map((q) => q.clientId));
+        state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => !droppedIds.has(id));
+        for (const item of droppedWakeups) {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        }
+      }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
       state.queueEditLocks = state.queueEditLocks.filter((id) => queuedIds.has(id));
     }
@@ -5137,10 +5152,22 @@ export class AgentInputCoordinator {
    * The live event delivers the ID; future projection reads must retain the same identity.
    * Keep the message with it so a different dispatch/sticky error cannot inherit the row.
    */
-  bindErrorPersistId(sessionId: string, persistId: string, message: string): void {
+  bindErrorPersistId(
+    sessionId: string,
+    persistId: string,
+    message: string,
+    opts?: { emit?: boolean },
+  ): void {
     const state = this.states.get(sessionId);
-    if (!persistId || !message || !state?.error || state.error !== message) return;
-    state.errorPersistBinding = { message, persistId };
+    if (!persistId || !message || !state?.error) return;
+    const redactedStateError = redactSensitiveText(state.error);
+    const redactedMessage = redactSensitiveText(message);
+    if (state.error !== message && redactedStateError !== message && redactedStateError !== redactedMessage) return;
+    const changed =
+      state.errorPersistBinding?.persistId !== persistId ||
+      state.errorPersistBinding?.message !== state.error;
+    state.errorPersistBinding = { message: state.error, persistId };
+    if (opts?.emit && changed) this.emit(sessionId);
   }
 
   /**
@@ -5806,7 +5833,7 @@ export class AgentInputCoordinator {
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
     return [...queued, ...steeringReports]
-      .filter((item) => !isSchedulerManagedInput(item))
+      .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
@@ -9304,7 +9331,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -9320,6 +9347,13 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(state);
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
+    const canBindPersistId = Boolean(
+      persistId &&
+      state.error &&
+      (!message ||
+        state.error === message ||
+        redactSensitiveText(state.error) === redactSensitiveText(message)),
+    );
     if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     if (
       state.activeTurn === null &&
@@ -9330,6 +9364,9 @@ export class AgentInputCoordinator {
       // that attempt ends, the runner settles the failed run; keeping Retry
       // here would block every later fire (and replay outside run accounting).
       this.setActiveTurnRecovery(state, state.recovery.item, { persistedFailure: true });
+      if (canBindPersistId) {
+        state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+      }
       // Reuse normal scheduler failure settlement, including its bounded wait
       // for a paired done, so an old terminal cannot clear the next turn.
       this.markPendingExternalTerminalDone(sessionId, state);
@@ -9337,9 +9374,17 @@ export class AgentInputCoordinator {
       this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-auto-resume-abandoned');
       return;
     }
+    const boundPersistId = Boolean(
+      canBindPersistId &&
+      (state.errorPersistBinding?.persistId !== persistId ||
+        state.errorPersistBinding?.message !== state.error),
+    );
+    if (boundPersistId) {
+      state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+    }
     // cancelPreparedAutoResume 已为队列 / active 变化 emit；纯退避态仍需
     // 单独投影接管结束。没有任何接管状态时保持既有 no-op 语义。
-    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage)) this.emit(sessionId);
+    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage || boundPersistId)) this.emit(sessionId);
   }
 
   private notifyUndispatchedUserTurn(
@@ -9442,8 +9487,13 @@ export class AgentInputCoordinator {
   private persistTerminalSendError(sessionId: string, message: string, attemptToken?: number): void {
     if (!message.trim()) return;
     try {
-      if (attemptToken === undefined) this.deps.persistTerminalSendError?.(sessionId, message);
-      else this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      const persistId =
+        attemptToken === undefined
+          ? this.deps.persistTerminalSendError?.(sessionId, message)
+          : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      if (typeof persistId === 'string' && persistId) {
+        this.bindErrorPersistId(sessionId, persistId, message);
+      }
     } catch (err) {
       log.warn('persistTerminalSendError failed', {
         sessionId,

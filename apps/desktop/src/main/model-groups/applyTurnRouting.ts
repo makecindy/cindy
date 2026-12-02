@@ -87,7 +87,7 @@ export interface RunModelGroupBeforeSendPorts {
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
-  settleAppliedChoice?(sessionId: string, options?: { taskEffort?: boolean; taskEffortLevel?: string }): Promise<void>;
+  settleAppliedChoice?(sessionId: string): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
@@ -168,7 +168,10 @@ export async function runModelGroupBeforeSend(
     if (stored?.choice.kind === 'manual') {
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
     }
-    if (stored?.choice.kind === 'applied') await ports.settleAppliedChoice?.(sessionId);
+    if (stored?.choice.kind === 'applied') {
+      await ports.settleAppliedChoice?.(sessionId);
+      applyingDeferredChoice = false;
+    }
     if (!row || !row.model || (!row.providerId && !applyingDeferredChoice)) return { switched: false };
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
@@ -194,7 +197,7 @@ export async function runModelGroupBeforeSend(
     };
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
-    let deferredBindingOptions: { taskEffort?: boolean; taskEffortLevel?: string } | undefined;
+    let deferredBindingOptions: { taskEffort: boolean; taskEffortLevel?: string } | undefined;
     if (deferred && stored && ports.resolveDeferredSelection) {
       const explicitDeferredTaskEffort = deferred.options.taskEffort === true && !!deferred.options.effort;
       const keepTaskEffort = !deferred.options.effort && !explicitDeferredTaskEffort
@@ -245,9 +248,9 @@ export async function runModelGroupBeforeSend(
           (!target.effort || target.effort === current.effort) &&
           (targetFastMode === undefined || targetFastMode === current.fastMode)) {
         await ports.commitUnchangedDeferredChoice?.(sessionId, {
-          expected: stored.raw, binding: { selection: deferred.selection, pickedKey },
+          expected: stored.raw, binding: { selection: deferred.selection, pickedKey, options: deferredBindingOptions },
         });
-        await ports.settleAppliedChoice?.(sessionId, deferredBindingOptions);
+        await ports.settleAppliedChoice?.(sessionId);
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
         return { switched: false };
       }
@@ -284,7 +287,7 @@ export async function runModelGroupBeforeSend(
 
     const useCrossPath = decision.crossEngine || decision.crossLocation || decision.crossAccount === true || decision.requiresHandoffForWindow === true;
     const modelChoiceCommit = deferred && stored ? {
-      expected: stored.raw, binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target) },
+      expected: stored.raw, binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target), options: deferredBindingOptions },
     } : undefined;
     const choiceOptions = modelChoiceCommit ? { modelChoiceCommit } : {};
     const routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution> = modelChoiceCommit
@@ -372,7 +375,7 @@ export async function runModelGroupBeforeSend(
     commitRoute();
 
     if (applyingDeferredChoice) {
-      await ports.settleAppliedChoice?.(sessionId, deferredBindingOptions);
+      await ports.settleAppliedChoice?.(sessionId);
       if (decisionId) ports.commitDeferredSelection?.(decisionId);
       return { switched: true, decision };
     }
