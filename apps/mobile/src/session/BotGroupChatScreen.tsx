@@ -250,7 +250,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const navigation = useNavigation();
   const { user, accountGeneration } = useAuth();
   const host = useMemo<RemoteResourceHostTarget>(() => ({ deviceId, deviceName: deviceDisplayName(deviceId, deviceName) }), [deviceId, deviceName]);
-  const chat = useBotGroupChat(host, groupId, threadRootId);
+  const chat = useBotGroupChat(host, groupId, threadRootId, notificationResponse);
   const identity = useBotGroupIdentities(deviceId);
   const resolveMedia = useBotGroupRemoteMedia(deviceId);
   const focused = useIsFocused();
@@ -584,13 +584,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         restoreOffset.current ?? ((floatingHeader ? headerHeight : 0) + spacing.md));
       return;
     }
+    // Cached history may predate a pushed message; wait for the verified read before paging or alerting.
+    if (chat.verified === false) return;
     if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
       Alert.alert(t('groupChat.quote.unavailable')); setJumpTarget(''); return;
     }
     loadForJump.current = true; jumpAttempts.current++;
     void chat.loadOlder().catch(error => { report(error, 'groupChat.loadFailedTitle'); setJumpTarget(''); })
       .finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight]);
+  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
