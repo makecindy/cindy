@@ -237,7 +237,7 @@ async function submit(options: {
   sourcePinned?: boolean;
   sourcePinnedDraft?: Pick<
     draftStore.NewMakerDraft,
-    'deviceLinkDeviceId' | 'remoteHostId' | 'sourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'
+    'deviceLinkDeviceId' | 'remoteHostId' | 'sourcePinned' | 'remoteTargetSourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'
   >;
   /** 草稿那台电脑的模型目录读到哪一步；默认 ready。 */
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
@@ -441,6 +441,7 @@ async function submit(options: {
         deviceLinkDeviceId: options.deviceId ?? null,
         remoteHostId: options.remoteHostId ?? null,
         sourcePinned: options.sourcePinned ?? false,
+        remoteTargetSourcePinned: options.deviceId || options.remoteHostId ? (options.sourcePinned ?? false) : false,
         remoteModelChoice: undefined,
         pluginEngine: null,
         pluginEngineSourcePinned: false,
@@ -1530,24 +1531,37 @@ describe('homepage submission to Main admission and first-message handoff', () =
     },
   );
 
-  // Review #14634 P2 (unit): existing submission tests never combined a stashed unpinned local
-  // remoteModelChoice (computer A) with switching the task target to controlled computer B and
-  // manually pinning a provider on B. Minimal failure: isDraftSourcePinned read stashed A's false
-  // instead of B's pinned selection, causing send and goal on B to route to another provider.
-  it.each(['send', 'goal'] as const)(
-    'uses manually pinned provider on controlled computer B for %s while preserving stashed remote A default',
-    async (entry) => {
+  // Review #14634 P2 (unit): existing submission tests stopped after returning to stashed A.
+  // Minimal failure: (a) local Codex starts unpinned, stashes unpinned remote A, switches to
+  // controlled computer B and manually pins a provider on B — B must stay pinned, yet after
+  // reload and removing A, restored local Codex must remain unpinned and resume implicit routing
+  // on both send and goal; (b) reverse: local Codex starts pinned, B chooses a provider route
+  // (unpinned) — B must route, yet after reload and removing A, restored local Codex stays pinned.
+  it.each([
+    { entry: 'send' as const, localInitiallyPinned: false },
+    { entry: 'goal' as const, localInitiallyPinned: false },
+    { entry: 'send' as const, localInitiallyPinned: true },
+    { entry: 'goal' as const, localInitiallyPinned: true },
+  ])(
+    'isolates controlled computer B pinning from local Codex default ($entry / localPinned=$localInitiallyPinned) through removing stashed remote A',
+    async ({ entry, localInitiallyPinned }) => {
       const storage = new Map<string, string>();
-      vi.stubGlobal('window', { localStorage: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value),
-        removeItem: (key: string) => storage.delete(key),
-      } });
-      const ownerId = 'controlled-b-pin-owner';
+      const stubDraftStorage = () => {
+        vi.stubGlobal('window', { localStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => storage.set(key, value),
+          removeItem: (key: string) => storage.delete(key),
+        } });
+      };
+      stubDraftStorage();
+      const ownerId = `controlled-b-pin-owner-${entry}-${String(localInitiallyPinned)}`;
       draftStore.__resetForTest();
       try {
         draftStore.setNewMakerDraftOwner(ownerId);
-        // 1. Local task holds an unpinned remote default on computer A.
+        // 1. Start from local Codex with its original pinned/unpinned state, then stash unpinned remote A.
+        draftStore.patchVendorPrefs('codex', { model: modelId, providerId });
+        draftStore.switchVendor('codex');
+        draftStore.patchDraft({ sourcePinned: localInitiallyPinned });
         draftStore.patchDraft({
           agentDeviceId: 'computer-a',
           agentDeviceName: 'Computer A',
@@ -1561,9 +1575,9 @@ describe('homepage submission to Main admission and first-message handoff', () =
             fastMode: false,
             sourcePinned: false,
           },
-          sourcePinned: false,
         });
         expect(draftStore.isDraftSourcePinned(draftStore.getDraft())).toBe(false);
+        expect(draftStore.getDraft().sourcePinned).toBe(localInitiallyPinned);
 
         // 2. Switch task target to controlled computer B (applyDraftTarget sequence).
         draftStore.patchDraft({
@@ -1576,10 +1590,16 @@ describe('homepage submission to Main admission and first-message handoff', () =
         expect(draftStore.getDraft().agentDeviceId).toBeNull();
         expect(draftStore.getDraft().remoteModelChoice?.deviceId).toBe('computer-a');
 
-        // 3. Manually pick a specific provider on B (handleUnifiedDraftSelect sequence).
-        draftStore.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+        // 3. Apply the opposite pinning choice on B (pin provider when local is unpinned; attach route when local is pinned).
+        const pinOnB = !localInitiallyPinned;
+        if (pinOnB) {
+          draftStore.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+        } else {
+          draftStore.patchDraft({ modelGroup: null, sourcePinned: false });
+        }
         const draftOnB = draftStore.getDraft();
-        expect(draftStore.isDraftSourcePinned(draftOnB)).toBe(true);
+        expect(draftStore.isDraftSourcePinned(draftOnB)).toBe(pinOnB);
+        expect(draftOnB.sourcePinned).toBe(localInitiallyPinned);
         expect(draftOnB.remoteModelChoice).toMatchObject({ deviceId: 'computer-a', sourcePinned: false });
 
         const sourceRoutesOnB: ModelGroupsConfig = { routes: [{
@@ -1594,7 +1614,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           route: { agentKind: 'pi', model: modelId, providerId: 'other-on-b' },
           why: 'order', quota: null, trace: [], decisionId: 'prefer-other-b',
         };
-        const result = await submit({
+        const resultOnB = await submit({
           entry,
           deviceId: 'computer-b',
           sourceRoutes: sourceRoutesOnB,
@@ -1604,17 +1624,70 @@ describe('homepage submission to Main admission and first-message handoff', () =
           model: modelId,
           providers: [provider(providerId, ['medium']), provider('other-on-b', ['medium'])],
         });
-        expect(result.errors).toEqual([]);
-        expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
-        const createdOnB = result.invokeRemote.mock.calls.find((call) => call[1] === 'maker:create-session');
+        expect(resultOnB.errors).toEqual([]);
+        const createdOnB = resultOnB.invokeRemote.mock.calls.find((call) => call[1] === 'maker:create-session');
         expect(createdOnB?.[0]).toBe('computer-b');
-        expect(createdOnB?.[2]?.[0]).toMatchObject({ agentKind: 'pi', providerId, model: modelId });
+        if (pinOnB) {
+          expect(resultOnB.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+          expect(createdOnB?.[2]?.[0]).toMatchObject({ agentKind: 'pi', providerId, model: modelId });
+        } else {
+          expect(resultOnB.environment.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:b-route' }, expect.anything());
+          expect(createdOnB?.[2]?.[0]).toMatchObject({ agentKind: 'pi', providerId: 'other-on-b', model: modelId });
+        }
 
-        // 4. Returning to a local task restores stashed computer A with its unpinned state intact.
+        // 4. Return to local, reload from shared storage, and remove computer A: restored local Codex
+        //    must keep its original pinned/unpinned routing behavior on both send and goal.
+        stubDraftStorage();
         draftStore.patchDraft({ deviceLinkDeviceId: null, deviceLinkDeviceName: null, workingDir: null });
         expect(draftStore.getDraft().agentDeviceId).toBe('computer-a');
-        expect(draftStore.getDraft().remoteModelChoice).toMatchObject({ deviceId: 'computer-a', sourcePinned: false });
         expect(draftStore.isDraftSourcePinned(draftStore.getDraft())).toBe(false);
+
+        draftStore.__reloadForTest();
+        draftStore.setNewMakerDraftOwner(ownerId);
+        expect(draftStore.clearUnavailableRemoteAgentDevice('computer-a')).toBe(true);
+        const restoredLocal = draftStore.getDraft();
+        expect(restoredLocal.vendor).toBe('codex');
+        expect(restoredLocal.sourcePinned).toBe(localInitiallyPinned);
+        expect(draftStore.isDraftSourcePinned(restoredLocal)).toBe(localInitiallyPinned);
+
+        const makeCodexProvider = (id: string) => {
+          const item = provider(id, ['medium']);
+          item.agents = ['codex'];
+          item.models = { ...item.models, codex: item.models.pi };
+          return item;
+        };
+        const localCodexProviders = [makeCodexProvider(providerId), makeCodexProvider('local-b')];
+        const sourceRoutesLocal: ModelGroupsConfig = { routes: [{
+          id: 'src:local-codex-after-b', name: modelId, strategy: 'order', parent: { id: 'merged-local', name: 'Merged Local' },
+          candidates: [
+            { agentKind: 'codex', providerId: 'local-b', model: modelId },
+            { agentKind: 'codex', providerId, model: modelId },
+          ],
+        }] };
+        const routePrefersLocalB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged Local', modelName: modelId, sourceName: 'Local B',
+          route: { agentKind: 'codex', model: modelId, providerId: 'local-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-local-b',
+        };
+        const resultOnLocal = await submit({
+          entry,
+          agentKind: 'codex',
+          sourceRoutes: sourceRoutesLocal,
+          modelGroupRoute: routePrefersLocalB,
+          sourcePinnedDraft: restoredLocal,
+          providerId,
+          model: modelId,
+          providers: localCodexProviders,
+          backendProviders: localCodexProviders,
+        });
+        expect(resultOnLocal.errors).toEqual([]);
+        if (localInitiallyPinned) {
+          expect(resultOnLocal.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+          expect(resultOnLocal.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'codex', providerId, model: modelId });
+        } else {
+          expect(resultOnLocal.environment.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:local-codex-after-b' }, expect.anything());
+          expect(resultOnLocal.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'codex', providerId: 'local-b', model: modelId });
+        }
       } finally {
         draftStore.__resetForTest();
         vi.unstubAllGlobals();

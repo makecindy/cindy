@@ -3056,7 +3056,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.deviceLinkDeviceId, draft.remoteHostId, draft.sourcePinned, draft.remoteModelChoice?.sourcePinned, draft.pluginEngine, draft.pluginEngineSourcePinned],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.deviceLinkDeviceId, draft.remoteHostId, draft.sourcePinned, draft.remoteTargetSourcePinned, draft.remoteModelChoice?.sourcePinned, draft.pluginEngine, draft.pluginEngineSourcePinned],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -4319,7 +4319,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine) {
           patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
         }
-      } else if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
+      } else if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !isDraftSourcePinned(getDraft())) {
         patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
       }
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────

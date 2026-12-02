@@ -253,11 +253,16 @@ export interface NewMakerDraft {
    */
   modelGroup: ModelGroupSelection | null;
   /**
-   * 用户在某个供应商自己那一格里选的模型(「只用这一家」，2026-11-30 用户裁决)：它已经并进一条合并的供应商时，
+   * 本机内置模型的固定来源标记（「只用这一家」，2026-11-30 用户裁决）：它已经并进一条合并的供应商时，
    * 也不交给那条路由。缺省 false——升级前存下的草稿没有这个标记，照旧算作交给路由(implicitSourceRouteSelection)，
    * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由、插件模型或插件引擎即清除。
    */
   sourcePinned: boolean;
+  /**
+   * 受控电脑 / SSH 任务草稿的窗口内固定来源标记（与 `deviceLinkDeviceId` / `remoteHostId` 同生命周期，
+   * 不写入跨窗口默认偏好，切换目标或重载时归 false），避免在受控目标上的选择改写本机默认 `sourcePinned`。
+   */
+  remoteTargetSourcePinned?: boolean;
   /**
    * 新任务选中的插件引擎(docs/plans/acp-plugin-bridge.md)：记住为新任务默认，选任何内置模型、插件模型
    * 或模型组即清除。底下的内置模型设置保留；引擎被停用、卸载或报告不可用时按没选处理，用回它们。
@@ -386,6 +391,7 @@ function makeDefault(): NewMakerDraft {
     pluginModel: null,
     modelGroup: null,
     sourcePinned: false,
+    remoteTargetSourcePinned: false,
     pluginEngine: null,
     pluginEngineSourcePinned: false,
   };
@@ -686,6 +692,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     pluginModel: sanitizePluginModel(r.pluginModel),
     modelGroup: sanitizeModelGroupSelection(r.modelGroup),
     sourcePinned: r.sourcePinned === true,
+    remoteTargetSourcePinned: false,
     pluginEngine: syncedPluginEngine,
     pluginEngineSourcePinned: Boolean(syncedPluginEngine && r.pluginEngineSourcePinned === true),
   };
@@ -974,7 +981,11 @@ function scheduleWrite(
     currentDraft = mergeStoredTuple(storedDefaultTuplePreference);
   }
   try {
-    window.localStorage.setItem(storageKey(), JSON.stringify({ ...currentDraft, vendor: persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) }));
+    const { remoteTargetSourcePinned: _windowLocalPinned, ...persistedDraft } = currentDraft;
+    window.localStorage.setItem(
+      storageKey(),
+      JSON.stringify({ ...persistedDraft, vendor: persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) }),
+    );
     preferenceSyncFallback = null;
   } catch {
     // localStorage 满 / 私密窗口禁写——忽略,不影响内存状态。
@@ -1268,14 +1279,26 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   if (!next.pluginEngine) {
     next.pluginEngineSourcePinned = false;
   }
-  const remoteChoiceActive = !next.deviceLinkDeviceId && !next.remoteHostId && Boolean(next.remoteModelChoice);
-  if (
+  const taskTargetChanged =
+    currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId ||
+    currentDraft.remoteHostId !== next.remoteHostId;
+  const isRemoteTaskTarget = Boolean(next.deviceLinkDeviceId || next.remoteHostId);
+  if (taskTargetChanged) {
+    next.remoteTargetSourcePinned = false;
+  }
+  if (isRemoteTaskTarget) {
+    if ('sourcePinned' in normalizedPatch) {
+      next.remoteTargetSourcePinned = normalizedPatch.sourcePinned === true;
+      // 受控电脑 / SSH 任务草稿的固定状态仅作用于当前目标，不改写本机默认 `sourcePinned`。
+      next.sourcePinned = currentDraft.sourcePinned;
+    }
+  } else if (
     'sourcePinned' in normalizedPatch &&
     normalizedPatch.sourcePinned === false &&
-    remoteChoiceActive &&
+    next.remoteModelChoice &&
     !('remoteModelChoice' in normalizedPatch)
   ) {
-    next.remoteModelChoice = { ...next.remoteModelChoice!, sourcePinned: false };
+    next.remoteModelChoice = { ...next.remoteModelChoice, sourcePinned: false };
     next.sourcePinned = currentDraft.sourcePinned;
   }
   // 换目标设备(含本机 ↔ 被控设备、被控设备 A ↔ B)→ 丢掉 Worker 富配置,只留
@@ -1475,18 +1498,18 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
 
 /**
  * 当前任务目标实际生效来源是否由用户或工具显式固定到单个供应商（不经隐式供应商路由改派）。
- * - 被控电脑 / SSH 任务草稿不使用本机暂存的 `remoteModelChoice` 或 `pluginEngine`，直接读当前草稿 `sourcePinned`。
+ * - 被控电脑 / SSH 任务草稿读窗口内独立的 `remoteTargetSourcePinned`，与本机默认 `sourcePinned` 互不覆盖。
  * - 本机任务草稿按实际生效来源分别取值：插件引擎读 `pluginEngineSourcePinned`，远程内置读
  *   `remoteModelChoice.sourcePinned`（缺省时兼容旧版根级 `sourcePinned`，显式 `false` 原样尊重），本机内置读 `sourcePinned`。
  */
 export function isDraftSourcePinned(
   draft: Pick<
     NewMakerDraft,
-    'deviceLinkDeviceId' | 'remoteHostId' | 'sourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'
+    'deviceLinkDeviceId' | 'remoteHostId' | 'sourcePinned' | 'remoteTargetSourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'
   >,
 ): boolean {
   if (draft.deviceLinkDeviceId || draft.remoteHostId) {
-    return draft.sourcePinned === true;
+    return draft.remoteTargetSourcePinned === true;
   }
   if (draft.pluginEngine) {
     return typeof draft.pluginEngineSourcePinned === 'boolean'

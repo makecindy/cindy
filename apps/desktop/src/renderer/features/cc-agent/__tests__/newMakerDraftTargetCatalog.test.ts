@@ -74,7 +74,7 @@ function callback<T>(name: string, bindings: Record<string, unknown>): T {
   return compile<T>(name, node => ts.isVariableDeclaration(node) && node.name.getText(source) === name
     && node.initializer && ts.isCallExpression(node.initializer)
     ? node.initializer.arguments[0]
-    : undefined, bindings);
+    : undefined, { isDraftSourcePinned: taskDraft.isDraftSourcePinned, ...bindings });
 }
 // 目标目录里**可选**的型号清单:与路由同一份过滤(新路由准入 + 被控端自己的显示/隐藏)。
 function selectableProviders(
