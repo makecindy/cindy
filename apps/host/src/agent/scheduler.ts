@@ -10,7 +10,7 @@ import { ownerGeneration, ownerScopedPath } from '../../../desktop/src/main/owne
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
 import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
-import { stabilizeHookCommand } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
+import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
@@ -70,8 +70,12 @@ export interface HostSchedulerPorts extends TaskPorts {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
   };
+  /** Optional dedicated-session provisioning callback for `schedule_create({ dedicatedSession })`. */
+  provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
+  /** Active owner's plugin skill projection target (`<approvalStateRoot>/agent-skills/skills` + confirmed registry lookup). */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -438,7 +442,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     resolveSessionWorkDir: async (sessionId: string) => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
     stabilizeCommand: async ({ command, workingDir }: { command: string; workingDir?: string }) => {
       await assertPreRunHookCommandSyntax(command);
-      return stabilizeHookCommand(command, workingDir);
+      return stabilizeHookCommand(
+        command,
+        workingDir,
+        undefined,
+        undefined,
+        ports.resolvePluginSkillProjection?.(),
+      );
     },
   };
   const sharedOperations = createScheduleOperations({
@@ -517,8 +527,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         resume: (id: string) => importingCompanionAutomation.run(true, () => scheduler.resume(id)),
       };
     },
-    mcp: { getScheduler, listModels, supportsScheduleDesktopNotification, hookScript } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>,
+    mcp: {
+      getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
+      ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
+    } satisfies
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();
@@ -526,7 +539,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
       stopping = false;
-      return host.startScheduler({ ...deps, logger: ports.logger });
+      return host.startScheduler({
+        resolvePluginSkillProjection: ports.resolvePluginSkillProjection,
+        ...deps,
+        logger: ports.logger,
+      });
     },
     beginStop() { stopping = true; },
     async stop() {

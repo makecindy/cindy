@@ -78,19 +78,19 @@
       "source": "src/responses/custom-tool-compat.ts",
       "target": "src/upstream/responses/custom-tool-compat.ts",
       "upstreamSha256": "1545dee0ee7f29d0c489dc4bf3975984fd9648dbca5de50effc97f7df9adc024",
-      "portedSha256": "d223fcb889bf3e529dcc4b7535edd0605f7068c37af5ae0a78482bfe65940500"
+      "portedSha256": "bdaeb85952f60ea0f7d3d40071fe29cdf52527184e4f6c1290265570bb03070b"
     },
     {
       "source": "src/responses/function-call-compat.ts",
       "target": "src/upstream/responses/function-call-compat.ts",
       "upstreamSha256": "642c72c2d9aeaad9c6840059eaab33e3729733447ac746197ad122e3c18b779b",
-      "portedSha256": "642c72c2d9aeaad9c6840059eaab33e3729733447ac746197ad122e3c18b779b"
+      "portedSha256": "b062a844ac475fc7a3b57f01b2ee88edac32df19add4a724336788cc56a1263a"
     },
     {
       "source": "src/responses/namespace-tool-compat.ts",
       "target": "src/upstream/responses/namespace-tool-compat.ts",
       "upstreamSha256": "29ab7614e0757cde8bf81ad86da407afc8cb6d05027da22375fcca9a95de63b0",
-      "portedSha256": "29ab7614e0757cde8bf81ad86da407afc8cb6d05027da22375fcca9a95de63b0"
+      "portedSha256": "310c360bb72dbb5bc4510eace6e898b204308acedaaab64791926254a96441e4"
     },
     {
       "source": "src/responses/tool-groups.ts",
@@ -150,7 +150,7 @@
       "source": "src/server/responses-self-named-namespace-scrub.ts",
       "target": "src/upstream/server/responses-self-named-namespace-scrub.ts",
       "upstreamSha256": "fe4a833cbc6ba27664fb7f4892a9ac6982b1dc3c84d5a950f08955dbbdd7560a",
-      "portedSha256": "fe4a833cbc6ba27664fb7f4892a9ac6982b1dc3c84d5a950f08955dbbdd7560a"
+      "portedSha256": "2fc719536aaed839943a7030e7e435506e2230ab2738dc41cbef057c370fed5c"
     },
     {
       "source": "src/server/responses-snapshot-codec.ts",

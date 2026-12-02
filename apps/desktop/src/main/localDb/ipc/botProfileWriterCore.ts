@@ -141,7 +141,14 @@ async function folderSourcesUnchanged(
  * so any save leaves editable SOUL.md / USER.md. Idempotent: an existing SOUL.md
  * means the Home exists and nothing is touched.
  */
-export interface RestoredBotOrigin { templateId?: unknown; avatarFallback?: boolean; replacesUnfinishedMeeting?: true; allowSameName?: true; assertCurrent?: () => void }
+export interface RestoredBotOrigin {
+  templateId?: unknown;
+  avatarFallback?: boolean;
+  replacesUnfinishedMeeting?: true;
+  allowSameName?: true;
+  assertCurrent?: () => void;
+  onMissingDefaultModel?: () => void;
+}
 
 
 export async function findExistingCindyRow(client: Client) {
@@ -467,11 +474,15 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     // Compare the same representation so unrelated edits do not validate stale routes.
     const modelSelectionChanged = botProfileModelSelectionChanged(normalizeBotModelCapabilitiesOrThrow(previous), normalizedNextConfig);
     const acceptsModelSelection = modelSelectionChanged || acceptsSavedModel;
-    if (acceptsModelSelection) {
+    // A retry still needs a usable default even if an earlier restore already cleared the overrides.
+    const reportMissingDefault = !normalizedNextConfig.modelOverride && !normalizedNextConfig.modelChainOverride
+      ? restored?.onMissingDefaultModel : undefined;
+    if (acceptsModelSelection || reportMissingDefault) {
       const primary = (await ports.readEffectiveBotModelChain(normalizedNextConfig))[0];
       owner.assertCurrent();
       if (!primary || !await ports.validateTaskModel(primary)) {
-        throwIpcError('INVALID_PARAMS', 'Model route unavailable');
+        if (!reportMissingDefault) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
+        reportMissingDefault();
       }
       owner.assertCurrent();
     }

@@ -15,16 +15,19 @@ import {
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
+import { createLogger } from '../logger.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
 import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitationRoute, agentNetSharingRoute,
   listAgentNetProviderShares, rememberAgentNetSharingAliases, rememberAgentNetSharingGuest, rememberAgentNetSharingHost,
   rememberAgentNetSharingService, requestAgentNetSharing, retireAgentNetSharingGuest, selectedAgentNetSharingRoute,
-  forgetAgentNetProviderShareMember,
+  forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority, captureAgentNetProviderShareMemberCommit,
+  type ProviderShareMemberCommit,
   type AgentNetSharingRoute } from './agentNetSharing.js';
 import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor } from './agentNetSharing.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
@@ -138,16 +141,34 @@ const listingApi = createProviderShareApi({ captureScope, request: async (path, 
     baseUrl: () => { if (!options.isCurrent()) throw new ProviderShareScopeChangedError(); return getClientEndpoint('deviceLinkApiBaseUrl'); },
     timeoutMs: 1500, transientGatewayRetries: 1, cache: 'no-store', logLabel: '/api/device-link/provider-shares', redactErrorDetails: true,
     allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES });
-  return await listAgentNetProviderShares(received, legacy) ?? legacy();
+  return listAgentNetProviderShares(received, legacy);
 } });
+/** Failures before source construction (for example an unreadable authority
+ * vault) cannot borrow a previous runtime's lease. Retired requests remain inert. */
+async function readProviderShareList<T>(received: boolean, read: () => Promise<T>): Promise<T> {
+  const scope = captureScope();
+  try { return await read(); }
+  catch (error) {
+    if (!scope.isCurrent() || error instanceof ProviderShareListUnavailableError
+      || error instanceof ProviderShareScopeChangedError
+      || error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED') throw error;
+    invalidateAgentNetProviderListAuthority(received);
+    publishProviderShareAuthorityObservation({ received, shareIds: new Set(), unavailableAll: true,
+      incomplete: true, isCurrent: scope.isCurrent });
+    throw new ProviderShareListUnavailableError([], scope.isCurrent);
+  }
+}
 type CreateLink = ProviderShareApi['createLink'];
+type SetMember = ProviderShareApi['setMember'];
 type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string };
-export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
+export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'> & {
   createLink(input: CreateLinkInput, assertCurrent?: () => void): ReturnType<CreateLink>;
+  /** Main-only incarnation proof; never included in the management IPC result. */
+  setMember(...input: Parameters<SetMember>): Promise<Awaited<ReturnType<SetMember>> & { authorityCommit: ProviderShareMemberCommit }>;
 } = {
   ...legacyProviderShareApi,
-  listOwned: () => listingApi.listOwned(),
-  listReceived: () => listingApi.listReceived(),
+  listOwned: () => readProviderShareList(false, () => listingApi.listOwned()),
+  listReceived: () => readProviderShareList(true, () => listingApi.listReceived()),
   async createLink(input, assertCurrent) {
     const scope = captureScope();
     const route = selectedAgentNetSharingRoute('provider-share');
@@ -190,7 +211,16 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
   },
   reject: id => aliasApi('requests', id).api.reject(id),
   withdraw: id => aliasApi('requests', id).api.withdraw(id),
-  setMember: (id, action) => aliasApi('members', id).api.setMember(id, action),
+  async setMember(id, action) {
+    const scope = captureScope();
+    const { route, api } = aliasApi('members', id);
+    const commit = captureAgentNetProviderShareMemberCommit(id, route);
+    const result = await api.setMember(id, action);
+    if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
+    const proof = commit(result.status);
+    return { ...result, authorityCommit: { ...proof,
+      isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
+  },
   async leave(id) {
     const { route, api } = aliasApi('members', id); await api.leave(id);
     forgetAgentNetProviderShareMember(id, route);
@@ -230,6 +260,27 @@ export function resolveAgentNetProviderShareLink(input: string): { invitation: s
   } };
 }
 
+const log = createLogger('provider-share:api');
+const SAFE_REASON_CODE = /^[A-Z0-9_]{1,64}$/;
+
+function classifyLinkedExecutorError(error: unknown): { reason: string; code?: string; status?: number } {
+  const row = error && typeof error === 'object'
+    ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown; message?: unknown }
+    : {};
+  const rawCode = typeof row.code === 'string' && SAFE_REASON_CODE.test(row.code) ? row.code : undefined;
+  const rawStatus = typeof row.status === 'number' && Number.isInteger(row.status) ? row.status
+    : typeof row.statusCode === 'number' && Number.isInteger(row.statusCode) ? row.statusCode : undefined;
+  const message = typeof row.message === 'string' ? row.message : '';
+  const name = typeof row.name === 'string' ? row.name : '';
+  let reason = 'relay_error';
+  if (rawCode === 'GRANT_CHANGED') reason = 'grant_changed_exhausted';
+  else if (rawCode === 'GRANT_DIRECTORY_LIMIT') reason = 'grant_directory_limit';
+  else if (message === 'AGENT_NET_EXECUTOR_LIMIT') reason = 'executor_limit';
+  else if (message === 'INVALID_AGENT_NET_EXECUTOR_GRANT' || message === 'UNCONFIRMED_AGENT_NET_EXECUTOR_GRANT') reason = 'invalid_grant';
+  else if (name === 'TimeoutError' || name === 'AbortError' || rawCode === 'TIMEOUT' || /TIMEOUT/i.test(message)) reason = 'timeout';
+  return { reason, ...(rawCode ? { code: rawCode } : {}), ...(rawStatus !== undefined ? { status: rawStatus } : {}) };
+}
+
 /** Only the share's authenticated host device may authorize a same-account executor. */
 export async function grantProviderShareDelegation(input: {
   shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
@@ -239,8 +290,18 @@ export async function grantProviderShareDelegation(input: {
   const privateGrant = await grantAgentNetProviderExecutor(input); if (privateGrant) return privateGrant;
   if (options.linkedShareExecutor) {
     const scope = captureScope();
-    // An optional transport upgrade must not block a valid V1 delegation.
-    const linkedGrant = await grantLinkedProviderShareExecutor(input, options.signal).catch(() => null);
+    // An optional transport upgrade must not block a valid V1 delegation,
+    // but failures are logged with sanitized classification rather than swallowed silently.
+    let linkedGrant: Awaited<ReturnType<typeof grantLinkedProviderShareExecutor>> = null;
+    try {
+      linkedGrant = await grantLinkedProviderShareExecutor(input, options.signal);
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
+      const info = classifyLinkedExecutorError(error);
+      log.warn(`linked executor Agent-Net grant failed share=${input.shareId.slice(0, 8)} executor=${input.executorDeviceId.slice(0, 8)} reason=${info.reason}`
+        + `${info.code ? ` code=${info.code}` : ''}${info.status !== undefined ? ` status=${info.status}` : ''}; falling back to Device Link`);
+    }
     options.signal?.throwIfAborted();
     if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
     if (linkedGrant) return linkedGrant;

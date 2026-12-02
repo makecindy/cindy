@@ -8,6 +8,7 @@ import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
@@ -45,6 +46,8 @@ export interface SchedulerHostStartDeps {
   resolvePreRunPlugin?: (pluginId: string) => string;
   /** 检查脚本失败时识别「所属插件未安装或未启用」，让失败提示能指向安装。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标（目录 + 已确认实例注册表查找）；用于按同 owner 与已确认逻辑身份重映射跨实例缺失的插件技能 hook 路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
 }
 
 export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {

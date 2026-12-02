@@ -325,6 +325,7 @@
     "nextAgentSwitch": "A próxima muda para {{agent}} · {{model}}",
     "nextModelSelection": "Próxima · {{model}}",
     "createFailedTitle": "Falha ao criar sessão",
+    "fileUploadFailed": "Não foi possível enviar “{{name}}”. {{reason}}",
     "createFailedDefault": "Falha ao criar sessão.",
     "createFailedNotice": "Falha ao criar sessão: {{message}}",
     "backToEdit": "Voltar à edição",

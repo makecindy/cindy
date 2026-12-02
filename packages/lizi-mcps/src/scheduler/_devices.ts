@@ -143,14 +143,17 @@ export async function readOnDevices(
   remote: {
     op: SchedulerRemoteOp;
     args: unknown[];
-    map?: (data: unknown) => unknown;
+    map?: (data: unknown, deviceIds: readonly string[]) => unknown;
   },
   localExtras: Record<string, unknown> = {},
 ): Promise<SchedulerToolResult> {
   const map = remote.map ?? ((data: unknown) => data);
-  const readLocal = async (): Promise<SchedulerRemoteResult> => {
+  const readLocal = async (groupId = "local"): Promise<SchedulerRemoteResult> => {
     try {
-      return { ok: true, data: map(await local(deps.getScheduler())) };
+      const deviceIds = ["local", groupId];
+      const localDeviceId = deps.getLocalDeviceId?.();
+      if (localDeviceId) deviceIds.push(localDeviceId);
+      return { ok: true, data: map(await local(deps.getScheduler()), deviceIds) };
     } catch (err) {
       return { ok: false, ...classifySchedulerError(err) };
     }
@@ -205,7 +208,7 @@ export async function readOnDevices(
             };
           }
           const result = target.local
-            ? await readLocal()
+            ? await readLocal(target.deviceId)
             : await deps
                 .remote!.invoke(target.deviceId, remote.op, remote.args)
                 .then(
@@ -216,6 +219,7 @@ export async function readOnDevices(
                           // 先加前缀再筛选：query 用 deviceId::sessionId 也能命中。
                           data: map(
                             qualifyRemoteSessionIds(r.data, target.deviceId),
+                            [target.deviceId],
                           ),
                         }
                       : r,

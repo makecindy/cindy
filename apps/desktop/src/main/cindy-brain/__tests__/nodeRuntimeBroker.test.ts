@@ -3961,9 +3961,64 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       broker.whenProcessesExited('node-ghost', immediate);
       expect(immediate).toHaveBeenCalledTimes(1);
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
+
+      // Enriched error & diagnostics snapshot expose ghostId/harness and harnessSpawnBlocked accurately.
+      const snapRunning = broker.getDiagnosticsSnapshot();
+      expect(snapRunning.destroyed).toBe(false);
+      expect(snapRunning.byGhost['node-ghost']).toMatchObject({
+        harnessProcessCount: 1,
+        harnessSpawnBlocked: false,
+      });
+      broker.stop('node-ghost');
+      expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']).toMatchObject({
+        harnessSpawnBlocked: true,
+        stopped: true,
+      });
+      await expect(broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true })).rejects.toThrow(
+        /The plugin is stopping or updating; try again after it is enabled.*ghostId=node-ghost.*harness=dsh.*remoteWorkspace=true/,
+      );
     } finally {
       broker.destroyAll();
       vi.useRealTimers();
+    }
+  });
+
+  it('reports startingWorkerEntries cleanly and handles Object.prototype plugin IDs like constructor', async () => {
+    const base = fakeGhost();
+    const ghost: InstalledGhost = {
+      ...base,
+      manifest: { ...base.manifest, id: 'constructor' },
+      dir: '/fake/constructor',
+    };
+    const child = new FakeNodeProcess(undefined, false);
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: (id) => (id === 'constructor' ? ghost : null),
+      spawnProcess,
+    });
+    try {
+      const pending = broker.handleRequest('constructor', rpcRequest('ping'));
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledTimes(1));
+
+      const startingSnap = broker.getDiagnosticsSnapshot();
+      expect(startingSnap.byGhost['constructor']).toMatchObject({
+        workerEntries: ['node/worker.cjs'],
+        startingWorkerEntries: ['node/worker.cjs'],
+      });
+
+      child.emit('spawn');
+      await vi.waitFor(() => expect(child.received).toHaveLength(1));
+
+      const runningSnap = broker.getDiagnosticsSnapshot();
+      expect(runningSnap.byGhost['constructor']).toMatchObject({
+        workerEntries: ['node/worker.cjs'],
+        startingWorkerEntries: [],
+      });
+
+      child.send({ jsonrpc: '2.0', id: child.received[0].id, result: { pong: true } });
+      await expect(pending).resolves.toMatchObject({ ok: true, result: { pong: true } });
+    } finally {
+      broker.destroyAll();
     }
   });
 });
