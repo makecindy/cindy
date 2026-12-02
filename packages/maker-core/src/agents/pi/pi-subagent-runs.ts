@@ -38,6 +38,10 @@ const KILL_CONFIRM_INTERVAL_MS = 200;
 const RENAME_RETRY_ATTEMPTS = 10;
 const RENAME_RETRY_STEP_MS = 25;
 const RENAME_RETRY_MAX_MS = 100;
+/** Windows share-violation retry budget for reading a concurrently replaced file. */
+const READ_RETRY_ATTEMPTS = 5;
+const READ_RETRY_STEP_MS = 10;
+const READ_RETRY_MAX_MS = 50;
 /** Stable wall-clock second for this process incarnation. */
 const OWN_PROCESS_START_TIME_SEC = Math.round(Date.now() / 1000 - process.uptime());
 let controlWriteSequence = 0;
@@ -885,14 +889,27 @@ function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus
   };
 }
 
-async function readSmallJson(file: string): Promise<unknown> {
-  const stat = await fs.lstat(file);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATUS_BYTES) {
+function isTransientFileShareError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+}
+
+async function readSmallJsonOnce(file: string): Promise<unknown> {
+  const preflight = await fs.lstat(file);
+  if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > MAX_STATUS_BYTES) {
     throw new Error('oversized, linked, or non-file subagent status');
   }
-  const handle = await fs.open(file, 'r');
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await fs.open(file, openFlags);
   try {
-    // Bound the actual read as well as the preflight stat: a concurrent writer
+    // Size the read from the opened fd, not the preflight lstat: an atomic
+    // rename between lstat and open swaps in a larger status.json, which is a
+    // normal publish rather than an in-place growth attack.
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_STATUS_BYTES) {
+      throw new Error('oversized, linked, or non-file subagent status');
+    }
+    // Bound the actual read as well as the stat: a concurrent in-place writer
     // must not turn a small status into an unbounded readFile allocation.
     const buffer = Buffer.allocUnsafe(stat.size + 1);
     let used = 0;
@@ -904,6 +921,20 @@ async function readSmallJson(file: string): Promise<unknown> {
     if (used > stat.size) throw new Error('subagent status changed size while reading');
     return JSON.parse(buffer.toString('utf8', 0, used)) as unknown;
   } finally { await handle.close(); }
+}
+
+async function readSmallJson(file: string): Promise<unknown> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readSmallJsonOnce(file);
+    } catch (error) {
+      if (!isTransientFileShareError(error) || attempt >= READ_RETRY_ATTEMPTS - 1) throw error;
+      await new Promise<void>((resolve) => setTimeout(
+        resolve,
+        Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS),
+      ));
+    }
+  }
 }
 
 export function isPiSubagentTerminal(state: PiSubagentRunState): boolean {
@@ -2251,34 +2282,64 @@ async function writeRunControl(
   };
 }
 
+const CONTROL_RECEIPT_TIMEOUT_MS = 2_000;
+
+async function readControlReceipt(receiptFile: string): Promise<boolean | 'missing' | 'transient'> {
+  try {
+    const value = await readSmallJson(receiptFile);
+    await fs.rm(receiptFile, { force: true }).catch(() => undefined);
+    return Boolean(
+      value
+      && typeof value === 'object'
+      && !Array.isArray(value)
+      && (value as Record<string, unknown>).accepted === true,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    if (isTransientFileShareError(error)) return 'transient';
+    return false;
+  }
+}
+
+async function waitForFinalControlReceipt(
+  receiptFile: string,
+  deadline: number,
+): Promise<boolean> {
+  for (;;) {
+    const receipt = await readControlReceipt(receiptFile);
+    if (typeof receipt === 'boolean') return receipt;
+    if (receipt === 'missing') return false;
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 async function waitForControlReceipt(
   root: string,
   runId: string,
   receiptFile: string,
-  timeoutMs = 2_000,
+  timeoutMs = CONTROL_RECEIPT_TIMEOUT_MS,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    try {
-      const value = await readSmallJson(receiptFile);
-      await fs.rm(receiptFile, { force: true }).catch(() => undefined);
-      return Boolean(
-        value
-        && typeof value === 'object'
-        && !Array.isArray(value)
-        && (value as Record<string, unknown>).accepted === true,
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
-    }
+    const receipt = await readControlReceipt(receiptFile);
+    if (typeof receipt === 'boolean') return receipt;
+    let runnerStopped = false;
     try {
       const status = parseStatus(
         await readSmallJson(path.join(root, runId, 'status.json')),
         runId,
       );
-      if (!status || isPiSubagentTerminal(status.state) || isProcessAlive(status.runnerPid) === false) return false;
-    } catch {
-      return false;
+      runnerStopped = !status || isPiSubagentTerminal(status.state) || isProcessAlive(status.runnerPid) === false;
+    } catch (error) {
+      if (!isTransientFileShareError(error)) runnerStopped = true;
+    }
+    if (runnerStopped) {
+      // The runner writes the control receipt before stopping or exiting, so a
+      // terminal status observed right after a 'missing' receipt check may mean
+      // the stop completed between those two reads. Re-check (and keep riding
+      // out transient sharing locks within the remaining deadline) before giving up.
+      return waitForFinalControlReceipt(receiptFile, deadline);
     }
     if (Date.now() >= deadline) return false;
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
@@ -2382,9 +2443,11 @@ export async function controlPiSubagentRuns(
   const outcomes = await Promise.all(written.map(async (entry) => {
     if (!entry) return false;
     // A status without a live runner identity is disk metadata, not proof that
-    // anyone can consume the mailbox. Keep the request for diagnosis but do
-    // not report successful delivery.
-    if (isProcessAlive(entry.run.runnerPid) !== true) return false;
+    // anyone can consume the mailbox. Still check once for a receipt in case a
+    // fast stop already finished and the runner exited before this check.
+    if (isProcessAlive(entry.run.runnerPid) !== true) {
+      return waitForFinalControlReceipt(entry.request.receiptFile, Date.now() + CONTROL_RECEIPT_TIMEOUT_MS);
+    }
     return waitForControlReceipt(root, entry.run.runId, entry.request.receiptFile);
   }));
   return outcomes.filter(Boolean).length;

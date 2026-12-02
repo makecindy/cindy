@@ -213,14 +213,17 @@ function readStore(fp: string): StoreFile {
       }
     }
     const sharedOrigin: NonNullable<StoreFile['sharedOrigin']> = {};
+    let sharedOriginCount = 0;
     if (r.sharedOrigin && typeof r.sharedOrigin === 'object' && !Array.isArray(r.sharedOrigin)) {
       for (const [workspace, channel] of Object.entries(r.sharedOrigin as Record<string, unknown>)) {
         if (
           HOOK_WORKSPACE_ALIAS_RE.test(workspace) &&
           (channel === SHARED_PREF_EDITED || (isChannel(channel) && channel !== SHARED_PREFS_CHANNEL)) &&
-          Object.keys(sharedOrigin).length < SHARED_ORIGIN_MAX
+          sharedOriginCount < SHARED_ORIGIN_MAX
         ) {
           sharedOrigin[workspace] = channel;
+          // 避免每个标记都枚举已接纳的键; 保持 __proto__ 等旧输入的自身键计数语义。
+          if (Object.hasOwn(sharedOrigin, workspace)) sharedOriginCount += 1;
         }
       }
     }
@@ -506,6 +509,30 @@ export function setWorkspacePref(
   const { store, ...result } = applyWorkspacePrefPatch(readStore(fp), channel, teamId, workspace, patch);
   writeStore(fp, store);
   return result;
+}
+
+/** 一次渠道投影只落盘一次; 逐行检查容量, 成功的部分仍提交为待镜像的本机正本。 */
+export function setWorkspacePrefsBatch(
+  channel: HookPrefsChannel,
+  updates: ReadonlyArray<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }>,
+): boolean {
+  if (updates.length === 0) return false;
+  const fp = filePath();
+  let store = readStore(fp);
+  let changed = false;
+  let failure: unknown = null;
+  for (const { teamId, workspace, patch } of updates) {
+    try {
+      store = applyWorkspacePrefPatch(store, channel, teamId, workspace, patch).store;
+      changed = true;
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  // 写入失败时不报告成功; 原文件仍由 writeStore 的原子替换保护。
+  if (changed) writeStore(fp, store);
+  if (failure !== null && !changed) throw failure;
+  return changed;
 }
 
 function needsTeamTombstone(entries: WorkspacePrefsEntry[], row: WorkspacePrefsEntry): boolean {

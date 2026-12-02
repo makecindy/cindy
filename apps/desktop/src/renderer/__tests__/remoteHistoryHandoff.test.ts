@@ -496,6 +496,8 @@ it('reuses settled history across three worker tabs and invalidates changed hist
     const second = render(1);
     render(2);
     expect(render(0)).toBe(first);
+    const advanced = render(0, [...mirrorRows(0), row('newly-persisted')]);
+    expect(advanced.readingTail?.clientId).toBe('newly-persisted');
     const streaming = render(0, [{ ...row('message', true), content: 'live tail' }]);
     expect(JSON.stringify(streaming.items)).toContain('live tail');
     const pending = render(0, [{ ...row('user'), content: 'pending user', isPendingPersist: true }]);

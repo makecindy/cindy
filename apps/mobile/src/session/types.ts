@@ -167,6 +167,12 @@ export interface RemoteSessionModelGroupBinding {
   isSourceRoute?: true;
   autoSwitch: boolean;
   pendingSwitch?: true;
+  /** 用户在本任务内手动调过思考强度；发前/换源时沿用目标档位（不支持时就近钳位）。 */
+  taskEffort?: true;
+  /** 用户手动选定的目标思考强度（多跳换源时按原目标就近钳位）。 */
+  taskEffortLevel?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
+  deferredEffort?: string;
 }
 
 export interface RemoteSessionRuntimeProfile {

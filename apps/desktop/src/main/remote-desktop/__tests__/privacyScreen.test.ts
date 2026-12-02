@@ -525,8 +525,7 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     startAwayGuard({
       excludedWindows: () => {},
       notifyFailure: vi.fn(),
-      // Covers appear only while work needs the screen (displayDemand.ts).
-      needsDisplay: () => true,
+      needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
       screenLocked: () => false,

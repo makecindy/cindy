@@ -64,6 +64,13 @@ export interface AgentRuntimeConfig {
    */
   behaviorFlags?: Record<string, string> | ((ctx: BehaviorFlagsContext) => Record<string, string>);
 
+  /** Local Claude spawn policy for native Messages routes that reject system turns. */
+  needsClaudeMidConversationSystemFallback?: (opts: {
+    sessionId?: string;
+    providerId?: string | null;
+    wireModel: string;
+  }) => boolean | Promise<boolean>;
+
   /**
    * Variables for the commands the agent runs in one task (Cindy input handoff
    * askpass). Harnesses call it only for local tasks of this account: never for

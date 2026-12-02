@@ -1,10 +1,10 @@
 /**
  * 混合余额怎么写(2026-11-30 用户裁决，同日定稿的版式)：选的是一条路由，或一个有几个账号的供应商时——
  *   - 只放得下一个数的地方(任务右下角、模型选择器的分组标题)写「剩余 N%」：不写「平均」，不写重置时间；
- *   - 悬停卡片从上到下：这条路由一共剩多少 → 快到期还没用完的额度(有才出现；它是外面那个沙漏的解释，也是唯一要用户
+ *   - 悬停卡片从上到下：这条路由一共剩多少 → 快过期还没用完的额度(有才出现；它是外面那个沙漏的解释，也是唯一要用户
  *     自己动手的事，所以紧跟在总数后面) → 正在用的那个账号和它各窗口的余额(由调用方给) → 全部来源各剩多少；
- *   - 快到期的额度不逐条标红：收成一块，一句话说有几份，下面只列最急的几个，其余折成「另有 N 份」。
- *   - 「快到期」用一个小饼图表示(同日用户裁决，取代沙漏)：黄色的那一块 = 这份配额还没用完的部分，一眼看出剩得多不多；
+ *   - 快过期的额度不逐条标红：收成一块，一句话说有几份，下面只列最急的几个，其余折成「另有 N 份」。
+ *   - 「快过期」用一个小饼图表示(同日用户裁决，取代沙漏)：黄色的那一块 = 这份配额还没用完的部分，一眼看出剩得多不多；
  *     目的是让用户把配额用足，不是报警，所以外面(指示器、左栏的点、分组标题)只用黄色，不用红色。多久后重置写成字，
  *     只在悬停的内容里按紧急程度着色(一天内黄、六小时内红)。
  * 这里只管写：余额由 features/model-groups/relationGraph.tsx 算好交进来。任务右下角的指示器、模型选择器的悬停提示、
@@ -14,24 +14,14 @@ import React from 'react';
 import type { TFunction } from 'i18next';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
 import { cn } from '@/lib/utils';
 
 import { QUOTA_FILL_COLOR_CLASSES, QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { formatQuotaResetDuration, type UsageCardExpiring } from './usageCardModel';
 
-/** 快到期的那一块最多逐个列几份；再多的折成一句「另有 N 份」。 */
-export const EXPIRING_ROWS = 3;
-
-/** 最急的排前面。 */
-export function sortExpiring(items: readonly UsageCardExpiring[]): UsageCardExpiring[] {
-  return [...items].sort((a, b) => a.resetsAt - b.resetsAt);
-}
-
-/** 这几份快到期的配额平均还剩多少(%)：外面那一个饼图画的就是它。一份都没有时为 null。 */
-export function expiringLeft(items: readonly UsageCardExpiring[]): number | null {
-  if (items.length === 0) return null;
-  return Math.round(items.reduce((sum, item) => sum + item.remaining, 0) / items.length);
-}
+// 排序、折叠条数与外面那个饼图画多少，在各端共用的模块里(Mobile 的选择器与任务菜单同一种写法)。
+export { EXPIRING_ROWS, expiringLeft, sortExpiring };
 
 /**
  * 饼图在各处画多大(px，2026-11-30 用户裁决)：跟在字旁边的(任务右下角的指示器、分组标题、悬停内容里的每一行)都一样大，
@@ -59,7 +49,7 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className 
   );
 }
 
-/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；有额度快到期还没用完时跟一个小饼图和「快到期」。 */
+/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；有额度快过期还没用完时跟一个小饼图和「快过期」。 */
 export function mixedBalanceSegments(balance: RouteBalance, t: TFunction): React.ReactNode[] {
   const left = balance.left ?? 0;
   const level = remainingQuotaLevel(left);
@@ -86,7 +76,7 @@ export function QuotaCardDivider() {
 }
 
 /**
- * 卡片最上面：路由(或供应商)的名字，右边是它一共剩多少；有额度快到期还没用完时紧跟着写出来。
+ * 卡片最上面：路由(或供应商)的名字，右边是它一共剩多少；有额度快过期还没用完时紧跟着写出来。
  * `nowMs`：算「多久后重置」用的此刻。
  */
 export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance: RouteBalance; t: TFunction; nowMs?: number }) {
@@ -148,7 +138,7 @@ export function MixedBalanceMembers({ balance, t, className }: { balance: RouteB
 }
 
 /**
- * 快到期还没用完的额度：一句话说有几份，下面列最急的几个(谁、饼图和还剩多少、多久后重置)，其余折成一句；末尾一行说明为什么要管
+ * 快过期还没用完的额度：一句话说有几份，下面列最急的几个(谁、饼图和还剩多少、多久后重置)，其余折成一句；末尾一行说明为什么要管
  * (重置后不保留)。`plain`：放在模型选择器的悬停提示里时不带卡片的内边距。
  */
 export function QuotaExpiringBlock({ items, nowMs, t, plain = false }: {

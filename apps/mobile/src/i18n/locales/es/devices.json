@@ -53,7 +53,75 @@
       "memory": "Memoria",
       "lastSeen": "Última conexión",
       "deviceId": "ID del dispositivo"
-    }
+    },
+    "quickActionsSection": "Acciones rápidas",
+    "infoSection": "Información del dispositivo",
+    "manageSection": "Administrar",
+    "liveStatus": {
+      "sectionTitle": "Estado en vivo",
+      "refreshA11y": "Actualizar estado en vivo",
+      "loading": "Leyendo estado en vivo…",
+      "updateRequired": "Actualiza Cindy en este equipo para ver el estado en vivo.",
+      "unavailable": "No se puede leer el estado en vivo ahora mismo.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Memoria",
+      "diskLabel": "Disco",
+      "cpuValue": "{{percent}}% · {{cores}} núcleos",
+      "cpuCoresOnly": "{{cores}} núcleos",
+      "memoryValue": "{{available}} libres / {{total}}",
+      "diskValue": "{{free}} libres / {{total}}",
+      "activeNow": "En uso",
+      "idleMinutes": "Inactivo {{count}} min",
+      "idleHours": "Inactivo {{count}} h",
+      "onBattery": "Batería",
+      "onBatteryShort": "Batería",
+      "pluggedIn": "Conectado",
+      "noRunningTasks": "Inactivo",
+      "runningTasksCount": "{{count}} en ejecución",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "RAM {{size}} libre",
+      "compactDiskFree": "Disco {{size}} libre",
+      "availableShort": "libre",
+      "freeShort": "libre",
+      "totalAndUsed": "{{total}} total · {{percent}}% en uso",
+      "totalOnly": "{{total}} total",
+      "coresMeta": "{{cores}} núcleos",
+      "loadMeta": "Carga {{load}}",
+      "refreshShort": "Actualizar"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Actualización de Cindy",
+      "checking": "Buscando actualizaciones…",
+      "availableTitle": "Versión {{version}} disponible",
+      "currentVersion": "Versión actual {{version}}",
+      "action": "Actualizar",
+      "actionA11y": "Actualizar Cindy a {{version}}",
+      "downloading": "Descargando {{version}}…",
+      "relaunching": "Reiniciando para instalar {{version}}…",
+      "updatingShort": "Actualizando",
+      "updatingFooter": "Cindy volverá a conectarse automáticamente al reiniciar. Puedes salir de esta pantalla.",
+      "upToDate": "Actualizado",
+      "recheckA11y": "Volver a buscar actualizaciones",
+      "checkFailed": "No se pudieron comprobar actualizaciones.",
+      "listBadgeA11y": "Actualizar Cindy en {{name}} a {{version}}",
+      "confirm": {
+        "title": "¿Actualizar Cindy en «{{name}}»?",
+        "description": "Cindy se actualizará de {{from}} a {{to}} y se reiniciará en ese dispositivo. La conexión remota se interrumpirá brevemente.",
+        "busyWarning": "Las tareas en ejecución o en segundo plano en ese dispositivo se interrumpirán al reiniciar.",
+        "linuxPermissionHint": "Las instalaciones administradas de Linux pueden pedir una contraseña del sistema en el equipo remoto.",
+        "windowsPermissionHint": "Las instalaciones en una carpeta protegida pueden pedir permisos del sistema en el equipo remoto.",
+        "action": "Actualizar ahora"
+      },
+      "feedback": {
+        "started": "Actualizando «{{name}}» a {{version}}",
+        "relaunching": "«{{name}}» se está reiniciando para instalar {{version}}",
+        "versionChanged": "La versión disponible en «{{name}}» cambió. Vuelve a comprobar.",
+        "noUpdate": "No hay ninguna actualización instalable en «{{name}}».",
+        "busy": "«{{name}}» ya está ejecutando una actualización. Inténtalo en un momento.",
+        "failed": "No se pudo actualizar Cindy en «{{name}}»."
+      }
+    },
+    "systemSection": "Sistema y versión"
   },
   "common": {
     "cancel": "Cancelar",
@@ -446,7 +514,8 @@
       "view": {
         "card": "Tarjetas",
         "text": "Texto",
-        "list": "Lista"
+        "list": "Lista",
+        "avatars": "Avatares"
       },
       "taskInfoHeading": "Información de la tarea",
       "taskInfo": {
@@ -477,6 +546,32 @@
         "restore": "Restaurar tarea",
         "process": "Marcar como procesada (archivar)",
         "empty": "La bandeja está vacía",
+        "cleared": {
+          "coffee": {
+            "title": "Todo listo",
+            "body": "No queda nada pendiente. Tómate un café y descansa un rato."
+          },
+          "sun": {
+            "title": "Buen trabajo hoy",
+            "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
+          },
+          "moon": {
+            "title": "Hora de descansar",
+            "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
+          },
+          "sprout": {
+            "title": "Todo despejado",
+            "body": "Respira hondo, estírate y date un poco de espacio."
+          },
+          "armchair": {
+            "title": "Bandeja vacía",
+            "body": "Ponte cómodo y relájate. Te lo has ganado."
+          },
+          "music": {
+            "title": "Regálate una canción",
+            "body": "Tu trabajo está terminado por ahora. Ponte los auriculares y disfruta."
+          }
+        },
         "snoozeFailed": "No se pudo guardar la hora. Comprueba la conexión y actualiza el equipo que aloja esta tarea.",
         "hours": "En {{count}} horas",
         "hours_one": "En {{count}} hora",
@@ -499,6 +594,32 @@
       "taskListMode": {
         "enterInbox": "Bandeja de entrada",
         "leaveInbox": "Lista de tareas"
+      },
+      "sortByHeading": "Ordenar por",
+      "groupHint": {
+        "device": "Nivel exterior",
+        "dialogue": "Sesiones sin proyecto",
+        "automation": "Ejecuciones de automatizaciones"
+      },
+      "sortByHint": {
+        "priority": "Primero las que te esperan",
+        "recency": "Primero la actividad más reciente",
+        "created": "Primero las más nuevas"
+      },
+      "projectOrderHint": {
+        "custom": "Mantén presionadas y arrastra las filas"
+      },
+      "filterSelectedHarnesses": "Seleccionados: {{count}}",
+      "filterVendorPluginHeading": "De complementos",
+      "hideHeading": "Ocultar",
+      "hideOptions": {
+        "automations": "Tareas automatizadas",
+        "taskCreated": "Tareas creadas por otras tareas",
+        "teammates": "Tareas de amigos"
+      },
+      "taskInfoSection": {
+        "identity": "Identificadores de la sesión",
+        "meta": "Detalles a la derecha · en el orden en que los eliges"
       }
     },
     "search": {
@@ -549,6 +670,8 @@
       "saveA11y": "Guardar nombre del dispositivo"
     },
     "renameSession": {
+      "aiAction": "Renombrar con IA",
+      "aiGenerate": "Generar con IA",
       "title": "Renombrar sesión",
       "placeholder": "Título de la sesión",
       "savingA11y": "Guardando título de la sesión",
@@ -876,7 +999,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Llamada de voz"
+    "voice": "Llamada de voz",
+    "wallpaper": "Fondo de pantalla"
   },
   "companionImport": {
     "title": "Importar un amigo",

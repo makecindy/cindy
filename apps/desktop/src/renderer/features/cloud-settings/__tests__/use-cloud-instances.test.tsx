@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CloudInstanceView } from '../../../../shared/cloudInstanceControl';
 import { useCloudInstances, type CloudInstancesApi } from '../useCloudInstances';
 
-// Unit: claims, sign-ins and sleep/wake requests are sent at most once; unknown results are read back.
+// Unit: sign-ins and sleep/wake requests are sent at most once; unknown results are read back.
 const confirmation = vi.hoisted(() => ({ confirm: vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => confirmation }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -35,7 +35,6 @@ async function setup(items: CloudInstanceView[]) {
   const unsubscribe = vi.fn();
   const api = {
     instanceList: vi.fn<CloudInstancesApi['instanceList']>().mockResolvedValue(items),
-    instanceClaim: vi.fn<CloudInstancesApi['instanceClaim']>().mockResolvedValue([target]),
     instanceInitialize: vi.fn<CloudInstancesApi['instanceInitialize']>().mockResolvedValue(),
     instancePower: vi.fn<CloudInstancesApi['instancePower']>().mockResolvedValue(),
     onLoginCompleted: (cb: () => void) => ((complete = cb), unsubscribe),
@@ -77,63 +76,20 @@ it('waits out a throttled list read before reading the list again', async () => 
   const f = await setup([running]);
   f.api.instanceList.mockClear();
   f.api.instanceList.mockRejectedValueOnce(new Error('[CLOUD_SETTINGS_BUSY] CLOUD_SETTINGS_BUSY retryAfterMs=90000'));
-  await act(async () => { await f.result.current.load(true); });
+  await act(async () => { await f.result.current.load(); });
   expect(f.api.instanceList).toHaveBeenCalledTimes(1);
   await act(() => vi.advanceTimersByTimeAsync(60_000));
-  await act(async () => { await f.result.current.load(true); });
+  await act(async () => { await f.result.current.load(); });
   expect(f.api.instanceList).toHaveBeenCalledTimes(1);
   await act(() => vi.advanceTimersByTimeAsync(31_000));
-  await act(async () => { await f.result.current.load(true); });
+  await act(async () => { await f.result.current.load(); });
   expect(f.api.instanceList.mock.calls.length).toBeGreaterThan(1);
 });
 
-it('reading the list claims, signs in and wakes nothing', async () => {
+it('reading the list signs in and wakes nothing', async () => {
   const f = await setup([target, sleeping]);
-  expect(f.api.instanceClaim).not.toHaveBeenCalled();
   expect(f.api.instanceInitialize).not.toHaveBeenCalled();
   expect(f.api.instancePower).not.toHaveBeenCalled();
-});
-
-it('a claim asked twice is sent once and signs in only the returned instance', async () => {
-  const f = await setup([]);
-  await act(async () => {
-    await Promise.all([f.result.current.act(true), f.result.current.act(true)]);
-  });
-  expect(f.api.instanceClaim).toHaveBeenCalledTimes(1);
-  expect(f.api.instanceInitialize).toHaveBeenCalledExactlyOnceWith({ deviceId: target.deviceId });
-  expect(f.onOpen).not.toHaveBeenCalled();
-});
-
-it('an unknown claim is read back from the list and never claimed again', async () => {
-  const f = await setup([]);
-  f.api.instanceClaim.mockRejectedValue(Error('unknown'));
-  await act(() => f.result.current.act(true));
-  expect(f.result.current.claim).toBe('checking');
-  await act(() => f.result.current.act(true));
-  f.api.instanceList.mockResolvedValue([target]);
-  await act(() => vi.advanceTimersByTimeAsync(2_000));
-  expect(f.result.current.claim).toBeUndefined();
-  expect(f.api.instanceClaim).toHaveBeenCalledTimes(1);
-  expect(f.api.instanceInitialize).not.toHaveBeenCalled();
-});
-
-it('a refused claim says why and is not read back', async () => {
-  const f = await setup([]);
-  f.api.instanceClaim.mockRejectedValue(Error('[CLOUD_SETTINGS_ADMISSION_NOT_LISTED] refused'));
-  await act(() => f.result.current.act(true));
-  expect(f.result.current.error).toContain('CLOUD_SETTINGS_ADMISSION_NOT_LISTED');
-  expect(f.result.current.claim).toBeUndefined();
-});
-
-it('a claim answered after leaving signs in nothing', async () => {
-  const f = await setup([]);
-  let resolve!: (value: CloudInstanceView[]) => void;
-  f.api.instanceClaim.mockImplementation(() => new Promise((r) => { resolve = r; }));
-  const claiming = f.result.current.act(true);
-  f.unmount();
-  resolve([target]);
-  await claiming;
-  expect(f.api.instanceInitialize).not.toHaveBeenCalled();
 });
 
 it.each(['declined', 'left'])('sleep sends nothing when the confirmation is %s', async (how) => {
@@ -165,7 +121,7 @@ it('an unknown wake is read back, never sent again, and read once more on reques
 
 it('a finished sign-in refreshes the list without navigating, and stops listening on leave', async () => {
   const f = await setup([target]);
-  await act(() => f.result.current.act(false, target.deviceId));
+  await act(() => f.result.current.act(target.deviceId));
   f.api.instanceList.mockResolvedValue([running]);
   await act(async () => f.complete());
   await waitFor(() => expect(f.result.current.instances).toEqual([running]));

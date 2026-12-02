@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { FireContext, Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
+import type { PluginAutomationHostCheck, PreRunHookRunResult } from '@cindy/maker-scheduler/types';
 
 interface Account {
+  readonly deviceId?: string;
+  read?(signal?: AbortSignal): Promise<{ selected: boolean; isPrimary: boolean; deviceName: string | null }>;
   run(action: 'acquire' | 'renew' | 'release', runId: string, signal?: AbortSignal): Promise<{ granted?: boolean; validForMs?: number }>;
 }
 
@@ -10,10 +13,23 @@ export function primaryHostTargetIsRemote(schedule: Pick<Schedule, 'primaryHostK
   return !!schedule.primaryHostKey && !!(target?.agentDeviceId || target?.remoteHostId);
 }
 
-export function skipPrimaryHostRun(ctx: FireContext, resultText: string, sessionId = '') {
+function standaloneHostCheck(diagnosis: PluginAutomationHostCheck): PreRunHookRunResult {
+  const passed = diagnosis.reason === 'HOST_VERIFIED';
+  return {
+    status: passed ? 'passed' : 'skipped', decision: passed ? 'run' : 'skip',
+    automationHost: { ...diagnosis, hostOnly: true },
+    exitCode: null, durationMs: 0, stdout: '', stderr: '', stdoutTruncated: false,
+    stderrTruncated: false, timedOut: false, aborted: false,
+  };
+}
+
+export async function skipPrimaryHostRun(ctx: FireContext, resultText: string, sessionId = '',
+  diagnosis: PluginAutomationHostCheck = { reason: 'HOST_EXECUTION_TARGET_INVALID' },
+) {
   // An interrupted run already owns its session and cost history. Reject before enqueue
   // so the scheduler restores that same interrupted record for a later Continue.
   if (ctx.resumeSessionId) throw new Error(resultText);
+  await ctx.onPreRunHookCompleted?.(standaloneHostCheck(diagnosis));
   return { skipped: true, sessionId, resultText };
 }
 
@@ -64,14 +80,32 @@ async function runOnPrimary(runner: ScheduleRunner, schedule: Schedule, ctx: Fir
     granted = await extend('acquire');
   } catch {
     ctx.signal.throwIfAborted();
-    return skipPrimaryHostRun(ctx, 'The primary computer could not be confirmed. This run was skipped.');
+    return skipPrimaryHostRun(ctx, 'The primary computer could not be confirmed. This run was skipped.', '',
+      { reason: 'HOST_UNAVAILABLE', attemptedDeviceId: account.deviceId });
   }
-  if (!granted) return skipPrimaryHostRun(ctx, 'Only the selected primary computer can start this automation.');
+  if (!granted) {
+    const selection = await account.read?.(ctx.signal).catch(() => null);
+    ctx.signal.throwIfAborted();
+    return skipPrimaryHostRun(ctx, 'Only the selected primary computer can start this automation.', '', {
+      reason: !selection ? 'HOST_LEASE_DENIED' : !selection.selected ? 'HOST_NOT_SELECTED'
+        : selection.isPrimary ? 'HOST_LEASE_DENIED' : 'HOST_MISMATCH',
+      attemptedDeviceId: account.deviceId, selectedDeviceName: selection?.deviceName,
+    });
+  }
   const valid = () => !signal.aborted && remaining() > 0;
   try {
     ctx.assertFireContext?.();
-    if (!valid() || ctx.canDispatch?.() === false) return skipPrimaryHostRun(ctx, 'The execution context has changed.');
+    if (!valid() || ctx.canDispatch?.() === false) return skipPrimaryHostRun(ctx, 'The execution context has changed.', '',
+      { reason: 'HOST_CONTEXT_CHANGED', attemptedDeviceId: account.deviceId });
+    const hostVerified: PluginAutomationHostCheck = { reason: 'HOST_VERIFIED', attemptedDeviceId: account.deviceId };
+    const persistCheck = ctx.onPreRunHookCompleted;
+    await persistCheck?.(standaloneHostCheck(hostVerified));
+    if (!valid() || ctx.canDispatch?.() === false) return skipPrimaryHostRun(ctx, 'The execution context has changed.', '',
+      { reason: 'HOST_CONTEXT_CHANGED', attemptedDeviceId: account.deviceId });
     return await runner.fire(schedule, { ...ctx, signal, canDispatch: () => valid() && (ctx.canDispatch?.() ?? true),
+      ...(persistCheck ? { onPreRunHookCompleted: (result: PreRunHookRunResult) => persistCheck({
+        ...result, automationHost: { ...hostVerified, ...result.automationHost },
+      }) } : {}),
       assertFireContext() {
         ctx.assertFireContext?.();
         if (!valid()) { stop.abort(); throw new DOMException('Automation host lease expired', 'AbortError'); }

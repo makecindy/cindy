@@ -1,19 +1,63 @@
-import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
 import type { SessionControlServiceDeps } from './sessionControlService.js';
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot,
-  mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes } from './sessionRuntimeControl.js';
+  mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes, type SessionRuntimeProfile } from './sessionRuntimeControl.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import { setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { ApplySessionRuntimeSelection, SessionRuntimeSelectionPorts } from './sessionRuntimeSelectionApply.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
 
+export function resolveCatalogRuntimeAxes(
+  provider: ProviderView | undefined,
+  profile: Pick<SessionRuntimeProfile, 'agentKind' | 'model' | 'effort' | 'fastMode'>,
+  explicit: { effort: boolean; fast: boolean },
+) {
+  const model = findCatalogModel(provider, profile.model, profile.agentKind, { exact: true });
+  if (!provider?.connected || !model) {
+    return { ok: false, message: `model "${profile.model}" is unavailable for harness "${profile.agentKind}"` } as const;
+  }
+  const axes = resolveSessionRuntimeAxes({
+    model, effort: profile.effort, fastMode: profile.fastMode,
+    effortExplicit: explicit.effort, fastExplicit: explicit.fast,
+  });
+  return axes.ok ? axes : {
+    ok: false, message: `target model runtime axes unavailable: ${axes.reason}`,
+  } as const;
+}
+
+type TaskChoicePorts = Pick<SessionRuntimeSelectionPorts, 'reconcileBotModelRoute' | 'updateScheduledPreference'> & {
+  onExplicitRouteSelected?: (sessionId: string) => void;
+};
+
+/** Once a task accepts a choice, retire automation settings that could restore its earlier route. */
+export function createKeepSessionTaskChoice({
+  reconcileBotModelRoute, updateScheduledPreference, onExplicitRouteSelected,
+}: TaskChoicePorts) {
+  return async (sessionId: string, choice: {
+    changesRoute: boolean;
+    preserveModelGroupBinding?: boolean;
+    changesEffort?: boolean;
+    effort?: string;
+  }): Promise<void> => {
+    if (choice.changesRoute) {
+      onExplicitRouteSelected?.(sessionId);
+      if (!choice.preserveModelGroupBinding) unbindModelGroupSession(sessionId);
+    } else if (choice.changesEffort) {
+      markModelGroupSessionTaskEffort(sessionId, choice.effort);
+    }
+    await updateScheduledPreference(sessionId, null).catch(() => false);
+    await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+  };
+}
+
 type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
-  'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'
-  | 'reconcileBotModelRoute' | 'updateScheduledPreference'> & {
+  'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'> & {
+  keepSessionTaskChoice: ReturnType<typeof createKeepSessionTaskChoice>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
@@ -21,8 +65,6 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
   runtimeSelectionRequiresModelWindowConfirmation: (result: Awaited<ReturnType<ApplySessionRuntimeSelection>>) => boolean;
   /** True when an explicit provider device ID points to this task's own computer; normalized to null. */
   isSelfDeviceId?: (deviceId: string) => boolean;
-  /** Called once an explicit route/device selection is accepted so stale recovery waits yield to it. */
-  onExplicitRouteSelected?: (sessionId: string) => void;
   /**
    * Applies what is waiting for the turn boundary when the task is already idle. A change accepted
    * as "after this turn" while its turn was ending arrives after the turn-end settlement has run.
@@ -35,10 +77,10 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
  * because register.ts replaces its startup implementation after assembling this service. */
 export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): SessionControlServiceDeps['setSessionRuntime'] {
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-    reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+    keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
-    isSelfDeviceId, onExplicitRouteSelected, settlePendingRuntimeControlIfIdle } = ports;
-  return async ({ targetSessionId, expectedGeneration, patch, beforeMutation }) => {
+    isSelfDeviceId, settlePendingRuntimeControlIfIdle } = ports;
+  return async ({ targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding }) => {
     const normalizedAgentDeviceId =
       typeof patch.agentDeviceId === 'string' && isSelfDeviceId?.(patch.agentDeviceId)
         ? null
@@ -50,13 +92,16 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
       normalizedPatch.agentDeviceId !== undefined ||
       normalizedPatch.model !== undefined ||
       normalizedPatch.providerId !== undefined;
-    // A deliberate model choice becomes the task's own, like a choice in the composer:
-    // an earlier automation's saved route must not restore over it on the next run.
+    // 只调 effort / fast(不改路线)或由模型组选路发起时，保留模型组托管绑定，防止误脱管。
+    const keepModelGroupBinding = !changesRoute || preserveModelGroupBinding === true;
     const keepAsTaskChoice = async <T extends { ok: boolean }>(result: T): Promise<T> => {
       if (result.ok) {
-        if (changesRoute) onExplicitRouteSelected?.(targetSessionId);
-        await updateScheduledPreference(targetSessionId, null).catch(() => false);
-        await reconcileBotModelRoute.acceptTaskChoice(targetSessionId).catch(() => {});
+        await keepSessionTaskChoice(targetSessionId, {
+          changesRoute,
+          preserveModelGroupBinding,
+          changesEffort: normalizedPatch.effort !== undefined,
+          ...(typeof normalizedPatch.effort === 'string' ? { effort: normalizedPatch.effort } : {}),
+        });
       }
       return result;
     };
@@ -83,15 +128,8 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
             ? reroute
             : profile.providerId ?? effectiveSourceIdForModel(providers, null, profile.model, profile.agentKind);
           const provider = providers.find((candidate) => candidate.id === providerId);
-          const model = findCatalogModel(provider, profile.model, profile.agentKind, { exact: true });
-          if (!provider?.connected || !model) {
-            throwIpcError('INVALID_PARAMS', `model "${profile.model}" is unavailable for harness "${profile.agentKind}"`);
-          }
-          const axes = resolveSessionRuntimeAxes({
-            model, effort: profile.effort, fastMode: profile.fastMode,
-            effortExplicit: explicit.effort, fastExplicit: explicit.fast,
-          });
-          if (!axes.ok) throwIpcError('INVALID_PARAMS', `target model runtime axes unavailable: ${axes.reason}`);
+          const axes = resolveCatalogRuntimeAxes(provider, profile, explicit);
+          if (!axes.ok) throwIpcError('INVALID_PARAMS', axes.message);
           return { ...profile, providerId: providerId ?? null, effort: axes.effort, fastMode: axes.fastMode };
         },
         stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
@@ -99,6 +137,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
             sessionId: id, targetAgentKind: profile.agentKind, model: profile.model,
             providerId: profile.providerId, effort: profile.effort, fastMode: profile.fastMode,
             ...(profile.agentDeviceId !== undefined ? { agentDeviceId: profile.agentDeviceId } : {}),
+            ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
             runtimeSource: source === 'user' ? undefined : 'agent',
             routeChangeAttribution: { by: source === 'user' ? 'user' : 'agent', reason: 'explicit' },
             assertSelectionCurrent, beforeMutation,
@@ -136,6 +175,8 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           effortExplicit: patch.effort !== undefined,
           fastExplicit: patch.fastMode !== undefined,
           routeExplicit,
+          ...(preserveModelGroupBinding ? { persistRoute: true } : {}),
+          ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
           routeChangeAttribution: { by: 'agent', reason: 'explicit' },
         },
       );
