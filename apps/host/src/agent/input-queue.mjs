@@ -232,6 +232,7 @@ export function createInputQueue(deps) {
     async function prepareAttachments(id, item, admission) {
       const check = () => {
         assertCurrent();
+        if (profileHold) throw holdError(profileHold.reason);
         if (closing || stateFor(id).closed || stateFor(id).admission !== admission) {
           throw new Error('input cancelled before acceptance');
         }

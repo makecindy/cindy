@@ -116,6 +116,10 @@ export function createHostAttachments(deps: {
         } catch (error) {
           try { operation.check(); }
           catch (cancelled) { operation.error = cancelled; throw cancelled; }
+          if (operation.signal?.aborted && operation.signal.reason !== undefined) {
+            operation.error = operation.signal.reason;
+            throw operation.signal.reason;
+          }
           throw error;
         }
         operation.check();

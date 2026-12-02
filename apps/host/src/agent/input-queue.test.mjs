@@ -10215,3 +10215,31 @@ test('Host refuses Agent-Net media keys with UNSUPPORTED_CAPABILITY', async t =>
   { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(h.transfers.downloads.length, 0);
 });
+
+// Unit, #14038: profileHold starting during an in-flight remote OSS attachment
+// download must preserve PRECONDITION_FAILED instead of rewriting to INTERNAL.
+test('profileHold during remote OSS attachment download preserves PRECONDITION_FAILED', async t => {
+  const h = attachmentHarness(t);
+  let started;
+  const downloadStarted = new Promise(resolve => { started = resolve; });
+  let aborted = false;
+  h.transfers.onDownload = ({ signal }) => new Promise((_resolve, reject) => {
+    assert.ok(signal instanceof AbortSignal);
+    started();
+    signal.addEventListener('abort', () => {
+      aborted = true;
+      reject(signal.reason ?? new Error('aborted'));
+    }, { once: true });
+  });
+  const sha256 = createHash('sha256').update(attachmentPng).digest('hex');
+  const ref = buildAttachmentOssRef({ ossKey: 'cindy/device-link/owner-1/hold.png', mimeType: 'image/png',
+    originalName: 'hold.png', size: attachmentPng.length, sha256 });
+  const pending = h.queue.enqueue('remote-hold', { clientId: 'hold-1', text: 'hold image',
+    chatMessage: { clientId: 'hold-1', role: 'user', content: 'hold image' },
+    files: [{ path: ref, name: 'hold.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'hold image', images: [{ url: ref }], files: [] }) });
+  await downloadStarted;
+  h.queue.holdForDesktop('Desktop took profile');
+  assert.equal(aborted, true);
+  await assert.rejects(pending, err => err?.code === 'PRECONDITION_FAILED' && /Desktop took profile/.test(err.message));
+});
