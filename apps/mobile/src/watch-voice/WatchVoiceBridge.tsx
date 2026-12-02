@@ -1112,6 +1112,7 @@ export function WatchVoiceBridge({
             .invoke<RemoteMessage[]>(deviceId, 'local-db:messages:list', [sessionId, { limit: 8 }], {
               background: true,
             })
+            .then((messages) => Array.isArray(messages) ? messages.slice().reverse() : [])
             .catch(() => remoteSessionStore.getMessages(sessionId)),
           latestLink.current
             .invoke<PendingInteraction[]>(deviceId, 'maker:get-pending-interactions', [sessionId], {
@@ -1158,7 +1159,7 @@ export function WatchVoiceBridge({
             ...(hostName ? { hostName } : {}),
             status,
             ...(matchedActor ? { companionId: matchedActor.id } : {}),
-            messages: projectWatchSessionMessages(Array.isArray(rawMessages) ? rawMessages : []),
+            messages: projectWatchSessionMessages(rawMessages),
             pendingApprovals,
           },
         });

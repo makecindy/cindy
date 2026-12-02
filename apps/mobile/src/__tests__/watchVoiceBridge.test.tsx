@@ -683,10 +683,13 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
         return { ok: true };
       }
       if (channel === 'local-db:messages:list') {
-        return [
-          { id: 'm1', role: 'user', content: 'Check CI status', createdAt: new Date().toISOString() },
-          { id: 'm2', role: 'assistant', content: 'All 14 checks passed.', createdAt: new Date().toISOString() },
-        ];
+        return Array.from({ length: 8 }, (_, index) => ({
+          id: 'msg-history-' + (8 - index),
+          role: index % 2 ? 'user' : 'assistant',
+          content: 'Message ' + (8 - index),
+          createdAt: '2026-12-02T06:00:00.000Z',
+          rowid: 8 - index,
+        }));
       }
       if (channel === DL_VOICE_CALL_CHANNEL) {
         const req = args?.[0] as any;
@@ -799,7 +802,8 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       watch.sendSessionMessage({ deviceId: 'pc', sessionId: 'sess-task-1', text: 'Ship it', clientId: 'msg-1' });
       await Promise.resolve();
     });
-    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.length).toBe(2));
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.slice(-4).map((message) => message.id))
+      .toEqual(['msg-history-5', 'msg-history-6', 'msg-history-7', 'msg-history-8']));
     await vi.waitFor(() => expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
       title: 'Quick Note', preview: 'Hello from wrist', status: 'running',
     })));

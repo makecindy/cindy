@@ -765,7 +765,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       args: [sessionId, ["limit": 8]]
     )
     let rawMessages = (msgRes?["result"] as? [[String: Any]]) ?? []
-    let items: [WatchSessionMessageItem] = rawMessages.compactMap { row in
+    let items: [WatchSessionMessageItem] = rawMessages.reversed().compactMap { row in
       guard let id = row["id"] as? String, let role = row["role"] as? String,
             ["user", "assistant", "system", "error"].contains(role) else { return nil }
       let text: String
