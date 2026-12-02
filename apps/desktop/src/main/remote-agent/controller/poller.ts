@@ -122,31 +122,52 @@ export class RemoteAgentPoller {
   private pollBytes = REMOTE_AGENT_POLL_MAX_BYTES;
   /** 在途的 poll 各自覆盖哪些任务(判断有没有任务没人在拉)。 */
   private readonly inflightCoverage = new Set<ReadonlySet<string>>();
+  private unsubscribeRecovery: (() => void) | null = null;
 
   constructor(
     readonly invoke: RemoteAgentInvoke,
     private readonly log?: { warn(message: string, meta?: Record<string, unknown>): void },
     private readonly now: () => number = Date.now,
     private readonly isPeerDelivering?: () => boolean,
+    private readonly isPeerRestarting?: () => boolean,
+    private readonly onPeerRecovered?: (listener: () => void) => () => void,
   ) {}
 
   /** 开始拉取一个任务(游标从 0 开始)。 */
   register(run: PolledRun): void {
     if (this.entries.has(run.runId)) return;
+    const wasEmpty = this.entries.size === 0;
     this.entries.set(run.runId, { run, cursor: 0 });
+    if (wasEmpty && this.onPeerRecovered && !this.unsubscribeRecovery) {
+      this.unsubscribeRecovery = this.onPeerRecovered(() => this.wake());
+    }
     this.needFresh = true;
     this.ensure();
   }
 
   unregister(runId: string): void {
     this.entries.delete(runId);
-    if (this.entries.size === 0) {
-      if (this.retryTimer) clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-      this.unreachableSince = null;
-      this.congestedSince = null;
-      this.attempt = 0;
-    }
+    this.cleanupIfEmpty();
+  }
+
+  private cleanupIfEmpty(): void {
+    if (this.entries.size > 0) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.unreachableSince = null;
+    this.congestedSince = null;
+    this.attempt = 0;
+    this.unsubscribeRecovery?.();
+    this.unsubscribeRecovery = null;
+  }
+
+  /** 对端重启后重新上线或建链完成：立刻结束当前退避等待并重拉。 */
+  wake(): void {
+    if (this.entries.size === 0 || !this.retryTimer) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.needFresh = true;
+    this.ensure();
   }
 
   get size(): number {
@@ -308,7 +329,10 @@ export class RemoteAgentPoller {
       delivered = true;
       const fresh = data.subarray(entry.cursor - from);
       entry.cursor = item.cursor;
-      if (item.done) this.entries.delete(item.runId);
+      if (item.done) {
+        this.entries.delete(item.runId);
+        this.cleanupIfEmpty();
+      }
       try {
         entry.run.onData(fresh, item.done === true);
       } catch (error) {
@@ -337,7 +361,12 @@ export class RemoteAgentPoller {
     const shareRefused = shareRefusal(reportedCode) || shareRefusal(code);
     const temporaryShareUnavailable = (reportedCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE')
       && (code === undefined || code === 'IPC_ERROR' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE');
-    if (ownerRefused || (shareRefused ? this.unreachableSince === null && !temporaryShareUnavailable : !isRetryableLinkError(error))) {
+    // A peer that sent `link-close('shutdown')` can restart fast enough that the
+    // first poll hits the new process (which lost its in-memory task grant) before
+    // any offline/timeout error occurred. Treat that as an established restart outage
+    // so `recoverAuthorization()` can reinstall the grant within the same 2m budget.
+    const peerRestarting = this.isPeerRestarting?.() === true;
+    if (ownerRefused || (shareRefused ? this.unreachableSince === null && !temporaryShareUnavailable && !peerRestarting : !isRetryableLinkError(error))) {
       // 对方拒绝整个 poll(远程控制已关、版本不支持等)：涉及的任务都无法继续。
       const info = remoteAgentErrorFrom(error);
       const affected = wanted.filter(({ runId }) => this.entries.has(runId));
@@ -413,6 +442,7 @@ export class RemoteAgentPoller {
   private lose(entry: Entry, reason: string, error: RemoteAgentErrorInfo): void {
     if (this.entries.get(entry.run.runId) !== entry) return;
     this.entries.delete(entry.run.runId);
+    this.cleanupIfEmpty();
     try {
       entry.run.onLost(reason, error);
     } catch (handlerError) {

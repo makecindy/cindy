@@ -122,6 +122,35 @@ export function canRetrySharedTaskRecovery(error: unknown): boolean {
   return ['timeout', 'relay'].includes(sharedTaskFailureReason(error));
 }
 
+const REMOTE_STARTUP_TERMINAL_CODE = /\[(?:ACCESS_REVOKED|PERMISSION_DENIED|REMOTE_DISABLED|UNAUTHORIZED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_ACCOUNT_CHANGED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)|REMOTE_AGENT_BUSY|REMOTE_AGENT_PEER_TOO_OLD|PEER_TOO_OLD|VERSION_MISMATCH|PRECONDITION_FAILED|SUBSCRIPTION_ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED|LIMITED)|REMOTE_AGENT_RESUME_UNAVAILABLE|REMOTE_AGENT_GROUP_USAGE_LIMIT|REMOTE_AGENT_MEMBER_BUDGET_PAUSED|REMOTE_AGENT_INVALID)\]/;
+
+const REMOTE_STARTUP_TRANSIENT_CODE = /\[(?:DEVICE_OFFLINE|LINK_CLOSED|LINK_NOT_OPEN|NOT_CONNECTED|NOT_SENT|PEER_RESET|TIMEOUT|INVOKE_TIMEOUT|LINK_TIMEOUT|DEVICE_UNRESPONSIVE|REMOTE_AGENT_OFFLINE|REMOTE_AGENT_TIMEOUT|REMOTE_AGENT_UNRESPONSIVE|REMOTE_AGENT_SHARE_UNAVAILABLE|AGENT_NET_SOCKET_CLOSED|AGENT_NET_SESSION_CLOSED|NATIVE_CONNECTION_CLOSED|NATIVE_CONNECT_TIMEOUT)\]/;
+
+/**
+ * Pure classification for pre-dispatch `LAZY_CREATE_FAILED` errors on remote
+ * sessions: true only for strictly transient link/offline/timeout errors that
+ * can occur while a provider computer is restarting. Never matches denials,
+ * quota/budget/model errors, share pause/removal, or history mismatches.
+ */
+export function isRemoteStartupRestartRecoverableError(message: string): boolean {
+  if (!message || isProviderSafetyRefusalError(message) || isQuotaExhaustedErrorMessage(message)) return false;
+  if (REMOTE_STARTUP_TERMINAL_CODE.test(message)) return false;
+  const recovery = sharedTaskRecoveryReason(message);
+  if (recovery) return recovery === 'offline' || recovery === 'timeout' || recovery === 'relay';
+  return REMOTE_STARTUP_TRANSIENT_CODE.test(message);
+}
+
+export interface ProbeSharedTaskOptions {
+  /** True when the peer recently sent a graceful shutdown/restart notice. */
+  isRestarting?: () => boolean;
+  /** Subscribe to an immediate wakeup when the peer returns online. */
+  onRecovered?: (wake: () => void) => () => void;
+  /** Bounded offline retry window (ms) when `isRestarting()` is true. Default 120_000ms. */
+  restartingOfflineBudgetMs?: number;
+  /** Optional hook to reject retrying a specific error even if its reason is normally retryable. */
+  shouldRetryError?: (error: unknown, reason: SharedTaskRecoveryReason) => boolean;
+}
+
 /** Only an unaccepted report's preparation may be repeated. An allocation or
  * authorization timeout is not proof that the grant write did not happen. */
 export function canRecoverUndeliveredOrcaReport(error: unknown): boolean {
@@ -143,6 +172,7 @@ export async function probeSharedTask<T>(
   probe: () => Promise<T>,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  options?: ProbeSharedTaskOptions,
 ): Promise<T> {
   // Desktop's breaker probe serially restores the link, then invokes caps.
   // Default link budget: 1.5s ready + 30s first write + 30s response;
@@ -154,7 +184,8 @@ export async function probeSharedTask<T>(
   const observationGraceMs = 2 * compositeProbeMs + BREAKER_PROBE_BACKOFF_MAX_MS + 5_000 + 25_000;
   const outageToleranceMs = observationGraceMs;
   const windowMs = outageToleranceMs + observationGraceMs;
-  const deadline = performance.now() + windowMs;
+  const startedAt = performance.now();
+  const deadline = startedAt + windowMs;
   const maxDelayMs = 20_000;
   const minJitter = 0.75;
   // One immediate and five ramp retries, then the shortest capped delay.
@@ -171,34 +202,55 @@ export async function probeSharedTask<T>(
     } catch (error) {
       signal?.throwIfAborted();
       assertCurrent();
-      const remaining = deadline - performance.now();
-      if (attempt < retryLimit && remaining > 0 && canRetrySharedTaskRecovery(error)) {
+      const reason = sharedTaskFailureReason(error);
+      const offlineBudgetMs = reason === 'offline' && options?.isRestarting?.() === true
+        ? (options.restartingOfflineBudgetMs ?? 120_000)
+        : 0;
+      const effectiveDeadline = reason === 'offline'
+        ? Math.min(deadline, startedAt + offlineBudgetMs)
+        : deadline;
+      const remaining = effectiveDeadline - performance.now();
+      const reasonRetryable = canRetrySharedTaskRecovery(error) || (reason === 'offline' && offlineBudgetMs > 0);
+      const allowed = reasonRetryable && (options?.shouldRetryError ? options.shouldRetryError(error, reason) : true);
+      if (attempt < retryLimit && remaining > 0 && allowed) {
         const base = attempt === 0 ? 0 : Math.min(1_000 * 2 ** (attempt - 1), maxDelayMs);
         // Keep a final probe at the deadline instead of abandoning the last
         // partial delay. Never bypass the shared breaker's single-flight slot.
         const delay = Math.min(Math.round(base * (minJitter + Math.random() * 0.5)), maxDelayMs, remaining);
         if (delay) await new Promise<void>((resolve, reject) => {
-          const finish = () => {
-            signal?.removeEventListener('abort', abort);
-            resolve();
-          };
-          const timer = setTimeout(finish, delay);
-          const abort = () => {
+          let settled = false;
+          let offRecovered: (() => void) | undefined;
+          const cleanup = () => {
             clearTimeout(timer);
             signal?.removeEventListener('abort', abort);
+            offRecovered?.();
+            offRecovered = undefined;
+          };
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          const abort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             reject(signal?.reason);
           };
+          const timer = setTimeout(finish, delay);
           signal?.addEventListener('abort', abort, { once: true });
+          offRecovered = options?.onRecovered?.(finish);
           if (signal?.aborted) abort();
         });
         signal?.throwIfAborted();
         assertCurrent();
         // A delayed timer must not start a stale request. An RPC started within
         // the budget keeps its own timeout and real outcome, including at its end.
-        if (performance.now() > deadline) throw sharedTaskRecoveryError(stage, sharedTaskFailureReason(error), error);
+        if (performance.now() > effectiveDeadline) throw sharedTaskRecoveryError(stage, reason, error);
         continue;
       }
-      throw sharedTaskRecoveryError(stage, sharedTaskFailureReason(error), error);
+      throw sharedTaskRecoveryError(stage, reason, error);
     }
   }
 }

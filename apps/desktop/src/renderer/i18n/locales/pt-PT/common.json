@@ -17844,7 +17844,9 @@
         "label": "A restabelecer ligação",
         "continuingWithProgress": "A continuar automaticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "A restabelecer ligação {{attempt}}/{{total}}",
-        "groupSwitch": "A mudar para outro computador"
+        "groupSwitch": "A mudar para outro computador",
+        "providerRestarting": "O fornecedor está a reiniciar — a aguardar para voltar a ligar…",
+        "providerRestartingWithProgress": "O fornecedor está a reiniciar — a aguardar para voltar a ligar ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Alterado de {{from}} para {{to}}",

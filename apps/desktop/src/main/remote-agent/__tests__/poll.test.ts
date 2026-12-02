@@ -884,4 +884,45 @@ describe('link errors', () => {
     expect(seenInInvoke.every((flag) => flag === false)).toBe(true);
     expect(seenInOnData).toEqual([false, false]);
   });
+
+  // Unit: when a restarting direct-share executor loses its in-memory grant and rejects
+  // the very first poll with ACCESS_REVOKED (before any DEVICE_OFFLINE was observed),
+  // a live peer-restart notice lets the poller enter authorization recovery and wake
+  // immediately when the peer comes back online instead of fatally terminating the run.
+  it('recovers authorization on fast-restart ACCESS_REVOKED when peerRestarting is true and wakes immediately on recovery', async () => {
+    vi.useFakeTimers();
+    const clock = 1_000;
+    let wakeCb: (() => void) | null = null;
+    let reauthorized = false;
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async () => {
+      reauthorized = true;
+    });
+    sink.run.recoverAuthorization = recoverAuthorization;
+    const poller = new RemoteAgentPoller(
+      async () => {
+        if (!reauthorized) throw Object.assign(new Error('grant lost on restart'), { code: 'ACCESS_REVOKED' });
+        return { runs: [{ runId: sink.run.runId, cursor: 0, missing: true }] };
+      },
+      undefined,
+      () => clock,
+      undefined,
+      () => true,
+      (cb) => {
+        wakeCb = cb;
+        return () => { if (wakeCb === cb) wakeCb = null; };
+      },
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sink.lost).toBeNull();
+    expect(recoverAuthorization).toHaveBeenCalledOnce();
+    // Instant wakeup breaks out of backoff timer immediately.
+    expect(wakeCb).toBeTypeOf('function');
+    wakeCb!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sink.lost?.reason).toBe('missing');
+    expect(poller.size).toBe(0);
+    expect(wakeCb).toBeNull();
+  });
 });

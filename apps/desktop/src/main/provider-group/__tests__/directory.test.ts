@@ -938,4 +938,33 @@ describe('shared computers that refuse or stay offline', () => {
     online = true;
     expect(await directory.offlineForMs!('share:s6')).toBeNull();
   });
+
+  // Unit: remote plugin engines (`acp`) live in `maker:plugin-engines:list` rather than built-in
+  // `maker:provider:list`. `probe(..., { agentKind: 'acp' })` must distinguish ok / offline / unavailable.
+  it('probes remote plugin engines (acp) across ok, offline, and terminal refusal states', async () => {
+    const readDevicePluginEngines = vi.fn()
+      .mockResolvedValueOnce([{
+        key: 'cindy-antigravity:agy',
+        providerId: 'acp-plugin:cindy-antigravity:agy',
+        ghostId: 'cindy-antigravity',
+        harnessId: 'agy',
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      }])
+      .mockRejectedValueOnce(Object.assign(new Error('peer offline'), { code: 'DEVICE_OFFLINE' }))
+      .mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_PAUSED] paused'))
+      .mockResolvedValueOnce([]);
+    const directory = createProviderGroupDirectory(deps({
+      listReceivedShares: () => [share('s7')],
+      readDevicePluginEngines,
+    }));
+
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('ok');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('offline');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+  });
 });

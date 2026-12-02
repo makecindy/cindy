@@ -3503,11 +3503,26 @@ function syncForwarding(): void {
   );
 }
 
+/** Best-effort cap on synchronous `link-close('shutdown')` frames during app quit so a busy hub cannot burst or stall exit. */
+const MAX_SHUTDOWN_LINK_CLOSE_PEERS = 64;
+
 /** 把所有订阅控制端踢掉(被控开关关闭 / 用户一键断开 / 退出时调用) */
 function dropAllControllers(
   client: PeerLinks,
   reason: 'user' | 'toggle-off' | 'shutdown',
 ): void {
+  // Capture active remote-agent controllers before abortAll() marks runs as closing,
+  // so shutdown can send a best-effort point-to-point `link-close('shutdown')` to
+  // currently active shared/remote-agent peers without broadcasting to idle peers.
+  const activeRemoteAgentControllers = reason === 'shutdown'
+    ? (() => {
+        try {
+          return remoteAgentHandler?.activeControllers?.() ?? [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
   stopFilePeers?.();
   remoteAgentHandler?.abortAll(reason === 'shutdown' ? 'app-quit' : 'navigation');
   remoteDesktop?.stop(
@@ -3518,17 +3533,22 @@ function dropAllControllers(
   remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
+    ...activeRemoteAgentControllers,
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
     ...acceptedLinkControllers.keys(),
     ...reportedControllerNameByDevice.keys(),
   ]);
+  let shutdownNotified = 0;
   for (const dst of controllerIds) {
-    try {
-      client.closeLink(dst, reason, 'inbound');
-    } catch (err) {
-      // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
-      log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+    if (reason !== 'shutdown' || shutdownNotified < MAX_SHUTDOWN_LINK_CLOSE_PEERS) {
+      try {
+        client.closeLink(dst, reason, 'inbound');
+      } catch (err) {
+        // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
+        log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+      }
+      if (reason === 'shutdown') shutdownNotified += 1;
     }
     clearReportedControllerName(dst);
   }

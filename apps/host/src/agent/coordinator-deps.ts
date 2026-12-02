@@ -287,6 +287,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       ctx.autoResume.interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(id).action === 'allow',
     onResumableTurnErrorDiscarded: ctx.autoResume.onResumableTurnErrorDiscarded,
     onResumableTurnError: ctx.autoResume.onResumableTurnError,
+    // The Host executes local agents directly and does not act as a remote controller.
+    onRemoteStartupTransientFailure: undefined,
     onUnconfirmedAutoResumeTurn: ctx.autoResume.onUnconfirmedAutoResumeTurn,
     // The desktop also settles Teammate group, plugin-task and welcome receipts and the Agent Island
     // here; the Host has none of them.

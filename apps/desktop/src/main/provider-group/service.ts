@@ -99,6 +99,16 @@ export interface ProviderGroupSessionRow {
   sdkSessionId: string | null;
 }
 
+/** Session routing row for remote restart/reconnect waits, including plugin engines (`acp`). */
+export interface ProviderGroupRemoteSessionRow {
+  agentKind: AgentKind | 'acp';
+  model: string | null;
+  providerId: string | null;
+  agentDeviceId: string | null;
+  remoteHostId: string | null;
+  sdkSessionId: string | null;
+}
+
 export interface ProviderGroupRoute {
   /** null = 本机。 */
   agentDeviceId: string | null;
@@ -203,6 +213,11 @@ export interface ProviderGroupServiceDeps {
   /** 记下这个任务因组内电脑被移出或组被删除而解除了这个组的绑定。 */
   markReleased(sessionId: string, group: ProviderGroupRef): Promise<void>;
   readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
+  /**
+   * Remote-restart / reconnect session reader that also includes plugin-engine (`acp`)
+   * sessions excluded from built-in provider-group management.
+   */
+  readRemoteSessionRow?(sessionId: string): Promise<ProviderGroupRemoteSessionRow | null>;
   /** 隐式来源：指定电脑时只查那台的授权目录，不回落到本机来源。 */
   resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string): Promise<string | null>;
   /** 把 Agent 运行位置写回任务记录。 */
@@ -291,6 +306,12 @@ export interface ProviderGroupServiceDeps {
   now(): number;
   /** 等原电脑恢复时两次重试之间的等待；不提供用定时器。 */
   sleep?(ms: number): Promise<void>;
+  /** 对端最近发送了优雅退出/重启通知(`link-close('shutdown')`)。 */
+  isPeerRestarting?(agentDeviceId: string): boolean;
+  /** 订阅对端恢复在线/重新建链的即时唤醒回调；返回取消订阅函数。 */
+  onPeerRecovered?(agentDeviceId: string, wake: () => void): () => void;
+  /** 纯内存查询对端当前是否已知离线（不发网络请求）。 */
+  isPeerLocallyOffline?(agentDeviceId: string): boolean;
   log: Logger;
 }
 
@@ -384,7 +405,7 @@ export interface ProviderGroupBeforeSendOptions {
   /** 定时任务的发送：不使用用户为下一条消息确认的换号。 */
   scheduled?: boolean;
   /** 等原电脑恢复的进度(第几次重试)；`switching` = 没等到，开始换电脑。 */
-  progress?(state: { attempt: number; maxAttempts: number } | 'switching'): void;
+  progress?(state: { attempt: number; maxAttempts: number; providerRestarting?: true } | 'switching'): void;
 }
 
 /** 一次终态错误的处理结局(调用方据此结算换电脑期间先不呈现的那次错误)。 */
@@ -398,7 +419,7 @@ export interface ProviderGroupTurnErrorHooks {
   /** 已换到另一台电脑(或原电脑恢复后在原电脑)续上了这一轮。 */
   resumed?(): void;
   /** 原电脑连不上，先等它恢复：开始第 attempt 次重试(从 1 起)。 */
-  reconnecting?(attempt: number, maxAttempts: number): void;
+  reconnecting?(attempt: number, maxAttempts: number, options?: { providerRestarting?: true }): void;
   /** 等过原电脑但没等到，开始换电脑。 */
   switching?(): void;
   /** 马上要把续跑交出去(之后不再有「久久没有结局」)：调用方停掉兜底计时，续跑途中不会再把错误放出来。 */
@@ -419,6 +440,9 @@ export const PROVIDER_GROUP_REBALANCE_BACKOFF_MS = 30 * 60_000;
  * (约 3、6、12、20、20 秒，合计约一分钟)。
  */
 export const PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS = 5;
+
+/** 收到对端优雅重启通知(`link-close('shutdown')`)时适当放宽重试次数，覆盖应用重启与冷启动窗口。 */
+export const PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS = 6;
 
 /** 现读那台状态的上限：读不到按连不上算。 */
 export const PROVIDER_GROUP_PROBE_TIMEOUT_MS = 10_000;
@@ -620,27 +644,65 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
   }
 
   /** 记一次等那台电脑的重试，返回这是第几次；这一轮已用完返回 null。 */
-  function nextReconnectAttempt(sessionId: string, memberKey: string): number | null {
+  function nextReconnectAttempt(
+    sessionId: string,
+    memberKey: string,
+    maxAttempts = PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS,
+  ): number | null {
     const now = deps.now();
     const perMember = reconnects.get(sessionId) ?? new Map<string, { used: number; at: number }>();
     const previous = perMember.get(memberKey);
     const used = previous && now - previous.at <= PROVIDER_GROUP_TURN_WINDOW_MS ? previous.used : 0;
-    if (used >= PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS) return null;
+    if (used >= maxAttempts) return null;
     perMember.set(memberKey, { used: used + 1, at: now });
     reconnects.set(sessionId, perMember);
     return used + 1;
   }
 
+  /** 等 `ms` 毫秒，但在信号中止或对端恢复上线时立刻唤醒，避免干等整段退避。 */
+  function sleepWithRecoveryWake(
+    ms: number,
+    agentDeviceId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (signal?.aborted) return Promise.resolve();
+    if (!deps.onPeerRecovered) {
+      return untilAborted(sleep(ms), signal).then(() => undefined);
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let offRecovered: (() => void) | undefined;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        signal?.removeEventListener('abort', done);
+        offRecovered?.();
+        offRecovered = undefined;
+        resolve();
+      };
+      signal?.addEventListener('abort', done, { once: true });
+      offRecovered = deps.onPeerRecovered?.(agentDeviceId, done);
+      if (deps.sleep) {
+        void deps.sleep(ms).then(done, done);
+      } else {
+        timer = setTimeout(done, ms);
+      }
+    });
+  }
+
   /**
-   * 那台连不上(离线、断线)时先等它恢复，不急着换电脑(§6.1)：现读一次，确实连不上才等；按退避最多重试 5 次，
-   * 每次现读那台的状态。本机这台没有「连不上」，直接 `gone`。`onAttempt` 在每次重试开始等之前调用。
+   * 那台连不上(离线、断线)时先等它恢复，不急着换电脑(§6.1)：现读一次，确实连不上才等；按退避最多重试 5 次
+   * (收到对端重启通知时为 6 次，且对端上线立即唤醒)，每次现读那台的状态。本机这台没有「连不上」，直接 `gone`。
+   * `onAttempt` 在每次重试开始等之前调用。
    */
   async function awaitReturn(
     sessionId: string,
     route: ProviderGroupRoute,
     memberKey: string,
     isCurrent: () => boolean,
-    onAttempt?: (attempt: number) => void,
+    onAttempt?: (attempt: number, maxAttempts: number) => void,
     options?: {
       /** 调用方刚现读过、确认连不上，不再读第一次。 */
       knownOffline?: boolean;
@@ -659,15 +721,27 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       signal?: AbortSignal;
       /** 已经确认这台用不了(组的状态里冷却中、离线已久)：不等，直接 `gone`。只在确实连不上、要开始等时问。 */
       knownDown?: () => Promise<boolean>;
+      /** 用于探测插件引擎(`acp`)或其他引擎目录。 */
+      agentKind?: string;
+      /** 覆盖最大重试次数（如收到优雅重启通知时）。 */
+      maxAttempts?: number;
     },
   ): Promise<ReturnOutcome> {
     const { agentDeviceId, providerId } = route;
-    if (!agentDeviceId || !providerId) return 'gone';
+    if (!agentDeviceId || (!providerId && options?.agentKind !== 'acp' && !options?.probe)) return 'gone';
+    const maxAttempts = options?.maxAttempts ?? PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS;
     const signal = options?.signal;
     const current = () => isCurrent() && signal?.aborted !== true;
     const probe = async () =>
       (await untilAborted(
-        withTimeout(options?.probe ? options.probe() : deps.directory.probe(agentDeviceId, providerId), PROVIDER_GROUP_PROBE_TIMEOUT_MS),
+        withTimeout(
+          options?.probe
+            ? options.probe()
+            : options?.agentKind
+              ? deps.directory.probe(agentDeviceId, providerId ?? '', { agentKind: options.agentKind })
+              : deps.directory.probe(agentDeviceId, providerId ?? ''),
+          PROVIDER_GROUP_PROBE_TIMEOUT_MS,
+        ),
         signal,
       )) ?? 'offline';
     if (!options?.knownOffline) {
@@ -679,9 +753,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       if (first === 'ok') {
         if (!options?.connectionLost) return 'reachable';
-        const attempt = nextReconnectAttempt(sessionId, memberKey);
+        const attempt = nextReconnectAttempt(sessionId, memberKey, maxAttempts);
         if (attempt === null) return 'gone';
-        onAttempt?.(attempt);
+        onAttempt?.(attempt, maxAttempts);
         deps.log.info('provider group: the connection is already back', { sessionId, member: memberKey, attempt });
         return 'back';
       }
@@ -696,13 +770,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
     for (;;) {
       if (!current()) return 'stopped';
-      const attempt = nextReconnectAttempt(sessionId, memberKey);
+      const attempt = nextReconnectAttempt(sessionId, memberKey, maxAttempts);
       if (attempt === null) {
         deps.log.info('provider group: the computer did not come back; switching', { sessionId, member: memberKey });
         return 'gone';
       }
-      onAttempt?.(attempt);
-      await untilAborted(sleep(interruptedTurnResumeDelayMs(attempt)), signal);
+      onAttempt?.(attempt, maxAttempts);
+      await sleepWithRecoveryWake(interruptedTurnResumeDelayMs(attempt), agentDeviceId, signal);
       if (!current()) return 'stopped';
       const state = await probe();
       if (!current()) return 'stopped';
@@ -1399,16 +1473,20 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       if (signals.reason === 'remote_agent_restarted') {
         // A missing run after a supplier restart is not a reason to move the task.
         // Reuse the existing recovery lease, bounded wait, cancellation and UI trail
-        // even for suppliers that do not belong to a group.
+        // even for suppliers that do not belong to a group (including plugin engines).
         const restartEligible = await deps.isFailoverEligible(sessionId, { kind: 'restart' });
-        const row = await deps.readSessionRow(sessionId);
-        if (!row?.agentDeviceId || !row.providerId || row.remoteHostId) return false;
+        const row: ProviderGroupRemoteSessionRow | null = await (
+          deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
+        );
+        if (!row?.agentDeviceId || (!row.providerId && row.agentKind !== 'acp') || row.remoteHostId) return false;
         if (!restartEligible) {
           // Shared tasks only opt into recovery inside their selected, enabled
           // group. A stale binding alone cannot grant the restart exception.
+          if (row.agentKind === 'acp') return false;
+          const builtInRow: ProviderGroupSessionRow = { ...row, agentKind: row.agentKind };
           const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_ADOPT_TIMEOUT_MS);
           if (!bound?.config?.autoSwitch
-            || !(await verifyBinding(sessionId, bound.source, bound.binding, bound.config, row))
+            || !(await verifyBinding(sessionId, bound.source, bound.binding, bound.config, builtInRow))
             || !(await deps.isFailoverEligible(sessionId, { kind: 'restart', verifiedGroup: true }))) return false;
         }
         if (!lease) return true;
@@ -1421,13 +1499,19 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           const restartCandidateCurrent = () => deps.leaseRecovery(sessionId, token) === lease
             && (!direct || deps.directGuestSession?.(sessionId) === direct);
           const restartIsCurrent = () => isCurrent() && restartCandidateCurrent();
+          const noticedRestart = deps.isPeerRestarting?.(row.agentDeviceId!) === true;
+          const maxAttempts = noticedRestart
+            ? PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS
+            : PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS;
           // The stored share route identifies O, not the executor M. Reauthorize
           // and probe the pinned M, without exposing its identity in the activity row.
-          const outcome = await awaitReturn(sessionId, row, row.agentDeviceId!, restartIsCurrent, (attempt) => {
-            hooks?.reconnecting?.(attempt, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
+          const outcome = await awaitReturn(sessionId, row, row.agentDeviceId!, restartIsCurrent, (attempt, total) => {
+            hooks?.reconnecting?.(attempt, total, { providerRestarting: true });
           }, {
             connectionLost: true,
             retryUnavailable: true,
+            agentKind: row.agentKind,
+            maxAttempts,
             ...(direct?.probeReconnect ? { probe: () => direct.probeReconnect!(restartIsCurrent) } : {}),
           }).catch((error: unknown) => {
             // A pending probe can reject after explicit close. Do not let the
@@ -1682,15 +1766,72 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     knownOffline: boolean,
     options: ProviderGroupBeforeSendOptions | undefined,
     isKnownDown: () => Promise<boolean>,
+    extra?: { agentKind?: string; probe?: () => Promise<'ok' | 'offline' | 'unavailable'> },
   ): Promise<ReturnOutcome> {
+    const restarting = Boolean(route.agentDeviceId && deps.isPeerRestarting?.(route.agentDeviceId));
+    const maxAttempts = restarting
+      ? PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS
+      : PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS;
     const { run, done } = trackRun(sessionId);
     try {
-      return await awaitReturn(sessionId, route, memberKey, () => !run.superseded, (attempt) => {
-        options?.progress?.({ attempt, maxAttempts: PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS });
-      }, { knownOffline, knownDown: isKnownDown, ...(options?.signal ? { signal: options.signal } : {}) });
+      return await awaitReturn(sessionId, route, memberKey, () => !run.superseded, (attempt, total) => {
+        options?.progress?.({ attempt, maxAttempts: total, ...(restarting ? { providerRestarting: true as const } : {}) });
+      }, {
+        knownOffline,
+        knownDown: isKnownDown,
+        maxAttempts,
+        ...(extra?.agentKind ? { agentKind: extra.agentKind } : {}),
+        ...(extra?.probe ? { probe: extra.probe } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
     } finally {
       done();
     }
+  }
+
+  /**
+   * 未归组远程任务(分享供应商含插件引擎、非组同账号远程电脑)的发送前静默等待：
+   * - 正常在线路径零额外 RPC（直接放行）。
+   * - 收到对端优雅重启通知(`link-close('shutdown')`)或本地已知刚离线时，先以低调状态条静默等待
+   *   并订阅上线唤醒，恢复后照常发送，避免立即失败并弹出「无法在原电脑上恢复任务」。
+   * - 离线已超过宽限窗且未收到重启通知时不干等，交由后续发送直接报错。
+   */
+  async function waitBeforeSendUnboundRemote(
+    sessionId: string,
+    options: ProviderGroupBeforeSendOptions | undefined,
+  ): Promise<void> {
+    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return;
+    if (options?.signal?.aborted) return;
+    const row: ProviderGroupRemoteSessionRow | null = await (
+      deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
+    ).catch(() => null);
+    if (!row?.agentDeviceId || row.remoteHostId) return;
+    const restarting = deps.isPeerRestarting?.(row.agentDeviceId) === true;
+    const locallyOffline = deps.isPeerLocallyOffline?.(row.agentDeviceId) === true;
+    if (!restarting && !locallyOffline) return;
+    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return;
+    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return;
+    if (options?.signal?.aborted) return;
+    const direct = deps.directGuestSession?.(sessionId);
+    const route: ProviderGroupRoute = { agentDeviceId: row.agentDeviceId, providerId: row.providerId };
+    await waitBeforeSend(
+      sessionId,
+      route,
+      row.agentDeviceId,
+      false,
+      options,
+      async () => {
+        if (restarting) return false;
+        const offlineMs = await deps.directory.offlineForMs?.(row.agentDeviceId!).catch(() => null);
+        return typeof offlineMs === 'number' && offlineMs >= PROVIDER_GROUP_RECENT_DROP_MS;
+      },
+      {
+        agentKind: row.agentKind,
+        ...(direct?.probeReconnect
+          ? { probe: () => direct.probeReconnect!(() => options?.signal?.aborted !== true) }
+          : {}),
+      },
+    );
   }
 
   /**
@@ -2337,7 +2478,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         messages?.delete(options.clientId);
         if (!messages?.size) acceptedRebalance.delete(sessionId);
       }
-      if (!deps.readBinding(sessionId) || deps.isTurnRunning(sessionId)) return;
+      if (deps.isTurnRunning(sessionId)) return;
+      if (!deps.readBinding(sessionId)) {
+        await waitBeforeSendUnboundRemote(sessionId, options);
+        return;
+      }
       // 读组设置也算进发送前检查的上限：组所在电脑断线或不响应时保留绑定、照常发送，不等默认的请求超时。
       const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
       if (!bound) {

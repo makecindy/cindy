@@ -17643,7 +17643,9 @@
         "label": "再接続中",
         "continuingWithProgress": "自動で続行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "再接続中 {{attempt}}/{{total}}",
-        "groupSwitch": "別のパソコンに切り替え中"
+        "groupSwitch": "別のパソコンに切り替え中",
+        "providerRestarting": "プロバイダーを再起動中 — 再接続を待機しています…",
+        "providerRestartingWithProgress": "プロバイダーを再起動中 — 再接続を待機しています（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "{{from}} から {{to}} に切り替えました",

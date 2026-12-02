@@ -615,6 +615,17 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
     signal?: AbortSignal,
   ) => void | Promise<void>;
+  /**
+   * Universal fallback for pre-dispatch `LAZY_CREATE_FAILED` transient errors on
+   * remote sessions (when no model-group took over): returns a queue-head
+   * `AutoResumeInfo` takeover to silently wait and retry while showing a subtle
+   * status strip, or null to surface the error immediately.
+   */
+  onRemoteStartupTransientFailure?: (
+    sessionId: string,
+    message: string,
+    item: AgentInputQueuedMessage,
+  ) => AutoResumeInfo | null;
   /** Release completed preparation before an internally proven undispatched retry; keep its receipt pending. */
   onRetryUndispatchedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /**
@@ -1143,11 +1154,17 @@ function isUsageLimitWaitLive(state: SessionInputState, token?: number): boolean
 function providerGroupSwitchHoldInfo(
   cause: AutoResumeAgentSwitchCause,
   error: string | undefined,
-  progress: { attempt: number; maxAttempts: number } | null,
+  progress: { attempt: number; maxAttempts: number; providerRestarting?: true } | null,
 ): AutoResumeInfo {
   const base = error ? { error } : {};
   return progress
-    ? { ...base, attempt: progress.attempt, maxAttempts: progress.maxAttempts, sessionTotal: 0 }
+    ? {
+        ...base,
+        attempt: progress.attempt,
+        maxAttempts: progress.maxAttempts,
+        sessionTotal: 0,
+        ...(progress.providerRestarting ? { providerRestarting: true as const } : {}),
+      }
     : { ...base, attempt: 0, maxAttempts: 0, sessionTotal: 0, groupSwitchPending: { cause } };
 }
 
@@ -7493,7 +7510,12 @@ export class AgentInputCoordinator {
       const startupModelGroupRecoverable = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !!startupFailureSignals
         && this.isResumableTurnErrorCandidate(sessionId, message, startupFailureSignals, item);
-      if (!cancelledByUserBoundary && !startupAdmission && !startupModelGroupRecoverable) {
+      const remoteStartupTakeover = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
+        && !startupAdmission && !startupModelGroupRecoverable && !item.orcaReportDelivery
+        && result.kind === 'host-send' && result.code === 'LAZY_CREATE_FAILED'
+        ? (this.deps.onRemoteStartupTransientFailure?.(sessionId, message, item) ?? null)
+        : null;
+      if (!cancelledByUserBoundary && !startupAdmission && !startupModelGroupRecoverable && !remoteStartupTakeover) {
         this.notifyRejectedUserTurn(sessionId, item);
       }
       if (!cancelledByUserBoundary) this.recoverOrcaReportPreparation(sessionId, latest, item, result);
@@ -7519,6 +7541,9 @@ export class AgentInputCoordinator {
         } else {
           this.notifyRejectedUserTurn(sessionId, item);
         }
+      } else if (remoteStartupTakeover) {
+        latest.autoResumePending = remoteStartupTakeover;
+        latest.autoResumeAttemptToken = remoteStartupTakeover.sessionTotal;
       }
       // A queued takeover still owns the original delivery receipt. Reject only
       // when no startup recovery owns it, or when that recovery is later abandoned.
@@ -9288,7 +9313,7 @@ export class AgentInputCoordinator {
   setProviderGroupSwitchHoldProgress(
     sessionId: string,
     id: number,
-    progress: { attempt: number; maxAttempts: number } | null,
+    progress: { attempt: number; maxAttempts: number; providerRestarting?: true } | null,
   ): boolean {
     const state = this.states.get(sessionId);
     const hold = state?.providerGroupSwitchHold;
@@ -9304,7 +9329,7 @@ export class AgentInputCoordinator {
    */
   setProviderGroupSendReconnect(
     sessionId: string,
-    progress: { attempt: number; maxAttempts: number } | 'switching' | null,
+    progress: { attempt: number; maxAttempts: number; providerRestarting?: true } | 'switching' | null,
   ): void {
     const active = this.states.get(sessionId)?.activeTurn;
     if (!active || active.dispatchLifecycle === 'dispatched') return;

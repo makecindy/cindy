@@ -28,6 +28,7 @@ import { isMobilePlatform } from '../device-link/controllerPlatform.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
+import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { listProviderGroupBindings } from './bindings.desktop.js';
 import { readProviderGroupCooling, writeProviderGroupCooling } from './coolingStore.js';
 import { createProviderGroupDirectory, type ProviderGroupCatalogRead, type ProviderGroupDirectory } from './directory.js';
@@ -281,6 +282,18 @@ function runtimeForActiveOwner(): OwnerRuntime {
       rememberPools(agentDeviceId, catalog.views);
       return catalog;
     },
+    readDevicePluginEngines: async (agentDeviceId, options) => {
+      const reply = await remoteBackgroundInvoke(
+        agentDeviceId,
+        PLUGIN_ENGINES_INVOKE.LIST,
+        [],
+        options?.live ? { liveProviderMetadata: true } : undefined,
+      );
+      if (!reply.ok) {
+        throw Object.assign(new Error(reply.error?.message ?? 'plugin engines unavailable'), { code: reply.error?.code });
+      }
+      return parseOfferedPluginEngines(reply.result);
+    },
     listReceivedShares: () => getReceivedShares(),
     isMobilePlatform: (platform) => isMobilePlatform(platform),
     captureCandidateScope: () => {
@@ -415,7 +428,7 @@ const directoryFacade: ProviderGroupDirectory = {
   listCandidates: (providerId, config) => runtimeForActiveOwner().directory.listCandidates(providerId, config),
   readDeviceCatalog: (agentDeviceId) => runtimeForActiveOwner().directory.readDeviceCatalog(agentDeviceId),
   readDeviceCatalogState: (agentDeviceId) => runtimeForActiveOwner().directory.readDeviceCatalogState!(agentDeviceId),
-  probe: (agentDeviceId, providerId) => runtimeForActiveOwner().directory.probe(agentDeviceId, providerId),
+  probe: (agentDeviceId, providerId, options) => runtimeForActiveOwner().directory.probe(agentDeviceId, providerId, options),
   memberLabel: (member) => runtimeForActiveOwner().directory.memberLabel(member),
   offlineForMs: async (agentDeviceId) => (await runtimeForActiveOwner().directory.offlineForMs?.(agentDeviceId)) ?? null,
   invalidate: (agentDeviceId, options) => runtimeForActiveOwner().directory.invalidate(agentDeviceId, options),

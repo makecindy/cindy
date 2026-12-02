@@ -17844,7 +17844,9 @@
         "label": "Reconnexion",
         "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnexion {{attempt}}/{{total}}",
-        "groupSwitch": "Passage à un autre ordinateur"
+        "groupSwitch": "Passage à un autre ordinateur",
+        "providerRestarting": "Le fournisseur redémarre — en attente de reconnexion…",
+        "providerRestartingWithProgress": "Le fournisseur redémarre — en attente de reconnexion ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Passage de {{from}} à {{to}}",

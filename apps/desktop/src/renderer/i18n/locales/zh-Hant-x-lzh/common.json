@@ -17634,7 +17634,9 @@
         "label": "方重連",
         "continuingWithProgress": "自動續行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "方重連 {{attempt}}/{{total}}",
-        "groupSwitch": "方易一機續之"
+        "groupSwitch": "方易一機續之",
+        "providerRestarting": "供方正重啟，靜候復連…",
+        "providerRestartingWithProgress": "供方正重啟，候復自動重試（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已自 {{from}} 易為 {{to}}",

@@ -2,6 +2,24 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
 
+## 远端供应商重启优雅通知与无通知回退（2026-12-02）
+
+远端供应商电脑优雅退出／重启时，宿主 `dropAllControllers(client, 'shutdown')` 在 `abortAll('app-quit')` 之前收集
+当前仍有活跃会话或运行中远程 Agent 的点对点控制端（上限 64 个），复用意图既有的点对点 `link-close(reason: 'shutdown')`
+（Device-Link 与 Agent-Net 均只沿已有活动会话发送，不广播、不建新连接；无活跃控制端时零发包、零关闭开销）。
+
+控制端新增内存有界跟踪器 `PeerRestartNoticeTracker`（2 分钟 TTL、256 条 LRU，账号切换／断链即重置；将作用域分享对端
+`providerShareHostPeer(shareId, deviceId)` 同时映射到 `share:<shareId>`；对端重新上线或建链时立即清除并唤醒等待方，
+遇到 `revoked`／`toggle-off`／`user` 等终态关闭仅清除不唤醒）。
+
+会话投影的可选 `AutoResumeInfo` 追加可选布尔字段 `providerRestarting?: true`：有明确重启通知时桌面端在低调状态条
+与输入栏展示“供应商正在重启，等待恢复并自动重试（attempt/total）”，不阻塞任务、不弹出“无法在原电脑上恢复任务”切机弹窗。
+不新增 wire 帧、IPC channel、错误码或中继接口；自建中转无需改动；旧版桌面与手机查看端忽略 `providerRestarting`
+并沿用原有重连文案，新控制端连接旧宿主机时自动走无通知回退路径。
+回归见 `peerRestartNotice.test.ts`、`providerShareDispatch.test.ts`、`poll.test.ts`、`sharedTaskRecovery.test.ts`、
+`provider-group/directory.test.ts`、`provider-group/service.test.ts`、`remoteStartupRestartRecovery.test.ts`、
+`autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 模型切换准备状态与逐条来源（2026-11-27）
 
 既有 `agentSwitchIntent` 推送与 `maker:get-session-agent-switch-intent` 响应追加可选
