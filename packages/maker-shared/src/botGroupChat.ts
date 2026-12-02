@@ -58,7 +58,11 @@ export type BotGroupMemberStatus = 'active' | 'paused' | 'error' | 'archived' | 
  * online computer of its requester (card `cindy.group-assistant`, bot-group-chat.md「群里的 Cindy」);
  * Desktop projects it under this code with the requester's name, it is never posted from a client.
  */
-export const BOT_GROUP_CAPABILITY_NOTICE_CODES = ['GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE', 'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE'] as const;
+export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
+  'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
+  'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
+  'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
+] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export function isBotGroupCapabilityNoticeCode(value: unknown): value is BotGroupCapabilityNoticeCode {
   return BOT_GROUP_CAPABILITY_NOTICE_CODES.some(code => code === value);
@@ -94,9 +98,57 @@ export function readBotGroupAssistantNotice(message: {
   return { type: 'executor_unavailable', ...(data.reason === 'unbound' || data.reason === 'offline' ? { reason: data.reason } : {}), requesterId: typeof data.requesterId === 'string' && data.requesterId ? data.requesterId : null };
 }
 
+/**
+ * The group Cindy's computer notices speak to the member who asked, not the room: other members
+ * never see them, and the requester sees an unbound one as a private card above the composer instead.
+ */
+export function isBotGroupAssistantNoticeHidden(notice: { requesterId: string | null; reason?: 'unbound' | 'offline' }, selfId: string): boolean {
+  return notice.requesterId !== selfId || notice.reason === 'unbound';
+}
+
+interface BotGroupAssistantWaitInput { assistant: boolean; requesterId?: string | null; status: string }
+
+/**
+ * Whether one group-Cindy execution waits only on someone else (their computer choice or confirmation).
+ * Nobody else can act on it, so it is not group activity for them: no header status, timeline
+ * progress or running state that would linger while the requester is away.
+ */
+export function isBotGroupAssistantWaitPrivate(execution: BotGroupAssistantWaitInput, selfId: string): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId !== selfId;
+}
+
+/**
+ * The requester's own group-Cindy request held for a computer choice. A member with no computer chosen
+ * in this group cannot have had it claimed, so its waiting execution is exactly that hold.
+ */
+export function isBotGroupAssistantDeviceWait(execution: BotGroupAssistantWaitInput, selfId: string, assistantDeviceId: string | null | undefined): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId === selfId && !assistantDeviceId;
+}
+
+export interface BotGroupAssistantDeviceWait {
+  executionId: string;
+  sourceMessageId: string;
+  /** The request in one line for the requester's own card; empty when its source is unavailable. */
+  requestText: string;
+}
+
 export function groupAssistantNoticeCode(reason: 'unbound' | 'offline' | undefined): BotGroupCapabilityNoticeCode {
   if (reason === 'unbound') return 'GROUP_ASSISTANT_DEVICE_REQUIRED';
   return reason === 'offline' ? 'GROUP_ASSISTANT_DEVICE_OFFLINE' : 'GROUP_ASSISTANT_UNAVAILABLE';
+}
+
+/**
+ * Chat Servers that predate per-member binding send `executor_unavailable` without a `reason`.
+ * The room's own binding is then authoritative: with no computer bound, choosing one is the only
+ * way forward, so the notice must offer the computer choice instead of claiming none is online.
+ * `undefined` means the caller has no room state; keep the server's verdict then.
+ */
+export function groupAssistantNoticeReason(
+  notice: { reason?: 'unbound' | 'offline' },
+  assistantDeviceId: string | null | undefined,
+): 'unbound' | 'offline' | undefined {
+  if (notice.reason) return notice.reason;
+  return assistantDeviceId === null ? 'unbound' : undefined;
 }
 
 /** Public failure categories only; never transport raw Agent errors into a group. */
@@ -115,6 +167,18 @@ export function readBotGroupRuntimeFailureReason(code: unknown, value: unknown):
   return code === 'RUNTIME_TIMEOUT' && value === 'unclaimed_timeout' ? value : undefined;
 }
 
+export type BotGroupFailureDiagnosticStage = 'dispatch' | 'runtime' | 'runtime-closed' | 'delivery' | 'unknown';
+
+/** Executor-only redacted failure diagnostic; never uploaded to Chat Server or broadcast to other members. */
+export interface BotGroupLocalFailureDiagnostic {
+  stage: BotGroupFailureDiagnosticStage;
+  errorCode?: string;
+  httpStatus?: number;
+  summary: string;
+  sessionId?: string;
+  recordedAt: number;
+}
+
 /** Current execution state, separate from persisted/paginated chat messages. */
 export interface BotGroupExecutionFailureView {
   executionId: string;
@@ -124,6 +188,7 @@ export interface BotGroupExecutionFailureView {
   botName: string;
   code: BotGroupRuntimeFailureCode;
   reason?: BotGroupRuntimeFailureReason;
+  localDiagnostic?: BotGroupLocalFailureDiagnostic;
   planId: string | null;
   updatedAt?: number;
 }
@@ -289,6 +354,8 @@ export interface BotGroupMessageView {
   /** Localized cause and remedy for a failed execution; raw diagnostics stay on the executor. */
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
+  /** Executor-only redacted diagnostic attached on this machine; absent for other members/devices. */
+  runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
   canChooseAssistantDevice?: true;
   /** The plan this message belongs to: the 安排卡, a step hand-off or the plan's end. */
@@ -621,6 +688,8 @@ export interface BotGroupLastMessage {
   createdAt: number;
   /** The latest message re-posts a thread reply; `preview` is then empty, never the card's text. */
   threadShare?: boolean;
+  /** The latest message is a teammate's task card; `preview` is its title, shown as 「[任务] 标题」. */
+  task?: boolean;
 }
 
 /** `reply`: answering in the chat; `planning`: the organizer is working out a plan; `step`: doing a plan step. */
@@ -715,6 +784,8 @@ export interface BotGroupSummary {
   supportsMemberAvatar?: boolean;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
+  /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
+  assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
   /** True when the effective mode is inherited rather than saved. Absent on older hosts. */
@@ -723,6 +794,8 @@ export interface BotGroupSummary {
   archived?: boolean;
   migrationPending?: boolean;
   canInvite?: boolean;
+  /** The group's live public address (`<shareBaseUrl>/g/<address>`); every member may share it. Absent on older hosts and servers. */
+  publicAddress?: string;
   /** Legacy wire field; new hosts always return false and new clients ignore it. */
   canStopAll?: boolean;
   /** Host enforces companion ownership / public Cindy requester isolation, including legacy scopes. */
@@ -816,6 +889,10 @@ export interface BotGroupDetail extends BotGroupSummary {
   /** Raised by every edit, deletion or reset; an older share view may no longer be true. */
   threadShareVersion?: number;
   hasMoreBefore: boolean;
+  /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  pageOldestSequence?: number;
+  /** Newest sequence in that same page, for detecting gaps on refresh. */
+  pageNewestSequence?: number;
   round: BotGroupRoundView;
   /** Plans referenced by the loaded messages, plus the open plan. */
   plans: BotGroupPlanView[];
@@ -831,9 +908,12 @@ export interface BotGroupDetail extends BotGroupSummary {
   readSequence?: string;
   /** True while the client is tracing earlier group history or hydrating historical threads. */
   threadsSyncing?: boolean;
+  /** True once historical thread discovery and summary hydration are complete and cached for this room. */
+  threadsReady?: boolean;
 }
 
 export type BotGroupErrorCode =
+  | 'PROJECT_NOT_REGISTERED'
   | 'INVALID_ATTACHMENT'
   | 'ATTACHMENT_UNAVAILABLE'
   | 'ATTACHMENT_TOO_LARGE'
@@ -1063,6 +1143,9 @@ export const BOT_GROUP_REMOTE_COLLECTION_ID = 'bot-groups';
 export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 /** Block primitive whose `data` is `BotGroupRemoteChatData`; only sent to controllers declaring it. */
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
+/** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
+export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
+export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 
@@ -1080,6 +1163,8 @@ export type BotGroupRemoteActionId =
   | 'set-assistant'
   | 'notifications'
   | 'assistantDevice'
+  /** `{ executionId }`: end the caller's own group-Cindy request still waiting for a computer. */
+  | 'cancelAssistantDeviceWait'
   | 'mask'
   | 'mask-mentions'
   | 'readers'
@@ -1107,6 +1192,8 @@ export type BotGroupRemoteActionId =
  */
 export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
+  /** Explicit false means this computer only serves group data and management; older hosts omit it. */
+  supportsGroupExecution?: boolean;
   /** Host forwards a measured main-timeline read to the chat server. Older hosts omit it. */
   supportsReadReceipts?: boolean;
   /**
@@ -1269,13 +1356,19 @@ export interface BotGroupMessageReaders {
   readers: BotGroupMessageReader[];
 }
 export interface ChatInvitePreview {
-  groupId: string; name: string; inviterName: string; expiresAt: string | null; joined: boolean;
+  groupId: string; name: string; expiresAt: string | null; joined: boolean;
+  /** Who created a personal invitation link; absent for a group's public address. */
+  inviterName?: string;
   /** Omitted by old servers, whose links remain dated and single-use. */
   reusable?: boolean;
+  /** Set when the link is the group's own public address (`<shareBaseUrl>/g/<address>`) rather than someone's invitation. */
+  publicAddress?: string;
 }
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
   | { type: 'assistantDevice'; deviceId: string }
+  /** End this account's own group-Cindy request that is still waiting for a computer. */
+  | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
@@ -1303,6 +1396,9 @@ export interface ChatServerApi {
    */
   thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean }): Promise<ChatServerResult<{
     root: BotGroupMessageView; replies: BotGroupMessageView[]; hasMore: boolean;
+    /** Oldest sequence before filtering hidden notices. */
+    pageOldestSequence?: number;
+    pageNewestSequence?: number;
     /** Same room generation as the main timeline; reset before merging older pages. */
     historyRevision?: string;
     messageUpdates?: BotGroupMessageView[];
@@ -1330,7 +1426,8 @@ export interface ChatServerApi {
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;
   /** Read-only: who added one emoji to a message. Names use the group member projection. */
   reactors(input: { groupId: string; messageId: string; emoji: string }): Promise<ChatServerResult<{ reactors: ChatReactor[] }>>;
-  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean }>>;
+  /** Returns the group's public address instead of a personal link when the group has one (`publicAddress: true`; it cannot be revoked here). */
+  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean }>>;
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;
   acceptInvite(input: { link: string; clientId: string }): Promise<ChatServerResult<{ groupId: string }>>;

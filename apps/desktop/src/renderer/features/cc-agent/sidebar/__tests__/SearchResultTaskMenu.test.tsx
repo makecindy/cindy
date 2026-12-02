@@ -801,10 +801,10 @@ describe('SearchResultTaskMenu', () => {
     ) as HTMLButtonElement;
     const hit2Button = screen.getByRole('button', { name: /Second matching snippet/ });
 
-    // macOS Cmd+Click on row header opens with primary hit anchor and does not navigate
+    // macOS Cmd+Click on row header opens latest chat (no content hit anchor) and does not navigate
     fireEvent.click(localRowButton, { metaKey: true });
     await waitFor(() =>
-      expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-jump', undefined, 'client-1'),
+      expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-jump', undefined, null),
     );
     expect(navigate).not.toHaveBeenCalled();
 
@@ -820,9 +820,11 @@ describe('SearchResultTaskMenu', () => {
     await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(3));
     expect(navigate).not.toHaveBeenCalled();
 
-    // macOS Ctrl+Click stays normal navigation (does not open in new window)
+    // macOS Ctrl+Click stays normal navigation to latest chat (does not open in new window)
     fireEvent.click(localRowButton, { ctrlKey: true });
-    await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith('/cc-agent/task-jump', { state: undefined }),
+    );
     expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(3);
 
     // Connected remote Cmd+Click pins origin and passes deviceId
@@ -855,10 +857,15 @@ describe('SearchResultTaskMenu', () => {
     expect(pinSpy).toHaveBeenCalledWith(sharedPeer, 'remote-shared');
     expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
 
-    // Windows/Linux Ctrl+Click opens in a new window
+    // Windows/Linux Ctrl+Click on row header opens latest chat; on nested hit preserves hit anchor
     window.electronAPI.platform = 'win32';
     navigate.mockClear();
     fireEvent.click(localRowButton, { ctrlKey: true });
+    await waitFor(() =>
+      expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-jump', undefined, null),
+    );
+    const hit1Button = screen.getByRole('button', { name: /First matching snippet/ });
+    fireEvent.click(hit1Button, { ctrlKey: true });
     await waitFor(() =>
       expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-jump', undefined, 'client-1'),
     );

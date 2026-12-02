@@ -45,8 +45,6 @@ import type {
   Scheduler,
   Schedule,
   CreateScheduleInput,
-  UpdateScheduleInput,
-  ListFilter,
   ScheduleTemplate,
   SchedulerEvent,
 } from '@cindy/maker-scheduler';
@@ -54,7 +52,6 @@ import {
   BUILTIN_TEMPLATES,
   applyTemplateParams,
   stabilizePreRunHookForCreate,
-  stabilizePreRunHookForUpdate,
 } from '@cindy/maker-scheduler';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -67,10 +64,11 @@ import {
 import {
   HookScriptUtilityModelError,
   installHookScript,
+  remapMissingPluginSkillProjection,
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
-import { getGhostManager } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -81,19 +79,29 @@ import {
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import type { ScheduleWebhookHost } from '../scheduler-host/webhook/index.js';
-import { remoteCreateWorkingDirError } from './remoteScheduleWorkingDir.js';
 import { isTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
+import { createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import {
   resolveBoundSessionGenerationRoute,
   shouldResolveBoundSessionGenerationRoute,
 } from './scheduleGenerationRoute.js';
 
+export {
+  normalizeLegacyDeviceLinkIntervalClear,
+  normalizeLegacyDeviceLinkModelSelection,
+  normalizeNullableIntervalMs,
+} from './scheduleOperationsCore.js';
+
 const log = createLogger('maker-ipc:schedule');
+const operationEvents = {
+  broadcast: (event: SchedulerEvent) => broadcast(MAKER_PUSH.SCHEDULE_EVENT, event),
+  warn: (message: string) => log.warn(message),
+};
 
 /** Refuses only plugin-engine tasks; every other engine keeps its existing path unchanged. */
 function runsOnBuiltinEngine<T extends { agentKind: EngineKind }>(value: T): value is T & { agentKind: AgentKind } {
@@ -188,23 +196,6 @@ function broadcastSchedulerEvent(event: SchedulerEvent): void {
 export function broadcastSchedulerChanged(scheduleId: string): void {
   if (!scheduleId) return;
   broadcastSchedulerEvent({ type: 'changed', scheduleId });
-}
-
-/**
- * 把 scheduler 抛的业务 Error 翻成带 code 的 IPC error。
- * Scheduler 当前抛的 message 形态固定为 'schedule {id} not found' 等明文(见
- * engine/scheduler.ts:241/265/272 等),按 message 嗅探一次性收口。
- */
-function rewrapSchedulerError(err: unknown): never {
-  if (err instanceof Error && typeof (err as { code?: unknown }).code === 'string') {
-    throw err;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/not found/i.test(msg)) throwIpcError('NOT_FOUND', msg);
-  if (/invalid|cron|timezone|template parameter|missing required|script execution/i.test(msg)) {
-    throwIpcError('INVALID_PARAMS', msg);
-  }
-  throwIpcError('INTERNAL', msg);
 }
 
 // ── Scheduler readiness holder ────────────────────────────────────────────
@@ -319,20 +310,7 @@ async function withScheduler<T>(cb: (deps: SchedulerDeps) => Promise<T>): Promis
  * means the owner no longer cares about the current batch. Shared with the teammate settings pages.
  */
 export async function pauseScheduleClearingUnread(scheduleId: string): Promise<Schedule> {
-  return withScheduler(async ({ scheduler, storage }) => {
-    const result = await scheduler.pause(scheduleId);
-    // pause 后顺手清掉这条 schedule 名下的未读历史 —— 用户主动暂停就视为
-    // 已不再关心当前一批结果,badge 一并消化。失败仅记日志,不影响 pause 本身。
-    try {
-      const updated = await storage.markAllRunsRead(scheduleId);
-      if (updated > 0) {
-        broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'read', scheduleId });
-      }
-    } catch (readErr) {
-      log.warn(`[pause] mark-all-runs-read failed (non-fatal): ${String(readErr)}`);
-    }
-    return result;
-  });
+  return pauseSchedule(withScheduler, operationEvents, scheduleId);
 }
 
 /** The scheduler calls of the teammate settings pages; the same instance the Automations page uses. */
@@ -341,75 +319,6 @@ export const scheduleHostAccess = {
   inflight: (scheduleId: string) => withScheduler(({ scheduler }) => Promise.resolve(scheduler.getInflightCount(scheduleId))),
   resume: (scheduleId: string) => withScheduler(({ scheduler }) => scheduler.resume(scheduleId)),
 };
-
-/**
- * Device-link JSON 边界翻译:mobile 清空 intervalMs 用可序列化的 null 表达
- * (`JSON.stringify` 会丢掉值为 undefined 的 key,见 maker-shared
- * scheduleTypes.RemoteScheduleWriteInput.intervalMs),而引擎契约是「带 key 的
- * undefined = 显式清空;省略 key = 不修改」。在 IPC 入口把 null 归一化成带 key
- * 的 undefined,与 MCP schedule_update 对 intervalMs:null 的翻译同一约定。
- * 桌面 renderer 走 structured clone,undefined key 不会丢,不受影响。
- * (export 仅供单测直接验证翻译语义。)
- */
-export function normalizeNullableIntervalMs<T extends { intervalMs?: number | null }>(
-  input: T,
-): Omit<T, 'intervalMs'> & { intervalMs?: number } {
-  if (input.intervalMs !== null) {
-    return input as Omit<T, 'intervalMs'> & { intervalMs?: number };
-  }
-  return { ...input, intervalMs: undefined };
-}
-
-/**
- * 版本错位兼容的另一半:**旧版 mobile** 清空间隔靠「全量表单不带 intervalMs key +
- * 引擎隐式清空」表达;真 partial 语义下省略 key 变成「不修改」,旧 mobile 的清空
- * 就静默失效(codex review 发现)。这里在 update 入口把「device-link 来源 + 旧版
- * 全量表单形态(带 cronExpr / manual / notify 却没有 intervalMs key)」翻译回
- * 显式清空。新版 mobile 全量表单恒带 intervalMs key(数值或 null),永远不会命中
- * 这条;MCP 与桌面 renderer 不走 device-link,partial patch 不受影响。来源判定用
- * AsyncLocalStorage 的可信标记(isDeviceLinkInvoke),不信任 payload 自述。
- */
-export function normalizeLegacyDeviceLinkIntervalClear<
-  T extends { intervalMs?: number; cronExpr?: string },
->(patch: T, isRemoteInvoke: boolean): T & { intervalMs?: number } {
-  if (!isRemoteInvoke) return patch;
-  if (Object.prototype.hasOwnProperty.call(patch, 'intervalMs')) return patch;
-  const legacyFullForm =
-    typeof patch.cronExpr === 'string' &&
-    Object.prototype.hasOwnProperty.call(patch, 'manual') &&
-    Object.prototype.hasOwnProperty.call(patch, 'notify');
-  if (!legacyFullForm) return patch;
-  return { ...patch, intervalMs: undefined };
-}
-
-/** Old Mobile submits a full form without the explicit Harness field. Normalize only
- * that trusted remote shape; prompt-only patches and local partial updates keep their semantics.
- * Compare with the saved form Harness (not its override) so an untouched old form cannot
- * accidentally undo an existing cross-Harness choice. Run inside updateFromCurrent's lock.
- */
-export function normalizeLegacyDeviceLinkModelSelection(
-  existing: Schedule,
-  patch: UpdateScheduleInput,
-  isRemoteInvoke: boolean,
-): UpdateScheduleInput {
-  if (!isRemoteInvoke || Object.prototype.hasOwnProperty.call(patch, 'modelAgentKind')
-    || typeof patch.cronExpr !== 'string' || typeof patch.agentKind !== 'string'
-    || (patch.model !== undefined && typeof patch.model !== 'string')
-    || !Object.prototype.hasOwnProperty.call(patch, 'manual')
-    || !Object.prototype.hasOwnProperty.call(patch, 'notify')
-    || !(patch.targetSessionId ?? existing.targetSessionId)) return patch;
-  const model = patch.model?.trim() || undefined;
-  // A full form with no model follows its task. Its JSON-safe empty location
-  // clears the old selection; location-only partial patches still select local.
-  const clearsLocation = !model && patch.modelAgentDeviceId === '';
-  if (!clearsLocation && patch.agentKind === existing.agentKind && model === (existing.model?.trim() || undefined)) return patch;
-  return { ...patch, modelAgentKind: model ? patch.agentKind : undefined,
-    ...(clearsLocation ? { modelAgentDeviceId: undefined } : {}),
-    // The old bound form omits empty model/provider/effort and has no Fast control.
-    // Clear the previous route when the visible selection changes instead of retaining
-    // a provider or Fast preference belonging to the old Harness/model.
-    model, providerId: patch.providerId, effort: patch.effort, fastMode: patch.fastMode ?? false };
-}
 
 function listAllTemplates(): ScheduleTemplate[] {
   const projectTemplates: ScheduleTemplate[] = [];
@@ -477,103 +386,21 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     resolveSessionWorkDir,
     stabilizeCommand: async (input: { command: string; workingDir?: string }) => {
       await assertPreRunHookCommandSyntax(input.command);
-      return stabilizeHookCommand(input.command, input.workingDir);
+      return stabilizeHookCommand(
+        input.command,
+        input.workingDir,
+        undefined,
+        undefined,
+        getActiveOwnerPluginSkillProjection(),
+      );
     },
   };
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST, async (_e, filter: unknown) =>
-    withScheduler(({ scheduler }) =>
-      scheduler.list((filter ?? undefined) as ListFilter | undefined),
-    ),
-  );
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GET, async (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(({ scheduler }) => scheduler.get(scheduleId));
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_CREATE, async (_e, input: unknown) => {
-    requireObject(input, 'input');
-    if (isDeviceLinkInvoke()) {
-      const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
-      if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
-    }
-    return withScheduler(async ({ scheduler }) => {
-      const normalized = await stabilizePreRunHookForCreate(
-        normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
-        hookPathDeps,
-      );
-      return scheduler.create(normalized);
-    });
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_UPDATE, async (_e, id: unknown, patch: unknown, expectedRaw?: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    requireObject(patch, 'patch');
-    const expected = expectedRaw === undefined ? undefined : requireObject(expectedRaw, 'expected') as unknown as Schedule;
-    // JSON must keep null until this receiving boundary; undefined keys disappear
-    // in transit. Only model-selection axes gain explicit clearing semantics.
-    const normalizedPatch = { ...patch as Record<string, unknown> };
-    for (const key of ['modelAgentDeviceId', 'modelAgentKind', 'model', 'providerId', 'effort', 'modelGroup']) {
-      if (normalizedPatch[key] === null) normalizedPatch[key] = undefined;
-    }
-    return withScheduler(({ scheduler }) =>
-      scheduler.updateFromCurrent(
-        scheduleId,
-        (existing) => stabilizePreRunHookForUpdate(
-          existing,
-          normalizeLegacyDeviceLinkModelSelection(
-            existing,
-            normalizeLegacyDeviceLinkIntervalClear(
-              normalizeNullableIntervalMs(
-                normalizedPatch as UpdateScheduleInput & { intervalMs?: number | null },
-              ),
-              isDeviceLinkInvoke(),
-            ),
-            isDeviceLinkInvoke(),
-          ),
-          hookPathDeps,
-        ),
-        expected,
-      ),
-    );
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_DELETE, async (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler, storage }) => {
-      // Authorize before touching history; internal routine schedules are not public CRUD.
-      if (!await scheduler.get(scheduleId)) throw new Error(`Schedule not found: ${scheduleId}`);
-      // 删 automation 前先把它名下所有未读历史标记为已读 —— 用户都决定删了,
-      // 残留 unread badge 没意义。失败仅记日志,不阻断 delete 主流程。
-      try {
-        const updated = await storage.markAllRunsRead(scheduleId);
-        if (updated > 0) {
-          broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'read', scheduleId });
-        }
-      } catch (readErr) {
-        log.warn(`[delete] mark-all-runs-read failed (non-fatal): ${String(readErr)}`);
-      }
-      await scheduler.delete(scheduleId);
-    });
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_PAUSE, async (_e, id: unknown) =>
-    pauseScheduleClearingUnread(requireString(id, 'id')));
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_RESUME, async (_e, id: unknown, expectedRaw?: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    const expected = expectedRaw === undefined ? undefined : requireObject(expectedRaw, 'expected') as unknown as Schedule;
-    return withScheduler(({ scheduler }) => scheduler.resume(scheduleId, expected));
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_RUN_NOW, async (_e, id: unknown, optionsRaw?: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
-      ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-    return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-      options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
-  });
+  for (const [channel, handler] of Object.entries(createScheduleOperations({
+    withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps, ...operationEvents,
+  }))) {
+    ipcMain.handle(channel, (_event, ...args: unknown[]) => Reflect.apply(handler, undefined, args));
+  }
 
   // 表单「AI 生成」:按用户自然语言描述生成前置检查脚本(utility model 单次生成,
   // 带供应商回退链),落盘后返回可直接填入的命令。修改流传 currentCommand,
@@ -711,8 +538,12 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         : undefined;
     // 绑定会话任务:workingDir 空时按 targetSessionId 解析会话目录(与生产运行一致)
     const workingDir = await resolveHookWorkingDir(body);
-    return executePreRunHook({
+    const effectiveCommand = remapMissingPluginSkillProjection(
       command,
+      getActiveOwnerPluginSkillProjection(),
+    );
+    return executePreRunHook({
+      command: effectiveCommand,
       timeoutMs,
       cwd: workingDir,
       stdinPayload: {
@@ -726,89 +557,7 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     });
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_RUNS, async (_e, scheduleId: unknown, limit: unknown) => {
-    const id = requireString(scheduleId, 'scheduleId');
-    const lim = typeof limit === 'number' && Number.isFinite(limit) ? limit : undefined;
-    return withScheduler(({ scheduler }) => scheduler.listRuns(id, lim));
-  });
-
-  // 一并回传引擎的 in-flight runId 快照:renderer 的通知抑制标记要靠它区分「DB 里查不到
-  // 这条 run」的两种含义 —— 已结束并被清理,还是自删除场景下行已消失却仍在跑(见
-  // scheduler.listInflightRunIds 的注释)。runId 本身不是特权数据(renderer 的标记里就
-  // 存着它)。
-  //
-  // 注意这**不是**原子快照:两次读之间隔着 DB 查询的 await,run 恰好在那个窗口内结束时
-  // 会出现「行还是 running、controller 已注销」。消费方(reconcileRunMarkers)能识别这种
-  // 不一致并安排一次重查,所以这里不为它忙等重采样。
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS, async () =>
-    withScheduler(async ({ storage, scheduler }) => ({
-      runs: await storage.listSidebarIndexRuns(),
-      inflightRunIds: scheduler.listInflightRunIds(),
-      inflightPolicies: scheduler.listInflightRunPolicies(),
-    })),
-  );
-
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_COST_SUMMARIES, async () => []);
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_DELETE_RUN, async (_e, runId: unknown) => {
-    const id = requireString(runId, 'runId');
-    return withScheduler(({ scheduler }) => scheduler.deleteRun(id));
-  });
-
-  // Renderer 在 delete/pause 前查 in-flight 数量 —— >0 时弹合并文案的二次确认
-  // ("该自动化有 N 次执行正在进行,...是否继续?")。本接口同步返回内存 Map 大小,
-  // 不查 DB,几乎无延迟。
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GET_INFLIGHT_COUNT, async (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(({ scheduler }) =>
-      Promise.resolve(scheduler.getInflightCount(scheduleId)),
-    );
-  });
-
-  // Renderer 首次进入页面时补取一次运行快照，避免错过更早广播的 runtime-state。
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GET_RUNTIME_STATE, async () =>
-    withScheduler(({ scheduler }) => Promise.resolve(scheduler.getRuntimeSnapshot())),
-  );
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GET_UNREAD_COUNT, async () =>
-    withScheduler(({ storage }) => storage.getUnreadRunCount()),
-  );
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_MARK_ALL_RUNS_READ, async () =>
-    withScheduler(async ({ storage }) => {
-      const updated = await storage.markAllUnreadRuns();
-      // 仅在有真实更新时广播,避免 no-op 也触发下游 refetch。
-      // 广播 'all-read' 而非 'read' —— 后者要求带 scheduleId,这里是全局清。
-      if (updated > 0) {
-        broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'all-read' });
-      }
-      return updated;
-    }),
-  );
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_MARK_RUN_READ, async (_e, runId: unknown) => {
-    const id = requireString(runId, 'runId');
-    return withScheduler(async ({ storage }) => {
-      const scheduleId = await storage.markRunRead(id);
-      // markRunRead 已自带 "已读 / 非终态 / 不存在" 三种 no-op 短路;
-      // 拿到 scheduleId 才广播 —— 让 useRuns 拉到带 readAt 的新 row、badge hook 重算总数。
-      if (scheduleId) {
-        broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'read', scheduleId });
-      }
-    });
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_MARK_SCHEDULE_RUNS_READ, async (_e, scheduleId: unknown) => {
-    const id = requireString(scheduleId, 'scheduleId');
-    return withScheduler(async ({ storage }) => {
-      const updated = await storage.markAllRunsRead(id);
-      // 仅在有真实更新时广播,避免 no-op 也触发下游 refetch。
-      if (updated > 0) {
-        broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'read', scheduleId: id });
-      }
-      return updated;
-    });
-  });
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_TEMPLATES, async () => {
     // Templates 不依赖 scheduler 实例,但走 withScheduler 让 readiness window
@@ -946,16 +695,7 @@ export function attachSchedulerEventListeners(
   storage: DrizzleScheduleStorage,
 ): void {
   // 单一 channel 多事件类型:renderer 按 event.type 分支
-  scheduler.on('fired', broadcastSchedulerEvent);
-  scheduler.on('completed', broadcastSchedulerEvent);
-  scheduler.on('failed', broadcastSchedulerEvent);
-  scheduler.on('silenced', broadcastSchedulerEvent);
-  scheduler.on('notified', broadcastSchedulerEvent);
-  scheduler.on('deferred', broadcastSchedulerEvent);
-  scheduler.on('skipped', broadcastSchedulerEvent);
-  scheduler.on('session-bound', broadcastSchedulerEvent);
-  scheduler.on('changed', broadcastSchedulerEvent);
-  scheduler.on('runtime-state', broadcastSchedulerEvent);
+  subscribeSchedulerEvents(scheduler, broadcastSchedulerEvent);
 
   // 必须在 .on 全挂完之后调:setSchedulerReady 会立即 resolve 在途 await,
   // 之后业务 IPC 跑起来可能触发 changed/fired,listener 漏挂会丢事件。

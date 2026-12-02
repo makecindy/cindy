@@ -177,23 +177,34 @@ export interface SeedTermInput {
 export function promoteTermToEntry(
   state: VoiceDictionarySyncState,
   clock: HlcClock,
-  input: { termKey: string; nowMs: number },
+  input: { termKey: string; nowMs: number; markManual?: boolean },
 ): MutationResult {
-  const record = state.records[input.termKey];
-  if (!record) return { state, clock, changed: false };
+  const key = dictionaryTermKey(input.termKey);
+  const record = key ? state.records[key] : undefined;
+  if (!key || !record) return { state, clock, changed: false };
   const live = listLiveIncarnations(record);
-  if (live.length === 0 || live.every((item) => item.stage === 'entry')) {
+  const needsPromotion = live.some(
+    (item) => item.stage !== 'entry' || (input.markManual === true && item.source !== 'manual'),
+  );
+  if (live.length === 0 || !needsPromotion) {
     return { state, clock, changed: false };
   }
 
   const ticked = tickHlc(clock, input.nowMs);
   const incarnations = copyDictionaryMap(record.incarnations);
   for (const incarnation of live) {
-    if (incarnation.stage === 'entry') continue;
-    incarnations[incarnation.tag] = { ...incarnation, stage: 'entry', updatedAt: input.nowMs };
+    const nextStage = 'entry';
+    const nextSource = input.markManual === true ? 'manual' : incarnation.source;
+    if (incarnation.stage === nextStage && incarnation.source === nextSource) continue;
+    incarnations[incarnation.tag] = {
+      ...incarnation,
+      stage: nextStage,
+      source: nextSource,
+      updatedAt: Math.max(incarnation.updatedAt, input.nowMs),
+    };
   }
   return {
-    state: putRecord(state, input.termKey, { ...record, incarnations }, ticked.clock),
+    state: putRecord(state, key, { ...record, incarnations }, ticked.clock),
     clock: ticked.clock,
     changed: true,
   };
@@ -394,7 +405,7 @@ export function deleteTerms(
     for (const incarnation of live) tombstones[incarnation.tag] = ticked.stamp;
 
     const isAutomatic = !live.some((item) => item.source === 'manual');
-    nextState = putRecord(nextState, key, { ...record, tombstones });
+    nextState = putRecord(nextState, key, { ...record, tombstones }, ticked.clock);
     if (input.suppressAutomatic !== false && isAutomatic && !hasDictionaryKey(nextState.suppressed, key)) {
       nextState = {
         ...nextState,

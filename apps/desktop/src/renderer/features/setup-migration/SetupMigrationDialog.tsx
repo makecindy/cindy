@@ -34,7 +34,7 @@ import {
 } from '../../../shared/setupMigration';
 import { applyRendererItems } from './applyRendererItems';
 import { BUILTIN_KEY_NAMES, openChecklistRoute } from './checklistTargets';
-import { applyPortableRendererPrefs } from './rendererPrefs';
+import { applyPortableRendererPrefs, resolveRendererPrefsItem } from './rendererPrefs';
 import {
   SetupMigrationChecklist,
   checklistItemTitle,
@@ -134,6 +134,9 @@ function SetupMigrationDialogBody() {
   const busy = phase === 'reading' || phase === 'running';
   const busyRef = useRef(false);
   busyRef.current = busy;
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const readSeqRef = useRef(0);
 
   const close = useCallback(() => {
     if (busyRef.current) return;
@@ -148,31 +151,48 @@ function SetupMigrationDialogBody() {
   const selectedSource = sources?.find((source) => source.deviceId === deviceId);
   const canRead = Boolean(selectedSource && !selectedSource.unavailable);
   const receiver = directory.find((device) => device.isSelf);
-  const receiverName = receiver ? deviceDisplayName(receiver.deviceId, receiver.name, displayDevices) : t('bots.cloud.unknownDevice');
+  const receiverName = receiver
+    ? deviceDisplayName(receiver.deviceId, receiver.name, displayDevices)
+    : t('setupMigration.source.thisComputer');
 
   const loadSources = useCallback(() => {
+    const seq = ++loadSeqRef.current;
     setSources(null);
     setSourcesFailed(false);
     api
       .sources()
       .then((list) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
         setSources(list);
         setDeviceId((current) => list.some((source) => source.deviceId === current && !source.unavailable) ? current : null);
       })
-      .catch(() => setSourcesFailed(true));
+      .catch(() => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        setSourcesFailed(true);
+      });
+    void window.electronAPI.deviceLink
+      .listDevices()
+      .then(({ devices }) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        setDirectory(devices);
+      })
+      .catch(() => {});
   }, [api]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadSources();
     let cancelled = false;
-    void window.electronAPI.deviceLink.listDevices()
-      .then(({ devices }) => { if (!cancelled) setDirectory(devices); })
-      .catch(() => {});
     window.electronAPI.maker.plugins
       .list(undefined, true)
-      .then((items) => setToolNames(new Map(items.map((item) => [item.id, item.name]))))
+      .then((items) => {
+        if (!cancelled) setToolNames(new Map(items.map((item) => [item.id, item.name])));
+      })
       .catch(() => {});
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+    };
   }, [loadSources]);
 
   const read = useCallback(
@@ -180,16 +200,24 @@ function SetupMigrationDialogBody() {
       if (busyRef.current || !sources?.some((source) => source.deviceId === target && !source.unavailable)) return;
       // Lock immediately: a second activation can arrive before React disables Next.
       busyRef.current = true;
+      const seq = ++readSeqRef.current;
       setPhase('reading');
       setReadError(null);
       api
         .preview(target)
         .then((next) => {
-          setPlan(next);
-          setSelected(new Set(defaultSelection(next)));
+          if (!mountedRef.current || readSeqRef.current !== seq) return;
+          const nextPlan: SetupMigrationPlan = next.rendererPrefs
+            ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
+            : next;
+          busyRef.current = false;
+          setPlan(nextPlan);
+          setSelected(new Set(defaultSelection(nextPlan)));
           setPhase('review');
         })
         .catch((error: unknown) => {
+          if (!mountedRef.current || readSeqRef.current !== seq) return;
+          busyRef.current = false;
           const code = extractIpcError(error)?.code;
           const sourceUnavailable = code === 'NOT_FOUND' || code === 'SETUP_SOURCE_UNAVAILABLE';
           setReadError({
@@ -352,7 +380,14 @@ function SetupMigrationDialogBody() {
   if (phase === 'source') {
     body = (
       <div className="flex flex-col gap-3">
-        <p className="text-13 leading-[1.5] text-[var(--confirm-desc)]">{t('setupMigration.source.description')}</p>
+        <div className="flex items-start justify-between gap-3">
+          <p className="min-w-0 flex-1 text-13 leading-[1.5] text-[var(--confirm-desc)]">{t('setupMigration.source.description')}</p>
+          {sources !== null && !sourcesFailed ? (
+            <Button variant="secondary" size="sm" compact type="button" onClick={loadSources} className="shrink-0">
+              {t('setupMigration.source.refresh')}
+            </Button>
+          ) : null}
+        </div>
         {readError ? (
           <ErrorNotice
             message={t(`setupMigration.errors.${readError.code}`, { name: readError.sourceName })}
@@ -433,7 +468,13 @@ function SetupMigrationDialogBody() {
           {t('setupMigration.review.description', { name: sourceName })}
         </p>
         {plan.unavailable.length > 0 ? (
-          <p className="text-12 leading-[1.5] text-[var(--confirm-desc)]">{t('setupMigration.review.partial')}</p>
+          <p className="text-12 leading-[1.5] text-[var(--confirm-desc)]">
+            {t('setupMigration.review.partialSections', {
+              sections: plan.unavailable
+                .map((section) => t(`setupMigration.sections.${section}`, { defaultValue: section }))
+                .join(t('setupMigration.listSeparator')),
+            })}
+          </p>
         ) : null}
         {groups.map((group) => {
           const visible = group.rows.filter((row) => row.state !== 'present');
@@ -813,9 +854,11 @@ export function buildReviewGroups(
     meta:
       item.state === 'unavailable'
         ? reasonMeta(item.reason)
-        : item.catalogScope === 'team'
-          ? t('setupMigration.review.skillTeam')
-          : undefined,
+        : item.localTransfer
+          ? t('setupMigration.review.skillLocalTransfer', { name: sourceDisplayName })
+          : item.catalogScope === 'team'
+            ? t('setupMigration.review.skillTeam')
+            : undefined,
   }));
   const settings: ReviewRow[] = [
     ...plan.settings.map((item) => ({
@@ -835,7 +878,10 @@ export function buildReviewGroups(
             key: plan.rendererPrefs.key,
             title: t('setupMigration.review.rendererPrefs'),
             state: plan.rendererPrefs.state,
-            meta: t('setupMigration.review.rendererPrefsHint'),
+            meta:
+              plan.rendererPrefs.state === 'kept'
+                ? t('setupMigration.review.kept')
+                : t('setupMigration.review.rendererPrefsHint'),
           },
         ]
       : []),
@@ -869,11 +915,14 @@ export function buildReviewGroups(
       key: item.key,
       title: item.server.name,
       state: item.state,
-      meta: copyable.has(`mcp:${item.server.id}`)
-        ? t('setupMigration.review.mcpTokenCopy', { url: safeHost(item.server.url) })
-        : item.server.hasToken
-          ? t('setupMigration.review.mcpToken', { url: safeHost(item.server.url) })
-          : t('setupMigration.review.mcp', { url: safeHost(item.server.url) }),
+      meta:
+        item.state === 'unavailable'
+          ? reasonMeta(item.reason)
+          : copyable.has(`mcp:${item.server.id}`)
+            ? t('setupMigration.review.mcpTokenCopy', { url: safeHost(item.server.url) })
+            : item.server.hasToken
+              ? t('setupMigration.review.mcpToken', { url: safeHost(item.server.url) })
+              : t('setupMigration.review.mcp', { url: safeHost(item.server.url) }),
     })),
   ];
   const secrets: ReviewRow[] = plan.secrets

@@ -35,6 +35,7 @@ import {
   ListOrdered,
   MessageSquare,
   Monitor,
+  Puzzle,
   RotateCcw,
   SquareTerminal,
   Bot,
@@ -116,7 +117,6 @@ import {
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
-import { FilterReminderDot } from './FilterReminderDot';
 import { useTaskListModeSwitch } from './TaskInboxIntro';
 
 type Option<T extends string> = {
@@ -265,10 +265,7 @@ export interface SidebarFilterPopoverProps {
   contextMenuPos?: { x: number; y: number } | null;
   /** 受控模式下的关闭回调(点外部 / Esc / 选中项)。 */
   onContextMenuOpenChange?: (open: boolean) => void;
-  /**
-   * 段头按钮模式的受控开合。范围菜单里的「侧边栏显示设置」入口用它把同一份
-   * 菜单打开;与 contextMenuPos 互斥——受控光标模式仍走上面那对 prop。
-   */
+  /** 段头按钮模式的受控开合，用于切换任务模式后关闭菜单。 */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }
@@ -616,6 +613,9 @@ export function SidebarFilterPopover({
     projectsAsSet,
     creators,
     creatorOptions,
+    pluginSources = 'all',
+    pluginSourceOptions = [],
+    setPluginSources,
     toggleCreator,
     setCreatorsAll,
     setCreatorsNone,
@@ -625,6 +625,7 @@ export function SidebarFilterPopover({
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupPlugin,
     groupDevice,
     sortBy,
     projectOrder,
@@ -641,6 +642,7 @@ export function SidebarFilterPopover({
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupPlugin,
     setGroupDevice,
     setSortBy,
     setHideAutomations,
@@ -677,11 +679,15 @@ export function SidebarFilterPopover({
       key: 'automation', Icon: Timer, checked: groupAutomation, onToggle: () => setGroupAutomation(!groupAutomation),
       hintKey: 'ccAgent.sidebar.filterGroupByHint.automation',
     },
+    {
+      key: 'plugin', Icon: Puzzle, checked: groupPlugin, onToggle: () => setGroupPlugin(!groupPlugin),
+      hintKey: undefined,
+    },
   ];
   const activeGroups = groupChoices.filter((choice) => choice.checked);
   const groupByValue =
     activeGroups
-      .map((choice) => t(`ccAgent.sidebar.groupSummary.${choice.key}`))
+      .map((choice) => t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.groupSummary.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
   const MainViewIcon = MAIN_VIEW_OPTIONS.find((option) => option.value === mainViewMode)?.Icon;
   const sortByValue = optionLabel(SORT_BY_OPTIONS, sortBy, t);
@@ -811,7 +817,7 @@ export function SidebarFilterPopover({
       .map((choice) => t(`ccAgent.sidebar.hideOptions.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
 
-  // 段头按钮上的提醒点仍看全部收窄条件（含隐藏）；一级「筛选」行只数「只看哪些」的维度。
+  // 按钮的按下状态仍看全部收窄条件（含隐藏）；一级「筛选」行只数「只看哪些」的维度。
   const activeFilterCount = sidebarContentFilterCount(filter);
   const narrowFilterCount = activeFilterCount - activeHides.length;
   const filterSummary =
@@ -901,9 +907,6 @@ export function SidebarFilterPopover({
               )}
             >
               <SlidersHorizontal size={14} strokeWidth={2} />
-              {/* 收件箱里有筛选或隐藏生效时标一个点（段头会让这个按钮常驻显示）。
-                  查看已归档任务不再标点（2026-11-28 用户决定）：任务状态已经摆在菜单第一层。 */}
-              {inboxMode && activeFilterCount > 0 && <FilterReminderDot />}
             </button>
           </Tip>
         )}
@@ -962,7 +965,7 @@ export function SidebarFilterPopover({
                     {groupChoices.map((choice) => (
                       <CheckMenuItem
                         key={choice.key}
-                        label={t(`ccAgent.sidebar.filterGroupBy.${choice.key}`)}
+                        label={t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.filterGroupBy.${choice.key}`)}
                         checked={choice.checked}
                         onToggle={choice.onToggle}
                         Icon={choice.Icon}
@@ -1024,6 +1027,25 @@ export function SidebarFilterPopover({
                 Icon={Filter}
                 contentClassName="w-[280px]"
               >
+                {setPluginSources && (pluginSourceOptions.length > 0 || pluginSources !== 'all') && (
+                  <MenuSubRow label={t('mcpApps.sessionSource')} Icon={Filter}
+                    value={Array.isArray(pluginSources) ? pluginSources.map(item => item.name).join(' · ')
+                      : t(`mcpApps.sessionSource_${pluginSources}`)}>
+                    {(['all', 'ordinary', 'plugins'] as const).map(value => <SelectMenuItem
+                      key={value} label={t(`mcpApps.sessionSource_${value}`)}
+                      selected={pluginSources === value} onSelect={() => setPluginSources(value)} />)}
+                    {[...new Map([...(Array.isArray(pluginSources) ? pluginSources : []), ...pluginSourceOptions]
+                      .map(item => [item.instanceId, item])).values()].map(item => <CheckMenuItem
+                      key={item.instanceId} label={item.name}
+                      checked={Array.isArray(pluginSources) && pluginSources.some(source => source.instanceId === item.instanceId)}
+                      onToggle={() => {
+                        const current = Array.isArray(pluginSources) ? pluginSources : [];
+                        const next = current.some(source => source.instanceId === item.instanceId)
+                          ? current.filter(source => source.instanceId !== item.instanceId) : [...current, item];
+                        setPluginSources(next.length ? next : 'all');
+                      }} />)}
+                  </MenuSubRow>
+                )}
                 <MenuSubRow
                   label={t('ccAgent.sidebar.filterProjectsHeading')}
                   value={projectValue}

@@ -1,0 +1,64 @@
+import { t } from '../../i18n.desktop.js';
+import { resolveSafe as resolveImage } from '../../imageCacheStore.desktop.js';
+import { resolveSafe as resolveMedia } from '../../cindy-media/blobStore.desktop.js';
+import { getMaker } from '../../maker-host/index.js';
+import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService.js';
+import * as sessionControl from '../../maker-ipc/register.js';
+import { enqueueDurableWrite, redactToolInputForUntrustedBoundary } from '../../messagePersistBroadcaster.desktop.js';
+import { readImDefaultSettings } from '../defaultSettingsStore.js';
+import { persistUserMessage } from '../messagePersistence.js';
+import { getDesktopCcPrefs } from '../index.js';
+import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
+import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
+import { readDeviceProviderViews, readRemotePluginEngines } from '../../remote-agent/controller/deviceCatalog.js';
+import { remoteBackgroundInvoke } from '../../device-link/index.js';
+import { agentHandoffPending } from '../../maker-ipc/agentHandoffPendingSingleton.js';
+import { readInterruptedTurnAutoResumeSettings } from '../../maker-host/interrupted-turn-auto-resume-store.js';
+import { readXdGatewayApiKey } from './apiKey.js';
+import { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
+import { broadcastSessionCreated, broadcastSessionPatched } from './sessionBroadcast.js';
+import { bindImRuntimePorts } from './runtimePorts.js';
+import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
+import { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
+import { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js';
+import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
+
+export function bindDesktopImRuntime(): void {
+  bindImRuntimePorts({
+    maker: () => getMaker(),
+    createSession: options => getMaker().createSession(options),
+    listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
+    async prepareModelVisibility() {
+      await waitForModelVisibilityMirror();
+      return getModelVisibilityOverride;
+    },
+    readDefaults: channel => readImDefaultSettings(channel),
+    sessionControl,
+    persistUserMessage: input => persistUserMessage(input),
+    enqueueDurableWrite: (_sessionId, label, write) => enqueueDurableWrite(label, write),
+    redactToolInputForUntrustedBoundary: (...args) => redactToolInputForUntrustedBoundary(...args),
+    resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveMedia(url) : resolveImage(url)).absPath,
+    materializeTaskImageText: (...args) => materializeTaskImageText(...args),
+    getTaskDefaults: () => getDesktopCcPrefs() ?? undefined,
+    resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+    resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
+    listPluginEngineViews: () => listPluginEngineViews(),
+    readRemoteProviderViews: deviceId => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
+    readRemoteProviderRoute: route => readImRemoteProviderRoute(route),
+    async readRemotePluginEngines(deviceId, showRemoteError) {
+      if (!showRemoteError) return readRemotePluginEngines(deviceId);
+      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+      if (!reply.ok) {
+        throw new Error(reply.error?.message || '无法读取远程电脑上的插件引擎列表。请稍后重试。');
+      }
+      return parseOfferedPluginEngines(reply.result);
+    },
+    readGatewayKey: () => readXdGatewayApiKey(),
+    interruptedTurnsResume: () => readInterruptedTurnAutoResumeSettings().enabled,
+    pendingHandoff: agentHandoffPending,
+    translate: key => t(key),
+    sessionCreated: id => broadcastSessionCreated(id),
+    sessionPatched: (...args) => broadcastSessionPatched(...args),
+    companionRoutes: target => createImCompanionRouteDeps(target),
+  });
+}

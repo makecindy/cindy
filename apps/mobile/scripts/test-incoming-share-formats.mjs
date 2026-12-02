@@ -21,12 +21,29 @@ class UIImage: NSObject { func pngData() -> Data? { nil } }
 final class EphemeralProvider: NSItemProvider {
   var url: URL!
   var encodedURL = false
+  var barePathString = false
   override func loadItem(forTypeIdentifier identifier: String, options: [AnyHashable: Any]? = nil, completionHandler: NSItemProvider.CompletionHandler? = nil) {
     Thread.current.threadDictionary["owning-provider-callback"] = true
-    let value: NSSecureCoding = encodedURL ? NSData(data: Data(url.absoluteString.utf8)) : url as NSURL
+    let value: NSSecureCoding = barePathString ? (url.path as NSString)
+      : encodedURL ? NSData(data: Data(url.absoluteString.utf8)) : url as NSURL
     completionHandler?(value, nil)
     Thread.current.threadDictionary.removeObject(forKey: "owning-provider-callback")
     try? FileManager.default.removeItem(at: url)
+  }
+}
+final class UnreadableFileURLProvider: NSItemProvider {
+  var unreadableURL: URL!
+  var fallbackURL: URL!
+  override func loadItem(forTypeIdentifier identifier: String, options: [AnyHashable: Any]? = nil, completionHandler: NSItemProvider.CompletionHandler? = nil) {
+    Thread.current.threadDictionary["owning-provider-callback"] = true
+    completionHandler?(unreadableURL as NSURL, nil)
+    Thread.current.threadDictionary.removeObject(forKey: "owning-provider-callback")
+  }
+  override func loadFileRepresentation(forTypeIdentifier identifier: String, completionHandler: @escaping (URL?, Error?) -> Void) -> Progress {
+    Thread.current.threadDictionary["owning-provider-callback"] = true
+    completionHandler(fallbackURL, nil)
+    Thread.current.threadDictionary.removeObject(forKey: "owning-provider-callback")
+    return Progress(totalUnitCount: 0)
   }
 }
 // A modern provider can vend bytes without implementing legacy loadItem
@@ -45,6 +62,8 @@ struct SharePayload { let type: ShareType; let value: String; let mimeType: Stri
 final class Adapter {
   var requireProviderCallback = false
   func parse(_ provider: NSItemProvider) async -> SharePayload? { await parseProvider(provider) }
+  func copyRegular(from url: URL, to dest: URL) throws -> Bool { try Self.copyRegularFile(from: url, to: dest) }
+  func streamCopy(from src: URL, to dest: URL) throws { try Self.streamCopyFile(from: src, to: dest) }
   func copyAndProcessFile(url: URL, type: ShareType) -> SharePayload? {
     precondition(!requireProviderCallback || Thread.current.threadDictionary["owning-provider-callback"] as? Bool == true, "URL escaped provider callback")
     guard url.isFileURL, let bytes = try? Data(contentsOf: url) else { return nil }
@@ -295,6 +314,97 @@ final class Adapter {
       precondition(try! Data(contentsOf: result) == bytes)
       precondition(!FileManager.default.fileExists(atPath: url.path))
       print("PASS: temporary file URL copied inside provider callback")
+    }
+    // Unreadable loadItem(public.file-url) must fall back to loadFileRepresentation(public.file-url)
+    // and classify the recovered file accurately (.image vs .file).
+    // 测试价值
+    // - 生产入口与可观察结果：parseProvider -> loadFileRepresentation(public.file-url)
+    //   -> fileShareType(恢复副本)；分享最终按 .image 走图片转换，或按 .file 原样保存。
+    // - Bug／规则依据：#10997 的评审意见「恢复的图片跳过转换」；#13935 吸收修复后，
+    //   fileShareType 仍必须按恢复副本自身分类，不能用不可读源 URL 的类型。
+    // - 现有覆盖缺口：#13935 的矩阵只有一个 PNG；HEIC/TIFF/BMP 与无扩展名原图都没覆盖，
+    //   而它们的类型只能由恢复副本的文件名／图片头得出。
+    // - 最小失败输入：恢复副本 photo.heic；若 fileShareType 只认 PNG（漏掉 HEIC/TIFF/BMP
+    //   与无扩展名原图），该行 fatalError；已用该变异做过先红后绿验证。
+    // - tier：integration（真实 NSItemProvider + swiftc 编译生产 Swift）；复用现有表驱动
+    //   矩阵，不新增文件。
+    // - 实测耗时：node scripts/test-incoming-share-formats.mjs 约 4.8s（含两次 swiftc 编译）。
+    do {
+      for (name, bytes, expectedKind) in [("wechat.pdf", Data("%PDF-wechat".utf8), ShareType.file),
+                                          ("wechat.png", png, ShareType.image),
+                                          ("photo.heic", png, ShareType.image),
+                                          ("scan.tiff", png, ShareType.image),
+                                          ("bitmap.bmp", png, ShareType.image),
+                                          ("extensionless-image", png, ShareType.image)] {
+        let fallback = root.appendingPathComponent("fallback-" + name)
+        try! bytes.write(to: fallback)
+        let provider = UnreadableFileURLProvider()
+        provider.unreadableURL = root.appendingPathComponent("sandbox-denied-" + name)
+        provider.fallbackURL = fallback
+        provider.registerItem(forTypeIdentifier: UTType.fileURL.identifier, loadHandler: { _, _, _ in })
+        adapter.requireProviderCallback = true
+        guard let payload = await adapter.parse(provider), payload.type == expectedKind,
+              let copied = URL(string: payload.value) else {
+          fatalError("Unreadable public.file-url fallback failed for " + name)
+        }
+        precondition(try! Data(contentsOf: copied) == bytes)
+        adapter.requireProviderCallback = false
+      }
+      print("PASS: unreadable public.file-url falls back to loadFileRepresentation and preserves image type")
+    }
+    // Bare path string in public.file-url, real .txt URL under public.plain-text,
+    // file-backed public.data over plain-text preview, symlink copy and streaming copy.
+    do {
+      let bare = root.appendingPathComponent("bare-path.pdf")
+      let bareBytes = Data("%PDF-bare".utf8)
+      try! bareBytes.write(to: bare)
+      let bareProvider = EphemeralProvider()
+      bareProvider.url = bare
+      bareProvider.barePathString = true
+      bareProvider.registerItem(forTypeIdentifier: UTType.fileURL.identifier, loadHandler: { _, _, _ in })
+      adapter.requireProviderCallback = true
+      guard let barePayload = await adapter.parse(bareProvider), barePayload.type == .file,
+            let bareResult = URL(string: barePayload.value) else { fatalError("Bare path public.file-url failed") }
+      precondition(try! Data(contentsOf: bareResult) == bareBytes)
+
+      let txt = root.appendingPathComponent("readme.txt")
+      let txtBytes = Data("large text file content".utf8)
+      try! txtBytes.write(to: txt)
+      let txtProvider = EphemeralProvider()
+      txtProvider.url = txt
+      txtProvider.registerItem(forTypeIdentifier: UTType.plainText.identifier, loadHandler: { _, _, _ in })
+      guard let txtPayload = await adapter.parse(txtProvider), txtPayload.type == .file,
+            let txtResult = URL(string: txtPayload.value) else { fatalError("Plain-text file URL did not stay a file") }
+      precondition(txtResult.lastPathComponent == "readme.txt" && (try! Data(contentsOf: txtResult)) == txtBytes)
+      adapter.requireProviderCallback = false
+
+      let bin = root.appendingPathComponent("custom.dat")
+      let binBytes = Data([0x01, 0x02, 0x03, 0x04])
+      try! binBytes.write(to: bin)
+      let dataProvider = NSItemProvider()
+      dataProvider.registerFileRepresentation(forTypeIdentifier: UTType.data.identifier, fileOptions: [], visibility: .all) { done in
+        done(bin, false, nil); return nil
+      }
+      dataProvider.registerItem(forTypeIdentifier: UTType.plainText.identifier, loadHandler: { done, _, _ in
+        done?("custom.dat preview" as NSString, nil)
+      })
+      guard let dataPayload = await adapter.parse(dataProvider), dataPayload.type == .file,
+            let dataResult = URL(string: dataPayload.value) else { fatalError("File-backed public.data lost to text preview") }
+      precondition(try! Data(contentsOf: dataResult) == binBytes)
+
+      // Symlink resolution + multi-chunk (>64 KB) streaming copy.
+      let largeBytes = Data((0..<150_000).map { UInt8($0 % 251) })
+      let realTarget = root.appendingPathComponent("real-target.bin")
+      try! largeBytes.write(to: realTarget)
+      let symlink = root.appendingPathComponent("link-to-target.bin")
+      try! FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: realTarget)
+      let symlinkDest = root.appendingPathComponent("symlink-copied.bin")
+      precondition(try! adapter.copyRegular(from: symlink, to: symlinkDest))
+      precondition(try! Data(contentsOf: symlinkDest) == largeBytes)
+      let streamedDest = root.appendingPathComponent("streamed.bin")
+      try! adapter.streamCopy(from: realTarget, to: streamedDest)
+      precondition(try! Data(contentsOf: streamedDest) == largeBytes)
+      print("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy")
     }
     print("PASS: concrete Markdown/source files and plain text previews")
   }

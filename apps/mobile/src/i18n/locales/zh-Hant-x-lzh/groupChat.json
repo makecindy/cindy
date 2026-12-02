@@ -16,6 +16,17 @@
   "memberCount_other": "成員 {{count}} 位",
   "organizer": "主事",
   "waitingConfirm": "{{name}}候君首肯",
+  "assistantDevice": {
+    "title": "群中 Cindy 待君擇機",
+    "onlyYou": "唯君可見",
+    "request": "「{{request}}」既擇機即行。",
+    "requestUnknown": "既擇機即行此事。",
+    "requests_one": "君有 {{count}} 事待行，既擇機即行。",
+    "requests_other": "君有 {{count}} 事待行，既擇機即行。",
+    "remember": "此後君於本群之事皆用此機，可於群議之設更之。",
+    "cancel": "罷此事",
+    "continue": "續"
+  },
   "loadFailedTitle": "此群議不能載入",
   "loadFailedDescription": "暫讀不得機上之此群議，可再試，或歸同伴頁。",
   "unavailableTitle": "此群議已不可用",
@@ -23,9 +34,13 @@
   "list": {
     "noMessages": "尚無訊",
     "empty": "尚無群議。點 + 邀數位同伴，聚而成群，共論天下事。",
-    "running": "有同伴方忙"
+    "running": "有同伴方忙",
+    "preview": "{{name}}：{{text}}",
+    "previewYou": "君：{{text}}",
+    "task": "[事] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以雲端電腦為主力之同伴可入群，暫未能於群中作答。",
     "title": "新立群議",
     "nameLabel": "群議之名",
     "namePlaceholder": "如：週末踏青",
@@ -179,6 +194,9 @@
       "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由夥伴主人在目前群組重新發起。",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
       "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連君之 Cindy，而後 Cindy 可代君行事（君之電腦今無在線之 Cindy）。",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請擇本群執行之機，既擇即續此事。",
       "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 於本群所擇之機已離線。"
@@ -245,7 +263,16 @@
       "failed": "未成",
       "cancelled": "已罷",
       "timed-out": "逾時"
-    }
+    },
+    "live": {
+      "running": "方行",
+      "waiting": "待復",
+      "idle": "閒",
+      "failed": "有誤"
+    },
+    "askedBy": "{{requester}} 所託",
+    "untitled": "無題之事",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "卷在機上，請歸機開啟",
@@ -357,6 +384,7 @@
     "failedStep": "第 {{step}} 步未竟"
   },
   "server": {
+    "cloudReadOnly": "此電腦暫未能於群中作答，仍可閱覽及管理此群。",
     "attachmentTooLarge": "群議附件不得逾 {{size}} MB，請擇較小之卷。",
     "offline": "群議暫不能連線，請再試。",
     "loadFailed": "群議暫不能讀取，請再試。",
@@ -466,7 +494,9 @@
       "file": "卷宗",
       "share": "轉傳回覆",
       "card": "箋卡"
-    }
+    },
+    "selectText": "擇文",
+    "repliedToTopic": "復話題"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -640,6 +670,7 @@
     "resetAvatar": "復預設頭像",
     "avatarFailed": "此群頭像未能更換，請再試。",
     "inviteLinkNote": "將連結傳予友人，彼確認後即加入。",
+    "publicAddressHint": "此乃本群公開之址，眾人所分享者皆同一鏈。",
     "copy": "錄之",
     "close": "闔",
     "copied": "邀請連結已錄",
@@ -655,6 +686,7 @@
     "inviteLink": "邀請連結",
     "pasteLink": "貼邀請連結",
     "invitedBy": "{{name}} 邀君加入",
+    "publicGroup": "公群：持此鏈者皆可入",
     "accept": "應邀而入",
     "previewInvite": "續",
     "loadingInvite": "方讀邀請…",
@@ -695,5 +727,18 @@
     "add": "增表情回應",
     "count": "{{emoji}} · {{count}} 人應之",
     "failed": "表情回應未能更易，請再試。"
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}，{{count}} 人應",
+    "moreLabel": "餘 {{count}} 態",
+    "morePicker": "餘態",
+    "pickerTitle": "添表情以應",
+    "detailsTitle": "眾應",
+    "addMine": "應以 {{emoji}}",
+    "removeMine": "撤 {{emoji}}",
+    "loadReactorsFailed": "暫不可見應者",
+    "unknownMember": "群中人",
+    "you": "君",
+    "formerMember": "已去"
   }
 }

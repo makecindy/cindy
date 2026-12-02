@@ -71,8 +71,9 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
 
 /**
  * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those (the agent switches its own mode; Cindy still asks you about every permission request),
- * followed by Full access; any other agent offers Ask each time / Full access.
+ * those (the agent switches its own mode; in `auto` Cindy reviews permission requests via AI
+ * Auto-Review, while other non-Full-access modes ask you), followed by Full access; any other
+ * agent offers Ask each time / Full access.
  */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));
@@ -142,7 +143,18 @@ export function describeAcpModels(options: readonly AcpConfigOption[]): ModelDes
   });
 }
 
-export function buildAcpCapabilities(init: AcpInitializeResult, options: readonly AcpConfigOption[]): Capabilities {
+/**
+ * The agent's own slash command that compacts its context. Advertised through
+ * `available_commands_update`; AcpSession.compactSession sends it as a host turn.
+ */
+export const ACP_COMPACT_COMMAND = 'compact';
+
+/** `agentCommands`: lower-case names from the agent's latest `available_commands_update`. */
+export function buildAcpCapabilities(
+  init: AcpInitializeResult,
+  options: readonly AcpConfigOption[],
+  agentCommands: ReadonlySet<string> = new Set(),
+): Capabilities {
   const modelOption = findModelOption(options);
   const effortLevels: EffortDescriptor[] = mapEffortValues(findEffortOption(options))
     .map((mapped) => ({ id: mapped.effort, displayName: mapped.name }));
@@ -177,7 +189,9 @@ export function buildAcpCapabilities(init: AcpInitializeResult, options: readonl
     extraDirs: SUPPORTED,
     writableDirs: SUPPORTED,
     sessionHtmlExport: SDK_MISSING,
-    manualCompact: SDK_MISSING,
+    // Only an agent that advertises its own `/compact` compacts in the same session.
+    // Without it the host keeps its handoff rebuild (Desktop compactSessionFromHost).
+    manualCompact: agentCommands.has(ACP_COMPACT_COMMAND) ? SUPPORTED : SDK_MISSING,
     // Host turn policies (IM groups, personal WeChat) need an agent that asks before every tool
     // call of such a turn (`_meta.permissionGate`). Full access would approve those requests.
     turnPermissionPolicy: {

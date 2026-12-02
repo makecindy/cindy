@@ -133,8 +133,8 @@ function movedHandlerBody(factory: string, params: string): string {
   return runtimeAxisSettingsSource.slice(open, close);
 }
 const registerWithAxisBodiesSource = registerSource
-  .replace('    return handleSetSessionEffort(sessionId, effort);',
-    movedHandlerBody('createSetSessionEffort', 'sessionId: unknown, effort: unknown'))
+  .replace('    return handleSetSessionEffort(sessionId, effort, taskChoice);',
+    movedHandlerBody('createSetSessionEffort', 'sessionId: unknown, effort: unknown, taskChoice = false'))
   .replace('      return handleSetSessionFastMode(sessionId, requestedSpeed);',
     movedHandlerBody('createSetSessionFastMode', 'sessionId: unknown, requestedSpeed: unknown'))
   .replace('      return handleSetSessionThinkingEnabled(sessionId, enabled);',
@@ -207,7 +207,7 @@ describe.each([
   ['applyEffort', 'persistEffort', 'effort', 'high'],
   ['applyFastMode', 'persistFastMode', 'fastMode', true],
 ] as const)('archived settings: %s', (handler, persistName, field, value) => {
-  function setup(status: 'archived' | 'deleted', remote = true) {
+  function setup(status: 'archived' | 'deleted', remote = true, deferredRoute = false) {
     const row = { status, effort: 'low', fastMode: false } as Record<string, unknown>;
     const pending = new Map();
     const persist = vi.fn(async () => { row[field] = value; });
@@ -215,7 +215,8 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
-      sessionId: 'archived-task', effort: 'high', enabled: true,
+      sessionId: 'archived-task', effort: 'high', enabled: true, taskChoice: deferredRoute,
+      updateDeferredRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
       readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
@@ -243,7 +244,8 @@ describe.each([
     const stagePendingUserRuntimeAxis = new Function(...Object.keys(bindings), axisHandlers.get('stagePendingUserRuntimeAxis')!)(...Object.values(bindings));
     const runBindings = { ...bindings, [persistName]: persistAxis, stagePendingUserRuntimeAxis };
     const run = new Function(...Object.keys(runBindings), axisHandlers.get(handler)!)(...Object.values(runBindings));
-    return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged };
+    return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged,
+      updateDeferredRouteEffort: bindings.updateDeferredRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort };
   }
 
   it('acknowledges the saved axis while the task stays archived and the runtime stays untouched', async () => {
@@ -251,6 +253,15 @@ describe.each([
     await expect(h.run()).resolves.toBe(h.response);
     expect(h.row).toMatchObject({ status: 'archived', [field]: value });
     expect(h.persist).toHaveBeenCalledOnce();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyEffort')('leaves the old binding and model unchanged when the deferred route takes the user effort', async () => {
+    const h = setup('archived', true, true);
+    await expect(h.run()).resolves.toBe(h.response);
+    expect(h.updateDeferredRouteEffort).toHaveBeenCalledWith('archived-task', 'high', expect.any(Function));
+    expect(h.rememberTaskEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
     expect(h.getSession).not.toHaveBeenCalled();
   });
 
@@ -680,6 +691,9 @@ describe('session runtime control wiring', () => {
     expect(syncLibrary).toContain(
       '!remote && grantRoot && sessionId === focused ? grantRoot : null',
     );
+    // A merged caller keeps the focus snapshot its coalescing key was built from; the queued run must not re-read it.
+    expect(syncLibrary).toContain('queueLibraryReadonlyExtraDirSync(grantRoot, focused)');
+    expect(syncLibrary.slice(syncLibrary.indexOf('const run = async'))).not.toContain('getFocusedGhostSessionId()');
     expect(syncLibrary).toContain("return 'superseded'");
     expect(syncLibrary).not.toContain("throw new Error('library extraDirs sync superseded')");
     expect(syncLibrary).toContain(
@@ -790,7 +804,7 @@ describe('session runtime control wiring', () => {
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch)'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
@@ -834,7 +848,7 @@ describe('session runtime control wiring', () => {
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -867,7 +881,7 @@ describe('session runtime control wiring', () => {
     const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
@@ -998,7 +1012,7 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const projectFinalWindow = setModel.indexOf(
       '// commitRebuild first projects zero usage against the still-authoritative',
     );
@@ -1419,7 +1433,7 @@ describe('session runtime control wiring', () => {
     expect(fallback).toContain('await withSendToSessionLock(sessionId, async () => {');
     expect(fallback).toContain("if (runtimeStatus?.status !== 'active') return;");
     expect(fallback).toContain('recordFailedSessionRuntimeFallbackCandidate(');
-    expect(fallback).toContain('profiles.control.generation,');
+    // The committed-switch regression exercises the generation used to advance candidates.
   });
 
   it('rehydrates a cold Pi runtime before model-window assessment', () => {
@@ -1597,7 +1611,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(
@@ -1659,6 +1673,13 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('!isDeviceLinkInvoke() && confirmedContextWindow ===');
     expect(setModel).toContain(
       "runtimeAgentKind !== 'pi' &&\n          confirmedContextWindow !== targetContextWindow",
+    );
+    // #6509: 确认窗口与核实目标不一致时（目标未知或目录刷新后已变化），重放同一条确认永远不会成功。
+    // 必须给出可操作的窗口错误码，发送边界才能停止重放同一条挂起意图；这里守住这个映射，
+    // 防止退回成一律 INVALID_PARAMS。
+    expect(setModel).toContain("'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',");
+    expect(setModel).toContain(
+      'confirmed context window ${confirmedContextWindow} does not match the verified target window ${targetContextWindow ?? \'unknown\'} for model "${model}"',
     );
     expect(setModel).not.toContain('confirmedContextWindow > targetContextWindow');
   });
@@ -2216,11 +2237,18 @@ describe('Desktop recovery assembly ordering and fences', () => {
 
   // clearError returns a projection object in the real Desktop coordinator.
   // The void callback contract must ignore it rather than treating it as a Promise.
-  it.each(['rebuild', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
+  it.each(['rebuild', 'rebuild-during-pre-send-auto-resume', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
     const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
     if (entry === 'rebuild') {
       expect(deps.onRebuilt('s')).toBeUndefined();
       expect(h.order).toEqual(['clear', 'reset']);
+    } else if (entry === 'rebuild-during-pre-send-auto-resume') {
+      // Pre-send rebuild for an in-flight auto-resume must reset wire notes
+      // without calling clearError, which cancels/supersedes that retry's own
+      // pendingAutoResumeRecoveries and autoResumeAttemptToken.
+      (h.coordinator as Record<string, unknown>).hasInFlightPreSendAutoResume = vi.fn(() => true);
+      expect(deps.onRebuilt('s')).toBeUndefined();
+      expect(h.order).toEqual(['reset']);
     } else {
       expect((deps.getRecoveryAbortSignal('s') as AbortSignal).aborted).toBe(false);
       h.coordinator.hasPendingQueuedWork.mockReturnValue(true);

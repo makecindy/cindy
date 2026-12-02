@@ -33,6 +33,7 @@ import {
 export interface SessionWorkingDirMoveGuard {
   assertCurrent: () => void;
   beforeWrite?: () => void | Promise<void>;
+  preSend?: () => void;
 }
 
 /** A task's live worktree binding (the desktop's worktree store); null when it holds none. */
@@ -240,7 +241,10 @@ export async function relocateClaudeTranscriptsForMove({
       sid,
       beforeMove.workingDir,
       p.workingDir,
-      ...(moveGuard ? [{ client: dbClient, assertCurrent: moveGuard.assertCurrent }] : []),
+      ...(moveGuard ? [{
+        client: dbClient, assertCurrent: moveGuard.assertCurrent,
+        ...(moveGuard.preSend && { preSend: moveGuard.preSend }),
+      }] : []),
     );
     if (reloc.persistedSdkSessionId) {
       p.sdkSessionId = reloc.persistedSdkSessionId;

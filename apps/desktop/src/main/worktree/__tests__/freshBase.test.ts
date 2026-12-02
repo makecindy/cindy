@@ -9,7 +9,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitExecOpts } from '../gitExec';
 
 const mocks = vi.hoisted(() => ({
-  impl: undefined as undefined | ((args: readonly string[]) => string | undefined),
+  impl: undefined as
+    | undefined
+    | ((args: readonly string[]) => string | undefined | Promise<string | undefined>),
   calls: [] as { args: string[]; opts?: { timeoutMs?: number } }[],
 }));
 
@@ -18,7 +20,7 @@ vi.mock('../gitExec', () => ({
   KILL_CLEANUP_BUDGET_MS: 3_000,
   gitExec: async (args: readonly string[], _cwd?: string, opts?: GitExecOpts) => {
     mocks.calls.push({ args: [...args], opts });
-    const out = mocks.impl?.(args);
+    const out = await mocks.impl?.(args);
     if (out === undefined) throw new Error(`git ${args.join(' ')} failed`);
     return { stdout: out, stderr: '' };
   },
@@ -28,7 +30,7 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { resolveFreshSourceBranch, refreshSelectedDefaultSource } from '../freshBase';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch, refreshSelectedDefaultSource } from '../freshBase';
 
 const REPO = '/repo';
 
@@ -112,6 +114,44 @@ describe('resolveFreshSourceBranch', () => {
     const res = await resolveFreshSourceBranch(REPO, 'feature-x');
     expect(res.sourceBranch).toBe('refs/remotes/origin/main');
     expect(res.fetched).toBe(true);
+  });
+
+  it('fetch 成功但远端默认分支没有新提交、本地默认分支已领先 → 以本地默认分支为基底', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      // fetch 成功并不代表远端有新提交：远端 main 停在 abc123，本地 main 还有未推送提交。
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      if (key === 'merge-base --is-ancestor refs/remotes/origin/main main') return '';
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    // 回归：用 origin/main 切出的工作区会静默丢掉本地 main 上未推送的提交。
+    expect(res).toEqual({
+      sourceBranch: 'main',
+      fetched: true,
+      reason: 'local-default-ahead-of-remote',
+    });
+  });
+
+  it('fetch 成功且本地默认分支未领先（落后/分叉）→ 仍用刚 fetch 的远端 ref', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      // merge-base --is-ancestor 失败 = 非祖先：本地 main 落后或与远端分叉。
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    expect(res).toEqual({
+      sourceBranch: 'refs/remotes/origin/main',
+      fetched: true,
+      reason: undefined,
+    });
   });
 
   it('fetch 失败但本地已有远端 ref 且 fallback 未领先 → 退用 stale ref', async () => {
@@ -295,4 +335,116 @@ it('keeps the selected origin default after a fetch timeout, without probing ups
   expect(call('fetch')?.opts?.timeoutMs).toBeLessThanOrEqual(2000);
   expect(call('ls-remote')).toBeUndefined();
   expect(call('remote get-url upstream')).toBeUndefined();
+});
+
+// 显式基线(base_ref)点名远端分支时的联网边界。依据:跨电脑新建任务经 maker:session:handoff
+// 等回执,通道超时 65 秒;这一步 fetch 没有上限就会把创建拖成结果未知。解析分支、识别远端
+// 报错等真实 Git 语义在 worktreeDetectCwd.git-integration.test.ts,这里只有 mock 才测得到预算。
+// 最小输入:一个已配置的 origin 与一次 fetch。
+describe('resolveExplicitSourceRef', () => {
+  const impl = (args: readonly string[]) => {
+    const key = args.join(' ');
+    if (key === 'remote') return 'origin\nupstream';
+    if (key.startsWith('for-each-ref')) return '';
+    if (key === 'check-ref-format refs/heads/release/2.x') return '';
+    if (key === 'fetch --quiet origin +refs/heads/release/2.x:refs/remotes/origin/release/2.x') return '';
+    return undefined;
+  };
+
+  it('fetch 带真超时且不超过总预算、禁用终端提问', async () => {
+    mocks.impl = impl;
+    expect(await resolveExplicitSourceRef(REPO, 'origin/release/2.x', 15_000))
+      .toEqual({ sourceBranch: 'refs/remotes/origin/release/2.x', fetched: true });
+    const fetch = call('fetch') as { opts?: GitExecOpts } | undefined;
+    expect(fetch?.opts?.timeoutMs).toBeGreaterThan(0);
+    expect(fetch?.opts?.timeoutMs).toBeLessThanOrEqual(15_000 - 3_000);
+    expect(fetch?.opts?.extraEnv?.GIT_TERMINAL_PROMPT).toBe('0');
+  });
+
+  it('总预算 ≤0 → 不联网,沿用本地副本并回报没能刷新', async () => {
+    mocks.impl = impl;
+    expect(await resolveExplicitSourceRef(REPO, 'origin/release/2.x', 0))
+      .toEqual({ sourceBranch: 'refs/remotes/origin/release/2.x', fetched: false, reason: 'fetch-failed' });
+    expect(call('fetch')).toBeUndefined();
+  });
+});
+
+// P1-1 single-flight coalescing (unit): concurrent resolveFreshSourceBranch /
+// refreshSelectedDefaultSource bursts on the same repo share one network round-trip
+// and do not leave stale cached results after settlement.
+describe('freshBase in-flight single-flight coalescing', () => {
+  it('coalesces concurrent resolveFreshSourceBranch calls and fetches fresh after settlement', async () => {
+    let releaseFetch!: () => void;
+    let fetchCalls = 0;
+    const fetchEntered = new Promise<void>((resolve) => {
+      mocks.impl = async (args) => {
+        const key = args.join(' ');
+        if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+        if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+        if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFetch = r;
+            });
+          }
+          return '';
+        }
+        if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+        return undefined;
+      };
+    });
+
+    const p1 = resolveFreshSourceBranch(REPO, 'feature-a');
+    await fetchEntered;
+    const p2 = resolveFreshSourceBranch(REPO, 'feature-a');
+    // Allow p2's async canonicalRepoKey() to settle and join p1's in-flight promise.
+    await new Promise((r) => setTimeout(r, 15));
+    releaseFetch();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ sourceBranch: 'refs/remotes/origin/main', fetched: true, reason: undefined });
+    expect(r2).toEqual(r1);
+    expect(fetchCalls).toBe(1);
+
+    // After settlement, a subsequent call runs a fresh fetch (no stale cache).
+    const r3 = await resolveFreshSourceBranch(REPO, 'feature-a');
+    expect(r3.fetched).toBe(true);
+    expect(fetchCalls).toBe(2);
+  });
+
+  it('coalesces concurrent refreshSelectedDefaultSource calls for the same ref', async () => {
+    let releaseFetch!: () => void;
+    let fetchCalls = 0;
+    const fetchEntered = new Promise<void>((resolve) => {
+      mocks.impl = async (args) => {
+        const key = args.join(' ');
+        if (key === 'symbolic-ref refs/remotes/origin/HEAD') return 'refs/remotes/origin/main';
+        if (key === 'rev-parse --verify refs/remotes/origin/main^{commit}') return 'abc123';
+        if (args[0] === 'fetch') {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFetch = r;
+            });
+          }
+          return '';
+        }
+        return undefined;
+      };
+    });
+
+    const p1 = refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    await fetchEntered;
+    const p2 = refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    // Allow p2's async canonicalRepoKey() to settle and join p1's in-flight promise.
+    await new Promise((r) => setTimeout(r, 15));
+    releaseFetch();
+    await Promise.all([p1, p2]);
+    expect(fetchCalls).toBe(1);
+
+    await refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    expect(fetchCalls).toBe(2);
+  });
 });

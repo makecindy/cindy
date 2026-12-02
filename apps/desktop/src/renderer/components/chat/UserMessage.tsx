@@ -1238,16 +1238,10 @@ export function UserMessage({
     : canRewind && Boolean(isLastUserMessage));
 
   // 中断运行中的 turn——Stop 语义与输入框的 Stop 按钮完全一致
-  // (useCCAgentChat.stopSession):有排队消息时 keepQueue+pauseQueue(停当前 +
-  // 暂停整个队列,防止 stop 落地后队列头在 rewind 之前抢跑新 turn),否则普通 stop。
+  // (useCCAgentChat.stopSession):始终 keepQueue+pauseQueue，保留并暂停任何排队或未发出的消息。
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-    } else {
-      makerChatStore.stopSession(sessionId);
-    }
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   // 点编辑不中断运行中的 turn(2026-11 产品决策):interrupt 终止性、无恢复
@@ -1435,18 +1429,22 @@ export function UserMessage({
                 : 'max-w-[488px] items-end',
         )}
       >
-        {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+        {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected && (
           <ErrorNotice
             message={t('newChat.modelSelector.preparation.usingPrevious', {
-              actual: messageDispatchRouteLabel(dispatchRoute, t('newChat.pluginEngines.genericName')),
-              target: messageDispatchRouteLabel(dispatchRoute.selected, t('newChat.pluginEngines.genericName')),
+              actual: messageDispatchRouteLabel(
+                dispatchRoute,
+                t('newChat.pluginEngines.genericName'),
+                t('newChat.pluginEngines.defaultModel'),
+              ),
+              target: messageDispatchRouteLabel(
+                dispatchRoute.selected,
+                t('newChat.pluginEngines.genericName'),
+                t('newChat.pluginEngines.defaultModel'),
+              ),
             })}
             details={dispatchRoute.switchError}
           />
-        ) : dispatchRoute && (
-          <span className="max-w-full break-words text-12 text-[var(--text-secondary)]" title={dispatchRoute.agentDeviceId ?? undefined}>
-            {messageDispatchRouteLabel(dispatchRoute, t('newChat.pluginEngines.genericName'))}
-          </span>
         )}
         {sharedAuthorName && (
           <span
