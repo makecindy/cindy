@@ -195,6 +195,8 @@
     "uninstallBody": "Esto elimina el complemento, sus credenciales y configuraciones privadas de {{device}}. Se conservan los elementos de la biblioteca y el contenido de las tareas existentes.",
     "reject": "Cancelar",
     "allow": "Permitir y continuar",
+    "confirmUpdateRunningEngine": "Interrumpir y actualizar",
+    "runningEngineTasksWarning": "Tareas activas usando el motor de este complemento: {{count}}. Al actualizar se reiniciará el motor y se interrumpirán esas tareas.",
     "review": "Revisar origen y permisos",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "Versión que se instalará: {{version}}",

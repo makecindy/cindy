@@ -512,7 +512,8 @@ describe('provider-group quota routing', () => {
     h.advance(2_000_000);
     expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
     h.readUsage.mockRejectedValue(new Error('unreachable'));
-    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
+    // 上一次已选 local，读取配额失败时两组员均按未知用量平局，轮转到 remote 且正常完成分配。
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: remote } });
   });
 });
 
