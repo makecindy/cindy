@@ -2498,7 +2498,7 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
     }
     for (let nesting = frames.length; nesting < REFERENCE_CONTAINER_PROBE_DEPTH; nesting++) {
       const quote = REFERENCE_QUOTE_PREFIX.exec(content);
-      const list = !quote && readReferenceListPrefix(content);
+      const list = !quote && readReferenceListPrefix(content, !paragraphStart);
       if (!quote && !list) break;
       frames.push(list ? list.columns : 0);
       content = content.slice(list ? list.length : quote![0].length);
@@ -2532,9 +2532,10 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
 
 const REFERENCE_QUOTE_PREFIX = /^ {0,3}>[\t ]?/;
 
-function readReferenceListPrefix(line: string): { columns: number; length: number } | undefined {
-  const marker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[\t ]+/.exec(line);
+function readReferenceListPrefix(line: string, interruptsParagraph = false): { columns: number; length: number } | undefined {
+  const marker = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])[\t ]+/.exec(line);
   if (!marker || REFERENCE_THEMATIC_BREAK.test(line)) return undefined;
+  if (interruptsParagraph && ((marker[1] !== undefined && Number(marker[1]) !== 1) || !line.slice(marker[0].length).trim())) return undefined;
   const prefix = marker[0];
   const markerColumn = prefix.trimEnd().length;
   const columns = leadingIndentColumns(prefix.replace(/\S/g, ' '));

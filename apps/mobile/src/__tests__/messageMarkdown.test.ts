@@ -2807,6 +2807,16 @@ describe('root reference links and images', () => {
       expect(previous.ranges).toEqual(fresh.ranges);
     }
   });
+  it.each([
+    ['2.', ['middle', 'after']],
+    ['1.', ['after']],
+  ])('only masks list-owned HTML when the ordered marker can interrupt quote prose: %s', (marker, expected) => {
+    const source = '[s]: https://example.com/\n\n> prose\n> ' + marker + ' <div>\n>    [middle][s]\n>\n> [after][s]';
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link').map(inline => inline.text) : []);
+    expect(links).toEqual(expected);
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
   it.each(['  # title', '#'])('collects a root definition immediately after a valid ATX boundary: %s', heading => {
     const source = '[site][s]\n\n' + heading + '\n[s]: https://example.com/';
     const full = parseMobileMarkdownDocument(source, { srcLines: true });
