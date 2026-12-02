@@ -319,11 +319,11 @@ describe('main 日志的记录边界（写侧）', () => {
           '    at WatcherManager.doStart (/Users/John Smith/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
           '    at RemoteWatchRegistry.start (C:\\Users\\John Smith\\work\\cindy\\remote-watch.ts:90:5)',
           '    at encodedWinPath (file:///C:/Users/John%20Smith/work/cindy/encoded-watch.ts:12:3)',
-          '    at lowerWinPath (file:///c:/users/Charlie Secret/work/cindy/win-watch.ts:14:2)',
-          '    at posixHomePath (/home/Jane Doe/work/cindy/linux-watch.ts:18:4)',
+          "    at lowerWinPath (file:///c:/users/Charlie O'Connor/work/cindy/win-watch.ts:14:2)",
+          '    at posixHomePath (/home/Jane (Dev)/work/cindy/linux-watch.ts:18:4)',
           '    at customHomePath (D:\\Work\\John Smith\\cindy\\custom.ts:7:1)',
           '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
-          '    at pathQueryHook (https://example.test/hook?q=/home/alice/PRIVATE_PATH_QUERY_SUFFIX/app.js&p=/Users/John%20Smith/PRIVATE_SPACED_QUERY/x.js:1:2)',
+          '    at pathQueryHook (https://example.test/hook?q=/home/alice/PRIVATE_PATH_QUERY_SUFFIX/app.js&p=/Users/John Smith/PRIVATE_SPACED_QUERY/x.js:1:2)',
           "    at quotedCredHook (https://example.test/hook?token='PRIVATE_CREDENTIAL/home/alice'&redirect=/entry.js:1:2)",
           '    at leakTrace (https://example.com/trace?token=sk-ant-PRIVATE_SK_KEY_1234567890:8:1)',
           '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
@@ -349,9 +349,9 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(content).not.toContain('John');
       expect(content).not.toContain('Smith');
       expect(content).not.toContain('Charlie');
-      expect(content).not.toContain('Secret');
+      expect(content).not.toContain('Connor');
       expect(content).not.toContain('Jane');
-      expect(content).not.toContain('Doe');
+      expect(content).not.toContain('(Dev)');
       expect(content).not.toContain('alice.secret@example.com');
 
       const collected = await collectLogs(
@@ -400,9 +400,9 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(record).not.toContain('John');
       expect(record).not.toContain('Smith');
       expect(record).not.toContain('Charlie');
-      expect(record).not.toContain('Secret');
+      expect(record).not.toContain('Connor');
       expect(record).not.toContain('Jane');
-      expect(record).not.toContain('Doe');
+      expect(record).not.toContain('(Dev)');
       expect(record).not.toContain('alice.secret@example.com');
       expect(
         collected.records.some(
@@ -522,6 +522,95 @@ describe('main 日志的记录边界（写侧）', () => {
     expect(tokenUserFormatted).toContain('/Users/<user>/cindy/watcher.ts:393:12');
     expect(tokenUserFormatted).not.toContain('opaque-value-123456');
     expect(tokenUserFormatted).not.toContain('opaque-secret-999');
+
+    // 回归：含空格家目录紧邻 `&` / `?` 边界，以及含撇号/括号/特殊合法标点的用户名（已知 homeDir 与未知路径），
+    // 均完整脱敏且不破坏闭合引号或敏感字段边界。
+    const delimiterBoundaryFormatted = formatMaxListenersWarning(
+      {
+        name: 'MaxListenersExceededWarning',
+        emitter: new EventEmitter(),
+        type: 'closed',
+        count: 11,
+        stack: [
+          'MaxListenersExceededWarning: leak',
+          '    at queryEnd (https://example.test/hook?p=/Users/John Smith&next=/PRIVATE_NEXT.js:1:2)',
+          '    at fileQuery (file:///Users/John Smith?token=PRIVATE_FILE_TOKEN:1:2)',
+          "    at quotedSpaced (https://example.test/hook?token='PRIVATE_CRED/Users/John Smith/sub'&redirect=/PRIVATE_REDIR.js:1:2)",
+          "    at apostrophePath (C:\\Users\\Alice O'Connor\\app.js:1:2)",
+          '    at parenPath (C:\\Users\\Alice (Dev)\\app.js:1:2)',
+          "    at apostropheQuery (https://example.test/hook?p=C:\\Users\\Alice O'Connor\\PRIVATE_APOS\\x.js:1:2)",
+        ].join('\n'),
+      },
+      { homeDir: 'C:\\Users\\John Smith' },
+    );
+    expect(delimiterBoundaryFormatted).toContain(
+      'at queryEnd (https://example.test/hook?p=<redacted:url-query-value>&next=<redacted:url-query-value>',
+    );
+    expect(delimiterBoundaryFormatted).toContain(
+      'at fileQuery (file:///Users/<user>?token=<redacted:sensitive-field>',
+    );
+    expect(delimiterBoundaryFormatted).toContain(
+      'at quotedSpaced (https://example.test/hook?token=<redacted:sensitive-field>&redirect=<redacted:url-query-value>',
+    );
+    expect(delimiterBoundaryFormatted).toContain('at apostrophePath (C:\\Users\\<user>\\app.js:1:2)');
+    expect(delimiterBoundaryFormatted).toContain('at parenPath (C:\\Users\\<user>\\app.js:1:2)');
+    expect(delimiterBoundaryFormatted).toContain(
+      'at apostropheQuery (https://example.test/hook?p=<redacted:url-query-value>',
+    );
+    expect(delimiterBoundaryFormatted).not.toContain('John');
+    expect(delimiterBoundaryFormatted).not.toContain('Smith');
+    expect(delimiterBoundaryFormatted).not.toContain('Alice');
+    expect(delimiterBoundaryFormatted).not.toContain('Connor');
+    expect(delimiterBoundaryFormatted).not.toContain('(Dev)');
+    expect(delimiterBoundaryFormatted).not.toContain('PRIVATE_');
+
+    // 回归：当系统真实 homeDir 本身含撇号/括号/`&` 时（如 C:\Users\Alice O'Connor、C:\Users\Alice (Dev)、C:\Users\Alice & Bob），
+    // 已知 homeDir 锚定替换完整脱敏所有变体（反斜杠、file://、RFC3986 编码、URL query），且不误伤闭合引号。
+    for (const [homeDir, samplePath, encodedPath, forbidden] of [
+      [
+        "C:\\Users\\Alice O'Connor",
+        "C:\\Users\\Alice O'Connor\\app.js:1:2",
+        'file:///c:/users/Alice%20O%27Connor/app.js:1:2',
+        ['Alice', 'Connor'],
+      ],
+      [
+        'C:\\Users\\Alice (Dev)',
+        'C:\\Users\\Alice (Dev)\\app.js:1:2',
+        'file:///C:/Users/Alice%20%28Dev%29/app.js:1:2',
+        ['Alice', 'Dev'],
+      ],
+      [
+        'C:\\Users\\Alice & Bob',
+        'C:\\Users\\Alice & Bob\\app.js:1:2',
+        'file:///C:/Users/Alice%20%26%20Bob/app.js:1:2',
+        ['Alice', 'Bob'],
+      ],
+    ] as const) {
+      const formatted = formatMaxListenersWarning(
+        {
+          name: 'MaxListenersExceededWarning',
+          emitter: new EventEmitter(),
+          type: 'closed',
+          count: 11,
+          stack: [
+            'MaxListenersExceededWarning: leak',
+            `    at winPath (${samplePath})`,
+            `    at urlPath (${encodedPath})`,
+            `    at quotedPath (https://example.test/hook?token='PRIVATE_VAL/${samplePath}'&redirect=/PRIVATE_R.js:1:2)`,
+          ].join('\n'),
+        },
+        { homeDir },
+      );
+      expect(formatted).toContain('at winPath (C:\\Users\\<user>\\app.js:1:2)');
+      expect(formatted).toContain('/<user>/app.js:1:2)');
+      expect(formatted).toContain(
+        'at quotedPath (https://example.test/hook?token=<redacted:sensitive-field>&redirect=<redacted:url-query-value>',
+      );
+      expect(formatted).not.toContain('PRIVATE_');
+      for (const word of forbidden) {
+        expect(formatted).not.toContain(word);
+      }
+    }
 
     const fakeProcess = new EventEmitter();
     const seen: string[] = [];

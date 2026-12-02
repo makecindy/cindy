@@ -39,11 +39,19 @@ const SENSITIVE_EVENT_KEYWORD_RE =
   /(?:password|passwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|bearer)/i;
 const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
 const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
-// 在 redact() 之后收口标准家目录用户名段：覆盖含空格用户名（redact 会把 "C:\Users\John Smith\"
-// 局部替为 "C:\Users\<user> Smith\"）、URL 编码用户名与大小写 Windows 路径；先跑完整 redact()
-// 可确保永不干扰凭证、引号敏感字段或 URL query 脱敏。
-const POST_REDACT_HOME_USER_SEGMENT_RE =
-  /(\/Users\/|\/home\/|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/])([^/\\:*?"|'`&=;#(),\r\n]+)(?=[/\\]|:\d+:\d+)/g;
+// 在 redact() 之前用纯字母数字哨兵临时占位家目录用户名段：
+// - 必须早于 redact()：redact() 的 url-query-value / home-user-segment 在空格处停止，先跑 redact()
+//   会把 `?p=/Users/John Smith/PRIVATE/x.js` 或 `C:\Users\Alice O'Connor\app.js` 截断并漏出空格后的内容。
+// - 两层协同：先精确占位已知 homeDir（支持任意合法用户名标点与自定义根目录，绝不做裸用户名替换），
+//   再线性扫描标准家目录前缀（支持含空格、内部撇号如 O'Connor、平衡括号如 Alice (Dev) 的其他用户路径），
+//   且严格停在闭合引号、外层帧括号与 query/字段分隔符之前。
+// - 哨兵采用两组字符集完全不相交的纯字母数字串：不引入 `<`/`>`/空白（不截断 url-query-value）。
+const HOME_DIR_PREFIX_RE = /\/Users\/|\/home\/|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/]/g;
+const HOME_USER_MASK_CANDIDATES = ['v7f9a3e2c1', 'm4b6d8q5z0'] as const;
+const HOME_SEGMENT_HARD_STOP_RE = /[/\\:*?"`<>|&=#;,\r\n]/;
+const HOME_SEGMENT_VALID_BOUNDARY_RE = /^([/\\?&#'"`),;]|:\d+:\d+|$)/;
+const INTERNAL_APOSTROPHE_NEXT_RE = /[\p{L}\p{N}]/u;
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:[\\/]/;
 const V8_AT_PREFIX_RE = /^\s+at\s+(?:async\s+)?/;
 const V8_PAREN_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>|index \d+)$/;
 const V8_BARE_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>)$/;
@@ -139,18 +147,141 @@ function extractListenerCount(warning: MaxListenersWarningLike): number | null {
   return null;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function pickHomeUserMaskToken(text: string, userName: string | null): string {
+  for (let i = 0; ; i++) {
+    const base = HOME_USER_MASK_CANDIDATES[i % HOME_USER_MASK_CANDIDATES.length];
+    const token = i < HOME_USER_MASK_CANDIDATES.length ? base : `${base}${i}`;
+    if (userName && userName.length >= 3 && token.includes(userName)) continue;
+    if (!text.includes(token)) return token;
+  }
+}
+
+function maskKnownHomeDir(text: string, maskToken: string, homeDir?: string): string {
+  if (!homeDir) return text;
+  const trimmed = homeDir.replace(/[/\\]+$/, '');
+  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  // 必须锚定至少一层父目录前缀（如 `/Users/`、`C:\Users\`、`D:\Work\`），绝不做无前缀裸用户名替换。
+  if (lastSep <= 0) return text;
+
+  const parent = trimmed.slice(0, lastSep + 1);
+  const userName = trimmed.slice(lastSep + 1);
+  if (!userName) return text;
+
+  const caseInsensitive = WINDOWS_DRIVE_PREFIX_RE.test(parent) || parent === '/Users/';
+  const posixParent = parent.includes('\\') ? parent.replace(/\\/g, '/') : parent;
+  const userVariants = new Set<string>([
+    userName,
+    encodeURIComponent(userName),
+    encodeRfc3986(userName),
+  ]);
+
+  const pairs: Array<[string, string]> = [[parent, userName]];
+  if (posixParent !== parent) {
+    pairs.push([posixParent, userName]);
+  }
+  for (const encodedUser of userVariants) {
+    if (encodedUser !== userName) {
+      pairs.push([posixParent, encodedUser]);
+    }
+  }
+
+  let out = text;
+  for (const [parentVariant, userVariant] of pairs) {
+    const pattern = new RegExp(
+      `(${escapeRegExp(parentVariant)})${escapeRegExp(userVariant)}(?=[/\\\\?&#'"\`),;]|:\\d+:\\d+|$)`,
+      caseInsensitive ? 'gi' : 'g',
+    );
+    out = out.replace(pattern, `$1${maskToken}`);
+  }
+  return out;
+}
+
+function maskStandardHomeDirSegments(text: string, maskToken: string): string {
+  const prefixRe = new RegExp(HOME_DIR_PREFIX_RE.source, HOME_DIR_PREFIX_RE.flags);
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = prefixRe.exec(text)) !== null) {
+    const segStart = match.index + match[0].length;
+    if (segStart >= text.length || /\s/.test(text[segStart])) continue;
+
+    let i = segStart;
+    let parenDepth = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (HOME_SEGMENT_HARD_STOP_RE.test(ch)) break;
+      if (ch === "'") {
+        // 仅允许词内撇号（如 O'Connor），绝不吃掉引号包裹敏感字段的闭合单引号。
+        if (
+          i > segStart &&
+          !/\s/.test(text[i - 1]) &&
+          INTERNAL_APOSTROPHE_NEXT_RE.test(text[i + 1] ?? '')
+        ) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (ch === '(') {
+        parenDepth++;
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        if (parenDepth > 0) {
+          parenDepth--;
+          i++;
+          continue;
+        }
+        break;
+      }
+      i++;
+    }
+
+    if (
+      i > segStart &&
+      parenDepth === 0 &&
+      !/\s/.test(text[i - 1]) &&
+      HOME_SEGMENT_VALID_BOUNDARY_RE.test(text.slice(i))
+    ) {
+      out += text.slice(cursor, segStart) + maskToken;
+      cursor = i;
+      prefixRe.lastIndex = i;
+    }
+  }
+
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
 function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
   // 去掉控制字符并规整为单行，防止伪造换行/记录头。
   const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
-  // 1. 先原样运行 log-upload 红线脱敏器：确保任何预处理都不会破坏凭证、引号敏感字段或 URL query 脱敏。
-  let redacted = redact(compact, homeDir);
-  // 2. 在 redact() 之后收口含空格/URL 编码用户名与大小写 Windows 路径段，以及非 Users 目录的 URL 编码用户名。
-  redacted = redacted.replace(POST_REDACT_HOME_USER_SEGMENT_RE, '$1<user>');
   const userName = homeUserName(homeDir);
+  const maskToken = pickHomeUserMaskToken(compact, userName);
+  // 1. 先用纯字母数字哨兵占位已知 homeDir 与标准家目录用户名段（支持空格/内部撇号/平衡括号、不吞引号与分隔符）。
+  const knownHomeMasked = maskKnownHomeDir(compact, maskToken, homeDir);
+  const homeSegmentMasked = maskStandardHomeDirSegments(knownHomeMasked, maskToken);
+  // 2. 再运行完整 log-upload 红线脱敏器（按原序抹凭证/引号敏感字段/URL query/邮箱/家目录/全文 homeUserName），
+  //    之后把仍保留的哨兵（如小写 Windows 盘符或自定义家目录路径）还原为 `<user>`。
+  let redacted = redact(homeSegmentMasked, homeDir).split(maskToken).join('<user>');
+  // 3. 在敏感字段脱敏后再替换 URL 编码形态的 homeUserName（覆盖非 Users 自定义家目录的 file:// 路径）。
   if (userName && userName.length >= 3) {
-    const encoded = encodeURIComponent(userName);
-    if (encoded !== userName) {
-      redacted = redacted.split(encoded).join('<user>');
+    for (const encoded of new Set([encodeURIComponent(userName), encodeRfc3986(userName)])) {
+      if (encoded !== userName) {
+        redacted = redacted.split(encoded).join('<user>');
+      }
     }
   }
   const bounded =
