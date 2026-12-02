@@ -7,6 +7,7 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { clearSessionAttention } from '@/lib/sessionAttentionStore';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
 import {
   SharedTaskExitDialog,
@@ -63,6 +64,9 @@ interface Props {
   onDelete: () => void;
   onOpenInNewWindow: () => void;
   openInNewWindowShortcut?: string;
+  shortcuts?: Partial<
+    Record<'pin' | 'snooze' | 'rename' | 'mute' | 'archive' | 'delete' | 'openInNewWindow', string>
+  >;
   move: ReactNode;
   tags: ReactNode;
   copy: ReactNode;
@@ -101,6 +105,7 @@ function ActiveSessionTaskMenu({
   onDelete,
   onOpenInNewWindow,
   openInNewWindowShortcut,
+  shortcuts,
   move,
   tags,
   copy,
@@ -221,24 +226,44 @@ function ActiveSessionTaskMenu({
   };
   const archived = session.status === 'archived';
   const empty = isEmptyDraftSession(session);
+  const pinned = session.pinnedAt != null;
+  const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
   const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
-  const showRuntimePlugins = !session.deviceLinkDeviceId && (
+  const showRuntimePlugins = !pluginPage && !session.deviceLinkDeviceId && (
     session.runtimePluginsSelected === true || readInstalledGhostsSnapshot().some(ghost =>
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
-  const pluginActions = !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
-  const item = (key: string, action: () => void, disabled = false) => (
-    <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={disabled} onSelect={action}>
-      {t(`ccAgent.sidebar.sessionMenu.${key}`)}
-      {key === 'openInNewWindow' && openInNewWindowShortcut ? (
-        <DropdownMenuShortcut aria-hidden>{openInNewWindowShortcut}</DropdownMenuShortcut>
-      ) : null}
-    </DropdownMenuItem>
-  );
+  const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  const shortcutForKey = (key: string): string | undefined => {
+    switch (key) {
+      case 'pin':
+      case 'unpin':
+        return shortcuts?.pin;
+      case 'rename':
+        return shortcuts?.rename;
+      case 'archived':
+        return shortcuts?.archive;
+      case 'delete':
+        return shortcuts?.delete;
+      case 'openInNewWindow':
+        return openInNewWindowShortcut ?? shortcuts?.openInNewWindow;
+      default:
+        return undefined;
+    }
+  };
+  const item = (key: string, action: () => void, disabled = false) => {
+    const shortcut = shortcutForKey(key);
+    return (
+      <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={disabled} onSelect={action}>
+        {t(`ccAgent.sidebar.sessionMenu.${key}`)}
+        {shortcut ? <DropdownMenuShortcut aria-hidden>{shortcut}</DropdownMenuShortcut> : null}
+      </DropdownMenuItem>
+    );
+  };
   const separator = <DropdownMenuSeparator />;
   return (
     <div
@@ -261,13 +286,13 @@ function ActiveSessionTaskMenu({
           {statusNotice}
           {!guest && (
             <>
-              {!archived &&
-                !empty &&
-                item(session.pinnedAt != null ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
+              {!empty && (!archived || pinned) &&
+                item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
                   session={session}
                   action={snoozeAction}
+                  shortcut={shortcuts?.snooze}
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
@@ -289,6 +314,9 @@ function ActiveSessionTaskMenu({
                       ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
                       : 'ccAgent.sidebar.sessionMenu.muteNotifications',
                   )}
+                  {shortcuts?.mute ? (
+                    <DropdownMenuShortcut aria-hidden>{shortcuts.mute}</DropdownMenuShortcut>
+                  ) : null}
                 </DropdownMenuItem>
               )}
               {tags}
@@ -298,6 +326,12 @@ function ActiveSessionTaskMenu({
               </DropdownMenuItem>}
               {separator}
             </>
+          )}
+          {pluginPage && (
+            <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={writeBlocked && !guest}
+              onSelect={() => { clearSessionAttention(session.id, { intent: 'explicit' }); }}>
+              {t('agentIsland.native.markRead')}
+            </DropdownMenuItem>
           )}
           {copy}
           {session.status === 'active' &&
@@ -349,7 +383,7 @@ function ActiveSessionTaskMenu({
             ))}
           {!guest && (
             <>
-              {!archived && !empty && !session.remoteHostId && (
+              {!pluginPage && !archived && !empty && !session.remoteHostId && (
                 <TaskMoveSubmenu
                   session={session}
                   disabled={ownerActionsBlocked}
@@ -358,8 +392,8 @@ function ActiveSessionTaskMenu({
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
                 />
               )}
-              {exportShare}
-              {!archived && !empty && (
+              {!pluginPage && exportShare}
+              {(!archived || pluginPage) && !empty && (
                 <>
                   {separator}
                   {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}

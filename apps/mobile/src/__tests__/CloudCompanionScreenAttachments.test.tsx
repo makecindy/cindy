@@ -2,22 +2,30 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ScrollViewProps } from 'react-native';
 
 const h = vi.hoisted(() => ({
+  timeline: undefined as ScrollViewProps | undefined,
+  scrollToEnd: vi.fn(),
   stub: (_name: string) => () => null,
-  room: { status: 'ready', messages: [] as unknown[], before: null, loadingOlder: false, reload: vi.fn(), loadOlder: vi.fn(), media: vi.fn() },
+  room: { status: 'ready', messages: [] as unknown[], before: null as string | null, loadingOlder: false, reload: vi.fn(), loadOlder: vi.fn(), media: vi.fn() },
   strips: [] as Array<{ messageId: string; align: string; names: string[]; resolve: unknown; previewServerImages: boolean }>,
   roster: { items: [] as unknown[], online: false },
   openTeammate: vi.fn(),
   navState: undefined as undefined | { index: number; routes: Array<{ name: string; params?: unknown }> },
 }));
 vi.mock('react-native', async () => {
-  const { createElement: el } = await import('react');
+  const { createElement: el, useImperativeHandle } = await import('react');
   const view = ({ children, testID, style }: any) => el('div', { 'data-testid': testID, 'data-style': JSON.stringify(style ?? null) }, children);
-  return { View: view, ScrollView: view, ActivityIndicator: view, Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
+  const ScrollView = (props: ScrollViewProps & { ref?: React.Ref<{ scrollToEnd: typeof h.scrollToEnd }> }) => {
+    h.timeline = props;
+    useImperativeHandle(props.ref, () => ({ scrollToEnd: h.scrollToEnd }));
+    return view(props);
+  };
+  return { View: view, ScrollView, ActivityIndicator: view, Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } };
 });
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }) }));
+vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -78,7 +86,8 @@ const message = (n: number, authorId: string, content: unknown[]) => ({ id: id(n
 let root: Root;
 let container: HTMLElement;
 beforeEach(() => {
-  h.strips.length = 0; h.room.status = 'ready';
+  h.strips.length = 0; h.room.status = 'ready'; h.room.before = null;
+  h.timeline = undefined; h.scrollToEnd.mockClear(); h.room.loadOlder.mockClear();
   h.roster = { items: [], online: false }; h.openTeammate.mockReset(); h.navState = undefined;
   container = document.createElement('div'); root = createRoot(container);
 });
@@ -158,3 +167,40 @@ it('hands back to the live chat once the main computer answers, unless opened fr
   await render();
   expect(h.openTeammate).not.toHaveBeenCalled();
 });
+
+
+// PR #14561: unit test the real timeline handlers at the native ScrollView boundary.
+// Attachment tests do not deliver scroll events. End-only gestures and native
+// controls must keep history in place after resize and still allow older pages.
+it.each(['drag end', 'momentum end', 'native scroll'] as const)(
+  'keeps reading history after %s without mistaking a layout change for input', async (source) => {
+    h.room.messages = [message(2, id(1), [{ type: 'text', text: 'latest' }])];
+    await render();
+    const timeline = h.timeline!;
+    const event = (y: number, height = 1000) => ({ nativeEvent: {
+      contentOffset: { x: 0, y }, contentSize: { width: 400, height },
+      layoutMeasurement: { width: 400, height: 400 },
+    } }) as Parameters<NonNullable<ScrollViewProps['onScroll']>>[0];
+
+    timeline.onScroll?.(event(600));
+    timeline.onScroll?.(event(600, 1200));
+    timeline.onContentSizeChange?.(400, 1200);
+    expect(h.scrollToEnd).toHaveBeenCalledOnce();
+    h.scrollToEnd.mockClear();
+    timeline.onScroll?.(event(800, 1200));
+    h.room.before = 'older-page';
+
+    if (source === 'drag end') {
+      timeline.onScrollBeginDrag?.(event(800, 1200));
+      timeline.onScrollEndDrag?.(event(80, 1200));
+    } else if (source === 'momentum end') {
+      timeline.onMomentumScrollBegin?.(event(800, 1200));
+      timeline.onMomentumScrollEnd?.(event(80, 1200));
+    } else {
+      timeline.onScroll?.(event(80, 1200));
+    }
+    expect(h.room.loadOlder).toHaveBeenCalledOnce();
+    timeline.onContentSizeChange?.(400, 1400);
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+  },
+);

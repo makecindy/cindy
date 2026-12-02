@@ -978,8 +978,14 @@ export const sessionsStore = {
   },
 
   /** 重拉已缓存或正在加载的桶，未访问的桶不动。 */
-  async forceRefreshAll(isCurrent?: () => boolean): Promise<void> {
-    const filters = Array.from(new Set([...cache.keys(), ...inflight.keys()]));
+  async forceRefreshAll(
+    isCurrent?: () => boolean,
+    options?: { exclude?: readonly ListStatusFilter[] },
+  ): Promise<void> {
+    const exclude = options?.exclude?.length ? new Set(options.exclude) : null;
+    const filters = Array.from(new Set([...cache.keys(), ...inflight.keys()])).filter(
+      (f) => !exclude?.has(f),
+    );
     if (filters.length === 0) return;
     await Promise.all(filters.map((f) => this.forceRefresh(f, isCurrent)));
   },
@@ -1425,7 +1431,7 @@ export const sessionsStore = {
 /* 模块加载时一次性挂上，避免每个 hook 实例重复订阅。
  * 守卫 window/electronAPI 的存在性，规避 SSR / 测试 / preload 未就绪场景。 */
 
-function refreshAfterNotification(): void {
+function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilter[] }): void {
   // 通知只说明列表有变化，不让当前列表失效：重拉期间保留已显示的行，读回后整体替换。
   // 先清桶会让 findById 在重拉的这段时间里查不到任何任务，正在显示的任务（例如协同侧栏
   // 里刚收到消息的 Worker）会被整块卸载再重新挂载。账号切换由 reset 清空，这里只防迟到的
@@ -1433,6 +1439,7 @@ function refreshAfterNotification(): void {
   const owner = getDataOwnerGeneration();
   const isCurrent = () => isDataOwnerIdCurrent(owner);
   for (const filter of new Set([...cache.keys(), ...inflight.keys()])) {
+    if (options?.exclude?.includes(filter)) continue;
     const pending = inflight.get(filter);
     if (!cache.has(filter) && pending && !pending.fresh) {
       // 首次加载可以立刻跟随 fresh，避免等旧查询才看到新任务或错误。
@@ -1450,7 +1457,7 @@ function refreshAfterNotification(): void {
 
 if (typeof window !== 'undefined') {
   onPatch((sessionId, patch) => sessionsStore.patchLocal(sessionId, patch));
-  onRefresh(refreshAfterNotification);
+  onRefresh(() => refreshAfterNotification());
 
   // 自动起名的即时标题预览 —— 条件更新,判定放在这里是因为**本模块持有列表缓存**:
   //
@@ -1535,11 +1542,13 @@ if (typeof window !== 'undefined') {
       // A follow-up may have been absent from every loaded task list until its first worker committed.
       if (patch.sideChatPromoted) refreshAfterNotification();
     });
-    sessionsPush.onCreated((_payload, ownerStamp) => {
+    sessionsPush.onCreated((payload, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
-      // payload 只有 sessionId 不带完整 Session row，prependCreated 用不上 ——
-      // 直接重拉所有已加载桶让新 session 出现在 sidebar。
-      refreshAfterNotification();
+      // 仅真正新建活跃任务跳过 archived 桶；恢复显示已归档后台任务、导入/迁移含归档任务
+      // 等通过 includeArchived（或完整 row 的 archived 状态）同步刷新 archived 桶。
+      const includeArchived =
+        payload?.includeArchived === true || payload?.session?.status === 'archived';
+      refreshAfterNotification(includeArchived ? undefined : { exclude: ['archived'] });
     });
   }
 
@@ -1553,7 +1562,8 @@ if (typeof window !== 'undefined') {
         'type' in event &&
         event.type === 'session-bound'
       ) {
-        refreshAfterNotification();
+        // 定时任务绑定的是活跃任务；若原本已归档，主进程恢复状态时已通过 sessionsPush.onPatched 迁移。
+        refreshAfterNotification({ exclude: ['archived'] });
       }
     });
   }

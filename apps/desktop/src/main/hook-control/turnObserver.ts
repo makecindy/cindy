@@ -15,7 +15,7 @@
  *   - silentStop done 不算收口, 挂到自动续跑守卫上, 只有 exhausted 才算失败;
  *   - 只有**终态** error 才失败 —— 非终态 error 是 agent 正在自愈(上游过载的
  *     自动重试), turn 还在跑, 但过程区必须留一行, 否则零产出的退避窗口里渠道
- *     那条消息整段静止(见 turnRetryNotice.ts 的模块注释);
+ *     那条消息整段静止(见 turnRetryNoticeCore.ts 的模块注释);
  *   - 文本累积按 translator 契约区分 isFinal 形态, 不做内容猜测(见下)。
  *
  * 本模块只碰事件流与定时器, 不做 IO —— 图片旁路、附件收集、落库都留在调用方。
@@ -29,6 +29,10 @@ import {
   type ProgressBodyMode,
   type TurnPresenter,
 } from '../im/shared/turnPresenter.js';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  type ClientRenderCapabilities,
+} from '../im/shared/outboundRichAnswer.js';
 import { buildActivityRecord, type TurnActivityRecord } from '../im/shared/turnActivity.js';
 import { overloadRetryNotice, terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { isImSubagentEvent } from '../im/shared/agentEventScope.js';
@@ -93,6 +97,8 @@ export interface HookTurnObserverDeps {
   onProgress?: (text: string) => void;
   /** 运行中正文范围；官方 Telegram 用 whole 对齐个人 bot，其它车道保留 latest。 */
   progressBodyMode?: ProgressBodyMode;
+  /** 目标客户端渲染能力；默认外部 IM（流式进度投影 cindy-ui 为可读 Markdown）。 */
+  renderCapabilities?: ClientRenderCapabilities;
   /** done 时跳过尾沿节流并先发最新进度；仅官方 Telegram 车道启用。 */
   flushProgressOnDone?: boolean;
   /** tool_result 全文旁路(出站图片收集留在调用方, 观察器不碰 IO)。 */
@@ -154,6 +160,7 @@ export function observeHookTurn(
     presenter: sharedPresenter,
     onProgress,
     progressBodyMode,
+    renderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
     flushProgressOnDone,
     onToolResult,
     onTurnTerminal,
@@ -172,6 +179,7 @@ export function observeHookTurn(
     mode: 'finalized-segments',
     onProgress,
     progressBodyMode,
+    renderCapabilities,
   });
 
   let errorReason: string | null = null;
@@ -274,7 +282,7 @@ export function observeHookTurn(
       if (ev.type === 'error' && !isTerminalAgentErrorEvent(ev)) {
         // 非终止 error = agent 正在自愈(仅透已有本地化契约的自动重试)。turn 没
         // 结束, 不收口; 但必须在过程区留一行, 否则零产出的退避窗口里渠道那
-        // 条消息整段静止(见 turnRetryNotice.ts 的模块注释)。ticker 让
+        // 条消息整段静止(见 turnRetryNoticeCore.ts 的模块注释)。ticker 让
         // "第 N 步 · 42s"与这行状态一起走时间, 重试期间没有任何新事件也能看出还在动。
         if (overloadRetryNotice(ev.data) !== null) hadOverloadRetryNotice = true;
         if (presenter.applyRetryNotice(ev)) {

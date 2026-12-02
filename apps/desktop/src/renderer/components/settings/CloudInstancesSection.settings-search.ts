@@ -12,9 +12,7 @@ export default {
       targetId: 'settings-search-target-remote-devices',
       titleKey: 'cloudSettings.instance.title',
       sectionKey: 'settings.sections.remoteControl',
-      descriptionKey: 'cloudSettings.onboarding.subtitle',
       keywordKeys: [
-        'cloudSettings.onboarding.claim',
         'cloudSettings.onboarding.initialize',
         'cloudSettings.instance.autoUpdate',
         'cloudSettings.instance.schedule',

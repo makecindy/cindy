@@ -52,6 +52,7 @@ type WebSocketLike = {
 const OPEN = 1;
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_FLUSH_TIMEOUT_MS = 4_000;
+const MAX_RECOVERED_FLUSH_TIMEOUT_MS = 15_000;
 const RECOVER_TIMEOUT_MS = 3_000;
 const MIN_COMMIT_AUDIO_MS = 100;
 const CONFIRMED_AUDIO_RETENTION_MS = 1_500;
@@ -251,6 +252,19 @@ function mobileAsrCredentialChain(
   return result;
 }
 
+function computeEffectiveFlushTimeoutMs(
+  baseTimeoutMs: number,
+  hasCustomTimeout: boolean,
+  pendingReplayAudioMs: number,
+): number {
+  if (hasCustomTimeout || pendingReplayAudioMs <= 0) return baseTimeoutMs;
+  // Replaying unconfirmed audio bursts several seconds of PCM at once;
+  // upstream two-pass finalizers need extra wall time proportional to the
+  // replayed duration (~1s per 3s of audio, capped at 15s).
+  const replayBudgetMs = Math.ceil(pendingReplayAudioMs / 3);
+  return Math.min(MAX_RECOVERED_FLUSH_TIMEOUT_MS, baseTimeoutMs + replayBudgetMs);
+}
+
 export class MobileRealtimeAsrProvider implements AsrProvider {
   private readonly credential: StoredMobileVoiceCredential;
   private readonly sourceLanguage: string;
@@ -258,6 +272,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   private readonly websocketFactory: WebSocketFactory;
   private readonly connectTimeoutMs: number;
   private readonly flushTimeoutMs: number;
+  private readonly hasCustomFlushTimeout: boolean;
   private readonly protocolProfile: MobileRealtimeProtocolProfile;
   private readonly pcmSampleRate: number;
   private readonly connectionProvider?: MobileRealtimeAsrProviderOptions['connectionProvider'];
@@ -277,6 +292,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   private localTurnHasVoice = false;
   private localTurnSilenceMs = 0;
   private unconfirmedAudio: RealtimeReplayAudioChunk[] = [];
+  private pendingReplayAudioMs = 0;
   private flushResolvers: Array<() => void> = [];
   private itemOrder: string[] = [];
   private partialsByItem = new Map<string, string>();
@@ -296,6 +312,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     this.websocketFactory = options.websocketFactory ?? (globalThis.WebSocket as unknown as WebSocketFactory);
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.flushTimeoutMs = options.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS;
+    this.hasCustomFlushTimeout = options.flushTimeoutMs !== undefined;
     this.protocolProfile = readRealtimeProtocolProfile(this.credential);
     this.pcmSampleRate = this.credential.asr.pcmSampleRate ?? 16_000;
     this.connectionProvider = options.connectionProvider;
@@ -713,10 +730,12 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         throw new Error('Realtime ASR rotation replay failed.');
       }
     }
+    const replayMs = replay.reduce((total, entry) => total + entry.durationMs, 0);
+    this.pendingReplayAudioMs = replayMs;
     this.callback({ type: 'connected', at: Date.now() });
     logMobileVoice('info', 'realtime asr session rotated', {
       chunks: replay.length,
-      replayMs: Math.round(replay.reduce((total, entry) => total + entry.durationMs, 0)),
+      replayMs: Math.round(replayMs),
     });
   }
 
@@ -825,11 +844,14 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     try {
       await this.connect();
       if (this.stopped) return;
+      let replayMs = 0;
       for (const entry of this.unconfirmedAudio) {
         if (!this.sendRealtimeAudioEntry(entry)) {
           throw new Error('Realtime ASR recovery replay failed.');
         }
+        replayMs += entry.durationMs;
       }
+      this.pendingReplayAudioMs = replayMs;
     } finally {
       this.inRecovery = false;
     }
@@ -855,8 +877,14 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   }
 
   private waitForFlush(): Promise<void> {
+    const timeoutMs = computeEffectiveFlushTimeoutMs(
+      this.flushTimeoutMs,
+      this.hasCustomFlushTimeout,
+      this.pendingReplayAudioMs,
+    );
+    this.pendingReplayAudioMs = 0;
     return new Promise((resolve) => {
-      const timer = setTimeout(resolve, this.flushTimeoutMs);
+      const timer = setTimeout(resolve, timeoutMs);
       this.flushResolvers.push(() => {
         clearTimeout(timer);
         resolve();
@@ -936,19 +964,34 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
       const turnId = this.unboundAudioItemTurnIds.get(itemId);
       if (turnId !== undefined) {
         this.unboundAudioItemTurnIds.delete(itemId);
-        if (hasTranscript) this.clearUnboundRealtimeAudioTurn(turnId);
+        if (hasTranscript) {
+          this.clearUnboundRealtimeAudioTurn(turnId);
+          this.clampPendingReplayAudioMs();
+        }
         return;
       }
       commitId = this.pendingAudioCommitIds.shift();
     }
     if (commitId === undefined) {
-      if (hasTranscript) this.trimUnconfirmedAudioOlderThan(Date.now() - CONFIRMED_AUDIO_RETENTION_MS);
+      if (hasTranscript) {
+        this.trimUnconfirmedAudioOlderThan(Date.now() - CONFIRMED_AUDIO_RETENTION_MS);
+        this.clampPendingReplayAudioMs();
+      }
       return;
     }
     this.audioCommitIdsByItem.delete(itemId);
     this.unboundAudioItemTurnIds.delete(itemId);
     this.pendingAudioCommitIds = this.pendingAudioCommitIds.filter((id) => id !== commitId);
-    if (hasTranscript) this.unconfirmedAudio = this.unconfirmedAudio.filter((entry) => entry.commitId !== commitId);
+    if (hasTranscript) {
+      this.unconfirmedAudio = this.unconfirmedAudio.filter((entry) => entry.commitId !== commitId);
+      this.clampPendingReplayAudioMs();
+    }
+  }
+
+  private clampPendingReplayAudioMs(): void {
+    if (this.pendingReplayAudioMs <= 0) return;
+    const remainingMs = this.unconfirmedAudio.reduce((total, entry) => total + entry.durationMs, 0);
+    if (remainingMs < this.pendingReplayAudioMs) this.pendingReplayAudioMs = remainingMs;
   }
 
   private clearUnboundRealtimeAudioTurn(turnId: number): void {
@@ -1000,6 +1043,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
 
   private clearUnconfirmedAudio(): void {
     this.unconfirmedAudio = [];
+    this.pendingReplayAudioMs = 0;
     this.pendingAudioCommitIds = [];
     this.audioCommitIdsByItem.clear();
     this.unboundAudioItemTurnIds.clear();
@@ -1051,6 +1095,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   private readonly websocketFactory: WebSocketFactory;
   private readonly connectTimeoutMs: number;
   private readonly flushTimeoutMs: number;
+  private readonly hasCustomFlushTimeout: boolean;
   private readonly pcmSampleRate: number;
   private readonly connectionProvider?: MobileRealtimeAsrProviderOptions['connectionProvider'];
   private callback: (event: AsrEvent) => void = () => {};
@@ -1062,6 +1107,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   private finalizedTranscript = '';
   private sessionTranscriptPrefix = '';
   private unconfirmedAudio: VolcengineReplayAudioChunk[] = [];
+  private pendingReplayAudioMs = 0;
   private currentLocalAudioTurnId = 1;
   private localTurnHasVoice = false;
   private localTurnSilenceMs = 0;
@@ -1086,6 +1132,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     this.websocketFactory = options.websocketFactory ?? (globalThis.WebSocket as unknown as WebSocketFactory);
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.flushTimeoutMs = options.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS;
+    this.hasCustomFlushTimeout = options.flushTimeoutMs !== undefined;
     this.pcmSampleRate = this.credential.asr.pcmSampleRate ?? 16_000;
     this.soundActivity = new StopSoundActivity(this.pcmSampleRate);
     this.connectionProvider = options.connectionProvider;
@@ -1246,10 +1293,17 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     const decision = this.stopFinalizationDecision();
     logMobileVoice('debug', 'volcengine sauc stop finalization decision', decision);
     if (decision.fastFinish) return;
+    const flushTimeoutMs = computeEffectiveFlushTimeoutMs(
+      this.flushTimeoutMs,
+      this.hasCustomFlushTimeout,
+      this.pendingReplayAudioMs,
+    );
+    this.pendingReplayAudioMs = 0;
     const flushStartedAt = Date.now();
-    const reason = await this.waitForFlush();
+    const reason = await this.waitForFlush(flushTimeoutMs);
     logMobileVoice('debug', 'volcengine sauc flush settled', {
       waitMs: Date.now() - flushStartedAt,
+      timeoutMs: flushTimeoutMs,
       hasStable: this.stableEmitted,
       transcriptChars: this.lastTranscript.length,
       reason,
@@ -1450,6 +1504,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
 
   private clearUnconfirmedAudio(): void {
     this.unconfirmedAudio = [];
+    this.pendingReplayAudioMs = 0;
     this.currentLocalAudioTurnId = 1;
     this.localTurnHasVoice = false;
     this.localTurnSilenceMs = 0;
@@ -1484,6 +1539,8 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     } else {
       this.trimConfirmedVolcengineAudioOlderThan(Date.now() - CONFIRMED_AUDIO_RETENTION_MS);
     }
+    // A definite prefix can clear the entire local turn even while its tail
+    // remains unconfirmed. Keep the replay wait budget until flush completes.
   }
 
   private trimConfirmedVolcengineAudioOlderThan(cutoffMs: number): void {
@@ -1556,10 +1613,12 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         throw new Error('Volcengine SAUC ASR rotation replay failed.');
       }
     }
+    const replayMs = replay.reduce((total, entry) => total + entry.durationMs, 0);
+    this.pendingReplayAudioMs = replayMs;
     this.callback({ type: 'connected', at: Date.now() });
     logMobileVoice('info', 'volcengine sauc session rotated', {
       chunks: replay.length,
-      replayMs: Math.round(replay.reduce((total, entry) => total + entry.durationMs, 0)),
+      replayMs: Math.round(replayMs),
       prefixChars: this.sessionTranscriptPrefix.length,
     });
   }
@@ -1666,9 +1725,11 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         throw new Error('Volcengine SAUC ASR recovery replay failed.');
       }
     }
+    const replayMs = replay.reduce((total, entry) => total + entry.durationMs, 0);
+    this.pendingReplayAudioMs = replayMs;
     logMobileVoice('info', 'volcengine sauc recovery replayed audio', {
       chunks: replay.length,
-      replayMs: Math.round(replay.reduce((total, entry) => total + entry.durationMs, 0)),
+      replayMs: Math.round(replayMs),
       prefixChars: this.sessionTranscriptPrefix.length,
     });
   }
@@ -1678,14 +1739,14 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     return socket && socket.readyState === OPEN ? socket : null;
   }
 
-  private waitForFlush(): Promise<VolcengineFlushReason> {
+  private waitForFlush(timeoutMs: number): Promise<VolcengineFlushReason> {
     return new Promise((resolve) => {
       const finish = (reason: VolcengineFlushReason): void => {
         clearTimeout(timer);
         this.flushResolvers = this.flushResolvers.filter((item) => item !== finish);
         resolve(reason);
       };
-      const timer = setTimeout(() => finish('timeout'), this.flushTimeoutMs);
+      const timer = setTimeout(() => finish('timeout'), timeoutMs);
       this.flushResolvers.push(finish);
     });
   }

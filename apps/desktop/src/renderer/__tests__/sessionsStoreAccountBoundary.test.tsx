@@ -26,7 +26,13 @@ const mocks = vi.hoisted(() => {
     | ((payload: { sessionId: string; patch: Partial<Session> }, ownerStamp?: OwnerStamp) => void)
     | undefined;
   let sessionCreatedListener:
-    | ((payload: { sessionId: string }, ownerStamp?: OwnerStamp) => void)
+    | ((
+        payload: { sessionId: string; includeArchived?: boolean; session?: { status?: string } },
+        ownerStamp?: OwnerStamp,
+      ) => void)
+    | undefined;
+  let scheduleEventListener:
+    | ((event: unknown, ownerStamp?: OwnerStamp) => void)
     | undefined;
   const onUsageSessionSpendChanged = vi.fn(
     (listener: (payload: SpendPayload, ownerStamp?: OwnerStamp) => void) => {
@@ -55,12 +61,27 @@ const mocks = vi.hoisted(() => {
           }),
         },
       },
+      maker: {
+        schedule: {
+          onEvent: vi.fn((listener: typeof scheduleEventListener) => {
+            scheduleEventListener = listener;
+            return vi.fn();
+          }),
+        },
+      },
     },
   });
   return {
     list: vi.fn(),
-    emitSessionCreated(sessionId: string, ownerStamp?: OwnerStamp): void {
-      sessionCreatedListener?.({ sessionId }, ownerStamp);
+    emitSessionCreated(
+      sessionId: string,
+      ownerStamp?: OwnerStamp,
+      extra?: { includeArchived?: boolean; session?: { status?: string } },
+    ): void {
+      sessionCreatedListener?.({ sessionId, ...extra }, ownerStamp);
+    },
+    emitScheduleEvent(event: unknown, ownerStamp?: OwnerStamp): void {
+      scheduleEventListener?.(event, ownerStamp);
     },
     emitSessionSpend(payload: SpendPayload, ownerStamp?: OwnerStamp): void {
       spendListener?.(payload, ownerStamp);
@@ -647,5 +668,121 @@ describe('sessionsStore account boundaries', () => {
     expect(sessionsStore.getByFilter('active')).toEqual([
       expect.objectContaining({ id: 'target', totalCostUsd: 3 }),
     ]);
+  });
+
+  // Unit, PR #12471 + #14408: an archived read can overlap active-only creation events.
+  // The sequential exclusion test below does not cover the queued-refresh path.
+  it('does not queue an archived refresh for active-only notifications during a read', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const active = session('active', { status: 'active' });
+    const archived = session('archived', { status: 'archived' });
+    mocks.list.mockImplementation(async (_limit: number, filter: string) =>
+      filter === 'archived' ? [archived] : [active],
+    );
+    await sessionsStore.ensureByFilter('active');
+    await sessionsStore.ensureByFilter('archived');
+
+    const pendingArchived = deferred<Session[]>();
+    mocks.list.mockClear();
+    mocks.list.mockImplementation((_limit: number, filter: string) =>
+      filter === 'archived' ? pendingArchived.promise : Promise.resolve([active]),
+    );
+    emitRefresh();
+    mocks.emitSessionCreated('new-active', ownerStamp);
+    mocks.emitScheduleEvent({ type: 'session-bound', sessionId: 'new-active' }, ownerStamp);
+    await act(async () => { pendingArchived.resolve([archived]); });
+    expect(mocks.list.mock.calls.filter(([, filter]) => filter === 'archived')).toHaveLength(1);
+
+    const revealed = session('revealed', { status: 'archived' });
+    const secondArchived = deferred<Session[]>();
+    mocks.list.mockImplementation((_limit: number, filter: string) =>
+      filter === 'archived' ? secondArchived.promise : Promise.resolve([active]),
+    );
+    emitRefresh();
+    mocks.list.mockImplementation(async (_limit: number, filter: string) =>
+      filter === 'archived' ? [revealed, archived] : [active],
+    );
+    mocks.emitSessionCreated('revealed', ownerStamp, { includeArchived: true });
+    await act(async () => { secondArchived.resolve([archived]); });
+    await waitFor(() => expect(sessionsStore.getByFilter('archived')?.map(({ id }) => id))
+      .toEqual(['revealed', 'archived']));
+    expect(mocks.list.mock.calls.filter(([, filter]) => filter === 'archived')).toHaveLength(3);
+  });
+
+  // Unit regression: newly created / schedule-bound sessions are never archived, so refetching the
+  // 1000-row 'archived' bucket on every creation caused unnecessary SQLite reads.
+  // Production entries: sessionsPush.onCreated, schedule.onEvent('session-bound'), and emitRefresh().
+  it('skips refetching the archived bucket on session creation and schedule bind while preserving full refresh', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const activeRow = session('active-1', { status: 'active' });
+    const archivedRow = session('archived-1', { status: 'archived' });
+    mocks.list.mockImplementation(async (_limit: number, filter: string) => {
+      if (filter === 'archived') return [archivedRow];
+      if (filter === 'all') return [activeRow, archivedRow];
+      return [activeRow];
+    });
+    await sessionsStore.ensureByFilter('active');
+    await sessionsStore.ensureByFilter('all');
+    await sessionsStore.ensureByFilter('archived');
+    mocks.list.mockClear();
+
+    const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    mocks.emitSessionCreated('new-1', ownerStamp);
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all']);
+
+    mocks.list.mockClear();
+    mocks.emitScheduleEvent({ type: 'session-bound', scheduleId: 'sch-1', sessionId: 'new-1' }, ownerStamp);
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all']);
+
+    // Explicit full refresh (e.g., archive/restore/delete or reconnect) still refreshes archived.
+    mocks.list.mockClear();
+    emitRefresh();
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all', 'archived']);
+  });
+
+  // Unit regression (PR #14408 / Greptile P2): revealing an archived hidden plugin task emits
+  // sessions:patched { hiddenAt: null, updatedAt } followed by sessions:created { includeArchived: true }
+  // (or an archived session payload from Host). Loaded archived bucket must refresh and surface it.
+  it('refreshes the archived bucket when an archived background task is revealed or created with archived status', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const activeRow = session('active-1', { status: 'active' });
+    const archivedRow = session('archived-1', { status: 'archived' });
+    const revealedArchivedRow = session('archived-bg', { status: 'archived', hiddenAt: null });
+    let revealed = false;
+    mocks.list.mockImplementation(async (_limit: number, filter: string) => {
+      const archivedRows = revealed ? [revealedArchivedRow, archivedRow] : [archivedRow];
+      if (filter === 'archived') return archivedRows;
+      if (filter === 'all') return [activeRow, ...archivedRows];
+      return [activeRow];
+    });
+    await sessionsStore.ensureByFilter('active');
+    await sessionsStore.ensureByFilter('all');
+    await sessionsStore.ensureByFilter('archived');
+    mocks.list.mockClear();
+
+    const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    revealed = true;
+    // Exact reveal sequence from setSessionHidden(hidden: false) for an archived background task.
+    mocks.emitSessionPatch(
+      { sessionId: 'archived-bg', patch: { hiddenAt: null, updatedAt: '2026-12-01T00:01:00.000Z' } },
+      ownerStamp,
+    );
+    mocks.emitSessionCreated('archived-bg', ownerStamp, { includeArchived: true });
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all', 'archived']);
+    expect(sessionsStore.getByFilter('archived')?.map((row) => row.id)).toEqual([
+      'archived-bg',
+      'archived-1',
+    ]);
+
+    // Host bridge carrying a session row with status: 'archived' also refreshes the archived bucket.
+    mocks.list.mockClear();
+    mocks.emitSessionCreated('archived-host', ownerStamp, { session: { status: 'archived' } });
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all', 'archived']);
   });
 });

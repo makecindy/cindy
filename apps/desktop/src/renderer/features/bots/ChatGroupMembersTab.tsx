@@ -5,6 +5,7 @@
  */
 import { useMemo, useState } from 'react';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
+import { sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
 import { MoreHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -33,7 +34,8 @@ export function ChatGroupMembersTab({ group, owner, manager, busy, actions }: {
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(group.members, botGroupMemberDisplayName), [group.members]);
+  const orderedMembers = useMemo(() => sortBotGroupMembers(group.members), [group.members]);
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(orderedMembers, botGroupMemberDisplayName), [orderedMembers]);
   const shown = useMemo(() => searchMembers(query), [searchMembers, query]);
   return <>
     <SearchInput value={query} onChange={setQuery} placeholder={t(key('searchMembers'))} aria-label={t(key('searchMembers'))} />

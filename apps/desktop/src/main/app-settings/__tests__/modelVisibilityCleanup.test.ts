@@ -164,3 +164,99 @@ describe('model visibility override cleanup', () => {
     expect(result).toMatchObject({ result: { visible: false, customized: true } });
   });
 });
+
+// Unit, through manageAppModels (what list_model_providers and configure_model_provider call).
+// 2026-11-28: list_model_providers({}) returned 319,743 characters, the settings page's whole
+// catalog; an Agent running on another computer could not read the file its harness spilled it
+// into. Gap: no test read the list result at all. Minimal failing input: any catalog with many
+// providers; here 24 providers × 3 engines × 60 models with settings-page metadata.
+describe('provider catalog read by an Agent', () => {
+  const heavy = (id: string, index: number) => ({ id, name: `Model ${index}`, contextWindow: 200_000,
+    efforts: ['low', 'high'], defaultEffort: 'high', mode: index === 0 ? 'image_generation' : 'chat',
+    ...(index === 0 ? { modalities: { input: ['text'], output: ['image'] } } : {}),
+    ...(index === 1 ? { disabled: true } : {}), defaultEnabled: index !== 2,
+    route: { baseUrl: 'https://upstream.invalid/v1', wireProtocol: 'openai-responses' },
+    displayPricing: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    availableInterfaces: [{ profileId: 'p', providerId: 'x', revision: 'r', api: 'openai-responses', wireModelId: id, compatibility: [] }] });
+  const catalog = () => ({
+    dataOwnerId: 'owner', ownerGeneration: 7, providerOrder: ['relay-0', 'relay-1'],
+    modelVisibilityOverrides: { 'pi:relay-0:m-2': true, 'pi:relay-1:m-3': false },
+    providers: Array.from({ length: 24 }, (_, p) => ({
+      id: `relay-${p}`, name: `Relay ${p}`, source: 'user', agents: ['claude-code', 'codex', 'pi'], connected: p !== 5,
+      ...(p === 5 ? { suspended: true } : {}), ...(p === 1 ? { subscriptionAccountPool: 'openai' } : {}),
+      routing: { pi: { baseUrl: 'https://upstream.invalid/v1' } },
+      models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(agent =>
+        [agent, Array.from({ length: 60 }, (_, m) => heavy(`m-${m}`, m))])),
+      imageModels: [{ id: 'img', name: 'Image', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] }, sourceAgent: 'pi' }],
+    })),
+  });
+  const presentation = vi.fn(async () => {});
+  beforeEach(() => {
+    presentation.mockClear();
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 7 }), list: async () => catalog(), presentation,
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+  });
+  const size = (value: unknown) => JSON.stringify(value).length;
+
+  it('lists every provider in a few kilobytes, without models or settings-page internals', async () => {
+    const result = await manageAppModels({ operation: 'list' }, async () => {}) as Record<string, any>;
+
+    expect(size(catalog())).toBeGreaterThan(1_000_000);
+    expect(size(result)).toBeLessThan(8_000);
+    expect(result.providers).toHaveLength(24);
+    expect(result.providers[1]).toMatchObject({ id: 'relay-1', connected: true, subscriptionAccountPool: 'openai',
+      models: { 'claude-code': 60, codex: 60, pi: 60, image: 1 } });
+    expect(result.providers[5]).toMatchObject({ id: 'relay-5', connected: false, suspended: true });
+    expect(result.providerOrder).toEqual(['relay-0', 'relay-1']);
+    for (const internal of ['dataOwnerId', 'ownerGeneration', 'modelVisibilityOverrides']) expect(result).not.toHaveProperty(internal);
+    expect(JSON.stringify(result)).not.toContain('upstream.invalid');
+  });
+
+  it('reads one provider’s models by engine, name and page, with the state the model tools act on', async () => {
+    const first = await manageAppModels({ operation: 'list', providerId: 'relay-0', agent: 'pi', limit: 4 }, async () => {}) as Record<string, any>;
+
+    expect(first).toMatchObject({ total: 61, offset: 0, nextOffset: 4, providers: [{ id: 'relay-0' }] });
+    expect(first.models).toEqual([
+      { kind: 'chat', agent: 'pi', id: 'm-0', name: 'Model 0', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] },
+        contextWindow: 200_000, efforts: ['low', 'high'], defaultEffort: 'high', visible: true },
+      expect.objectContaining({ id: 'm-1', disabled: true, visible: true }),
+      // Hidden by default, shown by this provider's own override; relay-1's override stays out.
+      expect.objectContaining({ id: 'm-2', visible: true, visibilityCustomized: true }),
+      expect.objectContaining({ id: 'm-3', visible: true }),
+    ]);
+    expect(first.models[3]).not.toHaveProperty('visibilityCustomized');
+
+    const named = await manageAppModels({ operation: 'list', providerId: 'relay-0', query: 'IMG' }, async () => {}) as Record<string, any>;
+    expect(named).toMatchObject({ total: 1, nextOffset: null, models: [{ kind: 'image', id: 'img', agents: ['pi'], mode: 'image_generation' }] });
+
+    // A page never exceeds the character budget, whatever limit asks for.
+    const widest = await manageAppModels({ operation: 'list', providerId: 'relay-0', limit: 200 }, async () => {}) as Record<string, any>;
+    expect(widest.total).toBe(181);
+    expect(size(widest)).toBeLessThan(32_000);
+    const rest = await manageAppModels({ operation: 'list', providerId: 'relay-0', offset: widest.nextOffset, limit: 200 }, async () => {}) as Record<string, any>;
+    expect(rest.offset).toBe(widest.models.length);
+    expect(rest.models[0]).not.toEqual(widest.models[0]);
+
+    expect(await manageAppModels({ operation: 'list', providerId: 'missing' }, async () => {}))
+      .toMatchObject({ providers: [], models: [], total: 0 });
+  });
+
+  it('answers a provider change with that provider only', async () => {
+    const result = await manageAppModels({ operation: 'provider', change: { action: 'rename', providerId: 'relay-3', name: 'Renamed' } },
+      async () => {}) as Record<string, any>;
+
+    expect(presentation).toHaveBeenCalledOnce();
+    expect(result.providers.map((provider: { id: string }) => provider.id)).toEqual(['relay-3']);
+    expect(size(result)).toBeLessThan(32_000);
+  });
+
+  // Compatibility: a plugin's own code was written against the settings-page catalog shape.
+  it('keeps the original catalog shape for plugin code', async () => {
+    const result = await manageAppModels({ operation: 'list', providerId: 'relay-0', catalog: 'full' }, async () => {}) as Record<string, any>;
+
+    expect(result).toMatchObject({ scope: 'local', dataOwnerId: 'owner', ownerGeneration: 7,
+      modelVisibilityOverrides: { 'pi:relay-0:m-2': true, 'pi:relay-1:m-3': false } });
+    expect(result.providers).toHaveLength(1);
+    expect(result.providers[0].models.pi[0].route).toEqual({ baseUrl: 'https://upstream.invalid/v1', wireProtocol: 'openai-responses' });
+  });
+});
