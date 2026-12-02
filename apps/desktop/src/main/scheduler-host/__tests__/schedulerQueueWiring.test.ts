@@ -64,6 +64,7 @@ vi.mock('../storage.desktop', () => ({ DrizzleScheduleStorage: class {
   hasSuccessfulRunSince = mocks.hasSuccessfulRunSince;
 } }));
 vi.mock('../project-automation-loader', () => ({ ProjectAutomationLoader: class {
+  async enforcePersistedGuards() { return 0; }
   async reconcileAll() {}
 } }));
 vi.mock('../runner.desktop', () => ({ MakerScheduleRunner: class {
