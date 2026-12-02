@@ -1065,9 +1065,13 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     });
     windowAvailable = true;
 
-    // Authorization expires after TTL (10 minutes).
-    now += 10 * 60 * 1000 + 1;
-    await c1.health();
+    const expiresAt = now + 10 * 60_000;
+    while (now < expiresAt - 1) {
+      now = Math.min(now + 120_000, expiresAt - 1);
+      expect((await c1.health()).session).toBe(health.session);
+    }
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({ status: 200, ok: true });
+    now = expiresAt;
     expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({
       status: 403,
       ok: false,
