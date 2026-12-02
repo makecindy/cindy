@@ -260,7 +260,7 @@ export function EditableRouteTitle({ value, label, hint, onCommit }: {
       <Pencil
         size={14}
         aria-hidden="true"
-        className="shrink-0 text-[var(--text-tertiary)] opacity-45 transition-opacity duration-[var(--motion-fast)] group-hover:text-[var(--text-secondary)] group-hover:opacity-100 group-focus-visible:opacity-100"
+        className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] group-hover:text-[var(--text-secondary)] group-focus-visible:text-[var(--text-secondary)]"
       />
     </button>
   );
