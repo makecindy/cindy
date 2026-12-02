@@ -111,12 +111,23 @@ export function richData(input: unknown, depth = 0): RichData | undefined {
 const isList = (v: unknown): v is readonly RichData[] => Array.isArray(v);
 const isObject = (v: unknown): v is { readonly [key: string]: RichData } => record(v);
 
+function inlineRichCloseStart(source: string, fence: string): number {
+  const end = source.trimEnd().length;
+  let start = end;
+  while (start > 0 && source[start - 1] === fence[0]) start--;
+  if (end - start < fence.length) return -1;
+  const fenceStart = start;
+  while (start > 0 && (source[start - 1] === " " || source[start - 1] === "\t")) start--;
+  return start < fenceStart || source[start - 1] === "}" ? start : -1;
+}
+
 /** Split only explicit answer fences, never a cindy-ui example inside another fence. */
 export function splitRichAnswer(source: string): RichPart[] {
   const parts: RichPart[] = [];
   let cursor = 0,
     start = 0,
     richStart = -1;
+  let richInlinePrefix = "";
   let fence: { char: string; count: number; rich: boolean } | undefined;
   // Line iteration preserves source offsets/keys as the tail grows.
   for (const line of source.split(/(?<=\n)/)) {
@@ -124,12 +135,10 @@ export function splitRichAnswer(source: string): RichPart[] {
     if (!fence) {
       const open = body.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/);
       if (open) {
-        fence = {
-          char: open[1][0],
-          count: open[1].length,
-          rich: open[2].trim() === RICH_ANSWER_LANGUAGE,
-        };
-        if (fence.rich) {
+        const info = open[2].trim();
+        const inlineRich = info.match(/^cindy-ui[ \t]+(\{[\s\S]*)$/i);
+        const isRich = info.toLowerCase() === RICH_ANSWER_LANGUAGE || inlineRich !== null;
+        if (isRich) {
           if (cursor > start)
             parts.push({
               kind: "markdown",
@@ -137,8 +146,36 @@ export function splitRichAnswer(source: string): RichPart[] {
               source: source.slice(start, cursor),
               complete: true,
             });
+          if (inlineRich) {
+            const closeStart = inlineRichCloseStart(inlineRich[1], open[1]);
+            if (closeStart !== -1) {
+              parts.push({
+                kind: "rich",
+                key: cursor,
+                source: inlineRich[1].slice(0, closeStart),
+                complete: true,
+              });
+              start = cursor + line.length;
+              cursor += line.length;
+              continue;
+            }
+            richInlinePrefix = inlineRich[1] + (line.endsWith("\n") ? "\n" : "");
+          } else {
+            richInlinePrefix = "";
+          }
+          fence = {
+            char: open[1][0],
+            count: open[1].length,
+            rich: true,
+          };
           richStart = cursor;
           start = cursor + line.length;
+        } else {
+          fence = {
+            char: open[1][0],
+            count: open[1].length,
+            rich: false,
+          };
         }
       }
     } else if (
@@ -148,11 +185,12 @@ export function splitRichAnswer(source: string): RichPart[] {
         parts.push({
           kind: "rich",
           key: richStart,
-          source: source.slice(start, cursor),
+          source: richInlinePrefix + source.slice(start, cursor),
           complete: true,
         });
         start = cursor + line.length;
         richStart = -1;
+        richInlinePrefix = "";
       }
       fence = undefined;
     }
@@ -162,7 +200,7 @@ export function splitRichAnswer(source: string): RichPart[] {
     parts.push({
       kind: "rich",
       key: richStart,
-      source: source.slice(start),
+      source: richInlinePrefix + source.slice(start),
       complete: false,
     });
   else if (start < source.length)
@@ -1679,78 +1717,180 @@ export function richTableMarkdown(node: RichNode, values: RichValues): string {
   ].filter(Boolean).join("\n\n");
 }
 
+function trimMarkdownBoundaryLines(source: string): string {
+  let start = 0;
+  let end = source.length;
+  for (let cursor = start; cursor < end;) {
+    while (source[cursor] === " " || source[cursor] === "\t") cursor++;
+    if (source[cursor] === "\r" && source[cursor + 1] === "\n") cursor++;
+    if (source[cursor] !== "\n") break;
+    start = ++cursor;
+  }
+  for (let cursor = end; cursor > start;) {
+    while (cursor > start && (source[cursor - 1] === " " || source[cursor - 1] === "\t")) cursor--;
+    if (cursor === start || source[cursor - 1] !== "\n") break;
+    cursor--;
+    if (source[cursor - 1] === "\r") cursor--;
+    end = cursor;
+  }
+  return source.slice(start, end);
+}
+
 /** Readable copy/export for channels without a component renderer. */
 export function richAnswerText(source: string): string {
-  return splitRichAnswer(source)
-    .map((part) => {
-      if (part.kind === "markdown") return part.source;
-      const doc = new RichAnswerStream().update(part.source, true);
-      const rootValues = richResolvedValues(doc, { [RICH_WIDTH]: RICH_TEXT_WIDTH });
-      const visit = (id: string, values: RichValues = rootValues): string => {
-        const found = doc.nodes.get(id);
-        if (!found) return "";
-        const node = richLaidOut(found, values);
-        if (richHidden(node)) return "";
-        if (node.kind === "repeat") {
-          const { items, as } = richRepeat(node, values);
-          return [richString(node, "label"), ...items.map((item, index) =>
-            node.children.map((child) => visit(child, richRepeatScope(values, as, item, index, items.length))).filter(Boolean).join("\n"))]
-            .filter(Boolean).join("\n\n");
+  const parts = splitRichAnswer(source);
+  if (!parts.some((part) => part.kind === "rich")) return source;
+  const rendered: string[] = [];
+  for (const part of parts) {
+    if (part.kind === "markdown") {
+      const trimmed = trimMarkdownBoundaryLines(part.source);
+      if (trimmed.trim()) rendered.push(trimmed);
+      continue;
+    }
+    const doc = new RichAnswerStream().update(part.source, true);
+    const rootValues = richResolvedValues(doc, { [RICH_WIDTH]: RICH_TEXT_WIDTH });
+    const awaited = richAwaitedResults(doc, rootValues);
+    const visit = (id: string, values: RichValues = rootValues): string => {
+      const found = doc.nodes.get(id);
+      if (!found) return "";
+      const node = richLaidOut(found, values);
+      if (richHidden(node)) return "";
+      if (richReadsAwaited(node, awaited)) return "";
+      if (node.kind === "repeat") {
+        const { items, as } = richRepeat(node, values);
+        const body = items.length
+          ? items.map((item, index) =>
+              node.children
+                .map((child) => visit(child, richRepeatScope(values, as, item, index, items.length)))
+                .filter(Boolean)
+                .join("\n"),
+            )
+          : [richString(node, "empty")];
+        return [richString(node, "label"), ...body].filter(Boolean).join("\n\n");
+      }
+      if (node.kind === "annotate")
+        return [
+          richString(node, "label", richString(node, "alt")),
+          ...richMarks(values[richString(node, "bind", node.id)]).map(
+            (m) => `${m.id}${m.note ? ` ${m.note}` : ""}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      if (node.kind === "button") {
+        const url = richOpenTarget(node, values);
+        return url ? `[${richString(node, "label", richString(node, "text")) || url}](${url})` : "";
+      }
+      if (node.kind === "image" || node.kind === "video" || node.kind === "audio") {
+        const src = richMediaSource(node, values);
+        const safeSrc = src ? src.replace(/[\n\r<>]/g, "") : "";
+        const alt = richString(node, "alt", richString(node, "label")).replace(/[\[\]\\\n\r]/g, "");
+        const caption = richString(node, "caption");
+        let media = alt;
+        if (node.kind === "image" && safeSrc) {
+          media = `![${alt}](<${safeSrc}>)`;
+        } else if (/^https?:\/\//i.test(safeSrc)) {
+          const webUrl = richSafeUrl(safeSrc);
+          if (webUrl) {
+            const destination = /[()]/.test(webUrl) ? `<${webUrl}>` : webUrl;
+            media = `[${alt || webUrl}](${destination})`;
+          }
         }
-        if (node.kind === "annotate")
-          return [richString(node, "label", richString(node, "alt")),
-            ...richMarks(values[richString(node, "bind", node.id)]).map((m) => `${m.id}${m.note ? ` ${m.note}` : ""}`)]
-            .filter(Boolean).join("\n");
-        if (node.kind === "button") {
-          const url = richOpenTarget(node, values);
-          return url ? `[${richString(node, "label", richString(node, "text")) || url}](${url})` : "";
-        }
-        const md = richMarkdown(node);
-        if (md !== null)
-          return (
-            md +
-            (richString(node, "caption")
-              ? `\n${richString(node, "caption")}`
-              : "")
-          );
-        if (node.children.length)
-          return [richString(node, "label"), ...node.children.map((child) => visit(child, values))]
-            .filter(Boolean)
-            .join("\n\n");
-        if (node.kind === "svg")
-          return richString(node, "label", richString(node, "alt"));
-        if (node.kind === "heading") return `### ${richLabel(node, values)}`;
-        if (node.kind === "icon")
-          return [richString(node, "label"), richString(node, "text")]
-            .filter(Boolean)
-            .join("\n");
-        if (node.kind === "text") return richLabel(node, values);
-        if (node.kind === "divider") return "---";
-        if (node.kind === "stat")
-          return `${richString(node, "label")}: ${richLabel(node, values)}`;
-        if (node.kind === "chart")
-          return [
-            richString(node, "label"),
-            ...richChart(node, values).map(
-              (item) => `${item.label}: ${item.value}`,
-            ),
-          ].join("\n");
-        if (node.kind === "table") return richTableMarkdown(node, values);
-        if (node.kind === "steps")
-          return [richString(node, "label"), ...richSteps(node, values).map((step) =>
-            `${STEP_MARK[step.status]} ${step.label}${step.detail ? ` · ${step.detail}` : ""}`)].filter(Boolean).join("\n");
-        if (node.kind === "badge") return richLabel(node, values);
-        const current = values[richString(node, "bind", node.id)];
-        if (node.kind === "check")
-          return `${current ? "☑" : "☐"} ${richString(node, "label", richString(node, "text"))}`;
+        return [media, caption].filter(Boolean).join("\n");
+      }
+      const md = richMarkdown(node);
+      if (md !== null)
         return (
-          richString(node, "label") +
-          (current === undefined ? "" : `: ${current}`)
+          md +
+          (richString(node, "caption")
+            ? `\n${richString(node, "caption")}`
+            : "")
         );
-      };
-      return doc.roots.map((id) => visit(id)).filter(Boolean).join("\n\n");
-    })
-    .join("\n\n");
+      if (CONTAINER_KINDS.includes(node.kind) || node.children.length)
+        return [richString(node, "label"), ...node.children.map((child) => visit(child, values))]
+          .filter(Boolean)
+          .join("\n\n");
+      if (node.kind === "svg")
+        return [richString(node, "label", richString(node, "alt")), richString(node, "caption")]
+          .filter(Boolean)
+          .join("\n");
+      if (node.kind === "heading") {
+        const headingText = richLabel(node, values);
+        if (!headingText.trim()) return "";
+        const rawLevel = node.props.level;
+        const level =
+          typeof rawLevel === "number" && Number.isInteger(rawLevel) && rawLevel >= 1 && rawLevel <= 6
+            ? rawLevel
+            : 3;
+        return `${"#".repeat(level)} ${headingText}`;
+      }
+      if (node.kind === "icon")
+        return [richString(node, "label"), richString(node, "text")]
+          .filter(Boolean)
+          .join("\n");
+      if (node.kind === "text") return richLabel(node, values);
+      if (node.kind === "divider") return "---";
+      if (node.kind === "stat") {
+        const label = richString(node, "label");
+        const val = richLabel(node, values);
+        return label ? `${label}: ${val}` : val;
+      }
+      if (node.kind === "chart")
+        return [
+          richString(node, "label"),
+          ...richChart(node, values).map(
+            (item) => `${item.label}: ${item.value}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      if (node.kind === "table") return richTableMarkdown(node, values);
+      if (node.kind === "steps")
+        return [
+          richString(node, "label"),
+          ...richSteps(node, values).map(
+            (step) =>
+              `${STEP_MARK[step.status]} ${step.label}${step.detail ? ` · ${step.detail}` : ""}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      if (node.kind === "badge") {
+        const label = richString(node, "label");
+        const hasVal = node.props.value !== undefined || node.props.text !== undefined;
+        const val = hasVal ? richLabel(node, values) : "";
+        if (!val) return label;
+        return label && label !== val ? `${label}: ${val}` : val;
+      }
+      const current = values[richString(node, "bind", node.id)];
+      if (node.kind === "check") {
+        const label = richString(node, "label", richString(node, "text"));
+        return `${current ? "☑" : "☐"}${label ? ` ${label}` : ""}`;
+      }
+      if (node.kind === "select") {
+        const label = richString(node, "label");
+        const options = richOptions(node);
+        const selected =
+          current === undefined ? undefined : options.find((opt) => opt.value === String(current));
+        const display = selected ? selected.label : current !== undefined ? richDisplay(current) : "";
+        if (!display) return label;
+        return label ? `${label}: ${display}` : display;
+      }
+      if (node.kind === "range") {
+        const label = richString(node, "label");
+        if (current === undefined) return label;
+        const display = `${richString(node, "prefix")}${richDisplay(current)}${richString(node, "suffix")}`;
+        return label ? `${label}: ${display}` : display;
+      }
+      const label = richString(node, "label");
+      const display = current === undefined ? "" : richDisplay(current);
+      if (!display) return label;
+      return label ? `${label}: ${display}` : display;
+    };
+    const projected = doc.roots.map((id) => visit(id)).filter(Boolean).join("\n\n");
+    if (projected.trim()) rendered.push(projected);
+  }
+  return rendered.join("\n\n");
 }
 /** Collapse redundant operations into a complete replayable tree for bounded history frames. */
 export function compactRichAnswer(source: string): string {

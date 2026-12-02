@@ -325,6 +325,7 @@
     "nextAgentSwitch": "Als Nächstes Wechsel zu {{agent}} · {{model}}",
     "nextModelSelection": "Als Nächstes · {{model}}",
     "createFailedTitle": "Sitzung konnte nicht erstellt werden",
+    "fileUploadFailed": "„{{name}}“ konnte nicht hochgeladen werden. {{reason}}",
     "createFailedDefault": "Sitzung konnte nicht erstellt werden.",
     "createFailedNotice": "Sitzung konnte nicht erstellt werden: {{message}}",
     "backToEdit": "Zurück zum Bearbeiten",

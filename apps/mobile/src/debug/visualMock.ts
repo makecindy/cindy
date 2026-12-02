@@ -840,8 +840,15 @@ async function visualMockInvoke<T = unknown>(
     }
     case 'maker:get-context-usage':
       return UI_MOCK_PI_CONTEXT_USAGE as T;
-    case 'maker:regenerate-title':
-      return { title: 'Visual rename draft' } as T;
+    case 'maker:regenerate-title': {
+      const id = (args[0] as { sessionId: string }).sessionId;
+      const title = id === 'visual-running' || id === 'ui-mock-rich-answer' ? '修复窄窗口登录表单'
+        : id === 'visual-pending' ? '清理构建目录中的旧缓存'
+        : id === 'visual-queue' ? '补齐设置页深色模式截图'
+        : visualMockMessages(id).find(message => message.role === 'user')?.content;
+      await new Promise(resolve => setTimeout(resolve, 480));
+      return { title: typeof title === 'string' ? title.trim().split('\n')[0]?.slice(0, 36) : null } as T;
+    }
     case 'maker:predict-prompt':
       return { prompt: (args[0] as { sessionId?: string } | undefined)?.sessionId === 'visual-prompt-recommendation'
         ? '继续跟进 PR #4670' : null } as T;
@@ -901,7 +908,7 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:list-available-agents':
       return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return { providers: visualPickerProviders() } as T;
+      return { providers: realDataSnapshot ? [] : visualPickerProviders() } as T;
     case 'model-groups:get':
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':

@@ -696,6 +696,8 @@
       "saveA11y": "기기 이름 저장"
     },
     "renameSession": {
+      "aiAction": "AI로 이름 바꾸기",
+      "aiGenerate": "AI로 생성",
       "title": "세션 이름 변경",
       "placeholder": "세션 제목",
       "savingA11y": "세션 제목 저장 중",

@@ -41,10 +41,14 @@ export function useProcessDisclosureScroll(
     };
   }, [finishPointerPause]);
   const atBottom = (element: HTMLDivElement) => element.scrollHeight - element.scrollTop - element.clientHeight < bottomThreshold;
-  const rememberPosition = (element: HTMLDivElement) => {
+  const rememberPosition = useCallback((element: HTMLDivElement) => {
     previousTop.current = element.scrollTop;
     previousSize.current = { height: element.scrollHeight, viewport: element.clientHeight };
-  };
+  }, []);
+  const pinToBottom = useCallback((element: HTMLDivElement) => {
+    element.scrollTop = element.scrollHeight;
+    rememberPosition(element);
+  }, [rememberPosition]);
   const viewportContentHeight = (element: HTMLDivElement, content: HTMLDivElement) => {
     const outsideContent = element.scrollHeight - content.getBoundingClientRect().height;
     return Math.max(0, element.scrollTop + element.clientHeight - outsideContent);
@@ -52,6 +56,7 @@ export function useProcessDisclosureScroll(
   return {
     inspecting,
     resumeFollow,
+    pinToBottom,
     onPointerDown(event: PointerEvent<HTMLDivElement>) {
       // Native scrollbar input targets the scroller itself, unlike its content.
       draggingScrollbar.current = event.target === event.currentTarget

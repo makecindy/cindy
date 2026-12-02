@@ -2106,6 +2106,7 @@ function CCAgentSessionContent({
     lastExpandedPlanViewerState,
     updatePlanContent,
     historyLoaded,
+    historyReadSource,
     fastMode,
     setFastMode,
     resetFastMode,
@@ -6799,6 +6800,7 @@ function CCAgentSessionContent({
       cindyMakeSessionId={session?.source === 'cindy-make' ? sessionId : undefined}
       cindyMakeCompletionInComposer={session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function'))}
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
+      historyReadSource={historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
@@ -7378,6 +7380,8 @@ function CCAgentSessionContent({
                     key={pendingGhostGrantConfirm.requestId}
                     pending={pendingGhostGrantConfirm}
                     onRespond={respondToGhostGrantConfirm}
+                    readOnly={readOnly}
+                    shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (
                   <InputHandoffCard
@@ -7415,7 +7419,7 @@ function CCAgentSessionContent({
               pendingPluginSetup ||
               (pendingIssueConfirm && !remoteDeviceId) ||
               pendingRenameSessionsConfirm ||
-              pendingGhostGrantConfirm) ? null : sessionBinding.attached && sessionId ? (
+              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : sessionBinding.attached && sessionId ? (
                 <TakeoverMask
                   sessionId={sessionId}
                   channel={sessionBinding.identity?.channel ?? 'feishu'}

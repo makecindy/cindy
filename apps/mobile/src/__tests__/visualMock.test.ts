@@ -7,6 +7,8 @@ import { pluginConsentPresentation } from '@/plugins/pluginConsentPresentation';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { UI_MOCK_PROJECTS } from '@cindy/maker-shared/ui-mock';
+import { toDeviceListItems } from '@cindy/maker-shared/device-list';
+import { resolveHomeAvatarConnection } from '@/session/homeAvatarConnection';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
 import type { FileBrowserReadFileResult, FileBrowserListAllFilesResult } from '@/device-link/mobileMakerTransport';
 
@@ -18,6 +20,14 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
 } }));
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
+
+it('gives the home and drawer avatar a freshly confirmed computer in the default preview', async () => {
+  const { createVisualMockDeviceLinkContext } = await import('@/debug/visualMock');
+  const link = createVisualMockDeviceLinkContext();
+  const { devices } = await link.readDeviceList({ fresh: true });
+  expect(resolveHomeAvatarConnection(false, link.status, link.connectionIssue?.kind, toDeviceListItems(devices),
+    link.getPresenceAvailability, link.getConnectionState)).toBe('connected');
+});
 
 it('serves showcase files without replacing legacy Markdown and media regression fixtures', async () => {
   const mock = await import('@/debug/visualMock');

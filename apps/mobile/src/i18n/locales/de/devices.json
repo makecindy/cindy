@@ -696,6 +696,8 @@
       "saveA11y": "Gerätenamen speichern"
     },
     "renameSession": {
+      "aiAction": "Mit KI umbenennen",
+      "aiGenerate": "Mit KI erstellen",
       "title": "Sitzung umbenennen",
       "placeholder": "Sitzungstitel",
       "savingA11y": "Sitzungstitel wird gespeichert",
