@@ -77,7 +77,7 @@ describe('official model discovery cache', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it('invalidates a retained catalog on reconnect without reading until reopened', async () => {
+  it.each([false, true])('refreshes a retained catalog after reconnect and visible reopen (hidden: %s)', async hidden => {
     const picker = renderHook(() => useOfficialModelPlugins(true, 'en'));
     await flush();
     picker.unmount();
@@ -86,7 +86,12 @@ describe('official model discovery cache', () => {
     expect(read).toHaveBeenCalledTimes(1);
 
     read.mockResolvedValueOnce(page(['fresh']));
+    if (hidden) setWindowHidden(true);
     const reopened = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    if (hidden) {
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => setWindowHidden(false));
+    }
     await flush();
     expect(read.mock.calls).toEqual([[null], [null]]);
     expect(reopened.result.current.items).toEqual([item('fresh')]);

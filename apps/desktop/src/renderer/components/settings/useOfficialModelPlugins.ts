@@ -145,8 +145,8 @@ if (typeof window !== 'undefined') {
     const cache = active;
     if (!cache) return;
     cache.updatedAt = null;
-    if (!cache.users) return;
     cache.refreshRequested = true;
+    if (!cache.users) return;
     void read(cache, 'refresh');
   });
 }
