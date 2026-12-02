@@ -4123,6 +4123,60 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(createMessage).toHaveBeenCalledTimes(1); // 只落一条
   });
 
+  // #10700 / reconnect handoff: the coordinator test stops at the persistence port.
+  // Unit: drive the production broadcaster with one terminal error carrying both fields.
+  it('persists model group details alongside the reconnect disposition in one error row', async () => {
+    const message = 'The replacement model stopped responding';
+    const modelFallbackDetails = 'Primary: HTTP 403\n\nBackup: The replacement model stopped responding';
+    const detail = { message, modelFallbackDetails, reason: 'codex_reconnect_stalled', reconnectHandoff: 'exhausted' };
+    const persistId = onTurnErrorEvent(SESSION, detail);
+    expect(persistId).toBeTruthy();
+    expect(onTurnErrorEvent(SESSION, detail)).toBe(persistId);
+    await flushWrites();
+
+    expect(createMessage).toHaveBeenCalledOnce();
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ clientId: persistId, role: 'error', content: expect.objectContaining(detail) }),
+      expect.anything(),
+    );
+  });
+
+  // #10700 / main's stall diagnostics: existing tests cover each separately.
+  // Unit: after a 403 and accepted switch, a backup timeout must persist both
+  // details and the captured diagnostics; the full file ran in 8.67s in this cloud.
+  it('persists model fallback details together with the final timeout diagnostics', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    book.beginAttempt(SESSION, 1);
+    book.stashSuppressedError(SESSION, { message: 'HTTP 403: sk-syntheticexample' }, 1);
+    book.noteModelGroupSwitch(SESSION, 1, { fromModel: 'Primary', toModel: 'Backup' });
+    book.bindSuppressedErrorToClient(SESSION, 1, 'replacement');
+    expect(book.discardSuppressedErrorForRetry(SESSION, 'replacement')).toBe(true);
+
+    book.beginAttempt(SESSION, 2, 'replacement');
+    const timeout = {
+      message: 'No response', reason: 'turn_no_event_timeout',
+      turnStallMs: 2700000, activeToolCount: 1, activeToolIds: ['call_1'],
+    };
+    book.stashSuppressedError(SESSION, timeout, 2);
+    timeout.activeToolIds[0] = 'later_call';
+    book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true });
+    await flushWrites();
+
+    expect(createMessage).toHaveBeenCalledOnce();
+    expect(vi.mocked(createMessage).mock.calls[0][1]).toMatchObject({
+      role: 'error',
+      content: {
+        message: 'No response', reason: 'turn_no_event_timeout',
+        turnStallMs: 2700000, activeToolCount: 1, activeToolIds: ['call_1'],
+        modelFallbackDetails: 'Primary: HTTP 403: [REDACTED_KEY]\n\nBackup: No response',
+      },
+    });
+  });
+
   it('不同 message 不受 dedup 影响', async () => {
     onTurnErrorEvent(SESSION, { message: '错误 A' });
     onTurnErrorEvent(SESSION, { message: '错误 B' });

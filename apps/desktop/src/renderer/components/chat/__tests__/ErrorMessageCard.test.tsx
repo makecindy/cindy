@@ -116,6 +116,22 @@ describe('ErrorMessageCard', () => {
     await act(async () => finish());
   });
 
+  // #11916 merge, unit: the real history card must keep both the model-group details
+  // and main's retry action. Existing tests exercise each separately; the minimal
+  // combined input is a retryable network error with two model failures. This file
+  // runs in 3.95s on macOS, including collection and jsdom setup.
+  it('keeps model failure details and retry together on a dismissed error', async () => {
+    const details = 'Primary: HTTP 403\n\nBackup: fetch failed: ECONNRESET';
+    const onRetry = vi.fn(async () => {});
+    render(<ErrorMessageCard message="fetch failed: ECONNRESET" modelFallbackDetails={details} onRetry={onRetry} />);
+
+    expect(screen.queryByText(/Primary: HTTP 403/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(/Primary: HTTP 403/).textContent).toContain('Backup: fetch failed: ECONNRESET');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
   it('does not add retry to failures whose recovery is not a retry', () => {
     const onRetry = vi.fn(async () => undefined);
     render(createElement(ErrorMessageCard, { message: 'OpenAI API error (400): invalid_prompt', onRetry }));

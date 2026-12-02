@@ -84,6 +84,8 @@ import type { GhostSubscriptionGateway } from '../../../cindy-brain/subscription
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { getSafeDataOwnerPushStamp } from '../../../device-link/broadcast-tap';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
+import { createMessagePersistence, type MessagePersistencePorts } from '../../../messagePersistBroadcaster';
+import { AutoResumeBookkeeping, type AutoResumeBookkeepingDeps } from '../../../maker-ipc/autoResumeBookkeeping';
 
 function setupDb(): void {
   const sqlite = new Database(':memory:', { verbose: (sql) => h.queries.push(String(sql)) });
@@ -176,6 +178,51 @@ describe('message write paths avoid large-content readback', () => {
       agentKind: null, roles: ['assistant'], includeRewound: false, limit: 10,
       cursor: decodeCursor(event.historyCursor), order: 'asc' });
     expect(page.items.map(item => item.clientId)).toEqual(['second']);
+  });
+
+  // DB tier, #10700: the broadcaster and UI tests stop at separate mocked ports.
+  // A 403, accepted switch and terminal 429 must hand the banner and a fresh
+  // SQLite history read the same ID and redacted model-group diagnostics.
+  // Cloud: 12.7s wall for this file; loading the real broadcaster and SQLite
+  // fixture took 10.3s, while the 20 tests took 0.15s.
+  it('matches the live fallback handoff with persisted SQLite history', async () => {
+    const onErrorPersisted = vi.fn<MessagePersistencePorts['onErrorPersisted']>();
+    const persistence = createMessagePersistence({
+      createDbMessage: createMessage,
+      broadcastTap: { captureDataOwnerBroadcastScope: () => null },
+      onErrorPersisted,
+    } as unknown as MessagePersistencePorts);
+    const abandonTakeover = vi.fn<AutoResumeBookkeepingDeps['abandonTakeover']>();
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: persistence.onTurnErrorEvent,
+      markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(), abandonTakeover,
+    });
+    book.beginAttempt('s1', 1);
+    book.stashSuppressedError('s1', { message: 'HTTP 403: sk-syntheticexample' }, 1);
+    book.noteModelGroupSwitch('s1', 1, { fromModel: 'Primary', toModel: 'Backup' });
+    book.bindSuppressedErrorToClient('s1', 1, 'replacement');
+    expect(book.discardSuppressedErrorForRetry('s1', 'replacement')).toBe(true);
+    book.beginAttempt('s1', 2, 'replacement');
+    book.stashSuppressedError('s1', { message: 'HTTP 429: Session limit reached' }, 2);
+    expect(book.finalizeSuppressedError('s1', 2, { surfaceBanner: true })).toBe(true);
+
+    const modelFallbackDetails = 'Primary: HTTP 403: [REDACTED_KEY]\n\nBackup: HTTP 429: Session limit reached';
+    expect(abandonTakeover).toHaveBeenCalledExactlyOnceWith(
+      's1', 'HTTP 429: Session limit reached', 2, expect.any(String), modelFallbackDetails,
+    );
+    const persistId = abandonTakeover.mock.calls[0]![3]!;
+    expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+    await persistence.drainPersistQueue();
+    expect(onErrorPersisted).toHaveBeenCalledExactlyOnceWith('s1', persistId, null);
+    const page = await getMessagesForHistory({
+      sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null, agentKind: null,
+      roles: ['error'], includeRewound: false, limit: 10, cursor: null, order: 'asc',
+    });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({
+      clientId: persistId, role: 'error',
+      content: { message: 'HTTP 429: Session limit reached', modelFallbackDetails },
+    });
   });
 
   // Unit: two plugin turns can share one session; the query must exclude other inputs,

@@ -42,7 +42,7 @@ function createHarness() {
   const groupFinalized: BotGroupLaneTerminal[] = [];
   const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
   const deps: AutoResumeBookkeepingDeps = {
-    persistSuppressedError: (sessionId, detail) => persisted.push({ sessionId, detail }),
+    persistSuppressedError: (sessionId, detail) => { persisted.push({ sessionId, detail }); },
     surfaceSuppressedError: (sessionId, detail) => surfaced.push({ sessionId, detail }),
     finalizeOrcaSuppressedTerminal: (sessionId, payload, restoredRecovery) => {
       orcaFinalized.push({ sessionId, payload });
