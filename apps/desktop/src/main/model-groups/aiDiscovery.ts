@@ -4,7 +4,9 @@
  * - 只列未隐藏的路由（!route.hidden），绝不把已隐藏或退化的内部展开项塞给 AI；
  * - models 仅返回去重后的模型短显示名，绝不夹带供应商名、邮箱、账号槽位或设备名。
  */
-import { compactModelDisplayName, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { compactModelDisplayName, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isPluginEngineModelRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 
 import {
   expandMergedSources,
@@ -57,12 +59,7 @@ export interface AiModelGroupDiscoveryOptions {
   /** 本机已加载的供应商目录：用于解析模型短显示名与粗略判断本机候选是否可用。 */
   providers?: readonly ProviderView[];
   /** 本机开放的插件执行引擎：用于解析 ACP 候选的显示名与可用性。 */
-  pluginEngines?: ReadonlyArray<{
-    providerId: string;
-    name: string;
-    available: boolean;
-    models: ReadonlyArray<{ id: string; label: string }>;
-  }>;
+  pluginEngines?: readonly PluginEngineView[];
   /** 可选额外可用性回调（true = 可用，false = 不可用，undefined = 未知）。 */
   isCandidateAvailable?: (candidate: ModelGroupCandidate) => boolean | undefined;
 }
@@ -90,9 +87,9 @@ function resolveModelLabel(
     const engine = !candidate.agentDeviceId
       ? options?.pluginEngines?.find((item) => item.providerId === candidate.providerId)
       : undefined;
-    if (candidate.model && candidate.model !== 'default') {
+    if (candidate.model && candidate.model !== PLUGIN_ENGINE_DEFAULT_MODEL) {
       const matched = engine?.models.find((m) => m.id === candidate.model);
-      const raw = matched?.label ?? candidate.model;
+      const raw = matched?.displayName ?? candidate.model;
       return compactModelDisplayName(raw) ?? raw;
     }
     return engine?.name ?? 'default';
@@ -119,18 +116,19 @@ function isLocalCandidateUsable(
   if (candidate.agentDeviceId) return undefined;
   if (candidate.agentKind === 'acp') {
     if (!options?.pluginEngines) return undefined;
-    const engine = options.pluginEngines.find((item) => item.providerId === candidate.providerId);
-    if (!engine) return false;
-    return engine.available;
+    return isPluginEngineModelRouteAvailable({
+      agentKind: 'acp', providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false,
+    }, options.pluginEngines);
   }
   if (!options?.providers) return undefined;
   const provider = options.providers.find((item) => item.id === candidate.providerId);
   if (!provider) return false;
-  if (provider.connected === false || provider.suspended === true || provider.removed === true) return false;
+  if (!provider.connected || provider.suspended || provider.removed || provider.subscriptionPoolAlias) return false;
   const agent = toCatalogAgent(candidate.agentKind);
   const models = provider.models?.[agent];
   if (!models || models.length === 0) return false;
-  return models.some((item) => item.id === candidate.model);
+  return models.some((item) => item.id === candidate.model
+    && isModelSelectableForNewRoute(item, { userProvider: provider.source === 'user' }));
 }
 
 function summarizeCustomRoute(

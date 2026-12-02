@@ -19787,9 +19787,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const resolvedHarness: AgentKind =
           resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
         const resolvedDeviceId = resolved.route.agentDeviceId ?? null;
-        const effort = requestedEffort !== undefined
-          ? requestedEffort
-          : (resolved.route.effort as Effort | undefined);
+        // Apply the resolved level; binding keeps the caller's original intent for future sources.
+        const effort = requestedEffort === null ? null : (resolved.route.effort as Effort | undefined);
         const fastMode = requestedFastMode !== undefined ? requestedFastMode : resolved.route.fastMode;
         const generationConflict = new Error('session runtime generation changed; read it again before retrying');
         const assertGenerationCurrent = () => {
@@ -20715,9 +20714,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const wantPluginEngines = !agent || agent === 'acp';
         // SSH Lead 的 Worker 在 SSH 主机上运行 Agent，不能放到别的电脑：不列可选位置。
         const sshLead = callerSessionId ? Boolean(await readSessionRemoteHostIdCached(callerSessionId)) : false;
-        const readLocalRouteDiscovery = async (
-          localPluginEngines: ReturnType<typeof pluginEngineDescriptors>,
-        ) => {
+        const readLocalRouteDiscovery = async () => {
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [] };
           await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
           const localProviders = await getDesktopProviderService({ allowSideEffects: false })
@@ -20725,7 +20722,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             .catch(() => []);
           const discovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
             providers: localProviders,
-            pluginEngines: localPluginEngines,
+            pluginEngines: listPluginEngineViews(),
           });
           return {
             customRoutes: discovery.customRoutes,
@@ -20767,7 +20764,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           // 调用方未显式限定远端 provider_device_id（只是当前 Lead 运行在远端/分享供应商上）时，
           // 仍返回本机自定义路由与合并路由，确保 AI 看可用模型时优先看到本机自定义路由。
           const localRoutes = requestedAgentDeviceId === undefined && !sshLead
-            ? await readLocalRouteDiscovery(pluginEngineDescriptors())
+            ? await readLocalRouteDiscovery()
             : { customRoutes: [], mergedProviderRoutes: [] };
           return {
             ok: true,
@@ -20785,7 +20782,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (agent === 'acp') {
           const pluginEngines = sshLead ? [] : pluginEngineDescriptors();
-          const localRoutes = await readLocalRouteDiscovery(pluginEngines);
+          const localRoutes = await readLocalRouteDiscovery();
           return {
             ok: true,
             agentDeviceId: null,
@@ -20819,7 +20816,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // 插件引擎(docs/plans/acp-plugin-bridge.md)：不按内置 agent 过滤时列本机此刻提供的引擎；
         // SSH 任务不列。
         const pluginEngines = wantPluginEngines && !sshLead ? pluginEngineDescriptors() : [];
-        const localRoutes = await readLocalRouteDiscovery(sshLead ? [] : pluginEngineDescriptors());
+        const localRoutes = await readLocalRouteDiscovery();
         return {
           ok: true, agentDeviceId: null, ...(locations ? { locations } : {}), ...result,
           ...(pluginEngines.length ? { pluginEngines } : {}),

@@ -1083,8 +1083,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 ),
                 model: resolved.route.model,
                 providerId: resolved.route.providerId,
-                ...(requestedEffort !== undefined
-                  ? { effort: requestedEffort }
+                ...(requestedEffort === null
+                  ? { effort: null }
                   : resolved.route.effort
                     ? { effort: resolved.route.effort as Effort }
                     : {}),

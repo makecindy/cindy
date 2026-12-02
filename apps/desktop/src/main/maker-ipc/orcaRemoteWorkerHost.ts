@@ -45,10 +45,12 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   return async (request, lead) => {
     const assertOwner = deps.captureOwner?.() ?? (() => {});
     assertOwner();
-    if (request.modelGroup && request.agentKind === 'acp') fail('INVALID_PARAMS', 'Plugin engines do not support model groups');
+    const modelGroup = request.modelGroup;
+    if (modelGroup && request.agentKind === 'acp') fail('INVALID_PARAMS', 'Plugin engines do not support model groups');
     if (request.modelGroup && !deps.modelGroupStart) fail('UNSUPPORTED_CAPABILITY', 'Worker model groups are unavailable');
     const group = request.modelGroup ? await deps.modelGroupStart!.prepare(request.modelGroup, {
       keptModelName: request.model ?? '',
+      ...(request.effort ? { context: { effort: request.effort, taskEffort: true } } : {}),
     }) : null;
     assertOwner();
     if (request.modelGroup && !group?.route && !request.model) {
@@ -56,12 +58,14 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     }
     if (group?.route) {
       const route = group.route;
+      // Admission sees only the concrete source. The prepared token carries the group into startup.
+      const { modelGroup: _resolvedGroup, ...concrete } = request;
       request = {
-        ...request,
+        ...concrete,
         agentKind: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
         providerId: route.providerId,
         model: route.model,
-        effort: request.effort ?? route.effort,
+        effort: route.effort,
         fastMode: route.agentKind === 'acp' ? false : (request.fastMode ?? route.fastMode ?? false),
         agentDeviceId: route.agentDeviceId,
       };
@@ -102,7 +106,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     deps.broadcastSessionCreated(row.id);
     const agentKind = dbToMakerEngineKind(row.agentKind);
     return { workingDir: row.workingDir ?? '', model: row.model, agentKind, effort: row.effort, fastMode: row.fastMode,
-      ...(request.modelGroup || request.agentDeviceId !== undefined || agentKind === 'acp'
+      ...(modelGroup || request.agentDeviceId !== undefined || agentKind === 'acp'
         ? { agentDeviceId: row.agentDeviceId ?? null, providerId: row.providerId ?? null } : {}) };
   };
 }

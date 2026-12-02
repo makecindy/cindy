@@ -22,7 +22,7 @@ import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-gro
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -274,11 +274,12 @@ export function createHostSessionHandoff(ports: {
       const views = await ports.readProviders();
       assertOwner();
       const available = ports.agents();
-      const allPluginEngines = pluginEngineDescriptors();
+      const pluginEngineViews = listPluginEngineViews();
+      const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
       await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
       const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
         providers: views,
-        pluginEngines: allPluginEngines,
+        pluginEngines: pluginEngineViews,
       });
       const routesPayload = {
         ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),

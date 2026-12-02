@@ -144,19 +144,13 @@ async function customRouteModelChoices(
       preview = {
         harness: first.agentKind === 'cc' ? 'claude' : first.agentKind === 'codex' ? 'codex' : 'pi',
         providerId: first.providerId,
+        ...(first.agentDeviceId ? { agentDeviceId: first.agentDeviceId } : {}),
         model: first.model,
         effort: first.effort ?? route?.effort ?? '',
         fastMode: false,
       };
     }
-    const route: BotModelRoute = {
-      harness: preview.harness,
-      providerId: preview.providerId,
-      model: preview.model,
-      effort: preview.effort,
-      fastMode: preview.fastMode,
-      modelGroup: summary.id,
-    };
+    const route: BotModelRoute = { ...preview, modelGroup: summary.id };
     return {
       id: `${APP_DEFAULT_MODEL_GROUP_ID_PREFIX}${summary.id}`,
       kind: 'custom_route',

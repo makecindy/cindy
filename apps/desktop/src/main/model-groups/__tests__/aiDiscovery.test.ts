@@ -5,6 +5,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it } from 'vitest';
 
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 import { buildAiModelGroupDiscovery } from '../aiDiscovery';
 
@@ -156,38 +157,29 @@ describe('buildAiModelGroupDiscovery', () => {
       ],
     };
 
-    const availableResult = buildAiModelGroupDiscovery(pluginConfig, {
-      pluginEngines: [
-        {
-          providerId: 'acp-plugin:agy:agy',
-          name: 'Antigravity',
-          available: true,
-          models: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }],
-        },
-      ],
-    });
-    expect(availableResult.customRoutes).toEqual([
-      {
-        id: 'agy-fast',
-        name: '苦工',
-        note: '日常脚本和整理',
-        models: ['Gemini 3 Flash'],
-        strategy: 'order',
-        sources: 1,
-        available: true,
-      },
-    ]);
-
-    const unavailableResult = buildAiModelGroupDiscovery(pluginConfig, {
-      pluginEngines: [
-        {
-          providerId: 'acp-plugin:agy:agy',
-          name: 'Antigravity',
-          available: false,
-          models: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }],
-        },
-      ],
-    });
-    expect(unavailableResult.customRoutes[0]?.available).toBe(false);
+    const model = { id: 'gemini-3-flash', displayName: 'Gemini 3 Flash' };
+    const engine: PluginEngineView = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', availability: { state: 'available' }, models: [model],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const summarize = (...pluginEngines: PluginEngineView[]) =>
+      buildAiModelGroupDiscovery(pluginConfig, { pluginEngines }).customRoutes[0];
+    expect(summarize(engine)).toMatchObject({ models: ['Gemini 3 Flash'], available: true });
+    expect(summarize({ ...engine, availability: { state: 'unavailable' } })?.available).toBe(false);
+    expect(summarize({ ...engine, models: [model], disabledModels: [model] })?.available).toBe(false);
+    expect(summarize({ ...engine, models: [{ id: 'other', displayName: 'Other' }] })?.available).toBe(false);
   });
+
+  it.each([{ disabled: true }, { status: 'retired' }, { availability: 'requires_payment' }] as const)(
+    'reports a connected but unselectable model as unavailable: %j', flags => {
+      const views = providers.map(provider => provider.id === 'openai-personal'
+        ? { ...provider, models: { codex: provider.models.codex!.map(model => ({ ...model, ...flags })) } }
+        : { ...provider, connected: false });
+      const localOnly: ModelGroupsConfig = {
+        routes: [{ ...config.routes[0]!, candidates: [{ agentKind: 'codex', providerId: 'openai-personal', model: 'gpt-5.4' }] }],
+      };
+      expect(buildAiModelGroupDiscovery(localOnly, { providers: views }).customRoutes[0]?.available).toBe(false);
+    },
+  );
 });

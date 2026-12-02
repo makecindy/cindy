@@ -20,7 +20,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
@@ -253,11 +253,12 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
         const views = await ports.readProviderViews();
         const context = buildLocalProviderRoutingContext(views);
-        const pluginEngines = pluginEngineDescriptors();
+        const pluginEngineViews = listPluginEngineViews();
+        const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
         await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
         const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
           providers: views,
-          pluginEngines,
+          pluginEngines: pluginEngineViews,
         });
         return {
           ok: true as const, agentDeviceId: null,

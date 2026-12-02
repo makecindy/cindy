@@ -384,8 +384,12 @@ describe('model-group route validation for teammates', () => {
     });
     expect(appDefault.available[1]?.id).toBe(id);
 
+    configureTaskModelGroupPreview(async () => ({ ...route, effort: 'high', agentDeviceId: 'other-device' }));
     const teammate = await inspectTeammateModelChoices();
-    expect(teammate.available[0]?.id).toBe('model-group:expert');
+    expect(teammate.available[0]).toMatchObject({
+      id: 'model-group:expert', route: { modelGroup: 'expert', agentDeviceId: 'other-device' },
+    });
+    configureTaskModelGroupPreview(async () => ({ ...route, effort: 'high' }));
 
     configureAppDefaultModelSelection((selection) => mirror(selection.route, selection.requestId));
     const changed = await changeAppDefaultModel('model-group:expert');
