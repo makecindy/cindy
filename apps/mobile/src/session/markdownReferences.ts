@@ -123,6 +123,8 @@ function bracket(input: string, start: number, codeSpanEnds?: () => ReadonlyMap<
   return null;
 }
 
+const DESTINATION_ESCAPE_PUNCTUATION = /[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~]/;
+
 function unescapeDestination(value: string): string {
   return value.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1')
     .replace(/&(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[\da-f]{1,6});/gi, (entity) => {
@@ -155,7 +157,7 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
   } else {
     let depth = 0;
     for (; at < rest.length && !/\s/.test(rest[at]); at++) {
-      if (rest[at] === '\\') { at++; continue; }
+      if (rest[at] === '\\' && rest[at + 1] && DESTINATION_ESCAPE_PUNCTUATION.test(rest[at + 1])) { at++; continue; }
       if (rest[at] === '(') depth++;
       if (rest[at] === ')' && --depth < 0) return null;
       if (depth > 32) return null;

@@ -822,34 +822,34 @@ export function parseMobileMarkdownDocument(
       // Keep the existing item renderer and only exclude reference syntax.
       const canOpenListLiteral = hasReferenceContext && !endsAtReferenceBlock && !inHtmlComment && !referenceHtmlEnd
         && !insideReferenceHtml && !referenceHtmlBlock && paddedColumn - markerColumn <= 4;
+      let literalContent = list[3];
+      let literalColumn = contentColumn;
       if (canOpenListLiteral) {
-        let content = list[3];
-        let column = contentColumn;
         for (let nesting = 0; nesting < REFERENCE_CONTAINER_PROBE_DEPTH; nesting++) {
-          const quote = REFERENCE_QUOTE_PREFIX.exec(content);
+          const quote = REFERENCE_QUOTE_PREFIX.exec(literalContent);
           if (quote) {
-            const seed = content.slice(quote[0].length);
+            const seed = literalContent.slice(quote[0].length);
             if (/<|\$\$|`{2}|~{2}/.test(seed) && collectQuoteReferenceLiteralSpans([seed], 0, 0, false).length) {
-              listQuoteSeed = { content: seed, column };
+              listQuoteSeed = { content: seed, column: literalColumn };
             }
             break;
           }
-          const nested = readReferenceListPrefix(content);
+          const nested = readReferenceListPrefix(literalContent);
           if (!nested) break;
-          content = content.slice(nested.length);
-          column += nested.columns;
+          literalContent = literalContent.slice(nested.length);
+          literalColumn += nested.columns;
         }
       }
-      const listRawEnd = canOpenListLiteral ? referenceRawHtmlEnd(list[3]) : undefined;
-      const opensListHtml = canOpenListLiteral && !listRawEnd && startsReferenceHtmlBlock(list[3], true);
-      const itemFence = canOpenListLiteral && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(list[3]) : null;
-      const itemMath = canOpenListLiteral && !listRawEnd && !opensListHtml && parseReferenceMathFence(list[3]);
+      const listRawEnd = canOpenListLiteral ? referenceRawHtmlEnd(literalContent) : undefined;
+      const opensListHtml = canOpenListLiteral && !listRawEnd && startsReferenceHtmlBlock(literalContent, true);
+      const itemFence = canOpenListLiteral && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(literalContent) : null;
+      const itemMath = canOpenListLiteral && !listRawEnd && !opensListHtml && parseReferenceMathFence(literalContent);
       if (itemMath === 'open' || (itemFence && itemFence.markerLength >= 3)) {
-        listReferenceFence = { column: contentColumn, fence: itemMath === 'open' ? '$$' : itemFence! };
+        listReferenceFence = { column: literalColumn, fence: itemMath === 'open' ? '$$' : itemFence! };
       }
-      if (listRawEnd && !listRawEnd.test(list[3])) referenceHtmlEnd = listRawEnd;
+      if (listRawEnd && !listRawEnd.test(literalContent)) referenceHtmlEnd = listRawEnd;
       if (opensListHtml) referenceHtmlBlock = true;
-      if ((listRawEnd && referenceHtmlEnd === listRawEnd) || opensListHtml) listHtmlIndent = contentColumn;
+      if ((listRawEnd && referenceHtmlEnd === listRawEnd) || opensListHtml) listHtmlIndent = literalColumn;
       const opensListLiteral = Boolean(listRawEnd || opensListHtml || listReferenceFence || itemMath || listQuoteSeed);
       if (!endsAtReferenceBlock && !opensListLiteral) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
       pushBlock({
@@ -1766,13 +1766,24 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
         // markup so a comment inside literal HTML cannot leak out of the block.
         const source = quoteHtmlSpans?.length ? blankReferenceRanges(input, quoteHtmlSpans) : input;
         const body = source.slice(referenceStart);
-        const runs = referenceStart === 0 && source === input ? getCodeSpanEnds() : undefined;
+        const runs = referenceStart === 0 && source === input ? getCodeSpanEnds() : markdownCodeSpanEnds(body);
         const probe = blankEscapedAngles(blankReferenceCodeSpans(body, runs));
         literalSpans = markdownReferenceLiteralSpans(probe, referenceStart === 0 && referenceStartsInsideComment, referenceStart === 0 ? referenceRawEnd : undefined)
           .map(([start, end]) => [start + referenceStart, end + referenceStart]);
-        if (quoteHtmlSpans?.length) {
-          literalSpans.push(...quoteHtmlSpans);
+        // The legacy code renderer may tokenize an inner, shorter backtick
+        // run. Reference eligibility follows the actual equal-length span.
+        for (const [start, end] of runs) literalSpans.push([start + referenceStart, end + referenceStart]);
+        if (quoteHtmlSpans?.length) literalSpans.push(...quoteHtmlSpans);
+        if (runs.size || quoteHtmlSpans?.length) {
           literalSpans.sort(([a], [b]) => a - b);
+          // The binary lookup needs disjoint ranges (e.g. code inside a tag).
+          let count = 0;
+          for (const span of literalSpans) {
+            const last = literalSpans[count - 1];
+            if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+            else literalSpans[count++] = [...span];
+          }
+          literalSpans.length = count;
         }
       }
       let left = 0;

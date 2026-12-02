@@ -2794,6 +2794,9 @@ describe('root reference links and images', () => {
     '> - item\n>   <div>\n>   [hidden][s]\n> [after][s]',
     '> - <div>\n>   [hidden][s]\n> [after][s]',
     '> - > <div>\n>   > [hidden][s]\n>   [after][s]',
+    '- - <div>\n    [hidden][s]\n    </div>\n[after][s]',
+    '- - <pre>\n    [hidden][s]\n    </pre>\n  [after][s]',
+    '- - ```md\n    [hidden][s]\n    ```\n  [after][s]',
   ])('keeps reference syntax literal within a list or quote boundary: %s', container => {
     const source = '[s]: https://example.com/\n\n' + container;
     const full = parseMobileMarkdownDocument(source);
@@ -2822,6 +2825,22 @@ describe('root reference links and images', () => {
     const full = parseMobileMarkdownDocument(source, { srcLines: true });
     expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
     expect(full.ranges.at(-1)).toEqual({ startLine: 2, endLineExclusive: 3 });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
+  });
+  it.each(['prefix ``a ` [hidden][s]``', 'prefix ```a `` ![hidden][s]```'])('keeps reference syntax inside multi-backtick code literal: %s', code => {
+    const source = code + ' [after][s]\n\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link' || inline.type === 'image') : []);
+    expect(links).toMatchObject([{ type: 'link', text: 'after', url: 'https://example.com/' }]);
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
+  it('leaves a malformed bare destination and its unresolved use in the source', () => {
+    const definition = '[s]: https://example.com/\\ x';
+    const source = '[site][s]\n\n' + definition;
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'text', text: '[site][s]' }] });
+    expect(full.blocks[1]).toMatchObject({ srcLine: 2 });
+    expect(full.ranges[1]).toEqual({ startLine: 2, endLineExclusive: 3 });
     expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(parseMobileMarkdown(source));
   });
   it('ignores comment-like markup in equal-length code runs before resolving references', () => {
