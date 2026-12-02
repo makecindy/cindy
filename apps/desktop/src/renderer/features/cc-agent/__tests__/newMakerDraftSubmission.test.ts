@@ -1695,6 +1695,148 @@ describe('homepage submission to Main admission and first-message handoff', () =
     },
   );
 
+  // Review #14634 P2 (unit): existing panel-selection tests did not transition from a pinned
+  // remote default (computer A) back to a manually selected local provider while root sourcePinned
+  // was still false. Minimal failure: handleUnifiedDraftSelect checked isDraftSourcePinned(getDraft()),
+  // read A's true, skipped pinning local, then cleared A — leaving local unpinned so send and goal
+  // routed to another local provider.
+  it.each(['send', 'goal'] as const)(
+    'pins a manually selected local provider from the model panel after switching off pinned remote A on %s',
+    async (entry) => {
+      const storage = new Map<string, string>();
+      const stubDraftStorage = () => {
+        vi.stubGlobal('window', { localStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => storage.set(key, value),
+          removeItem: (key: string) => storage.delete(key),
+        } });
+      };
+      stubDraftStorage();
+      const owner = await import('@/contexts/dataOwnerGeneration');
+      const ownerScope = { dataOwnerId: `panel-local-after-remote-${entry}`, ownerGeneration: 41 };
+      owner.setDataOwnerGeneration(ownerScope.dataOwnerId, ownerScope.ownerGeneration);
+      draftStore.__resetForTest();
+      try {
+        draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
+        // 1. Start from unpinned local Codex, then pin remote computer A on the local task draft.
+        draftStore.patchVendorPrefs('codex', { model: modelId, providerId });
+        draftStore.switchVendor('codex');
+        draftStore.patchDraft({ sourcePinned: false });
+        expect(draftStore.applyAppDefaultModelSelection({
+          requestId: `pin-a-before-local-${entry}`,
+          expectedRoute: draftStore.readAppDefaultModelRoute(draftStore.getDraft()),
+          route: {
+            harness: 'claude',
+            model: 'claude-sonnet-5',
+            providerId: 'remote-claude',
+            effort: 'high',
+            fastMode: false,
+            agentDeviceId: 'computer-a',
+          },
+          deviceName: 'Computer A',
+          ownerStamp: ownerScope,
+          expiresAt: Date.now() + 5000,
+        })).toBe(true);
+        expect(draftStore.isDraftSourcePinned(draftStore.getDraft())).toBe(true);
+        expect(draftStore.getDraft().sourcePinned).toBe(false);
+
+        // 2. Run the real production handleUnifiedDraftSelect callback to pick a local Codex provider.
+        const selectFromPanel = runInNewContext(executable('handleUnifiedDraftSelect'), {
+          ...draftStore,
+          normalizeDbAgentKind,
+          dbToMakerAgentKind,
+          isDeviceLinkDraft: false,
+          usesDeviceCatalog: true,
+          effectiveRemoteHostId: null,
+          effectiveAgentDeviceId: 'computer-a',
+          effectiveDeviceLinkDeviceId: null,
+          controlledModelRoute: { catalogHostDeviceId: undefined },
+          catalogDeviceId: 'computer-a',
+          localAlternate: null,
+          localModelIssue: null,
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(),
+          setDraftFavoriteAnchor: vi.fn(),
+          setDlSel: vi.fn(),
+          dlSeedKeyRef: { current: null },
+          dlSeedCapabilitiesRef: { current: null },
+          dlRuntimeTouchedRef: { current: false },
+          dlExplicitChoiceRef: { current: false },
+          modelCatalogKey,
+          seedSwitchedCatalog: vi.fn(),
+          pushActiveDraftPref: vi.fn(),
+        }) as (selection: {
+          vendor: 'codex';
+          modelId: string;
+          providerId: string;
+          effort: Effort;
+          fast: boolean;
+          favoriteUid: string | null;
+          agentDevice: null;
+        }) => void;
+        selectFromPanel({
+          vendor: 'codex',
+          modelId,
+          providerId,
+          effort: 'medium',
+          fast: false,
+          favoriteUid: 'fav-local-codex',
+          agentDevice: null,
+        });
+
+        // 3. Reload from shared storage: remote A is cleared and local Codex is pinned.
+        draftStore.__reloadForTest();
+        draftStore.setNewMakerDraftOwner(ownerScope.dataOwnerId);
+        const reloaded = draftStore.getDraft();
+        expect(reloaded.agentDeviceId).toBeNull();
+        expect(reloaded.remoteModelChoice).toBeUndefined();
+        expect(reloaded.vendor).toBe('codex');
+        expect(reloaded.sourcePinned).toBe(true);
+        expect(draftStore.isDraftSourcePinned(reloaded)).toBe(true);
+
+        const makeCodexProvider = (id: string) => {
+          const item = provider(id, ['medium']);
+          item.agents = ['codex'];
+          item.models = { ...item.models, codex: item.models.pi };
+          return item;
+        };
+        const codexProviders = [makeCodexProvider(providerId), makeCodexProvider('local-b')];
+        const sourceRoutes: ModelGroupsConfig = { routes: [{
+          id: 'src:local-codex-panel', name: modelId, strategy: 'order', parent: { id: 'merged-local', name: 'Merged Local' },
+          candidates: [
+            { agentKind: 'codex', providerId: 'local-b', model: modelId },
+            { agentKind: 'codex', providerId, model: modelId },
+          ],
+        }] };
+        const routePrefersLocalB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged Local', modelName: modelId, sourceName: 'Local B',
+          route: { agentKind: 'codex', model: modelId, providerId: 'local-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-local-b',
+        };
+        const result = await submit({
+          entry,
+          agentKind: 'codex',
+          sourceRoutes,
+          modelGroupRoute: routePrefersLocalB,
+          sourcePinnedDraft: reloaded,
+          providerId,
+          model: modelId,
+          providers: codexProviders,
+          backendProviders: codexProviders,
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+          agentKind: 'codex', providerId, model: modelId,
+        });
+      } finally {
+        draftStore.__resetForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   // #13483 / unit：草稿选着 ACP 成员，混合路由实际选中内置引擎时，建任务和绑定都必须用同一次结果。
   it('creates and binds the routed builtin model when the draft points at an ACP member', async () => {
     const candidate = { agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId };
