@@ -420,7 +420,10 @@ describe('resolveHookCommand(xdt-node 前缀解析)', () => {
     Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'test' });
     try {
       const script = path.join(dir, 'check.mjs');
-      const run = () => executePreRunHook({ command: `xdt-node "${script}"`, cwd: dir, stdinPayload: payload });
+      // A stale, non-executable POSIX candidate must not hide the installed Node.
+      if (process.platform !== 'win32') writeFileSync(path.join(dir, 'node'), '', { mode: 0o644 });
+      const env = { ...process.env, PATH: [dir, path.dirname(process.execPath)].join(path.delimiter) };
+      const run = () => executePreRunHook({ command: `xdt-node "${script}"`, cwd: dir, env, stdinPayload: payload });
       expect((await run()).decision).toBe('block');
       writeFileSync(script, "import fs from 'node:fs'; fs.writeFileSync('ran', 'yes'); process.exit(2)");
       expect((await run()).decision).toBe('skip');

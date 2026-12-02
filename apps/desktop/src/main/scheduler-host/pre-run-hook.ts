@@ -22,7 +22,8 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import type { PreRunHookRunResult, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
@@ -108,7 +109,9 @@ async function legacyNodeExecutable(env: NodeJS.ProcessEnv): Promise<string | un
     if (!path.isAbsolute(directory)) continue;
     const file = path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node');
     try {
-      if ((await stat(file)).isFile()) return file;
+      if (!(await stat(file)).isFile()) continue;
+      if (process.platform !== 'win32') await access(file, constants.X_OK);
+      return file;
     } catch { /* Continue to the next PATH entry. */ }
   }
   return undefined;
