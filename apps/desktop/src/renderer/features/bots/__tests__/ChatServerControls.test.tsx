@@ -1483,7 +1483,7 @@ describe('chat interaction controls', () => {
         { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human' as const, role: 'admin' as const, status: 'active' as const, avatar: '', avatarColor: '' },
         { botId: 'bot-mine', actorId: 'bot-mine', name: '小满', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
         { botId: 'cindy', actorId: 'cindy', name: 'Kimi', actorKind: 'bot' as const, assistant: true, status: 'active' as const, avatar: '', avatarColor: '' },
-        { botId: 'owner-kevin', actorId: 'owner-kevin', name: 'Kevin', actorKind: 'human' as const, role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'owner-kevin', actorId: 'owner-kevin', name: 'K', actorKind: 'human' as const, role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
       ];
       const panel = (assistantEnabled: boolean) => <ChatThreadPanel group={{ ...group, members: roster, assistantEnabled } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />;
       const { rerender } = render(panel(true));
@@ -1492,10 +1492,10 @@ describe('chat interaction controls', () => {
       const expectedOrder = [
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
         'Kimibots.groupChat.server.settings.teammateTag',
-        '小满bots.groupChat.server.settings.teammateTag',
+        '小满bots.groupChat.server.settings.yourTeammate',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'Mebots.groupChat.server.settings.owner',
-        'Kevinbots.groupChat.server.settings.owner',
+        'Kbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',
         'Kate',
       ];
@@ -1504,12 +1504,18 @@ describe('chat interaction controls', () => {
       type(input, '@k');
       expect(labels()).toEqual([
         'Kimibots.groupChat.server.settings.teammateTag',
-        'Kevinbots.groupChat.server.settings.owner',
+        'Kbots.groupChat.server.settings.owner',
         'Kate',
       ]);
+      const divider = () => screen.getByRole('listbox').querySelector('hr');
+      expect(divider()?.nextElementSibling?.textContent).toContain('Kbots.');
+      type(input, '@小满');
+      expect(divider()).toBeNull();
+      type(input, '@k');
       // §9: a switch update can arrive before the member list changes, even with search open.
       rerender(<Tooltip.Provider>{panel(false)}</Tooltip.Provider>);
-      expect(labels()).toEqual(['Kevinbots.groupChat.server.settings.owner', 'Kate']);
+      expect(labels()).toEqual(['Kbots.groupChat.server.settings.owner', 'Kate']);
+      expect(divider()).toBeNull();
       rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
       type(input, '@Kate 帮我看一下');
       fireEvent.keyDown(input, { key: 'Enter' });

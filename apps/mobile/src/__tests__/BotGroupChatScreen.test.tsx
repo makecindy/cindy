@@ -2240,7 +2240,8 @@ describe('group composer', () => {
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
     expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.groupSettings.teammateTag');
-    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.yourTeammate');
+    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.self-me'));
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
@@ -2256,6 +2257,7 @@ describe('group composer', () => {
     expect(optionIds()).not.toContain('botGroup.mention.cindy');
     await type('@Cindy');
     expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
+    expect(byId('botGroup.mentionDivider')).toBeNull();
   });
 
   // §9, unit: the server returns separate main and topic pages. No local send

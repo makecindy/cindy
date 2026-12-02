@@ -983,7 +983,7 @@ describe('group @ mention candidate sorting', () => {
       ['self-owner', 'owner'],
       ['other-bot', 'buddy'],
       ['admin-2', 'admin'],
-      ['my-bot', 'buddy'],
+      ['my-bot', 'yourBuddy'],
       ['cindy', 'buddy'],
       ['owner', 'owner'],
       ['admin-1', 'admin'],
@@ -991,7 +991,7 @@ describe('group @ mention candidate sorting', () => {
     ]);
     // A bot or group assistant always receives the Buddy badge instead of a human manager role badge.
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'legacy-bot', name: 'Bot', actorKind: 'bot', role: 'owner' }))).toBe('buddy');
-    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, role: 'admin' }))).toBe('buddy');
+    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, isOwned: true, role: 'admin' }))).toBe('buddy');
   });
 
   it('keeps legacy local-group member order', () => {

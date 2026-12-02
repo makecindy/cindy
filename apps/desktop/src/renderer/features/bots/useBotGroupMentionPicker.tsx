@@ -11,6 +11,7 @@ import { botGroupInputElement, type BotGroupTextInput } from './botGroupTextInpu
  * `onKeyDown`，返回 true 表示候选已经处理了这个键（例如候选打开时的 Enter 是选中而不是发送）。
  */
 import {
+  Fragment,
   useId,
   useLayoutEffect,
   useMemo,
@@ -45,16 +46,22 @@ import {
   type BotGroupTrackedMention,
 } from './botGroupMentions';
 import {
-  botGroupMentionMemberRoleBadge,
+  botGroupMentionMemberOptions,
+  type BotGroupMentionOption as MentionOption,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
   sortBotGroupMentionCandidates,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 
-type MentionOption =
-  | { kind: 'all' | 'allBots'; label: string }
-  | { kind: 'member'; label: string; member: BotGroupMemberView };
+const mentionHintKeys = {
+  all: 'bots.groupChat.mention.allHint',
+  allBots: 'bots.groupChat.mention.allBotsHint',
+  buddy: 'bots.groupChat.server.settings.teammateTag',
+  yourBuddy: 'bots.groupChat.server.settings.yourTeammate',
+  owner: 'bots.groupChat.server.settings.owner',
+  admin: 'bots.groupChat.server.settings.admin',
+} as const;
 
 export function useBotGroupMentionPicker({
   text,
@@ -127,9 +134,7 @@ export function useBotGroupMentionPicker({
       allowMentionAll && filterBotGroupMentionCandidates(queryText, [{ name: allLabel }]).length > 0
         ? [{ kind: 'all', label: allLabel }]
         : [];
-    const people = searchMembers(queryText).map(
-      (member): MentionOption => ({ kind: 'member', label: member.name, member }),
-    );
+    const people = botGroupMentionMemberOptions(searchMembers(queryText));
     const allBots: MentionOption[] = allowMentionAllBots && filterBotGroupMentionCandidates(queryText, [{ name: allBotsLabel }]).length
       ? [{ kind: 'allBots', label: allBotsLabel }] : [];
     return [...everyone, ...allBots, ...people];
@@ -305,46 +310,42 @@ export function useBotGroupMentionPicker({
       className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-80 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
     >
       <MenuHighlightLayer />
-      {options.map((option, index) => (
-        <div
-          key={option.kind !== 'member' ? option.kind : option.member.botId}
-          id={`${listboxId}-${index}`}
-          role="option"
-          aria-selected={index === activeIndex}
-          // Keep focus (and the caret) in the textarea while picking.
-          onMouseDown={(event) => event.preventDefault()}
-          onMouseEnter={() => setHighlight(index)}
-          onClick={() => choose(option)}
-          {...menuRowAttrs()}
-          className={cn(COMPOSER_MENU_ROW, 'flex shrink-0 cursor-pointer items-center gap-2.5 px-2.5 py-1.5')}
-        >
-          {option.kind !== 'member' ? (
-            <span
-              aria-hidden
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]"
-            >
-              <Users size={13} />
-            </span>
-          ) : (
-            <BotAvatar bot={option.member} size="xs" className="h-6 w-6 text-12" />
+      {options.map((option, index) => {
+        const hint = option.kind === 'member' ? option.badge : option.kind;
+        return <Fragment key={option.kind !== 'member' ? option.kind : option.member.botId}>
+          {option.kind === 'member' && option.dividerBefore && (
+            <hr aria-hidden="true" className="mx-1 my-0.5 shrink-0 border-0 border-t border-[var(--cmd-palette-border)]" />
           )}
-          {withMenuLabels(<span className="min-w-0 flex-1 truncate">{option.label}</span>)}
-          {(() => {
-            const meta = option.kind !== 'member'
-              ? t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')
-              : (() => {
-                  const badge = botGroupMentionMemberRoleBadge(option.member);
-                  if (!badge) return null;
-                  return t(badge === 'buddy' ? 'bots.groupChat.server.settings.teammateTag' : `bots.groupChat.server.settings.${badge}`);
-                })();
-            return meta ? (
-              <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
-                {meta}
+          <div
+            id={`${listboxId}-${index}`}
+            role="option"
+            aria-selected={index === activeIndex}
+            // Keep focus (and the caret) in the textarea while picking.
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseEnter={() => setHighlight(index)}
+            onClick={() => choose(option)}
+            {...menuRowAttrs()}
+            className={cn(COMPOSER_MENU_ROW, 'flex shrink-0 cursor-pointer items-center gap-2.5 px-2.5 py-1.5')}
+          >
+            {option.kind !== 'member' ? (
+              <span
+                aria-hidden
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]"
+              >
+                <Users size={13} />
               </span>
-            ) : null;
-          })()}
-        </div>
-      ))}
+            ) : (
+              <BotAvatar bot={option.member} size="xs" className="h-6 w-6 text-12" />
+            )}
+            {withMenuLabels(<span className="min-w-0 flex-1 truncate">{option.label}</span>)}
+            {hint && (
+              <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
+                {t(mentionHintKeys[hint])}
+              </span>
+            )}
+          </div>
+        </Fragment>;
+      })}
     </div>
   ) : null;
 

@@ -109,10 +109,34 @@ export function chatGroupMentionRoster(
 
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
-  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
-): 'owner' | 'admin' | 'buddy' | null {
-  if (member.assistant === true || member.actorKind === 'bot') return 'buddy';
+  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'isOwned' | 'role'>,
+): 'owner' | 'admin' | 'buddy' | 'yourBuddy' | null {
+  if (member.assistant) return 'buddy';
+  if (member.actorKind === 'bot') return member.isOwned ? 'yourBuddy' : 'buddy';
   return member.role === 'owner' || member.role === 'admin' ? member.role : null;
+}
+
+type MentionMemberOption = {
+  kind: 'member';
+  label: string;
+  member: BotGroupMemberView;
+  badge?: ReturnType<typeof botGroupMentionMemberRoleBadge>;
+  dividerBefore?: boolean;
+};
+
+export type BotGroupMentionOption = { kind: 'all' | 'allBots'; label: string } | MentionMemberOption;
+
+/** Search ranks exact, prefix and phonetic matches. Keep that rank within each visible section. */
+export function botGroupMentionMemberOptions(matches: readonly BotGroupMemberView[]): MentionMemberOption[] {
+  const buddies: MentionMemberOption[] = [];
+  const others: MentionMemberOption[] = [];
+  for (const member of matches) {
+    const badge = botGroupMentionMemberRoleBadge(member);
+    const section = badge === 'buddy' || badge === 'yourBuddy' ? buddies : others;
+    section.push({ kind: 'member', label: member.name, member, badge });
+  }
+  if (buddies.length && others[0]) others[0].dividerBefore = true;
+  return buddies.concat(others);
 }
 
 function botGroupMentionTier(member: BotGroupMemberView): number {
