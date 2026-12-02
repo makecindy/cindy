@@ -68,7 +68,7 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
@@ -145,6 +145,20 @@ describe('local client runtime lifecycle', () => {
     expect(resolveLocalAgentClaudeSessionId('native-a')).toBeNull();
     expect(getSessionProvider(bId)).toBe('provider-b');
     expect(resolveLocalAgentClaudeSessionId('native-b')).toBe(bId);
+  });
+
+  // #14746:隐藏会话绕过 prepareStartOptions,runtime 手动绑定执行供应商;
+  // 该绑定目前仅覆盖 claude-code,codex 隐藏会话选非默认供应商时回合准入
+  // 落回默认路由 → MODEL_SELECTION_UNAVAILABLE。隐藏 codex 应与 claude 同口径绑定。
+  it('#14746: hidden codex session binds the selected non-default provider', async () => {
+    const { runtime, maker } = await fixture({
+      engine: 'codex',
+      resolveRoute: async () => ({ providerId: 'provider-custom' }),
+    });
+    const id = maker.startLocalAgentSession.mock.calls[0][1].sessionId;
+    expect(getSessionProvider(id)).toBe('provider-custom');
+    await runtime.close();
+    expect(getSessionProvider(id)).toBeNull();
   });
 
   it('clears the old request identity and provider when a Claude instructions rebuild fails', async () => {

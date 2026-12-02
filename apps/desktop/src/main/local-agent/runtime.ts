@@ -360,8 +360,12 @@ export async function openLocalAgentRuntime(
     };
     resumed = Boolean(resume);
     // The hidden local path bypasses prepareStartOptions. Bind the actual
-    // execution provider before starting Claude, including local group picks.
-    const providerBinding = !visibleHost && !route.agentDeviceId && input.model.engine === 'claude-code'
+    // execution provider before starting, including local group picks:
+    // Claude's gateway needs it per request, and Codex turn admission reads
+    // the hosted binding — without it a non-default provider model falls back
+    // to the default route and fails MODEL_SELECTION_UNAVAILABLE (#14746).
+    const providerBinding = !visibleHost && !route.agentDeviceId
+      && (input.model.engine === 'claude-code' || input.model.engine === 'codex')
       ? bindHostedSessionProvider(sessionId, route.providerId)
       : undefined;
     let next: Session;
@@ -385,7 +389,8 @@ export async function openLocalAgentRuntime(
         if (localClaudeSessions.get(sessionId) === next) localClaudeSessions.delete(sessionId);
         providerBinding.release();
       };
-      localClaudeSessions.set(sessionId, next);
+      // native-id 反查表只服务 Claude 恢复/接管;codex 绑定只登记 provider。
+      if (input.model.engine === 'claude-code') localClaudeSessions.set(sessionId, next);
       if (next.getStatus() === 'closed') release();
       else next.onStatusChange((status) => { if (status === 'closed') release(); });
     }
