@@ -184,12 +184,16 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT: actual.AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
     isAutoReviewConfirmUndeliveredNotice: actual.isAutoReviewConfirmUndeliveredNotice,
     isTerminalAgentErrorEvent: actual.isTerminalAgentErrorEvent,
+    isContextOverflowErrorMessage: actual.isContextOverflowErrorMessage,
+    isNetworkishErrorMessage: actual.isNetworkishErrorMessage,
+    isOverloadErrorMessage: actual.isOverloadErrorMessage,
     MAIN_OWNED_SEND_CONTEXT: actual.MAIN_OWNED_SEND_CONTEXT,
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
+    UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
   };
 });
 vi.mock('../../device-link/broadcast-tap.js', () => ({
@@ -224,7 +228,10 @@ vi.mock('../../turn-change-set/store.js', () => ({
   clearPendingTurnChangeSets: h.clearPendingTurnChangeSets,
 }));
 vi.mock('../../maker-host/send-outcome.js', () => ({
-  toDesktopSessionDispatchOutcome: () => ({ dispatched: true as const }),
+  toDesktopSessionDispatchOutcome: (result: { accepted?: boolean; reason?: string } | undefined) =>
+    result?.accepted === false
+      ? { dispatched: false as const, reason: result.reason ?? 'rejected' }
+      : { dispatched: true as const },
 }));
 vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: vi.fn(async (_label: string, fn: () => unknown) => fn()),
@@ -3656,7 +3663,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
         'sess-new',
         expect.objectContaining({
           hasImages: false,
-          cause,
+          ...(cause === 'usage-limit' ? { fallbackReason: cause, accountUnavailable: true } : {}),
           retryClientId: persistedUserClientId,
         }),
       );
@@ -3875,6 +3882,239 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(outcome.status).toBe('error');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  // 依据：docs/product-rules/model-groups.md §4.1 & im-turn-flow.md。
+  // 覆盖缺口：#14668 仅覆盖官方 Hook 过载，429 额度耗尽未走智能路由跨引擎切源与 DB 重载。
+  // 最小失败输入：官方 Hook 命中 429 usageLimit 终态 error，由 claude-code 切到 codex 完成，及候选耗尽仅触发一次 onTurnTerminal。Tier: unit。
+  it('官方 Hook 命中非过载 429 额度耗尽时走智能路由切到新引擎完成任务', async () => {
+    setMainLocale('zh-CN');
+    const sentMessages: unknown[] = [];
+    const firstSession = makeManualSession('sess-new');
+    const secondSession = makeManualSession('sess-new');
+    firstSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    secondSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(firstSession)
+      .mockResolvedValueOnce(secondSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude Opus', to: 'GPT-5.4' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai-fallback',
+      agentDeviceId: null,
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: null,
+      workingDir: 'D:/repo/.xdt-worktrees/wt-1',
+    } as never);
+
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ prompt: 'Hook 限额切源问题', onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: {
+        message: 'You have reached your usage limit',
+        errorStatus: 429,
+        usageLimit: true,
+        isTerminal: true,
+      },
+    });
+    await vi.waitFor(() => expect(fakeMaker.createSession).toHaveBeenCalledTimes(2));
+
+    expect(onTurnTerminal).not.toHaveBeenCalled();
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledWith(
+      'sess-new',
+      expect.objectContaining({
+        accountUnavailable: true,
+        fallbackReason: 'usage-limit',
+      }),
+    );
+    expect(fakeMaker.createSession.mock.calls[1][0]).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+    });
+    expect(sentMessages).toHaveLength(2);
+    expect(h.createMessage).toHaveBeenCalledTimes(1);
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '切到 Codex 完成回答', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('切到 Codex 完成回答');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('官方 Hook 429 额度耗尽且智能路由候选耗尽时只触发一次 onTurnTerminal 并返回 error', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockResolvedValueOnce(makeManualSession('sess-new'));
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({ outcome: 'exhausted' });
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: {
+        message: 'You have reached your usage limit',
+        errorStatus: 429,
+        usageLimit: true,
+        isTerminal: true,
+      },
+    });
+    const outcome = await runPromise;
+
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+    expect(outcome.status).toBe('error');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: botCandidateRecovery.ts & model-groups.md (oversized-image pre-dispatch rejection diagnostic must not trigger futile Smart Routing switch; multi-hop startup rejections A->B->C must continue through the bounded loop).
+  // Coverage gap: previously sendHookTurn dropped diagnostic/upstreamStatus and retry sendHookTurn failed immediately instead of re-entering the recovery loop.
+  // Minimal failing input: (1) rejected diagnostic='acp-image-prompt-too-large'; (2) source A & B both reject pre-dispatch while C accepts. Tier: unit.
+  it('官方 Hook 首派超限图片诊断不误触发换源，且多跳首派被拒 A→B→C 继续切源直至成功', async () => {
+    setMainLocale('zh-CN');
+    const oversizedSession = makeManualSession('sess-new');
+    oversizedSession.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'acp-image-prompt-too-large: exceeds 5MB',
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(oversizedSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    const runner = createMakerHookSessionRunner({ log });
+    const oversizedOutcome = await runner.run(baseReq({ prompt: '超大图测试' }));
+    expect(oversizedOutcome.status).toBe('error');
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+
+    // Multi-hop startup rejection: A rejects -> switch B (also rejects) -> switch C (accepts & finishes).
+    const sessionA = makeManualSession('sess-new');
+    const sessionB = makeManualSession('sess-new');
+    const sessionC = makeManualSession('sess-new');
+    sessionA.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'You have reached your usage limit',
+      upstreamStatus: 429,
+    });
+    sessionB.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      upstreamStatus: 401,
+    });
+    sessionC.send.mockImplementationOnce(async (_msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(sessionA)
+      .mockResolvedValueOnce(sessionB)
+      .mockResolvedValueOnce(sessionC);
+    h.tryChannelModelGroupOverloadFallback
+      .mockResolvedValueOnce({ outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } })
+      .mockResolvedValueOnce({ outcome: 'switched', sourceSwitch: { from: 'B', to: 'C' } });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict)
+      .mockResolvedValueOnce({
+        status: 'active', agentKind: 'codex', model: 'model-b', providerId: 'src-b',
+        agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+      } as never)
+      .mockResolvedValueOnce({
+        status: 'active', agentKind: 'pi', model: 'model-c', providerId: 'src-c',
+        agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+      } as never);
+
+    const runPromise = runner.run(baseReq({ prompt: '多跳首派被拒测试' }));
+    await vi.waitFor(() => expect(sessionC.send).toHaveBeenCalledTimes(1));
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(4);
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(2);
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[0][1]).toMatchObject({
+      accountUnavailable: true,
+      fallbackReason: 'usage-limit',
+    });
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[1][1]).toMatchObject({
+      accountUnavailable: true,
+      fallbackReason: 'auth',
+    });
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '来源 C 接管成功', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const multiHopOutcome = await runPromise;
+    expect(multiHopOutcome.status).toBe('ok');
+    expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
+  });
+
+  // Basis: interruptedTurnAutoResume.ts & model-groups.md (accepted continuation-only terminal failure such as acp-agent-exited with zero visible output must force CONTINUE_AFTER_ERROR_PROMPT on retry, never replay original prompt).
+  // Coverage gap: previously Hook retry only checked hadAnyOutput, so zero-output acp-agent-exited replayed original sendContent.
+  // Minimal failing input: Hook turn accepted, zero text emitted, error reason='acp-agent-exited'. Tier: unit.
+  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+    setMainLocale('zh-CN');
+    const sentMessages: unknown[] = [];
+    const firstSession = makeManualSession('sess-new');
+    const secondSession = makeManualSession('sess-new');
+    firstSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    secondSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(firstSession)
+      .mockResolvedValueOnce(secondSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'ACP A', to: 'Codex B' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai-b',
+      agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+    } as never);
+
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ prompt: 'Hook 不可逆操作原文' }));
+    await vi.waitFor(() => expect(firstSession.send).toHaveBeenCalledTimes(1));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+    });
+    await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
+
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[0]?.[1]).not.toHaveProperty('retryClientId');
+    expect(String((sentMessages[1] as { content: unknown }).content)).not.toContain('Hook 不可逆操作原文');
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: 'Hook 续跑完成', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('Hook 续跑完成');
   });
 
   it.each([
