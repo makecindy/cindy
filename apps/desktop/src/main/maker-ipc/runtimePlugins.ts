@@ -117,8 +117,10 @@ export function createTaskRuntimePlugins(deps: {
               deps.changed(sessionId, verdict.ghostId, 'select');
               return { ...data, route: verdict.route };
             }
-          }, signal, undefined, sharedRequestBudget);
-          if (!result) throw new Error('Runtime selection changed');
+          }, signal, undefined, sharedRequestBudget, { taskSelectionOnly: true });
+          // 选模阶段只问任务显式选择的插件;没有就是无事可做。真正的选择变化由
+          // assertCurrent 在飞行中抛出,这里返回 undefined 不代表竞态。
+          if (!result) return {};
           let data;
           try { data = await result; }
           catch (error) {
