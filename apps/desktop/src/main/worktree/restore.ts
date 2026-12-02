@@ -412,6 +412,13 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
   if (!worktreePath) return { status: { state: 'no-worktree' } };
   const parsed = parseManagedWorktreePath(worktreePath);
   if (!parsed) return { status: { state: 'no-worktree' } };
+  const registeredForPath =
+    registeredMeta && pathKey(registeredMeta.path) === pathKey(worktreePath)
+      ? registeredMeta
+      : null;
+  const restoreName = registeredForPath?.name || parsed.name;
+  const restoreParsed = restoreName === parsed.name ? parsed : { ...parsed, name: restoreName };
+
   let recovery: Awaited<ReturnType<typeof readRecycleRecord>>;
   try {
     recovery = await readRecycleRecord(worktreePath, sessionId);
@@ -421,15 +428,21 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
     // re-reads the journal, so an unreadable one also stops further deletion. Before that
     // phase (or once restored) the registered directory is the task's live checkout. Any
     // other state stays untouched: the journal and snapshot are kept and nothing is rebuilt.
-    const registeredHere = registeredMeta !== null
+    const registeredHere = registeredForPath !== null
       && error.phase !== undefined && LIVE_CHECKOUT_PHASES.has(error.phase)
-      && pathKey(registeredMeta.path) === pathKey(worktreePath)
       && await pathIsDirectory(worktreePath);
-    log.warn(`[restore] unreadable recycle record for ${worktreePath}; ` +
-      (registeredHere ? 'continuing in the registered worktree' : 'recorded recovery unavailable'));
-    return registeredHere
-      ? { status: { state: 'present', worktreePath, hasSnapshot: false }, parsed, recordUnreadable: true }
-      : { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
+    log.warn(`[restore] unreadable recycle record for ${worktreePath}; recorded recovery unavailable`);
+    if (!registeredHere) {
+      return { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
+    }
+    // Legacy snapshots can exist independently of the journal. Preserve them and keep
+    // sends in retry while their contents are still missing from the registered checkout.
+    const pending = await findPendingSnapshot(restoreParsed.baseRepo, sessionId, restoreParsed.name);
+    return {
+      status: { state: 'present', worktreePath, hasSnapshot: pending !== null },
+      parsed: restoreParsed,
+      recordUnreadable: true,
+    };
   }
   if (recovery?.phase === 'restored' && registeredMeta
     && [recovery.generation, recovery.restoredGeneration].includes(worktreeGeneration(registeredMeta))
@@ -442,13 +455,6 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
       parsed,
     };
   }
-
-  const registeredForPath =
-    registeredMeta && pathKey(registeredMeta.path) === pathKey(worktreePath)
-      ? registeredMeta
-      : null;
-  const restoreName = registeredForPath?.name || parsed.name;
-  const restoreParsed = restoreName === parsed.name ? parsed : { ...parsed, name: restoreName };
 
   if (await pathExists(worktreePath)) {
     const pending = await findPendingSnapshot(
@@ -534,6 +540,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       }
       return { ok: true, snapshotApplied: true };
     }
+    if (plan.recordUnreadable) return { ok: true, snapshotApplied: false };
     if (!plan.branch) {
       log.warn(
         `[restore] preserved pending snapshot for ${status.worktreePath}: ` +

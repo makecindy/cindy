@@ -679,13 +679,28 @@ describe('worktree restore', () => {
 
   // Regression: one unreadable recycle journal made restore-status and every send of the task
   // throw `invalid worktree recycle record`, so the whole task stopped working.
+  // PR #14932 (unit): a corrupt pending record plus a legacy snapshot also must not
+  // report ready through the send preflight. The healthy-journal tests miss this fallback.
   it.each([
     { name: 'restored, registered, directory present', raw: { version: 1, phase: 'restored' }, status: 'present', readiness: 'ready' },
     { name: 'removing, registered, directory present', raw: { version: 1, phase: 'removing' }, status: 'gone', readiness: 'retry' },
     { name: 'truncated JSON, registered, directory present', raw: '{"version":1,"pha', status: 'gone', readiness: 'retry' },
-  ])('unreadable recycle record ($name) never throws or rewrites the journal', async ({ raw, status, readiness }) => {
+    { name: 'pending with legacy snapshot ref', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref' },
+    { name: 'pending with legacy auto-stash', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash' },
+  ])('unreadable recycle record ($name) never throws or rewrites the journal', async ({ raw, status, readiness, legacySnapshot }) => {
     fsSync.mkdirSync(wtPath, { recursive: true });
     storeGetMock.mockReturnValue({ sessionId: 's1', name: 'wt1', path: wtPath, baseRepo, branch: 'cindy/wt1', createdAt: '2026-12-01T00:00:00.000Z' });
+    if (legacySnapshot) {
+      gitExecMock.mockImplementation(async (args: string[]) => {
+        if (legacySnapshot === 'ref' && args[0] === 'rev-parse' && args.includes('refs/xdt/snapshots/s1')) {
+          return { stdout: `${SHA}\n`, stderr: '' };
+        }
+        if (legacySnapshot === 'stash' && args[0] === 'stash' && args[1] === 'list') {
+          return { stdout: `${SHA}\tOn cindy/wt1: xdt-auto-stash: session s1 worktree=wt1\n`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      });
+    }
     const journal = path.join(recycleJournalRoot(), `${worktreeResourceId(await physicalWorktreeKey(wtPath))}.json`);
     const content = typeof raw === 'string' ? raw : JSON.stringify(raw);
     fsSync.mkdirSync(path.dirname(journal), { recursive: true });
@@ -693,6 +708,11 @@ describe('worktree restore', () => {
     try {
       await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: status });
       await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe(readiness);
+      if (legacySnapshot) {
+        await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ hasSnapshot: true });
+        expect(gitExecMock.mock.calls.map(argsOf)).not.toContainEqual(['stash', 'apply', SHA]);
+        expect(storeDelMock).not.toHaveBeenCalled();
+      }
       expect(fsSync.readFileSync(journal, 'utf8')).toBe(content);
       expect(storeSetMock).not.toHaveBeenCalled();
       expect(gitExecMock.mock.calls.map(argsOf).filter((args) => args[0] === 'worktree')).toEqual([]);
