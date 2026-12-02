@@ -13,11 +13,16 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
+/** 工作类后台命令的默认运行上限（60 分钟）：兼容长构建/Windows tsc，同时防止挂死进程永久滞留。 */
+export const CC_BASH_BACKGROUND_WORK_DEFAULT_TIMEOUT_MS = 60 * 60_000;
+/** 工作类后台命令允许显式放宽的最大运行上限（2 小时，与 background-command-kind.ts 同源）。 */
+export const CC_BASH_BACKGROUND_WORK_MAX_TIMEOUT_MS = 2 * 60 * 60_000;
 export const CC_BASH_MAX_OUTPUT_CHARS = 30_000;
 /** 一次性执行的输出上限(超出部分丢弃头部，保留最新输出)。 */
 const RUN_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -289,19 +294,30 @@ export interface ShellCommandResult {
   isError: boolean;
 }
 
+export interface LocalBackgroundJobReconnectSummary {
+  id: string;
+  status: 'running' | 'completed' | 'timed_out' | 'failed';
+  exitCode: number | null;
+}
+
 interface BackgroundJob {
   id: string;
   command: string;
+  kind: 'work' | 'service';
   outputPath: string;
   child: ChildProcess;
   exitCode: number | null;
   done: boolean;
   killed: boolean;
+  timedOut: boolean;
+  errored: boolean;
   readOffset: number;
   notifyOnExit: boolean;
   startedEpoch: number;
   completedObserved: boolean;
   exitNotified: boolean;
+  timeoutTimer?: ReturnType<typeof setTimeout>;
+  timeoutFallbackTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface ShellSessionOptions {
@@ -310,6 +326,8 @@ export interface ShellSessionOptions {
   isAllowedCwd: (cwd: string) => boolean;
   /** 后台命令输出文件所在目录(本机)。 */
   tempDir?: string;
+  /** 工作类后台命令的默认超时（毫秒）；未指定时使用 CC_BASH_BACKGROUND_WORK_DEFAULT_TIMEOUT_MS。 */
+  backgroundWorkTimeoutMs?: number;
   /** 读取当前停止代次，用于在后台命令启动时快照归属代次。 */
   backgroundNotificationEpoch?: () => number;
   /** 工作类后台命令自然退出时通知上层续跑。 */
@@ -404,6 +422,7 @@ export class ShellSession {
     command: string,
     startCwd: string,
     startedEpochOverride?: number,
+    timeoutMs?: number,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     // 在任何异步准备（mkdir / 写临时脚本）之前快照停止代次，避免停止期间启动的旧作业落到新代次。
@@ -446,40 +465,87 @@ export class ShellSession {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
     fs.closeSync(out);
-    const notifyOnExit = this.opts.onBackgroundJobExit !== undefined
-      && classifyBackgroundCommand(command) === 'work';
+    const kind = classifyBackgroundCommand(command);
+    const notifyOnExit = this.opts.onBackgroundJobExit !== undefined && kind === 'work';
     const job: BackgroundJob = {
       id,
       command,
+      kind,
       outputPath,
       child,
       exitCode: null,
       done: false,
       killed: false,
+      timedOut: false,
+      errored: false,
       readOffset: 0,
       notifyOnExit,
       startedEpoch,
       completedObserved: false,
       exitNotified: false,
     };
+    const clearTimers = (): void => {
+      if (job.timeoutTimer) {
+        clearTimeout(job.timeoutTimer);
+        job.timeoutTimer = undefined;
+      }
+      if (job.timeoutFallbackTimer) {
+        clearTimeout(job.timeoutFallbackTimer);
+        job.timeoutFallbackTimer = undefined;
+      }
+    };
     const emitExit = (exitCode: number | null, errored: boolean): void => {
       if (job.exitNotified || this.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
       job.exitNotified = true;
-      this.opts.onBackgroundJobExit?.({ id, exitCode, errored }, job.startedEpoch);
+      this.opts.onBackgroundJobExit?.(
+        { id, exitCode, errored, ...(job.timedOut ? { timedOut: true } : {}) },
+        job.startedEpoch,
+      );
+    };
+    const finalize = (exitCode: number | null, errored: boolean): void => {
+      if (job.done) return;
+      clearTimers();
+      job.exitCode = exitCode;
+      job.errored = errored;
+      job.done = true;
+      void file.cleanup();
+      this.syncBackgroundWork();
+      emitExit(exitCode, errored);
     };
     child.once('exit', (code) => {
-      job.exitCode = code;
-      job.done = true;
-      void file.cleanup();
-      this.syncBackgroundWork();
-      emitExit(code, false);
+      finalize(code, false);
     });
     child.once('error', () => {
-      job.done = true;
-      void file.cleanup();
-      this.syncBackgroundWork();
-      emitExit(null, true);
+      finalize(null, true);
     });
+    // 只给工作类后台命令设上限，常驻服务(dev server / watcher)永不因超时被杀。
+    // 模型常把前台上限 600s 一并传入 run_in_background，故低于默认 60m 时仍保底默认上限，
+    // 仅在显式高于默认时放宽到最高 2h；单测可通过 backgroundWorkTimeoutMs 覆盖默认值。
+    const workTimeoutMs = kind === 'work'
+      ? this.resolveBackgroundWorkTimeoutMs(timeoutMs)
+      : undefined;
+    if (workTimeoutMs !== undefined) {
+      job.timeoutTimer = setTimeout(() => {
+        job.timeoutTimer = undefined;
+        if (this.closed || job.done || job.killed) return;
+        job.timedOut = true;
+        try {
+          fs.appendFileSync(
+            job.outputPath,
+            `\n[Background command timed out after ${formatDuration(workTimeoutMs)}]\n`,
+          );
+        } catch {
+          // 输出文件已清理时忽略。
+        }
+        terminate(job.child);
+        job.timeoutFallbackTimer = setTimeout(() => {
+          job.timeoutFallbackTimer = undefined;
+          finalize(null, false);
+        }, KILL_GRACE_MS + 500);
+        job.timeoutFallbackTimer.unref?.();
+      }, workTimeoutMs);
+      job.timeoutTimer.unref?.();
+    }
     this.jobs.set(id, job);
     this.syncBackgroundWork();
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
@@ -491,6 +557,17 @@ export class ShellSession {
       text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
+  }
+
+  private resolveBackgroundWorkTimeoutMs(requestedMs?: number): number | undefined {
+    const base = this.opts.backgroundWorkTimeoutMs !== undefined
+      ? Math.floor(this.opts.backgroundWorkTimeoutMs)
+      : CC_BASH_BACKGROUND_WORK_DEFAULT_TIMEOUT_MS;
+    if (!Number.isFinite(base) || base <= 0) return undefined;
+    if (requestedMs !== undefined && Number.isFinite(requestedMs) && requestedMs > base) {
+      return Math.min(Math.floor(requestedMs), CC_BASH_BACKGROUND_WORK_MAX_TIMEOUT_MS);
+    }
+    return Math.min(base, CC_BASH_BACKGROUND_WORK_MAX_TIMEOUT_MS);
   }
 
   /** 读取后台命令自上次读取以来的新输出。 */
@@ -523,7 +600,7 @@ export class ShellSession {
         return { text: `Invalid filter regular expression: ${filter}`, isError: true };
       }
     }
-    const status = job.killed ? 'killed' : job.done ? 'completed' : 'running';
+    const status = job.killed ? 'killed' : job.timedOut ? 'timed_out' : job.done ? 'completed' : 'running';
     if (job.done && !job.completedObserved) {
       job.completedObserved = true;
       this.opts.onBackgroundJobObserved?.(id);
@@ -539,6 +616,14 @@ export class ShellSession {
   killBackground(id: string): ShellCommandResult {
     const job = this.jobs.get(id);
     if (!job) return { text: `No background command found with ID: ${id}`, isError: true };
+    if (job.timeoutTimer) {
+      clearTimeout(job.timeoutTimer);
+      job.timeoutTimer = undefined;
+    }
+    if (job.timeoutFallbackTimer) {
+      clearTimeout(job.timeoutFallbackTimer);
+      job.timeoutFallbackTimer = undefined;
+    }
     if (job.done) {
       if (!job.completedObserved) {
         job.completedObserved = true;
@@ -553,6 +638,58 @@ export class ShellSession {
     // 被结束的命令不会再唤醒会话：不等进程真正退出就不再算作仍在工作。
     this.syncBackgroundWork();
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
+  }
+
+  /** 结束一个由本执行器管理的后台命令；不属于本执行器时返回 false。 */
+  stopBackgroundTask(id: string): boolean {
+    if (!this.jobs.has(id)) return false;
+    this.killBackground(id);
+    return true;
+  }
+
+  /** 当前仍在运行的本机后台命令快照（供控制端 listBackgroundTasks 合并展示与重启/闲置守卫）。 */
+  listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
+    if (this.closed) return [];
+    const snapshots: BackgroundTaskSnapshot[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.done || job.killed) continue;
+      snapshots.push({
+        taskId: job.id,
+        taskType: 'local_bash',
+        backgroundCommandKind: job.kind,
+        title: job.command,
+        outputFile: job.outputPath,
+      });
+    }
+    return snapshots;
+  }
+
+  /**
+   * 远端 Agent 重连后需要告知模型的本机后台命令摘要（当前代次内仍在运行或已完成但尚未经 BashOutput 观察）。
+   * 仅携带 bash_id 与状态，不带命令正文、本机路径或输出内容。
+   */
+  listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
+    if (this.closed) return [];
+    const epoch = this.opts.backgroundNotificationEpoch?.();
+    const items: LocalBackgroundJobReconnectSummary[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.killed) continue;
+      if (epoch !== undefined && job.startedEpoch !== epoch) continue;
+      if (job.done && job.completedObserved) continue;
+      const status = !job.done
+        ? 'running'
+        : job.timedOut
+          ? 'timed_out'
+          : job.errored
+            ? 'failed'
+            : 'completed';
+      items.push({
+        id: job.id,
+        status,
+        exitCode: job.done ? job.exitCode : null,
+      });
+    }
+    return items;
   }
 
   /**
@@ -584,6 +721,14 @@ export class ShellSession {
     this.closed = true;
     this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
+      if (job.timeoutTimer) {
+        clearTimeout(job.timeoutTimer);
+        job.timeoutTimer = undefined;
+      }
+      if (job.timeoutFallbackTimer) {
+        clearTimeout(job.timeoutFallbackTimer);
+        job.timeoutFallbackTimer = undefined;
+      }
       if (!job.done) terminate(job.child);
       await fsp.rm(job.outputPath, { force: true });
     }

@@ -292,6 +292,12 @@ export interface RemoteHandleDeps {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   /** 供应商组(分享的人)：这次发送要不要告诉对方开始新的一轮(用户亲自接手过)。 */
   takeGroupNewRound?(): boolean;
+  /** 本机执行器(cindy_exec)中仍在运行的后台命令快照（并入 listBackgroundTasks，不阻断远端名额让出）。 */
+  listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
+  /** 停止本机执行器管理的一条后台命令；不属于本执行器时返回 false。 */
+  stopLocalBackgroundTask?(taskId: string): boolean;
+  /** 远端重连成功后取一次性说明，告知模型本机 cindy_exec 后台命令未被远端重启中断。 */
+  takeReconnectLocalBackgroundJobsNote?(): string | undefined;
 }
 
 /** 本机自己发起的确认的内容(确认卡上显示的工具、参数与说明)。 */
@@ -516,6 +522,21 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
     // 连回成功后才取供应商组的「新一轮」标记：连不回时消息没发出，标记要留给重试。
     if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
+    // 远端重连后若本机执行器仍有活跃或未读后台命令，随首条 send 附一次性客观说明，避免远端引擎的
+    // "server restart" 提示误导模型重复启动或误判本机命令已被中断；常态回合与无作业时零开销。
+    if (method === 'send') {
+      const localBackgroundNote = deps.takeReconnectLocalBackgroundJobsNote?.();
+      if (localBackgroundNote) {
+        // 追加在消息末尾，避免打断开头的斜杠命令或前缀解析。
+        if (typeof wireMessage.content === 'string') {
+          wireMessage.content = wireMessage.content
+            ? `${wireMessage.content}\n\n${localBackgroundNote}`
+            : localBackgroundNote;
+        } else {
+          wireMessage.content = [...wireMessage.content, { type: 'text', text: localBackgroundNote }];
+        }
+      }
+    }
     // 连回之后才转换路径：让出期间改过的目录要等连回补发后才有虚拟路径。
     projectMessage(wireMessage);
     if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
@@ -691,8 +712,15 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       // 撤掉的不再被本机上限当可信根；失败时两边都保持原状。
       deps.onWritableDirs?.(dirs);
     },
-    // 已让出名额时对方进程里没有后台任务(有后台任务时不会让)。
+    // 已让出名额时对方进程里没有后台任务(有后台任务时不会让)；本机执行器里的后台命令直接在本机结束。
     stopBackgroundTask: async (taskId: string) => {
+      if (deps.stopLocalBackgroundTask?.(taskId)) return;
+      if (!supported.has('stopBackgroundTask')) {
+        throw Object.assign(new Error("Capability 'stopBackgroundTask' not supported"), {
+          name: 'NotSupportedError',
+          capability: 'stopBackgroundTask',
+        });
+      }
       await callIfLive('stopBackgroundTask', taskId);
     },
     resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
@@ -797,7 +825,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     getFastMode: () => state.fastMode === 'ultrafast' ? 'ultrafast' : state.fastMode === true,
     getEffort: () => (typeof state.effort === 'string' ? state.effort as Effort : null),
-    listBackgroundTasks: () => (Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : []),
+    listBackgroundTasks: () => {
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      const local = deps.listLocalBackgroundTasks?.() ?? [];
+      if (local.length === 0) return remote;
+      if (remote.length === 0) return local;
+      const seen = new Set(remote.map((task) => task.taskId));
+      return [...remote, ...local.filter((task) => !seen.has(task.taskId))];
+    },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
     requiresRuntimeRecycleForExtraDirs: () => {
       if (typeof state.requiresRuntimeRecycleForExtraDirs === 'boolean') {
@@ -825,8 +860,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     supported = next;
     const mutable = handle as unknown as Record<string, unknown>;
     for (const [method, impl] of Object.entries(optionalMethods)) {
-      if (next.has(method)) mutable[method] = impl;
-      else delete mutable[method];
+      if (next.has(method) || (method === 'stopBackgroundTask' && deps.stopLocalBackgroundTask)) {
+        mutable[method] = impl;
+      } else {
+        delete mutable[method];
+      }
     }
     return previous.size !== next.size || [...next].some((method) => !previous.has(method));
   };

@@ -36,8 +36,14 @@ import {
 } from './files';
 import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMode } from './gate';
 import type { GitCredentialHistory } from './gitCredentials';
+import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { piGrep, type PiGrepInput } from './search';
-import { resolveExecutorShell, runOnce, ShellSession } from './shell';
+import {
+  resolveExecutorShell,
+  runOnce,
+  ShellSession,
+  type LocalBackgroundJobReconnectSummary,
+} from './shell';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 import { fetchWebPage, WEB_FETCH_PAGE_CHARS, type GuardedFetch } from './webFetch';
 import { ExecutorPathError, type ExecutorWorkspace } from './workspace';
@@ -61,6 +67,8 @@ export interface RemoteExecutorOptions {
   capture?: ExecutorCaptureHooks;
   /** 后台命令输出文件所在目录。 */
   tempDir?: string;
+  /** 工作类后台命令的默认运行上限（毫秒；缺省为 60 分钟，单测可覆写）。 */
+  backgroundWorkTimeoutMs?: number;
   /** Read 读 PDF 时取文字；缺省时 PDF 不能用 Read 读取。 */
   extractPdfText?: PdfTextExtractor;
   /** 提供 WebFetch(在本机抓取网页)所用的出站通道；缺省时不提供这个工具。 */
@@ -158,6 +166,7 @@ export class RemoteExecutor {
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
       tempDir: opts.tempDir,
+      ...(opts.backgroundWorkTimeoutMs !== undefined ? { backgroundWorkTimeoutMs: opts.backgroundWorkTimeoutMs } : {}),
       ...(opts.backgroundNotificationEpoch ? { backgroundNotificationEpoch: opts.backgroundNotificationEpoch } : {}),
       ...(opts.onBackgroundJobExit ? { onBackgroundJobExit: opts.onBackgroundJobExit } : {}),
       ...(opts.onBackgroundJobObserved ? { onBackgroundJobObserved: opts.onBackgroundJobObserved } : {}),
@@ -205,6 +214,21 @@ export class RemoteExecutor {
   /** 停止代次变化后重新统计仍会唤醒会话的后台命令(见 ShellSession.syncBackgroundWork)。 */
   syncBackgroundWork(): void {
     this.shell.syncBackgroundWork();
+  }
+
+  /** 当前仍在运行的本机后台命令快照（供控制端 listBackgroundTasks 合并）。 */
+  listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
+    return this.shell.listActiveBackgroundTasks();
+  }
+
+  /** 结束一个由本执行器管理的后台命令；不属于本执行器时返回 false。 */
+  stopBackgroundTask(taskId: string): boolean {
+    return this.shell.stopBackgroundTask(taskId);
+  }
+
+  /** 远端重连后需同步给模型的本机后台命令摘要。 */
+  listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
+    return this.shell.listLocalBackgroundJobsForReconnectNotice();
   }
 
   /** 权限上限检查(Codex exec-server 中继用；本执行器自己的操作在内部检查)。 */
@@ -588,7 +612,7 @@ export class RemoteExecutor {
     const timeout = optionalNumber(args, 'timeout');
     try {
       const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd, startedEpoch)
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout)
         : await this.shell.run(command, cwd, timeout, signal);
       return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {

@@ -50,6 +50,7 @@ import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor'
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
+import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
 import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
 import { remoteAgentStartupTiming } from '../startupTiming';
@@ -401,6 +402,26 @@ function isNativeSessionId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && id !== '<pending>' && id !== '<failed>';
 }
 
+/**
+ * 远端 Agent 在闲置回收或重启后重连时，若本机控制端仍有存活或未读的 cindy_exec 后台命令，
+ * 构造一次性客观说明随首条 send 附带，避免远端引擎自带的 "server restart" 提示误导模型重跑命令。
+ * 仅携带 bash_id 与状态，不含命令文本、本机路径或输出内容。
+ */
+export function formatReconnectLocalBackgroundJobsNote(
+  jobs: readonly LocalBackgroundJobReconnectSummary[],
+): string | undefined {
+  if (jobs.length === 0) return undefined;
+  const items = jobs.map((job) => {
+    if (job.status === 'running') return `${job.id} (running)`;
+    if (job.status === 'timed_out') return `${job.id} (timed out)`;
+    if (job.status === 'failed') return `${job.id} (failed to run)`;
+    return job.exitCode !== null
+      ? `${job.id} (completed, exit code ${job.exitCode})`
+      : `${job.id} (completed)`;
+  });
+  return `[Note: The remote agent reconnected, but these controller-local cindy_exec background commands were not stopped: ${items.join(', ')}. Disregard any remote "server restart" notice for them and use BashOutput to inspect them.]`;
+}
+
 function isConfirmedRunEnd(reason: string, idleReclaimed?: boolean): boolean {
   // The executor reports idleReclaimed even if native close fails: only quiet
   // runs are reclaimed, and the next send starts a new run.
@@ -697,6 +718,8 @@ async function prepareAndStartRemoteAgentSession(
   let active: RemoteAgentRunClient | null = null;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
+  /** 远端连回成功后待附带给下一条 send 的一次性本机后台命令说明标记。 */
+  let reconnectLocalBgNoticePending = false;
   /** 进行中的、要对方参与的调用数(期间不让出名额)。 */
   let inflight = 0;
   let lastActivity = Date.now();
@@ -809,6 +832,7 @@ async function prepareAndStartRemoteAgentSession(
   let localDisposal: Promise<void> | null = null;
   const disposeLocal = (): Promise<void> => {
     clearInterval(reportingTimer);
+    reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
     // Attempt every cleanup even if one fails. Preserve the settled result so
@@ -1398,6 +1422,7 @@ async function prepareAndStartRemoteAgentSession(
         };
         const client = await connectWithRecovery();
         restartResumeRequired = false;
+        reconnectLocalBgNoticePending = true;
         return client;
       } catch (error) {
         // Automatic recovery failed. A later explicit retry may use the normal
@@ -1479,10 +1504,22 @@ async function prepareAndStartRemoteAgentSession(
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
+          reconnectLocalBgNoticePending = false;
           backgroundNotifier?.onAbort();
           // 停止前启动的后台命令跑完也不再唤醒会话，不再算作仍在工作。
           executor.syncBackgroundWork();
         },
+        listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
+        stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
+        // 仅插件引擎(ACP，如 Antigravity)冷重连时会注入误导性的远端 "server restart" 提示；
+        // 内置引擎不需要且保持用户消息原文逐字节不变。
+        ...(pluginEngine ? {
+          takeReconnectLocalBackgroundJobsNote: () => {
+            if (!reconnectLocalBgNoticePending) return undefined;
+            reconnectLocalBgNoticePending = false;
+            return formatReconnectLocalBackgroundJobsNote(executor.listLocalBackgroundJobsForReconnectNotice());
+          },
+        } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
         // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。
