@@ -53,7 +53,7 @@ Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker �
 `provider-group:changed` 登记为 `sessions` 的只读失效事件。组设置变更、本机账号状态变化和转分享
 状态变化接入既有广播旁路；本机窗口仍接收自己的 `providerId`。新远端事件的业务载荷为 `{}`，
 同一目标同时持有订阅与后台链路时也只发一次。已有组设置通知对不识别新事件的同账号控制端
-沿用 `maker:provider:changed`，手机继续用现有目录刷新，桌面收到一种通知后沿现有目录刷新。
+沿用 `maker:provider:changed`；新版 Mobile 消费组目录失效，桌面收到一种通知后沿现有目录刷新。
 既有会话订阅与受控横幅判据保持原样。通知只使该设备的查证失效；在途旧结果不得进入审批，通知
 正文和能力字段均不进入模型或 Agent 工具结果。
 
@@ -67,6 +67,20 @@ Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker �
 正文和签名，现有版本可用。签名互通覆盖 `scripts/device-link/interop.test.ts`，业务回环和审批
 覆盖 `dispatchWeakNetwork.test.ts`、Host `device-link.test.mjs`、`orca.test.mjs` 与
 `hostReviewContextParity.test.ts`。
+
+### Mobile 目录刷新
+
+新版 Mobile 仅在同账号、非 scoped 的 `link-open` 和 `subscribe` 同时声明 `background-link-v1` 和
+`orca-catalog-invalidations-v1`，用于接收目录失效，不参与 Orca Auto 审批查证。分享和其他 scoped 链路
+不声明这两项，Mobile 也不消费 scoped 来源的 `provider-group:changed`。支持这两项的被控端在建链时不装
+legacy `'*'`，被控横幅仍由原有显式订阅决定；已接受的同账号链路通过既有可靠失效路径收到一次空对象通知。
+
+Mobile 按来源设备合并 50 ms 内的通知，只补读仍在使用的模型组或供应商摘要；没有消费者时只标过期，不发 RPC。
+软失效保留模型组展示快照，迟到的旧回包不写入。旧版 Mobile 继续用既有通知和按需读取；新版 Mobile 连接不推送
+组失效的旧主机时仍按需读取：成功结果复用 15 秒，确认不支持则 5 分钟后可重试。此行为不新增帧、topic 或中转要求。
+实现见 [`controllerCapabilitiesFor`](../../../apps/mobile/src/device-link/DeviceLinkContext.tsx) 和
+[`hostModelGroups.ts`](../../../apps/mobile/src/session/hostModelGroups.ts)，回归见
+[`historyViewProvider.test.tsx`](../../../apps/mobile/src/__tests__/historyViewProvider.test.tsx)。
 
 ## 云端 Cindy 作为 Lead
 

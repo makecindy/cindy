@@ -325,6 +325,7 @@
     "nextAgentSwitch": "Next switches to {{agent}} · {{model}}",
     "nextModelSelection": "Next · {{model}}",
     "createFailedTitle": "Session Creation Failed",
+    "fileUploadFailed": "Couldn’t upload “{{name}}”. {{reason}}",
     "createFailedDefault": "Session creation failed.",
     "createFailedNotice": "Session creation failed: {{message}}",
     "backToEdit": "Back to Edit",
