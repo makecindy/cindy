@@ -171,11 +171,12 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const orgBinding = feishuBinding(orgApp, 'fixture-feishu-org', 'ou_org_test');
   const feishuRelay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   const feishuFrames = [];
-  const nextFeishuFrame = async (type, matches = () => true) => {
-    for await (const [frame] of on(feishuRelay, 'fixture-frame', { signal: t.signal })) {
+  const nextRelayFrame = async (relay, type, matches = () => true) => {
+    for await (const [frame] of on(relay, 'fixture-frame', { signal: t.signal })) {
       if (frame.type === type && matches(frame.payload)) return frame;
     }
   };
+  const nextFeishuFrame = (type, matches) => nextRelayFrame(feishuRelay, type, matches);
   const feishuBindings = new Map();
   let feishuSocket;
   let feishuConnections = 0;
@@ -312,6 +313,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       assert.ok(decoded.ok);
       const frame = decoded.message;
       discordRelayFrames.push(frame);
+      discordRelay.emit('fixture-frame', frame);
       if (frame.type === 'hello') {
         assert.equal(frame.payload.deviceId, 'fixture-host');
         assert.deepEqual([...frame.payload.features].sort(), [...discordFeatures].sort());
@@ -1054,6 +1056,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const cli = (...args) => runDiscordCommand(profile, ['official', ...args], Readable.from([]),
       { write() {} }, { isTTY: true, write(line) { terminal += line; } });
     const frames = type => discordRelayFrames.filter(frame => frame.type === type);
+    const flushDiscordFrames = async () => {
+      const pong = nextRelayFrame(discordRelay, 'pong');
+      sendDiscord(makePing());
+      await pong;
+    };
     const closed = () => until(() => discordRelay.clients.size === 0, readTestLog);
     const bind = async () => {
       terminal = '';
@@ -1105,12 +1112,26 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(browser.status, 403);
     assert.equal(discordConnections, 0);
 
-    await bind();
+    // A welcome alone must not start an authorization before the relay's initial binding snapshot.
+    discordRelayMode = 'defer-snapshot';
+    const hello = nextRelayFrame(discordRelay, 'hello');
+    await Promise.all([bind(), (async () => {
+      await hello;
+      await flushDiscordFrames();
+      const waiting = await cli('list');
+      assert.equal(waiting.status, 'connected');
+      assert.equal(waiting.authoritative, false);
+      assert.equal(frames('provider.bind.start').length, 0);
+      assert.deepEqual(await cli('cancel'), { cancelled: false });
+      discordRelayMode = 'ready';
+      sendDiscord(makeProviderBindState(discordUnbound));
+    })()]);
     assert.equal(frames('provider.bind.start').length, 1);
+    const firstAttempt = discordAuthorization;
     await assert.rejects(cli('connect'));
     assert.deepEqual(await cli('cancel'), { cancelled: true });
     await closed();
-    assert.equal(frames('provider.bind.cancel').length, 1);
+    assert.deepEqual(frames('provider.bind.cancel').map(frame => frame.payload.attemptId), [firstAttempt.attemptId]);
 
     await bind();
     sendDiscord(makeProviderBindUpdate(replacement()));
@@ -1126,7 +1147,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
 
     // The relay can push a replacement after welcome while its binding snapshot is still in flight.
     await reconnectDuringBind();
+    sendDiscord(makeProviderBindUpdate(firstAttempt));
     sendDiscord(makeProviderBindUpdate({ ...replacement(), attemptId: 'unrelated-attempt' }));
+    await flushDiscordFrames();
+    assert.deepEqual(await cli('cancel'), { cancelled: false });
     sendDiscord(makeProviderBindUpdate(discordBound));
     assert.equal((await dispatch('discord-unverified-replacement')).result, 'rejected');
     assert.equal(frames('provider.bind.cancel').length, 2);
@@ -1163,7 +1187,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal((await dispatch('discord-stale-cache')).result, 'rejected');
     await assert.rejects(cli('remove', discordBound.bindingId));
     sendDiscord(makeProviderBindState(officialDiscordBinding));
-    await until(async () => (await cli('list')).binding?.bindingId === discordBound.bindingId, readTestLog);
+    await flushDiscordFrames();
+    assert.equal((await cli('list')).binding?.bindingId, discordBound.bindingId);
+    assert.deepEqual(await cli('cancel'), { cancelled: false });
+    const resumedId = 'discord-existing-binding-after-reconnect';
+    const resumedTurn = nextRelayFrame(discordRelay, 'turn.end', payload => payload.requestId === resumedId);
+    assert.notEqual((await dispatch(resumedId)).result, 'rejected');
+    assert.equal((await resumedTurn).payload.status, 'ok');
     await assert.rejects(cli('remove', 'another-device-binding'));
     assert.equal(frames('provider.bind.revoke').length, 0);
     assert.equal((await cli('remove', discordBound.bindingId)).binding, null);
