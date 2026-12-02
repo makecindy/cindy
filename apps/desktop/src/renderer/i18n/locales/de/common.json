@@ -9849,12 +9849,12 @@
         "cancel": "Abbrechen"
       },
       "library": {
-        "title": "Dauerhafte Bibliothek",
+        "title": "Plugin-Speicher",
         "loading": "Bibliotheksinfos werden geladen…",
         "loadFailed": "Bibliotheksinfos konnten nicht geladen werden",
         "refresh": "Aktualisieren",
         "locationLabel": "Speicherort",
-        "locationDefault": "Von Cindy verwalteter Speicherort (Systemdatenordner)",
+        "locationDefault": "Cindy-Standardspeicherort",
         "locationCustomPrefix": "Benutzerdefiniert:",
         "usageLabel": "Nutzung",
         "filesUnit": "Dateien",
@@ -9881,7 +9881,7 @@
         "cloudWarningTitle": "Hinweis zu cloud-synchronisierten Ordnern",
         "cloudWarningProceed": "Diesen Speicherort trotzdem verwenden",
         "cloudWarningToast": "Ein cloud-synchronisierter Ordner wird verwendet. Die Synchronisierung kann Datenbankdateien beschädigen. Erwäge, den Speicherort bald zu ändern.",
-        "deleteData": "Arbeitsdaten löschen…",
+        "deleteData": "Gespeicherte Daten löschen…",
         "deleteBusy": "Wird gelöscht…",
         "deleteConfirmTitle": "Alle Arbeitsdaten dieses Plugins löschen?",
         "deleteConfirmDescription": "Dies ist unabhängig von der Deinstallation des Plugins. Gelöschte Daten werden in einen Papierkorbordner verschoben, 30 Tage aufbewahrt und anschließend endgültig gelöscht. Eine Deinstallation oder Neuinstallation des Plugins hat keinen Einfluss auf diese Daten.",

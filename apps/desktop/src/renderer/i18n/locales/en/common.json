@@ -9848,12 +9848,12 @@
         "cancel": "Cancel"
       },
       "library": {
-        "title": "Durable library",
+        "title": "Plugin storage",
         "loading": "Loading library info…",
         "loadFailed": "Failed to load library info",
         "refresh": "Refresh",
         "locationLabel": "Storage location",
-        "locationDefault": "Cindy-managed location (system data folder)",
+        "locationDefault": "Cindy default location",
         "locationCustomPrefix": "Custom:",
         "usageLabel": "Usage",
         "filesUnit": "files",
@@ -9880,7 +9880,7 @@
         "cloudWarningTitle": "Cloud-synced folder reminder",
         "cloudWarningProceed": "Use this location anyway",
         "cloudWarningToast": "A cloud-synced folder is in use; database files may be corrupted by sync. Consider changing the location soon.",
-        "deleteData": "Delete work data…",
+        "deleteData": "Delete stored data…",
         "deleteBusy": "Deleting…",
         "deleteConfirmTitle": "Delete all work data of this plugin?",
         "deleteConfirmDescription": "This is separate from uninstalling the plugin. Deleted data is moved to a trash folder and kept for 30 days, then permanently removed. Uninstalling or reinstalling the plugin does not affect this data.",

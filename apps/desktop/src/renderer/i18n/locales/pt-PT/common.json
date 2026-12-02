@@ -9927,12 +9927,12 @@
         "cancel": "Cancelar"
       },
       "library": {
-        "title": "Biblioteca persistente",
+        "title": "Armazenamento do plugin",
         "loading": "A carregar informações da biblioteca…",
         "loadFailed": "Falha ao carregar informações da biblioteca",
         "refresh": "Atualizar",
         "locationLabel": "Local de armazenamento",
-        "locationDefault": "Local gerido pelo Cindy (pasta de dados do sistema)",
+        "locationDefault": "Local predefinido do Cindy",
         "locationCustomPrefix": "Personalizado:",
         "usageLabel": "Utilização",
         "filesUnit": "ficheiros",
@@ -9959,7 +9959,7 @@
         "cloudWarningTitle": "Aviso sobre pasta sincronizada com a nuvem",
         "cloudWarningProceed": "Usar este local mesmo assim",
         "cloudWarningToast": "Está a ser utilizada uma pasta sincronizada com a nuvem; a sincronização pode corromper os ficheiros da base de dados. Considere alterar o local em breve.",
-        "deleteData": "Eliminar dados de trabalho…",
+        "deleteData": "Eliminar dados armazenados…",
         "deleteBusy": "A eliminar…",
         "deleteConfirmTitle": "Eliminar todos os dados de trabalho deste plugin?",
         "deleteConfirmDescription": "Esta operação é independente da desinstalação do plugin. Os dados eliminados são movidos para uma pasta de lixo e mantidos durante 30 dias, sendo depois removidos permanentemente. Desinstalar ou reinstalar o plugin não afeta estes dados.",

@@ -9927,12 +9927,12 @@
         "cancel": "Cancelar"
       },
       "library": {
-        "title": "Biblioteca persistente",
+        "title": "Almacenamiento del complemento",
         "loading": "Cargando información de la biblioteca…",
         "loadFailed": "No se pudo cargar la información de la biblioteca",
         "refresh": "Actualizar",
         "locationLabel": "Ubicación de almacenamiento",
-        "locationDefault": "Ubicación administrada por Cindy (carpeta de datos del sistema)",
+        "locationDefault": "Ubicación predeterminada de Cindy",
         "locationCustomPrefix": "Personalizada:",
         "usageLabel": "Uso",
         "filesUnit": "archivos",
@@ -9959,7 +9959,7 @@
         "cloudWarningTitle": "Aviso sobre carpetas sincronizadas en la nube",
         "cloudWarningProceed": "Usar esta ubicación de todos modos",
         "cloudWarningToast": "Se está usando una carpeta sincronizada en la nube; la sincronización puede dañar los archivos de base de datos. Considera cambiar la ubicación pronto.",
-        "deleteData": "Eliminar datos de trabajo…",
+        "deleteData": "Eliminar datos almacenados…",
         "deleteBusy": "Eliminando…",
         "deleteConfirmTitle": "¿Eliminar todos los datos de trabajo de este complemento?",
         "deleteConfirmDescription": "Esto es independiente de la desinstalación del complemento. Los datos eliminados se mueven a una carpeta de papelera y se conservan durante 30 días; luego se eliminan permanentemente. Desinstalar o reinstalar el complemento no afecta estos datos.",
