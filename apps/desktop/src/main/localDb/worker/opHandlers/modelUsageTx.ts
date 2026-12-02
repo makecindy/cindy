@@ -3,6 +3,8 @@ import type Database from 'better-sqlite3';
 export interface UsageAttribution {
   provider: string;
   billingSource: string;
+  harness?: string;
+  modelFamily?: string;
   modelUnconfirmed?: boolean;
 }
 
@@ -39,10 +41,14 @@ export function writeModelUsage(db: Database.Database, row: ModelUsageWrite) {
       row.agentKind === 'acp' ? Number(!row.approximate) : null);
   if (!row.attribution || !counts.some(n => n > 0)) return;
   const utcDay = new Date(row.recordedAt).toISOString().slice(0, 10);
-  const model = row.attribution.modelUnconfirmed ? 'unknown' : row.model.replace(/#billing=(subscription|api)$/, '');
-  const harness = row.agentKind === 'claude-code' || row.agentKind === 'codex' || row.agentKind === 'pi'
-    ? row.agentKind
-    : 'unknown';
+  const rawModel = row.attribution.modelUnconfirmed ? 'unknown' : row.model.replace(/#billing=(subscription|api)$/, '');
+  const explicit = row.attribution.harness;
+  const harness = explicit && /^[a-z0-9][a-z0-9:._-]{0,119}$/.test(explicit) ? explicit
+    : row.agentKind === 'claude-code' || row.agentKind === 'codex' || row.agentKind === 'pi' ? row.agentKind
+    : row.agentKind === 'acp' ? 'plugin:other' : 'unknown';
+  const family = row.attribution.modelFamily;
+  const model = row.agentKind === 'acp' && (family || rawModel.startsWith('acp-model:'))
+    ? 'acp-model:' + JSON.stringify([rawModel, family ?? null]) : rawModel;
   db.prepare(`INSERT INTO daily_token_attribution
     (day,provider,billing_source,model,harness,input_tokens,output_tokens,cache_read_tokens,cache_create_tokens)
     VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(day,provider,billing_source,model,harness) DO UPDATE SET

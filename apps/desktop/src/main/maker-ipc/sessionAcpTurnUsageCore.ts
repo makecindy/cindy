@@ -4,6 +4,8 @@ import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnUsageOnMessage } from './turnUsagePorts.js';
+import type { UsageAttribution } from '../localDb/worker/opHandlers/modelUsageTx.js';
+import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
 
 function referenceValue(raw: unknown, tokens: number[]): RegionalMoney | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -52,6 +54,7 @@ export function recordSessionAcpTurnUsage(
   session: Session,
   event: AgentEvent,
   turnAssistantPersistId?: string,
+  tokenAttribution?: (model: string) => UsageAttribution,
 ): void {
   // The controller owns the task ledger even when another device hosts its engine.
   if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
@@ -96,6 +99,8 @@ export function recordSessionAcpTurnUsage(
   if (!mayRecordTurnUsage()) return;
   void Promise.all(deltas.map(delta => recordModelTurnUsage({
     ...delta, agentKind: 'acp', sessionId: session.id,
+    attribution: session.agentDeviceId ? undefined
+      : tokenAttribution?.(delta.model) ?? { provider: OTHER_PLUGIN, billingSource: 'unknown' },
   }))).then(() => {
     if (mayRecordTurnUsage()) return rebroadcastTodaySpend(scope);
   });

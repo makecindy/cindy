@@ -2475,6 +2475,9 @@ describe('usage through the production event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         agentKind: 'acp', model: 'original-model', sessionId: 'task',
+        attribution: agentDeviceId ? undefined : expect.objectContaining({
+          provider: 'plugin:other', harness: 'plugin:other', billingSource: 'unknown',
+        }),
         money: expect.objectContaining({ kind: 'value-estimate', currency: 'USD', amount: expect.closeTo(0.013841, 10) }),
         inputTokensDelta: 2161, outputTokensDelta: 15, cacheReadTokensDelta: 9459, cacheCreateTokensDelta: 0,
       }));
@@ -2811,6 +2814,23 @@ describe('usage through the production event pipeline', () => {
     expect(effects.fn('recordSessionTurnTokens')).not.toHaveBeenCalled();
     expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
     expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+    await h.dispose();
+  });
+
+  it.each(['remoteHostId', 'agentDeviceId'] as const)('attributes Pi request receipts only on the reporting device (%s)', async location => {
+    const h = harness();
+    pricing(false);
+    Object.defineProperty(h.session, location, { value: 'remote-computer' });
+    const write = vi.fn(async () => ({ changed: false }));
+    effects.fn('getDbClient').mockReturnValue({ tx: write });
+    h.emit(event('account_usage', { type: 'pi/request_usage', usage: {
+      settlementId: 'remote-settlement', receipts: [{ ...segment, id: 'pi:remote', recordedAt: Date.now(), unpriced: true }],
+    } }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(write).toHaveBeenCalledWith('usage.recordPiUsage', [expect.objectContaining({
+      model: 'test-model', inputTokens: 100,
+      attribution: location === 'remoteHostId' ? { provider: 'unknown', billingSource: 'unknown' } : undefined,
+    })]);
     await h.dispose();
   });
 
@@ -3238,6 +3258,22 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
+  it.each(['remoteHostId', 'agentDeviceId'] as const)('counts only SSH Claude per-model deltas in product usage (%s)', async location => {
+    const h = harness();
+    pricing(false);
+    Object.defineProperty(h.session, location, { value: 'remote-computer' });
+    h.emit(event('done', {
+      total_cost_usd: 0, modelUsageCumulativeStartsAtZero: true,
+      modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 20, costUSD: 0 } },
+    }, { source: 'claude-code' }));
+    await microtasks();
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'claude-opus-5-5', inputTokensDelta: 100, outputTokensDelta: 20,
+      attribution: location === 'remoteHostId' ? { provider: 'unknown', billingSource: 'unknown' } : undefined,
+    }));
+    await h.dispose();
+  });
+
   // #6777, unit: the previous remote cases only exercised token fallback. A shared Codex
   // done needs one executor-priced estimate on the assistant, even with both kinds of cache.
   it.each(['authorized', 'legacy', 'unbound', 'different task', 'different source', 'missing price', 'gateway mode', 'API pool member', 'invalid currency'] as const)(
@@ -3350,6 +3386,7 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledWith('task', 130);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         model, money: undefined, inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10,
+        attribution: location === 'remoteHostId' ? { provider: 'unknown', billingSource: 'unknown' } : undefined,
       }));
       expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
         clientId: 'assistant-row',

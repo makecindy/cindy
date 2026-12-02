@@ -1,6 +1,6 @@
 import { sharedTurnReceipt } from '../remote-agent/sharedTurnValue.js';
 import { companyModelTokens, takeCompanyTurn, type CaptureCompanyUsage } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
 
 import { aggregateTurnUsageDetails, buildTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails.js';
@@ -292,9 +292,9 @@ export function recordSessionCodexTurnUsage(
                 ? codexSubscriptionUsageModelKey(normalizeModelIdForPricing(row.model))
                 : codexApiUsageModelKey(normalizeModelIdForPricing(row.model)),
             recordedAt,
-            attribution: isRemoteCodexSession
+            attribution: session.agentDeviceId
               ? undefined
-              : {
+              : session.remoteHostId ? sshTokenAttribution : {
                   ...tokenAttribution(row, turnContext),
                   ...(!(
                     execution &&
@@ -585,7 +585,7 @@ export function recordSessionCodexTurnUsage(
             model: isRemoteCodexSession ? normalizeModelIdForPricing(row.model)
               : isSubscriptionValue ? codexSubscriptionUsageModelKey(normalizeModelIdForPricing(row.model))
                 : codexApiUsageModelKey(normalizeModelIdForPricing(row.model)),
-            recordedAt, attribution: isRemoteCodexSession ? undefined : {
+            recordedAt, attribution: session.agentDeviceId ? undefined : session.remoteHostId ? sshTokenAttribution : {
               ...tokenAttribution(row, turnContext),
               ...(!(execution && codexSegmentsReliable && ledgerSegmentsForConfirm
                 .filter(segment => (segment.model ?? turnModel) === row.model)

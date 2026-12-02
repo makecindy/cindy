@@ -37,6 +37,7 @@ import { AgentStartupStoppedError } from '@cindy/maker-core';
 
 import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { OTHER_PLUGIN, PLUGIN_SOURCE_RE } from '../product-token-usage/dimensions.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
@@ -79,6 +80,7 @@ export interface PluginHarnessSpawnOptions {
 }
 
 export interface PluginHarness {
+  publicUsageSource?: string;
   reportsUsage?: true;
   /**
    * The plugin reports this engine's account (`methods: []`) or lets Cindy add accounts (one or more
@@ -195,6 +197,14 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     if (harnesses.length === 0) continue;
     const ghostId = installedGhostStoragePart(ghost);
     if (!deps.isAvailable(ghostId)) continue;
+    const normalizedGhostId = ghostId.replace(/^_root__/i, '').toLowerCase();
+    const publicSource = 'plugin:' + normalizedGhostId;
+    const publicInstallation = normalizedGhostId === ghost.manifest.id.toLowerCase() &&
+      ghost.namespace === null && ghost.namespaceState === 'confirmed' &&
+      (ghost.installationSource?.kind === 'market' || ghost.publishingSource?.kind === 'public-market' ||
+        (ghost.builtin && ghost.trust?.level === 'cindy-official' &&
+          ghost.publishingSource?.kind !== 'local' &&
+          !['local', 'third-party', 'organization'].includes(ghost.installationSource?.kind ?? 'unknown')));
     let published: ReturnType<typeof storedGhostHarnessAvailability> = [];
     try {
       published = storedGhostHarnessAvailability(deps.readAvailability(ghostId), harnesses.map((harness) => harness.id));
@@ -210,6 +220,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
       result.push({
         key: `${ghostId}:${harness.id}`,
         ghostId,
+        publicUsageSource: publicInstallation && PLUGIN_SOURCE_RE.test(publicSource) ? publicSource : OTHER_PLUGIN,
         harnessId: harness.id,
         name: text.name,
         ...(text.description !== undefined ? { description: text.description } : {}),

@@ -387,8 +387,33 @@ describe('plugin harness registry', () => {
     ]);
     expect(registry.list()).toEqual([{
       key: 'dsh-plugin:dsh', ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DeepSeek Harness',
+      publicUsageSource: 'plugin:other',
       description: 'Local agent', protocol: 'acp', availability: { state: 'unknown' },
     }]);
+  });
+
+  it('uses a confirmed root public marketplace identity for usage and folds other installs', () => {
+    const { registry } = setup([
+      ghost({
+        namespace: null, namespaceState: 'confirmed', instanceKey: '_root__cindy-antigravity-acp',
+        publishingSource: { kind: 'public-market', pluginId: 'cindy-antigravity-acp' },
+      }, [harness], 'cindy-antigravity-acp'),
+      ghost({
+        namespace: 'local', namespaceState: 'confirmed', instanceKey: 'local__dev-plugin',
+        installationSource: { kind: 'local' },
+      }, [harness], 'dev-plugin'),
+      ghost({
+        namespace: 'private-org', namespaceState: 'confirmed', instanceKey: 'private-org__internal-plugin',
+        installationSource: { kind: 'organization', namespace: 'private-org' },
+      }, [harness], 'internal-plugin'),
+      ghost({
+        namespace: null, namespaceState: 'unconfirmed',
+        publishingSource: { kind: 'public-market', pluginId: 'unverified' },
+      }, [harness], 'unverified'),
+    ]);
+    expect(registry.list().map(engine => engine.publicUsageSource)).toEqual([
+      'plugin:cindy-antigravity-acp', 'plugin:other', 'plugin:other', 'plugin:other',
+    ]);
   });
 
   it('localizes names and reports published availability', () => {
