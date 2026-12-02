@@ -1207,7 +1207,10 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   if ('vendor' in normalizedPatch && !next.remoteModelChoice && !next.agentDeviceId && !next.deviceLinkDeviceId) {
     next.localBuiltinVendor = normalizeLocalBuiltinVendor(next.vendor);
   }
-  if (currentDraft.remoteModelChoice && !next.remoteModelChoice && !('vendor' in normalizedPatch) && next.localBuiltinVendor) {
+  const clearedRemoteDefault =
+    (Boolean(currentDraft.remoteModelChoice) && !next.remoteModelChoice) ||
+    (Boolean(currentDraft.pluginEngine?.deviceId) && !next.pluginEngine);
+  if (clearedRemoteDefault && !('vendor' in normalizedPatch) && next.localBuiltinVendor) {
     next.vendor = next.localBuiltinVendor;
   }
   // 换目标设备(含本机 ↔ 被控设备、被控设备 A ↔ B)→ 丢掉 Worker 富配置,只留

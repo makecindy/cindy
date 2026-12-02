@@ -3200,7 +3200,12 @@ export async function remoteBackgroundInvoke(
     };
     verify();
     let result: Awaited<ReturnType<typeof readShareAvailabilityCatalog>>;
-    try { result = await readShareAvailabilityCatalog(share.shareId); }
+    try {
+      result = await readShareAvailabilityCatalog(
+        share.shareId,
+        options?.preSend ? { preSend: verify } : undefined,
+      );
+    }
     catch (error) {
       verify();
       if (isTemporaryProviderMetadataFailure(error)) return null;

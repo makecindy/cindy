@@ -779,6 +779,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       const preSend = () => {
         if (!authorized) throw new Error('PLUGIN_DISABLED');
       };
+      const enteredCatalog = Promise.withResolvers<void>();
       const waitGate = Promise.withResolvers<void>();
       const wireSend = vi.fn();
       const dispatch = vi.fn();
@@ -786,6 +787,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
 
       host.remoteProviders.mockImplementation(async (_deviceId: string, options?: { preSend?: () => void }) => {
         options?.preSend?.();
+        enteredCatalog.resolve();
         await waitGate.promise;
         options?.preSend?.();
         wireSend('builtin');
@@ -793,6 +795,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       });
       host.remotePlugin.mockImplementation(async (_deviceId: string, options?: { preSend?: () => void }) => {
         options?.preSend?.();
+        enteredCatalog.resolve();
         await waitGate.promise;
         options?.preSend?.();
         wireSend('acp');
@@ -805,6 +808,8 @@ describe('remote providers and ACP plugin engines for app default model', () => 
           ? changeAppDefaultModel(JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']), undefined, () => {}, undefined, preSend)
           : changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']), undefined, () => {}, undefined, preSend);
 
+      // Wait until the call has actually entered the remote catalog read and passed its initial preSend.
+      await enteredCatalog.promise;
       authorized = false;
       waitGate.resolve();
 

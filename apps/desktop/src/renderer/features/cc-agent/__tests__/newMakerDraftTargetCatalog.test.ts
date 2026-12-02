@@ -2016,3 +2016,142 @@ it('remembers an explicit remote replacement and applies the latest same-device 
   expect(dlExplicitChoiceRef.current).toBe(false);
   expect(switchVendor).toHaveBeenLastCalledWith('codex', { userSelected: true });
 });
+
+// 依据：PR #14634 第六轮复审 P2 回归（同账号远程 ACP 默认在目标电脑解除配对/关闭远程控制后须由生产清理 effect 清空并恢复原本机默认，普通断线与分享来源保持不变）。
+// 覆盖缺口：此前清理 effect 仅检查 effectiveAgentDeviceId，远程 ACP 存放在 draft.pluginEngine.deviceId（agentDeviceId 为空）导致解除配对后卡死新任务。
+// 最小失败输入（unit）：本机默认 Codex，经真实 setter 设为同账号远程 ACP，再走 NewMakerDraftRoute 清理 effect 分别验证普通断线、分享保留、解绑清理及主进程镜像与下次新任务路由。
+it('clears a same-account remote ACP default via production cleanup effect on unpair while keeping offline and share selections', async () => {
+  const storeMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => (storeMap.has(k) ? storeMap.get(k)! : null),
+    setItem: (k: string, v: string) => { storeMap.set(k, v); },
+    removeItem: (k: string) => { storeMap.delete(k); },
+  };
+  vi.stubGlobal('window', { localStorage: storage });
+  vi.stubGlobal('localStorage', storage);
+  try {
+    const ownerGen = await import('@/contexts/dataOwnerGeneration');
+    const draftStore = await import('@/state/newMakerDraft');
+    const providerMemory = await import('@/state/providerModelMemory');
+    const deviceMemory = await import('@/state/agentDeviceModelMemory');
+    const mirror = await import('@/state/appDefaultModelMirror');
+    const cache = await import('../../../../main/maker-host/newMakerDefaultsCache');
+    const { toSelectableDevices } = await import('@/hooks/useControllableDevices');
+
+    ownerGen.setDataOwnerGeneration('acp-cleanup-owner', 1);
+    draftStore.setNewMakerDraftOwner('acp-cleanup-owner');
+    providerMemory.setProviderModelMemoryOwner('acp-cleanup-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('acp-cleanup-owner');
+    draftStore.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'high' });
+    draftStore.switchVendor('codex');
+
+    const localCodex = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      fastMode: false,
+    };
+    const remoteAcp = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:gemini:cli',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'peer-b',
+    };
+    const ownerStamp = { dataOwnerId: 'acp-cleanup-owner', ownerGeneration: 1 };
+    const ownerScope = 'owner:acp-cleanup-owner';
+
+    expect(draftStore.applyAppDefaultModelSelection({
+      requestId: 'req-acp-1',
+      expectedRoute: localCodex,
+      route: remoteAcp,
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(draftStore.getDraft().agentDeviceId).toBeNull();
+    expect(draftStore.getDraft().pluginEngine).toMatchObject({
+      providerId: 'acp-plugin:gemini:cli',
+      deviceId: 'peer-b',
+      modelId: 'gemini-3-pro',
+    });
+
+    const runAcpCleanup = (selectableDevices: Array<{ deviceId: string }>, loaded = true) => {
+      effect('selected plugin engine computer is no longer selectable', {
+        draft: draftStore.getDraft(),
+        selectableDevices,
+        selectableDevicesLoaded: loaded,
+        controlledModelRoute: { catalogHostDeviceId: undefined },
+        isProviderShareAgentDeviceId,
+        patchDraft: draftStore.patchDraft,
+        log: { warn: vi.fn() },
+      })();
+    };
+
+    // 1) Transient disconnect (peer-b offline but paired): remains in selectableDevices, ACP default is preserved.
+    const offlinePeerList = toSelectableDevices([{
+      deviceId: 'peer-b',
+      name: 'Peer B',
+      platform: 'darwin',
+      app: 'cindy',
+      appVersion: '1.0.0',
+      lastSeenAt: '2026-12-01T00:00:00Z',
+      busy: false,
+      isSelf: false,
+      online: false,
+      controlEnabled: true,
+      remoteControlEnabled: false,
+    }]);
+    runAcpCleanup(offlinePeerList);
+    expect(draftStore.readAppDefaultModelRoute(draftStore.getDraft())).toEqual(remoteAcp);
+
+    // 2) Share ACP target is never cleared by the device list (governed by share authorization path).
+    const shareAcp = { ...remoteAcp, agentDeviceId: 'share:s1' };
+    expect(draftStore.applyAppDefaultModelSelection({
+      requestId: 'req-acp-share',
+      expectedRoute: remoteAcp,
+      route: shareAcp,
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    runAcpCleanup([]);
+    expect(draftStore.readAppDefaultModelRoute(draftStore.getDraft())).toEqual(shareAcp);
+
+    // 3) Same-account remote ACP on peer-b after unpair / remote control revoked -> production cleanup clears ACP
+    //    and restores original local Codex in persisted draft, main mirror, and next new-task route.
+    expect(draftStore.applyAppDefaultModelSelection({
+      requestId: 'req-acp-2',
+      expectedRoute: shareAcp,
+      route: remoteAcp,
+      ownerStamp,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    const revokedList = toSelectableDevices([{
+      deviceId: 'peer-b',
+      name: 'Peer B',
+      platform: 'darwin',
+      app: 'cindy',
+      appVersion: '1.0.0',
+      lastSeenAt: '2026-12-01T00:00:00Z',
+      busy: false,
+      isSelf: false,
+      online: true,
+      controlEnabled: true,
+      remoteControlEnabled: false,
+    }]);
+    runAcpCleanup(revokedList);
+
+    expect(draftStore.getDraft().pluginEngine).toBeNull();
+    expect(draftStore.getDraft().vendor).toBe('codex');
+    expect(draftStore.readAppDefaultModelRoute(draftStore.getDraft())).toEqual(localCodex);
+
+    const mirrored = mirror.buildNewMakerDraftMirrorPayload({ ownerStamp });
+    expect(mirrored).not.toBeNull();
+    cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, ownerScope, false);
+    expect(cache.getSelectedAppDefaultRoute(ownerScope)).toEqual(localCodex);
+    expect(cache.getSelectedNewMakerRoute(ownerScope)).toEqual(localCodex);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

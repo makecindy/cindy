@@ -363,13 +363,14 @@ async function peerRequest(
   pathname: string,
   body: unknown,
   credential?: string,
+  preSend?: () => void,
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
       body,
-      baseUrl: base,
+      baseUrl: preSend ? () => { preSend(); return base; } : base,
       // 不带本区域 Access Token，也不因对方区域的 401 刷新或登出本区域账号。
       token: null,
       skipAutoRefresh: true,
@@ -1056,12 +1057,19 @@ export const __testing = {
 };
 
 /** Same peer credential as the existing cross-region share, never the home region's access token. */
-export async function crossRegionAvailabilityRequest(shareId: string, action: string, body: unknown): Promise<unknown> {
+export async function crossRegionAvailabilityRequest(
+  shareId: string,
+  action: string,
+  body: unknown,
+  preSend?: () => void,
+): Promise<unknown> {
+  preSend?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend);
+  preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;
 }
