@@ -357,6 +357,33 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		],
 		["domain object pause is not a real wait", "const meter = { pause(ms) {} }; meter.pause(1_000);", { realWaits: 0 }],
 		["domain object sleep is not a real wait", "const sleeper = { sleep(ms) {} }; sleeper.sleep(1_000);", { realWaits: 0 }],
+		// shortRealWaits (10ms-99ms real waits outside fake timers)
+		["10ms real timeout counts as shortRealWaits", "await new Promise(r => setTimeout(r, 10));", { realWaits: 0, shortRealWaits: 1 }],
+		["half-fake clock with Date.now spy and 20ms timeout counts as shortRealWaits", "vi.spyOn(Date, 'now').mockReturnValue(1_000); await new Promise(r => setTimeout(r, 20));", { realWaits: 0, shortRealWaits: 1 }],
+		["99ms timers/promises wait counts as shortRealWaits", "import { setTimeout as delay } from 'node:timers/promises'; await delay(99);", { realWaits: 0, shortRealWaits: 1 }],
+		["100ms timeout stays in realWaits, not shortRealWaits", "await new Promise(r => setTimeout(r, 100));", { realWaits: 1, shortRealWaits: 0 }],
+		["0ms macrotask flush and <10ms waits stay out of shortRealWaits", "setTimeout(done, 0); setTimeout(done, 9);", { realWaits: 0, shortRealWaits: 0 }],
+		["justified short real wait is exempt", "// real-wait: kernel pipe flush\nawait new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
+		["fake timers exempt short real waits", "vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
+		// nonBigintInode (stat/lstat/fstat .ino reads without { bigint: true })
+		["inline fs.statSync().ino without bigint counts", "import fs from 'node:fs'; expect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
+		["inline named lstatSync().ino without bigint counts", "import { lstatSync } from 'node:fs'; const id = lstatSync(p).ino;", { nonBigintInode: 1 }],
+		["async fs.promises.stat().ino without bigint counts", "import fs from 'node:fs'; const id = (await fs.promises.stat(p)).ino;", { nonBigintInode: 1 }],
+		["fs/promises named stat().ino without bigint counts", "import { stat } from 'node:fs/promises'; const s = await stat(p); expect(s.ino).toBe(1);", { nonBigintInode: 1 }],
+		["destructured ino from non-bigint fstatSync counts", "import { fstatSync } from 'node:fs'; const { ino } = fstatSync(fd);", { nonBigintInode: 1 }],
+		["explicit throwIfNoEntry without bigint still counts", "import fs from 'node:fs'; const st = fs.statSync(p, { throwIfNoEntry: false }); expect(st?.ino).toBe(1);", { nonBigintInode: 1 }],
+		["explicit bigint: false counts", "import fs from 'node:fs'; expect(fs.statSync(p, { bigint: false }).ino).toBe(1);", { nonBigintInode: 1 }],
+		["inline bigint: true is safe", "import fs from 'node:fs'; expect(fs.statSync(p, { bigint: true }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["bound variable with bigint: true and other options is safe", "import { lstatSync } from 'node:fs'; const st = lstatSync(p, { throwIfNoEntry: false, bigint: true }); expect(st?.ino).toBe(1n);", { nonBigintInode: 0 }],
+		["forwarded dynamic options parameter is not flagged", "import { statSync } from 'node:fs'; function wrap(file, options) { return statSync(file, options).ino; }", { nonBigintInode: 0 }],
+		["spread options object is not flagged", "import { statSync } from 'node:fs'; const st = statSync(file, { ...opts }); expect(st.ino).toBe(1n);", { nonBigintInode: 0 }],
+		["reading size or mtimeMs without .ino is not flagged", "import fs from 'node:fs'; const st = fs.statSync(p); expect(st.size).toBe(1);", { nonBigintInode: 0 }],
+		["shadowed local statSync or fs parameter is not flagged", "import fs from 'node:fs'; function check(fs) { return fs.statSync(p).ino; } const statSync = () => ({ ino: 1 }); statSync(p).ino;", { nonBigintInode: 0 }],
+		["reassigned stat variable overwritten with bigint: true is not flagged", "import { statSync } from 'node:fs'; let st = statSync(p); st = statSync(p, { bigint: true }); expect(st.ino).toBe(1n);", { nonBigintInode: 0 }],
+		["reassigned fs alias overwritten with local fake is not flagged", "import fs from 'node:fs'; let api = fs; api = { statSync: () => ({ ino: 1 }) }; expect(api.statSync(p).ino).toBe(1);", { nonBigintInode: 0 }],
+		["computed string literal bigint: true key is safe", "import fs from 'node:fs'; expect(fs.statSync(p, { ['bigint']: true }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["getter bigint option is treated conservatively as dynamic", "import fs from 'node:fs'; expect(fs.statSync(p, { get bigint() { return true; } }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["comment justification does not exempt nonBigintInode", "import fs from 'node:fs';\n// non-bigint-inode: legacy\nexpect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
 	];
 	for (const [name, source, expected] of cases) {
 		const result = scanTestSource(source);
@@ -394,12 +421,12 @@ test("repository scan grants source exemptions only to explicit script contracts
 			appRead + "vi.resetModules(); setTimeout(done, 100);");
 		fs.writeFileSync(path.join(dbDir, "ordinary.test.ts"), appRead);
 		assert.deepEqual(await scanRepository(root), {
-			"apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts": { resetModules: 1, realWaits: 1, sourceReads: 0 },
-			"apps/desktop/src/main/localDb/__tests__/ordinary.test.ts": { resetModules: 0, realWaits: 0, sourceReads: 1 },
-			"scripts/__tests__/dev-docs-contract.test.mjs": { resetModules: 1, realWaits: 1, sourceReads: 0 },
-			...Object.fromEntries(designContracts.map(file => ["scripts/__tests__/" + file, { resetModules: 1, realWaits: 1, sourceReads: 0 }])),
-			"scripts/__tests__/ordinary.test.mjs": { resetModules: 0, realWaits: 0, sourceReads: 1 },
-			"scripts/__tests__/runner.test.mjs": { resetModules: 1, realWaits: 1, sourceReads: 1 },
+			"apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts": { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 0, nonBigintInode: 0 },
+			"apps/desktop/src/main/localDb/__tests__/ordinary.test.ts": { resetModules: 0, realWaits: 0, shortRealWaits: 0, sourceReads: 1, nonBigintInode: 0 },
+			"scripts/__tests__/dev-docs-contract.test.mjs": { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 0, nonBigintInode: 0 },
+			...Object.fromEntries(designContracts.map(file => ["scripts/__tests__/" + file, { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 0, nonBigintInode: 0 }])),
+			"scripts/__tests__/ordinary.test.mjs": { resetModules: 0, realWaits: 0, shortRealWaits: 0, sourceReads: 1, nonBigintInode: 0 },
+			"scripts/__tests__/runner.test.mjs": { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 1, nonBigintInode: 0 },
 		});
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
@@ -464,6 +491,13 @@ test("compareWithBaseline only lets counts stay or shrink", () => {
 		assert.deepEqual(JSON.parse(fs.readFileSync(baselinePath, "utf8")).files,
 			{ [relativeTestPath]: { sourceReads: 1 } });
 		assert.equal(cli().status, 0);
+		// Even before the bootstrapped baseline reaches the trusted Git base, a
+		// second --update must refuse to raise counts already recorded locally.
+		writeReads(2);
+		const raisedAfterBootstrap = cli(["--update"]);
+		assert.notEqual(raisedAfterBootstrap.status, 0);
+		assert.match(output(raisedAfterBootstrap), /refusing to raise sourceReads/i);
+		writeReads(1);
 		const trusted = commit();
 		git("update-ref", "refs/remotes/origin/main", trusted);
 		writeReads(2);
@@ -522,6 +556,105 @@ test("compareWithBaseline only lets counts stay or shrink", () => {
 			assert.notEqual(missing.status, 0);
 			assert.match(output(missing), /trusted.*base/i);
 		}
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("introducing new hygiene rules adopts current debt while locking legacy and subsequent counts", () => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-hygiene-new-rules-")));
+	const baselinePath = path.join(root, "scripts", "test-hygiene-baseline.json");
+	const testPath = path.join(root, "apps", "sample", "sample.test.ts");
+	const relativeTestPath = "apps/sample/sample.test.ts";
+	const scriptPath = path.join(root, "scripts", "check-test-hygiene.mjs");
+	const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
+	const parserModules = path.dirname(path.dirname(path.dirname(requireDesktop.resolve("typescript"))));
+	const environment = { ...process.env, CI: "", GITHUB_EVENT_PATH: "", GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", GITHUB_SHA: "", NODE_PATH: parserModules };
+	for (const key of Object.keys(environment)) if (key.startsWith("GIT_")) delete environment[key];
+	const git = (...args) => execFileSync("git", args, { cwd: root, env: environment, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+	const commit = () => { git("add", "."); git("-c", "user.name=Hygiene Test", "-c", "user.email=hygiene@example.invalid", "commit", "-s", "-qm", "fixture"); return git("rev-parse", "HEAD"); };
+	const cli = (args = [], extraEnv = {}) => spawnSync(process.execPath, [scriptPath, ...args], { cwd: root, env: { ...environment, ...extraEnv }, encoding: "utf8" });
+	const output = result => (result.stdout ?? "") + (result.stderr ?? "");
+	try {
+		fs.mkdirSync(path.dirname(testPath), { recursive: true });
+		fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+		fs.copyFileSync(fileURLToPath(new URL("../check-test-hygiene.mjs", import.meta.url)), scriptPath);
+		fs.writeFileSync(path.join(root, "scripts", "test-workspaces.config.mjs"), "export default { workspaces: [] };");
+		const baseSource = [
+			"import fs from 'node:fs';",
+			"readFileSync(resolve(process.cwd(), 'src/input.ts'), 'utf8');",
+			"setTimeout(done, 25);",
+			"expect(fs.statSync('a').ino).toBe(1);",
+		].join("\n");
+		fs.writeFileSync(testPath, baseSource);
+		// Trusted base uses legacy JSON format without `rules`: only the 3 legacy rules are tracked.
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			description: "legacy",
+			files: { [relativeTestPath]: { sourceReads: 1 } },
+		}, null, 2));
+		git("init", "-q", "-b", "main");
+		const legacyTrusted = commit();
+		git("update-ref", "refs/remotes/origin/main", legacyTrusted);
+
+		// Before adopting the new rules into the baseline, the check must fail on the new hits.
+		const beforeAdopt = cli();
+		assert.notEqual(beforeAdopt.status, 0);
+		assert.match(output(beforeAdopt), /shortRealWaits/);
+		assert.match(output(beforeAdopt), /nonBigintInode/);
+
+		// Raising a legacy rule during new-rule adoption must still fail.
+		fs.writeFileSync(testPath, baseSource + "\nreadFileSync(resolve(process.cwd(), 'src/input2.ts'), 'utf8');");
+		const raisedLegacy = cli(["--update"]);
+		assert.notEqual(raisedLegacy.status, 0);
+		assert.match(output(raisedLegacy), /refusing to raise sourceReads/i);
+
+		// With legacy counts intact, --update adopts only the new rules' current debt and records `rules`.
+		fs.writeFileSync(testPath, baseSource);
+		const adopted = cli(["--update"]);
+		assert.equal(adopted.status, 0, output(adopted));
+		const adoptedBody = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+		assert.deepEqual(adoptedBody.rules, ["resetModules", "realWaits", "shortRealWaits", "sourceReads", "nonBigintInode"]);
+		assert.deepEqual(adoptedBody.files, {
+			[relativeTestPath]: { shortRealWaits: 1, sourceReads: 1, nonBigintInode: 1 },
+		});
+		assert.equal(cli().status, 0, output(cli()));
+
+		// Even before merge, inflating a newly introduced rule above actual scan counts must fail.
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			...adoptedBody,
+			files: { [relativeTestPath]: { shortRealWaits: 2, sourceReads: 1, nonBigintInode: 1 } },
+		}, null, 2));
+		const inflatedNew = cli();
+		assert.notEqual(inflatedNew.status, 0);
+		assert.match(output(inflatedNew), /tightened/i);
+
+		// Restore clean adopted baseline and promote it to trusted base.
+		fs.writeFileSync(baselinePath, JSON.stringify(adoptedBody, null, 2));
+		const promotedTrusted = commit();
+		git("update-ref", "refs/remotes/origin/main", promotedTrusted);
+
+		// Once promoted, raising a new rule (via JSON edit or --update) is rejected just like legacy rules.
+		fs.writeFileSync(testPath, baseSource + "\nexpect(fs.statSync('b').ino).toBe(2);");
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			...adoptedBody,
+			files: { [relativeTestPath]: { shortRealWaits: 1, sourceReads: 1, nonBigintInode: 2 } },
+		}, null, 2));
+		for (const args of [[], ["--update"]]) {
+			const raisedNew = cli(args);
+			assert.notEqual(raisedNew.status, 0, `expected failure for ${JSON.stringify(args)}`);
+			assert.match(output(raisedNew), /baseline.*(?:increase|raise)|refusing to raise/i);
+		}
+
+		// Dropping a tracked rule from workspace `rules` metadata must be rejected.
+		fs.writeFileSync(testPath, baseSource);
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			...adoptedBody,
+			rules: ["resetModules", "realWaits", "sourceReads"],
+			files: { [relativeTestPath]: { sourceReads: 1 } },
+		}, null, 2));
+		const droppedRule = cli();
+		assert.notEqual(droppedRule.status, 0);
+		assert.match(output(droppedRule), /invalid baseline rules/i);
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}

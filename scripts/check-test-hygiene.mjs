@@ -4,20 +4,26 @@
 // 跑：node scripts/check-test-hygiene.mjs            检查（CI 阻断）
 //     node scripts/check-test-hygiene.mjs --update   把基线收紧到当前计数（只降不升）
 //
-// 以下三条单测规则按基线计数，结果与机器快慢无关：
-//   reset-modules  每次 vi.resetModules() 都会让后续 import 重新求值整条模块链。
-//                  codexProxyHost.test.ts 逐用例重置时 285 条用例耗时 105s，不重置只要 7s。
-//                  新增调用必须在上一行写 `// reset-modules: <被隔离的模块状态>`。
-//                  beforeEach/afterEach 及其准备、清理 helper 不接受理由豁免。
-//   real-wait      单测里 ≥100ms 的真实 setTimeout / sleep 既拖慢 CI 又制造时序抖动；
-//                  改用 vi.useFakeTimers() 或等待真实事件。确需真实等待时上一行写
-//                  `// real-wait: <原因>`。已切换为 fake timers 的区间不计。
-//   source-read    普通单测读取生产源码文本做字面量断言。这类静态契约只能进对应包的
-//                  guard tier（scripts/test-workspaces.config.mjs），不接受理由豁免。
+// 以下五条单测规则按基线计数，结果与机器快慢无关：
+//   reset-modules    每次 vi.resetModules() 都会让后续 import 重新求值整条模块链。
+//                    codexProxyHost.test.ts 逐用例重置时 285 条用例耗时 105s，不重置只要 7s。
+//                    新增调用必须在上一行写 `// reset-modules: <被隔离的模块状态>`。
+//                    beforeEach/afterEach 及其准备、清理 helper 不接受理由豁免。
+//   real-wait        单测里 ≥100ms 的真实 setTimeout / sleep 既拖慢 CI 又制造时序抖动；
+//                    改用 vi.useFakeTimers() 或等待真实事件。确需真实等待时上一行写
+//                    `// real-wait: <原因>`。已切换为 fake timers 的区间不计。
+//   short-real-wait  单测里 10ms–99ms 的真实 setTimeout / sleep 同样会制造时序竞态（尤其
+//                    混用 Date.now() mock 与真实短定时器时）；改用 vi.useFakeTimers() 或
+//                    显式事件/Promise gate。确需真实等待时上一行写 `// real-wait: <原因>`。
+//   source-read      普通单测读取生产源码文本做字面量断言。这类静态契约只能进对应包的
+//                    guard tier（scripts/test-workspaces.config.mjs），不接受理由豁免。
+//   non-bigint-inode 单测调用 fs.stat*/lstat*/fstat* 未显式传 `{ bigint: true }` 却读取
+//                    `.ino`。Windows NTFS 64 位 inode 会丢失 Number 精度，不接受理由豁免。
 //
-// 存量计数记在 scripts/test-hygiene-baseline.json，只允许减少：某文件的计数超过基线、
-// 或基线外的文件出现未豁免的命中，都会失败。门禁对照可信 Git 基准拒绝基线上调，
-// 手改 JSON 与 `--update` 均不能绕过；只有确认基准提交还没有基线文件时才首次登记。
+// 存量计数与已跟踪规则清单记在 scripts/test-hygiene-baseline.json，只允许减少：某文件的
+// 计数超过基线、或基线外的文件出现未豁免的命中，都会失败。门禁对照可信 Git 基准拒绝已跟踪
+// 规则的基线上调，手改 JSON 与 `--update` 均不能绕过；仅在基准提交还没有基线文件、或首次
+// 引入基准尚未登记的新规则时，才允许为该新规则登记当前实际存量。
 // 另查 apps/host 下的测试、脚本和夹具：按名称或路径结束进程直接报错，不可加入基线。
 
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -34,7 +40,9 @@ const SCAN_ROOTS = ['apps', 'packages', 'scripts'];
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'out', 'build', 'coverage', '.vite', '.expo', '.turbo']);
 export const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const NON_UNIT_TEST = /(?:^|[-.])(?:integration|e2e|git-integration)\.(?:test|spec)\.|\.bench\./;
-export const RULES = ['resetModules', 'realWaits', 'sourceReads'];
+export const LEGACY_RULES = ['resetModules', 'realWaits', 'sourceReads'];
+export const RULES = ['resetModules', 'realWaits', 'shortRealWaits', 'sourceReads', 'nonBigintInode'];
+const SHORT_REAL_WAIT_MIN_MS = 10;
 const REAL_WAIT_MIN_MS = 100;
 const REAL_WAIT_NAMES = new Set(['sleep', 'delay', 'wait', 'waitMs', 'pause']);
 // These exact root-runner suites own cross-file contracts that cannot execute
@@ -761,13 +769,276 @@ function timerStateAt(index, timerEvents, scopes) {
 function countRealWaits(code, lines, sourceCode = code) {
   const timerEvents = [];
   const scopes = /\buse(?:Fake|Real)Timers\b/.test(sourceCode) ? timerScopes(sourceCode, timerEvents) : [];
-  let count = 0;
+  let realWaits = 0;
+  let shortRealWaits = 0;
   const waits = staticWaitCalls(sourceCode).sort((a, b) => a.index - b.index);
   for (const wait of waits) {
     if (timerStateAt(wait.clockIndex ?? wait.index, timerEvents, scopes)) continue;
-    if (wait.duration < REAL_WAIT_MIN_MS) continue;
+    if (wait.duration < SHORT_REAL_WAIT_MIN_MS) continue;
     const line = lineOf(code, wait.index);
-    if (!hasJustification(lines, line, 'real-wait')) count += 1;
+    if (hasJustification(lines, line, 'real-wait')) continue;
+    if (wait.duration >= REAL_WAIT_MIN_MS) realWaits += 1;
+    else shortRealWaits += 1;
+  }
+  return { realWaits, shortRealWaits };
+}
+
+const STAT_METHODS = /^(?:l?stat|fstat)(?:Sync)?$/;
+const PROMISE_STAT_METHODS = /^(?:l?stat|fstat)$/;
+
+/** Count `.ino` reads derived from `node:fs` / `node:fs/promises` stat calls
+ * that do not explicitly pass `{ bigint: true }`. Dynamic option forwarding
+ * (e.g. wrapper/spy helpers) and shadowed local bindings are ignored to keep
+ * false positives near zero.
+ */
+function countNonBigintInodes(sourceCode) {
+  if (!/\bino\b/.test(sourceCode) || !/\b(?:l?stat|fstat)(?:Sync)?\b/.test(sourceCode)) return 0;
+  const ts = typescript ??= requireDesktop('typescript');
+  const source = parseTestSource(ts, sourceCode);
+  const scopes = new WeakMap();
+  const calls = [];
+  const propertyAccesses = [];
+  const elementAccesses = [];
+  const bindingElements = [];
+  const variableDeclarations = [];
+  const assignments = [];
+  const isFunction = node => ts.isFunctionLike(node) && Boolean(node.body);
+  const isAssignmentOperator = kind => kind === ts.SyntaxKind.EqualsToken
+    || kind === ts.SyntaxKind.QuestionQuestionEqualsToken
+    || kind === ts.SyntaxKind.BarBarEqualsToken
+    || kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken;
+  function declare(name, declaration, scope) {
+    if (ts.isIdentifier(name)) scope.bindings.set(name.text, declaration);
+    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const element of name.elements) {
+        if (ts.isBindingElement(element)) declare(element.name, element, scope);
+      }
+    }
+  }
+  function collect(node, scope) {
+    if (ts.isFunctionDeclaration(node) && node.name) scope.bindings.set(node.name.text, node);
+    if (ts.isSourceFile(node) || ts.isBlock(node) || isFunction(node) || ts.isCatchClause(node) || ts.isForOfStatement(node)) {
+      scope = { parent: scope, bindings: new Map() };
+    }
+    scopes.set(node, scope);
+    if (isFunction(node)) {
+      if (node.name && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node))) scope.bindings.set(node.name.text, node);
+      for (const parameter of node.parameters) declare(parameter.name, parameter, scope);
+    }
+    if (ts.isVariableDeclaration(node)) {
+      declare(node.name, node, scope);
+      variableDeclarations.push(node);
+    }
+    if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node) || (ts.isImportClause(node) && node.name)) {
+      scope.bindings.set(node.name.text, node);
+    }
+    if (ts.isCallExpression(node)) calls.push(node);
+    if (ts.isPropertyAccessExpression(node)) propertyAccesses.push(node);
+    if (ts.isElementAccessExpression(node)) elementAccesses.push(node);
+    if (ts.isBindingElement(node)) bindingElements.push(node);
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) assignments.push(node.left);
+    ts.forEachChild(node, child => collect(child, scope));
+  }
+  collect(source, null);
+  function binding(identifier) {
+    for (let scope = scopes.get(identifier); scope; scope = scope.parent) {
+      if (scope.bindings.has(identifier.text)) return scope.bindings.get(identifier.text);
+    }
+    return null;
+  }
+  function unwrap(node) {
+    while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node))) {
+      node = node.expression;
+    }
+    return node;
+  }
+  const reassignedBindings = new Set();
+  function markAssigned(target) {
+    target = unwrap(target);
+    if (!target) return;
+    if (ts.isIdentifier(target)) {
+      const bound = binding(target);
+      if (bound) reassignedBindings.add(bound);
+    } else if (ts.isObjectLiteralExpression(target)) {
+      for (const prop of target.properties) {
+        if (ts.isShorthandPropertyAssignment(prop)) markAssigned(prop.name);
+        else if (ts.isPropertyAssignment(prop)) markAssigned(prop.initializer);
+        else if (ts.isSpreadAssignment(prop)) markAssigned(prop.expression);
+      }
+    } else if (ts.isArrayLiteralExpression(target)) {
+      for (const elem of target.elements) {
+        if (ts.isSpreadElement(elem)) markAssigned(elem.expression);
+        else markAssigned(elem);
+      }
+    }
+  }
+  for (const lhs of assignments) markAssigned(lhs);
+  const propertyName = node => {
+    if (!node) return null;
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isComputedPropertyName(node)) {
+      const expr = unwrap(node.expression);
+      return expr && ts.isStringLiteralLike(expr) ? expr.text : null;
+    }
+    return null;
+  };
+  function importModuleKind(bound) {
+    let declaration = bound;
+    while (declaration && !ts.isImportDeclaration(declaration)) declaration = declaration.parent;
+    if (!declaration || declaration.importClause?.isTypeOnly || bound.isTypeOnly) return null;
+    if (!ts.isStringLiteral(declaration.moduleSpecifier)) return null;
+    const spec = declaration.moduleSpecifier.text;
+    if (/^(?:node:)?fs$/.test(spec)) return 'fs';
+    if (/^(?:node:)?fs\/promises$/.test(spec)) return 'fs-promises';
+    return null;
+  }
+  function requireModuleKind(node) {
+    node = unwrap(node);
+    if (!node || !ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'require') return null;
+    const arg = node.arguments[0];
+    if (!arg || !ts.isStringLiteralLike(arg)) return null;
+    if (/^(?:node:)?fs$/.test(arg.text)) return 'fs';
+    if (/^(?:node:)?fs\/promises$/.test(arg.text)) return 'fs-promises';
+    return null;
+  }
+  function fsOwnerKind(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return null;
+    seen = new Set(seen).add(node);
+    const reqKind = requireModuleKind(node);
+    if (reqKind) return reqKind;
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === 'promises' && fsOwnerKind(node.expression, seen) === 'fs') return 'fs-promises';
+      if (node.name.text === 'default') return fsOwnerKind(node.expression, seen);
+      return null;
+    }
+    if (!ts.isIdentifier(node)) return null;
+    const bound = binding(node);
+    if (!bound) return null;
+    if (ts.isNamespaceImport(bound) || ts.isImportClause(bound)) return importModuleKind(bound);
+    if (ts.isImportSpecifier(bound)) {
+      const imported = bound.propertyName?.text ?? bound.name.text;
+      if (imported === 'promises' && importModuleKind(bound) === 'fs') return 'fs-promises';
+      return null;
+    }
+    if (ts.isVariableDeclaration(bound) && bound.initializer && !reassignedBindings.has(bound)) return fsOwnerKind(bound.initializer, seen);
+    if (ts.isBindingElement(bound) && ts.isObjectBindingPattern(bound.parent) && !bound.dotDotDotToken && !reassignedBindings.has(bound)) {
+      const key = propertyName(bound.propertyName ?? bound.name);
+      const owner = bound.parent.parent;
+      if (key === 'promises' && ts.isVariableDeclaration(owner) && owner.initializer && fsOwnerKind(owner.initializer, seen) === 'fs') {
+        return 'fs-promises';
+      }
+    }
+    return null;
+  }
+  function isFsStatFunction(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return false;
+    seen = new Set(seen).add(node);
+    if (ts.isPropertyAccessExpression(node) || (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression))) {
+      const prop = ts.isPropertyAccessExpression(node) ? node.name.text : node.argumentExpression.text;
+      const owner = fsOwnerKind(node.expression, seen);
+      if (owner === 'fs') return STAT_METHODS.test(prop);
+      if (owner === 'fs-promises') return PROMISE_STAT_METHODS.test(prop);
+      return false;
+    }
+    if (!ts.isIdentifier(node)) return false;
+    const bound = binding(node);
+    if (!bound) return false;
+    if (ts.isImportSpecifier(bound)) {
+      const imported = bound.propertyName?.text ?? bound.name.text;
+      const mod = importModuleKind(bound);
+      if (mod === 'fs') return STAT_METHODS.test(imported);
+      if (mod === 'fs-promises') return PROMISE_STAT_METHODS.test(imported);
+      return false;
+    }
+    if (ts.isVariableDeclaration(bound) && bound.initializer && !reassignedBindings.has(bound)) return isFsStatFunction(bound.initializer, seen);
+    if (ts.isBindingElement(bound) && ts.isObjectBindingPattern(bound.parent) && !bound.dotDotDotToken && !reassignedBindings.has(bound)) {
+      const key = propertyName(bound.propertyName ?? bound.name);
+      const owner = bound.parent.parent;
+      if (!key || !ts.isVariableDeclaration(owner) || !owner.initializer) return false;
+      const mod = fsOwnerKind(owner.initializer, seen);
+      if (mod === 'fs') return STAT_METHODS.test(key);
+      if (mod === 'fs-promises') return PROMISE_STAT_METHODS.test(key);
+    }
+    return false;
+  }
+  function isMissingBigintOption(call) {
+    if (call.arguments.length < 2) return true;
+    const option = unwrap(call.arguments[1]);
+    if (!option) return true;
+    if (option.kind === ts.SyntaxKind.UndefinedKeyword || option.kind === ts.SyntaxKind.NullKeyword) return true;
+    if (!ts.isObjectLiteralExpression(option)) return false;
+    let bigintProp = null;
+    for (const property of option.properties) {
+      if (ts.isSpreadAssignment(property)) return false;
+      if (ts.isShorthandPropertyAssignment(property)) {
+        if (property.name.text === 'bigint') return false;
+        continue;
+      }
+      const key = propertyName(property.name);
+      if (key === null) return false;
+      if (key !== 'bigint') continue;
+      if (ts.isPropertyAssignment(property)) bigintProp = property;
+      else return false;
+    }
+    if (!bigintProp) return true;
+    const value = unwrap(bigintProp.initializer);
+    if (value?.kind === ts.SyntaxKind.TrueKeyword) return false;
+    if (value?.kind === ts.SyntaxKind.FalseKeyword) return true;
+    return false;
+  }
+  const nonBigintStatCalls = new Set();
+  for (const call of calls) {
+    if (isFsStatFunction(call.expression) && isMissingBigintOption(call)) nonBigintStatCalls.add(call);
+  }
+  if (nonBigintStatCalls.size === 0) return 0;
+
+  function isNonBigintStatExpr(node) {
+    node = unwrap(node);
+    if (!node) return false;
+    if (nonBigintStatCalls.has(node)) return true;
+    if (ts.isConditionalExpression(node)) {
+      const whenTrue = unwrap(node.whenTrue);
+      const whenFalse = unwrap(node.whenFalse);
+      const isNullish = expr => expr && (expr.kind === ts.SyntaxKind.NullKeyword || expr.kind === ts.SyntaxKind.UndefinedKeyword);
+      if (isNonBigintStatExpr(whenTrue) && (isNullish(whenFalse) || isNonBigintStatExpr(whenFalse))) return true;
+      if (isNonBigintStatExpr(whenFalse) && isNullish(whenTrue)) return true;
+    }
+    return false;
+  }
+
+  const nonBigintStatVars = new Set();
+  for (const decl of variableDeclarations) {
+    if (ts.isIdentifier(decl.name) && decl.initializer && !reassignedBindings.has(decl) && isNonBigintStatExpr(decl.initializer)) {
+      nonBigintStatVars.add(decl);
+    }
+  }
+
+  let count = 0;
+  for (const access of propertyAccesses) {
+    if (access.name.text !== 'ino') continue;
+    const target = unwrap(access.expression);
+    if (isNonBigintStatExpr(target) || (ts.isIdentifier(target) && nonBigintStatVars.has(binding(target)))) {
+      count += 1;
+    }
+  }
+  for (const access of elementAccesses) {
+    if (!ts.isStringLiteralLike(access.argumentExpression) || access.argumentExpression.text !== 'ino') continue;
+    const target = unwrap(access.expression);
+    if (isNonBigintStatExpr(target) || (ts.isIdentifier(target) && nonBigintStatVars.has(binding(target)))) {
+      count += 1;
+    }
+  }
+  for (const elem of bindingElements) {
+    if (!ts.isObjectBindingPattern(elem.parent) || elem.dotDotDotToken) continue;
+    if (propertyName(elem.propertyName ?? elem.name) !== 'ino') continue;
+    const owner = elem.parent.parent;
+    if (!ts.isVariableDeclaration(owner) || !owner.initializer) continue;
+    const target = unwrap(owner.initializer);
+    if (isNonBigintStatExpr(target) || (ts.isIdentifier(target) && nonBigintStatVars.has(binding(target)))) {
+      count += 1;
+    }
   }
   return count;
 }
@@ -1277,7 +1548,8 @@ export function scanTestSource(source, { isGuard = false } = {}) {
   const lines = source.split(/\r?\n/);
   const executableCode = maskStrings(code);
   const resetModules = countModuleResets(code, lines);
-  const realWaits = countRealWaits(executableCode, lines, code);
+  const { realWaits, shortRealWaits } = countRealWaits(executableCode, lines, code);
+  const nonBigintInode = countNonBigintInodes(code);
   let sourceReads = 0;
   if (!isGuard && /\breadFile(?:Sync)?\b|\?raw/.test(code)) {
     const normalized = normalizeSourceReads(code);
@@ -1289,7 +1561,7 @@ export function scanTestSource(source, { isGuard = false } = {}) {
       if (match[2].endsWith('?raw') || isSourcePathLiteral(normalized.code, match, sourceReadHelpers, anchorNames)) sourceReads += 1;
     }
   }
-  return { resetModules, realWaits, sourceReads };
+  return { resetModules, realWaits, shortRealWaits, sourceReads, nonBigintInode };
 }
 
 function walk(dir, out) {
@@ -1410,19 +1682,19 @@ export async function scanRepository(root = ROOT) {
 }
 
 /** Compare current counts with the ratchet baseline. */
-export function compareWithBaseline(counts, baseline) {
+export function compareWithBaseline(counts, baseline, rules = RULES) {
   const violations = [];
   const tightenable = [];
   for (const [file, current] of Object.entries(counts)) {
     const allowed = baseline[file] ?? {};
-    for (const rule of RULES) {
+    for (const rule of rules) {
       const limit = allowed[rule] ?? 0;
-      if (current[rule] > limit) violations.push({ file, rule, current: current[rule], limit });
+      if ((current[rule] ?? 0) > limit) violations.push({ file, rule, current: current[rule] ?? 0, limit });
     }
   }
   for (const [file, allowed] of Object.entries(baseline)) {
     const current = counts[file] ?? {};
-    if (RULES.some((rule) => (current[rule] ?? 0) < (allowed[rule] ?? 0))) tightenable.push(file);
+    if (rules.some((rule) => (current[rule] ?? 0) < (allowed[rule] ?? 0))) tightenable.push(file);
   }
   return { violations, tightenable };
 }
@@ -1430,7 +1702,9 @@ export function compareWithBaseline(counts, baseline) {
 const HINTS = {
   resetModules: 'beforeEach/afterEach 及其准备、清理 helper 禁止重载模块，写理由也不豁免；显式重启边界上一行写 `// reset-modules: <原因>`；优先用生产代码的 dispose/reset 或依赖注入',
   realWaits: '改用 vi.useFakeTimers() 或等待真实事件；确需真实等待时上一行写 `// real-wait: <原因>`',
+  shortRealWaits: '10ms–99ms 的真实 setTimeout/sleep 同样容易制造时序竞态；改用 vi.useFakeTimers() 或显式事件/Promise gate，确需真实等待时上一行写 `// real-wait: <原因>`',
   sourceReads: '普通单测不得读取源码文本做字面量断言；改为经生产入口验证行为，纯跨文件契约移入对应包的 guard tier',
+  nonBigintInode: '跨平台物理文件身份比较强制使用 `stat`/`lstat`/`fstat` 的 `{ bigint: true }`，禁止用 Number 比较 `.ino`（Windows 64 位 inode 会丢失精度；不接受理由豁免）',
 };
 
 function parseBaseline(text, label) {
@@ -1438,16 +1712,31 @@ function parseBaseline(text, label) {
   try { body = JSON.parse(text); } catch { throw new Error('invalid baseline JSON: ' + label); }
   const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   if (!record(body) || !record(body.files)) throw new Error('invalid baseline files: ' + label);
-  for (const [file, rules] of Object.entries(body.files)) {
-    if (!record(rules) || Object.entries(rules).some(([rule, count]) => !RULES.includes(rule) || !Number.isSafeInteger(count) || count < 0)) {
+  let rules;
+  if (body.rules === undefined) {
+    rules = [...LEGACY_RULES];
+  } else {
+    if (!Array.isArray(body.rules) || body.rules.length === 0) throw new Error('invalid baseline rules: ' + label);
+    const seen = new Set();
+    for (const rule of body.rules) {
+      if (typeof rule !== 'string' || !RULES.includes(rule) || seen.has(rule)) {
+        throw new Error('invalid baseline rules: ' + label);
+      }
+      seen.add(rule);
+    }
+    rules = [...body.rules];
+  }
+  const trackedSet = new Set(rules);
+  for (const [file, fileRules] of Object.entries(body.files)) {
+    if (!record(fileRules) || Object.entries(fileRules).some(([rule, count]) => !trackedSet.has(rule) || !Number.isSafeInteger(count) || count < 0)) {
       throw new Error('invalid baseline limits: ' + label + ' (' + file + ')');
     }
   }
-  return body.files;
+  return { files: body.files, rules };
 }
 
 function readBaseline() {
-  if (!existsSync(BASELINE_PATH)) return {};
+  if (!existsSync(BASELINE_PATH)) return { files: {}, rules: [] };
   return parseBaseline(readFileSync(BASELINE_PATH, 'utf8'), BASELINE_REL);
 }
 
@@ -1472,17 +1761,19 @@ function readTrustedBaseline() {
   }
   // Only a successfully read commit with no baseline path is first adoption.
   // Missing refs/history and Git failures must never silently bootstrap.
-  if (!entry) return { files: null, commit };
+  if (!entry) return { files: null, rules: [], commit };
   let text;
   try { text = git(['show', commit + ':' + BASELINE_REL]); }
   catch { throw new Error('trusted Git baseline cannot be read: ' + commit); }
-  return { files: parseBaseline(text, 'trusted ' + commit), commit };
+  const parsed = parseBaseline(text, 'trusted ' + commit);
+  return { files: parsed.files, rules: parsed.rules, commit };
 }
 
 function writeBaseline(files) {
   const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)));
   const body = {
     description: 'Ratchet baseline for scripts/check-test-hygiene.mjs. Counts may only go down; see engineering-conventions.md §3.2.',
+    rules: [...RULES],
     files: sorted,
   };
   writeFileSync(BASELINE_PATH, `${JSON.stringify(body, null, 2)}\n`);
@@ -1491,14 +1782,19 @@ function writeBaseline(files) {
 export async function main(args = process.argv.slice(2)) {
   const trusted = readTrustedBaseline();
   const hasBaseline = existsSync(BASELINE_PATH);
-  const baseline = readBaseline();
+  const baselineData = readBaseline();
+  const baseline = baselineData.files;
   if (!hasBaseline && (trusted.files !== null || !args.includes('--update'))) throw new Error('baseline is missing: ' + BASELINE_REL);
   if (trusted.files === null) console.log('[test-hygiene] bootstrap: trusted base ' + trusted.commit + ' has no baseline yet');
   else if (!args.includes('--update')) {
-    const raised = compareWithBaseline(baseline, trusted.files).violations;
+    const raised = compareWithBaseline(baseline, trusted.files, trusted.rules).violations;
     if (raised.length > 0) {
       for (const item of raised) console.error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
       return 1;
+    }
+    const localRuleSet = new Set(baselineData.rules);
+    if (trusted.rules.some(rule => !localRuleSet.has(rule))) {
+      throw new Error('invalid baseline rules: missing tracked rule(s) from trusted base');
     }
   }
   const hostViolations = hostTestAndScriptViolations();
@@ -1509,9 +1805,15 @@ export async function main(args = process.argv.slice(2)) {
   const counts = await scanRepository();
   const { violations, tightenable } = compareWithBaseline(counts, baseline);
   if (args.includes('--update')) {
-    // The very first run records the existing debt; afterwards --update only tightens.
-    if (violations.length > 0 && existsSync(BASELINE_PATH)) {
-      for (const v of violations) console.error(`refusing to raise ${v.rule} for ${v.file}: ${v.limit} -> ${v.current}`);
+    const trustedRuleSet = new Set(trusted.rules);
+    const localRuleSet = new Set(baselineData.rules);
+    // Only rules not yet recorded in either trusted or local baseline may record
+    // their initial debt; once a baseline file exists, every tracked rule may only
+    // stay flat or tighten even before the trusted Git base advances.
+    const lockedRules = RULES.filter(rule => trustedRuleSet.has(rule) || localRuleSet.has(rule));
+    const lockedViolations = hasBaseline ? compareWithBaseline(counts, baseline, lockedRules).violations : [];
+    if (lockedViolations.length > 0) {
+      for (const v of lockedViolations) console.error(`refusing to raise ${v.rule} for ${v.file}: ${v.limit} -> ${v.current}`);
       console.error('[test-hygiene] --update only tightens the baseline; fix the new hits instead.');
       return 1;
     }
@@ -1521,9 +1823,9 @@ export async function main(args = process.argv.slice(2)) {
       if (Object.keys(entry).length > 0) next[file] = entry;
     }
     // Repair a stale raised baseline only after the source debt has been fixed.
-    // The generated replacement must still fit the trusted Git baseline.
+    // The generated replacement must still fit the trusted Git baseline for all tracked rules.
     if (trusted.files !== null) {
-      const raised = compareWithBaseline(next, trusted.files).violations;
+      const raised = compareWithBaseline(next, trusted.files, trusted.rules).violations;
       if (raised.length > 0) {
         for (const item of raised) console.error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
         return 1;
