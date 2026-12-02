@@ -6597,7 +6597,12 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     // Even with interruptedTurnsResume=false, zero-output + in-turn overload retry must immediately
     // switch cross-engine (codex -> acp) BEFORE acquiring the send lock, survive session:closed during
     // switch, rebuild the acp session from DB, replay with replay handoff, and not duplicate user rows.
-    it('switches Smart Routing cross-engine immediately at 0ms for single-account zero-output overload even when interruptedTurnsResume=false', async () => {
+    // #14864 (unit): exercise the channel terminal event and replay, including the original overload contract.
+    it.each([
+      ['overload', { message: 'Selected model is at capacity. Please try a different model.', reason: 'upstream-overload' }],
+      ['usage-limit', { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets tomorrow" }],
+      ['usage-limit', { sdkError: 'rate_limit', message: 'Rate limit exceeded', usageResetAt: 1900000000000 }],
+    ] as const)('recovers after %s without duplicating the original input', async (cause, error) => {
       mocks.interruptedTurnsResume.mockReturnValue(false);
       const handle = {
         messageId: 'stream-smart-routing-zero',
@@ -6697,19 +6702,20 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.startSessionRuntimeFallbackTurn).toHaveBeenCalledWith(SESSION_ID);
 
       // 底层引擎先发非终态过载重试通知，再发终态 upstream-overload（零产出）。
+      if (cause === 'overload') {
+        codexHarness.emit({
+          type: 'error',
+          data: {
+            message: 'Selected model is at capacity. (auto-retry 1/4)',
+            isTerminal: false,
+            willRetry: true,
+          },
+        });
+      }
       codexHarness.emit({
         type: 'error',
         data: {
-          message: 'Selected model is at capacity. (auto-retry 1/4)',
-          isTerminal: false,
-          willRetry: true,
-        },
-      });
-      codexHarness.emit({
-        type: 'error',
-        data: {
-          message: 'Selected model is at capacity. Please try a different model.',
-          reason: 'upstream-overload',
+          ...error,
           isTerminal: true,
         },
       });
@@ -6721,6 +6727,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         SESSION_ID,
         expect.objectContaining({
           hasImages: false,
+          cause,
           retryClientId: 'orig-im-client-id',
         }),
       );
@@ -6740,7 +6747,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.startSessionRuntimeFallbackTurn).toHaveBeenCalledTimes(1);
       expect(
         handle.replace.mock.calls.some(([body]) =>
-          String(body).includes('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'),
+          String(body).includes(cause === 'overload'
+            ? 'gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'
+            : 'gpt-6.2-astra · OpenAI-Codex 已达到用量上限，已换到 claude-opus-5-5 · Claude 继续'),
         ),
       ).toBe(true);
 
@@ -6750,6 +6759,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
       expect(handle.finalize).toHaveBeenCalledTimes(1);
       expect(String(handle.finalize.mock.calls[0][0])).toContain('Claude 已接手完成。');
+      // A follow-up in the same Feishu topic reaches the replacement session once.
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID, userId: USER_ID, text: '继续', attachments: [], userMessageId: 'msg-im-smart-2',
+      });
+      expect(sentToCodex).toHaveLength(1);
+      expect(sentToAcp).toHaveLength(2);
+      expect(String((sentToAcp[1] as { content: unknown }).content)).toContain('继续');
+      acpHarness.emit({ type: 'done', data: {} });
       await localRunner.disposeAllSessions();
     });
 
@@ -6859,7 +6876,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
-    it('settles terminally with error when Smart Routing candidates are exhausted', async () => {
+    it.each([
+      ['Selected model is at capacity.', true, 1],
+      ["You've hit your weekly limit", true, 1],
+      ["You've hit your 5-hour limit", false, 0],
+      ['Too many requests', true, 0],
+      ['Unknown terminal error', true, 0],
+    ] as const)('settles %s once when autoSwitch=%s and the group has no candidate', async (message, autoSwitch, switches) => {
       const handle = {
         messageId: 'stream-smart-routing-exhausted',
         append: vi.fn(),
@@ -6873,7 +6896,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
       const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
         canSwitchAccount: vi.fn(async () => false),
-        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseModelGroupOverloadFallback: vi.fn(async () => autoSwitch),
         tryModelGroupOverloadFallback,
       });
       const onTurnComplete = vi.fn();
@@ -6892,10 +6915,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       });
       harness.emit({
         type: 'error',
-        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+        data: { message, isTerminal: true },
       });
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
-      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(switches);
       expect(harness.send).toHaveBeenCalledTimes(1);
       await localRunner.disposeAllSessions();
     });

@@ -28,7 +28,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
-import { rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
+import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
@@ -3539,7 +3539,11 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
   // single-account BYOK bound to Smart Routing hits zero-output upstream-overload after in-turn retries.
   // Must switch immediately (0ms, even when interruptedTurnsResume=false), refresh full createOpts across
   // engines (codex -> acp), run fallback BEFORE acquiring the send lock, and replay via anchorClientId handoff.
-  it('单号 BYOK 绑定智能路由且零产出底层重试耗尽时立即 0ms 跨引擎换源续跑（不锁死、不重复落用户气泡）', async () => {
+  // #14864 (unit): exercise the channel terminal event and replay, including the original overload contract.
+  it.each([
+    ['overload', 'Selected model is at capacity. Please try a different model.'],
+    ['usage-limit', "You've hit your weekly limit · resets tomorrow"],
+  ] as const)('recovers after %s without duplicating the original input', async (cause, message) => {
     setMainLocale('zh-CN');
     const prevResolved = { ...h.resolvedConfig };
     try {
@@ -3625,19 +3629,21 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
 
       const cb1 = h.eventCbs.get('sess-new')!;
       // 底层单号过载自动重试（非终态）后仍失败（终态）。
+      if (cause === 'overload') {
+        cb1({
+          type: 'error',
+          data: {
+            message: 'Selected model is at capacity. Please try a different model. (auto-retry 1/4)',
+            isTerminal: false,
+            willRetry: true,
+          },
+        });
+      }
       cb1({
         type: 'error',
         data: {
-          message: 'Selected model is at capacity. Please try a different model. (auto-retry 1/4)',
-          isTerminal: false,
-          willRetry: true,
-        },
-      });
-      cb1({
-        type: 'error',
-        data: {
-          message: 'Selected model is at capacity. Please try a different model.',
-          reason: 'upstream-overload',
+          message,
+          ...(cause === 'overload' ? { reason: 'upstream-overload' } : { sdkError: 'rate_limit' }),
           isTerminal: true,
         },
       });
@@ -3650,6 +3656,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
         'sess-new',
         expect.objectContaining({
           hasImages: false,
+          cause,
           retryClientId: persistedUserClientId,
         }),
       );
@@ -3671,7 +3678,9 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
       expect(h.startSessionRuntimeFallbackTurn).toHaveBeenCalledTimes(1);
       expect(
         progressFrames.some((f) =>
-          f.includes('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'),
+          f.includes(cause === 'overload'
+            ? 'gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'
+            : 'gpt-6.2-astra · OpenAI-Codex 已达到用量上限，已换到 claude-opus-5-5 · Claude 继续'),
         ),
       ).toBe(true);
 
@@ -5087,10 +5096,11 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     const relative = 'resources/app-icons/cat.png'; // 仓库里真实存在的图片: 相对路径要落到真文件才算数
     const absolute = path.resolve(workDir, relative);
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
-    const materialize = vi.fn(async (_id: string, text: string) => {
-      const replacements = new Map(text.includes(absolute) ? [[absolute, url]] : []);
-      return { text: rewriteTaskImageReferences(text, replacements), replacements, failures: [] };
+    const importImage = vi.fn(async (source: string) => {
+      expect(source).toBe(absolute);
+      return url;
     });
+    const materialize = (_id: string, text: string) => materializeTaskImageMarkdown(text, { importImage });
     const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(materialize);
     const read = vi.spyOn(fs, 'readFile').mockImplementation(async () => Buffer.from('cat bytes'));
     try {
@@ -5102,7 +5112,7 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       emit({ type: 'done', data: null });
       await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
       const outcome = onEnd.mock.calls[0]![0];
-      expect(materialize.mock.calls[0]![1]).toContain(absolute);
+      expect(importImage).toHaveBeenCalledExactlyOnceWith(absolute);
       expect(outcome.finalText).toBe('结果：🖼️ _加载态_');
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));

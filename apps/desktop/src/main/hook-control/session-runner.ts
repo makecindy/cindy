@@ -123,6 +123,7 @@ import {
   formatChannelOverloadRetryNotice,
   formatChannelOverloadSwitchNotice,
   isChannelOverloadError,
+  isChannelSubscriptionLimit,
 } from '../im/shared/overloadAutoRetry.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
@@ -1667,7 +1668,7 @@ export function createMakerHookSessionRunner(
           presenter: sharedPresenter,
           onTurnTerminal: () => notifyTurnTerminalOnce(),
           shouldDeferErrorTerminalNotify: (errorData, errorReason) =>
-            isChannelOverloadError(errorData, errorReason),
+            isChannelOverloadError(errorData, errorReason) || isChannelSubscriptionLimit(errorData),
           ...(useTelegramProgressParity ? { flushProgressOnDone: true } : {}),
           onToolResult: (fullText) => {
             if (allowedFileRoots.length > 0) collectOutboundMedia(fullText, extraImageAbsPaths, log, req.source?.im);
@@ -2245,6 +2246,7 @@ export function createMakerHookSessionRunner(
               return await failTerminally();
             }
             releaseAttemptResources();
+            const switchCause = isChannelSubscriptionLimit(observer.errorData) ? 'usage-limit' : 'overload';
             let sourceSwitch: { from: string; to: string } | undefined;
             let recoveryMaxAttempts: number;
             if (recovery.action === 'switch-model-group') {
@@ -2256,6 +2258,7 @@ export function createMakerHookSessionRunner(
               // 必须在获取 send 锁前执行：maybeApplySessionRuntimeFallback 内部会获取 send 锁。
               const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
                 ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                    cause: switchCause,
                     hasImages,
                     ...(!hadAnyOutput ? { retryClientId: turnChangeAnchorClientId } : {}),
                     isCurrent: () =>
@@ -2280,7 +2283,7 @@ export function createMakerHookSessionRunner(
               }
               sameSourceRetryAttempt = 0;
               sourceSwitch = fallbackResult.sourceSwitch;
-              if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch))) {
+              if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch, switchCause))) {
                 sharedPresenter.ensureProgressTicker();
                 sharedPresenter.scheduleProgress();
               }
@@ -2481,14 +2484,14 @@ export function createMakerHookSessionRunner(
                         ...(sourceSwitch
                           ? {
                               autoResumeInfo: {
-                                reason: UPSTREAM_OVERLOAD_REASON,
+                                reason: switchCause === 'usage-limit' ? 'provider_quota_limit' : UPSTREAM_OVERLOAD_REASON,
                                 attempt: totalOverloadAttempts,
                                 maxAttempts: recoveryMaxAttempts,
                                 sessionTotal: totalOverloadAttempts,
                                 agentSwitch: {
                                   from: sourceSwitch.from,
                                   to: sourceSwitch.to,
-                                  cause: 'overload' as const,
+                                  cause: switchCause,
                                 },
                               },
                             }

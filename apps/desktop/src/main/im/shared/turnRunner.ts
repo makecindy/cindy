@@ -193,6 +193,7 @@ import {
   formatChannelOverloadRetryNotice,
   formatChannelOverloadSwitchNotice,
   isChannelOverloadError,
+  isChannelSubscriptionLimit,
   isChannelOverloadRetryable,
 } from './overloadAutoRetry';
 import type {
@@ -3644,8 +3645,9 @@ export function createTurnRunner(
             !turn.overloadRetryPending &&
             !turn.overloadRetryTimer &&
             turn.overloadRetryItem &&
-            isChannelOverloadError(event.data) &&
-            (isChannelOverloadRetryable(event.data) || Boolean(deps.canUseModelGroupOverloadFallback))
+            (isChannelOverloadRetryable(event.data) ||
+              (Boolean(deps.canUseModelGroupOverloadFallback) &&
+                (isChannelOverloadError(event.data) || isChannelSubscriptionLimit(event.data))))
           ) {
             void tryScheduleOverloadRetry(state, userId, turn, event.data);
             return;
@@ -4712,6 +4714,7 @@ export function createTurnRunner(
     let retryTurnChangeSetStarted = false;
     try {
       let retryHandoff: string | undefined;
+      const switchCause = isChannelSubscriptionLimit(errData) ? 'usage-limit' : 'overload';
       let sourceSwitch: { from: string; to: string } | undefined;
       if (plan.mode === 'switch-model-group') {
         const hasImages =
@@ -4726,6 +4729,7 @@ export function createTurnRunner(
         try {
           fallbackResult = deps.tryModelGroupOverloadFallback
             ? await deps.tryModelGroupOverloadFallback(rowId, {
+                cause: switchCause,
                 hasImages,
                 ...(!turn.hadOutput && item.prePersistedUserMessage?.clientId
                   ? { retryClientId: item.prePersistedUserMessage.clientId }
@@ -4747,7 +4751,7 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        if (sourceSwitch && setActivityNotice(turn.presenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch))) {
+        if (sourceSwitch && setActivityNotice(turn.presenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch, switchCause))) {
           ensureActivityTicker(turn);
           void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
         }
@@ -4931,14 +4935,14 @@ export function createTurnRunner(
               ...(sourceSwitch
                 ? {
                     autoResumeInfo: {
-                      reason: UPSTREAM_OVERLOAD_REASON,
+                      reason: switchCause === 'usage-limit' ? 'provider_quota_limit' : UPSTREAM_OVERLOAD_REASON,
                       attempt: turn.overloadRetryCount,
                       maxAttempts: plan.maxAttempts,
                       sessionTotal: turn.overloadRetryCount,
                       agentSwitch: {
                         from: sourceSwitch.from,
                         to: sourceSwitch.to,
-                        cause: 'overload' as const,
+                        cause: switchCause,
                       },
                     },
                   }

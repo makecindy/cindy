@@ -6,6 +6,7 @@ import type { ModelGroupRecovery, RuntimeFallbackResult } from './botCandidateRe
  */
 export interface ChannelModelGroupOverloadFallbackOptions {
   hasImages: boolean;
+  cause?: 'usage-limit' | 'overload';
   /**
    * 零产出重放原用户消息时传入该条已落库 user 消息的 clientId：
    * 跨引擎切换会把该消息从交接摘要里剔除，避免新引擎看到两份相同提问。
@@ -103,11 +104,11 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
         isCurrent,
         {
           retrySameSource: false,
-          accountUnavailable: false,
+          accountUnavailable: options.cause === 'usage-limit',
           hasImages: options.hasImages,
           ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
         },
-        'overload',
+        options.cause ?? 'overload',
       );
       fallbackSession = fallback.session;
       return {

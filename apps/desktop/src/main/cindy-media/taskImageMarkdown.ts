@@ -55,7 +55,9 @@ export function taskImageReferences(text: string): TaskImageReference[] {
 
 /** CommonMark destination for a rewritten reference; bare spaces need `<...>`. */
 export function markdownImageDestination(url: string): string {
-  return /\s/.test(url) ? `<${url}>` : url;
+  // CommonMark treats a backslash before punctuation as an escape (e.g. a Windows dot-directory).
+  const destination = url.replaceAll('\\', '\\\\');
+  return /\s/.test(destination) ? `<${destination}>` : destination;
 }
 
 export function localTaskImagePath(url: string): string | null {

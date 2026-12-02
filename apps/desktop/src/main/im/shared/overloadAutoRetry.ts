@@ -28,7 +28,8 @@
  */
 
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
-import { classifyTurnOverload } from '../../goal-host/usageLimit.js';
+import { isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
+import { classifyTurnOverload, classifyTurnUsageLimit, readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import { interruptedTurnResumeDelayMs } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import { MODEL_GROUP_SAME_SOURCE_RETRIES } from '../../maker-ipc/botCandidateRecovery.js';
@@ -93,6 +94,12 @@ export function isChannelOverloadRetryable(
   return isChannelOverloadError(errorData, errorReason);
 }
 
+export function isChannelSubscriptionLimit(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || !classifyTurnUsageLimit(data)) return false;
+  return ('sdkError' in data && data.sdkError === 'rate_limit' && readStructuredUsageResetAt(data) !== null)
+    || ('message' in data && typeof data.message === 'string' && isClaudeUsageLimitMessage(data.message));
+}
+
 export type ChannelOverloadRecoveryDecision =
   | { action: 'stop' }
   | {
@@ -129,6 +136,12 @@ export function decideChannelOverloadRecovery(input: {
   random?: () => number;
 }): ChannelOverloadRecoveryDecision {
   const modelGroupAutoSwitch = input.modelGroupAutoSwitch === true;
+  if (isChannelSubscriptionLimit(input.errorData)) {
+    const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
+    return modelGroupAutoSwitch && (input.totalAttempt ?? input.sameSourceAttempt) < maxTotalAttempts
+      ? { action: 'switch-model-group', delayMs: 0, maxTotalAttempts }
+      : { action: 'stop' };
+  }
   if (!isChannelOverloadRetryable(input.errorData, input.errorReason, { modelGroupAutoSwitch })) {
     return { action: 'stop' };
   }
@@ -216,8 +229,8 @@ export function formatChannelOverloadRetryNotice(
 export function formatChannelOverloadSwitchNotice(sourceSwitch: {
   from: string;
   to: string;
-}): string {
-  return imText('chat.systemCard.autoResume.agentSwitch.overload', {
+}, cause: 'usage-limit' | 'overload' = 'overload'): string {
+  return imText(`chat.systemCard.autoResume.agentSwitch.${cause}`, {
     from: sourceSwitch.from,
     to: sourceSwitch.to,
   });
