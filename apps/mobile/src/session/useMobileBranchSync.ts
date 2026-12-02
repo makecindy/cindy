@@ -146,7 +146,7 @@ export function useMobileBranchSync(input: {
       }
       setSnapshot((old) =>
         old.key === key && old.missingRemote
-          ? old
+          ? { ...old, busy: false }
           : { key, error: extractErrorMessage(error) },
       );
     }
@@ -157,7 +157,7 @@ export function useMobileBranchSync(input: {
     if (continuationRef.current && continuationRef.current.key !== key) {
       continuationRef.current = undefined;
     }
-    setSnapshot((old) => (old.key === key ? old : { key }));
+    setSnapshot((old) => (old.key === key ? { ...old, busy: false } : { key }));
     if (enabled && deviceId && baseRepo && branch) {
       void refresh();
     }

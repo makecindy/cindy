@@ -86,6 +86,8 @@ export async function removeRemoteRecentWorkdir(
 export function mergeRecentWorkspaceOptions(input: {
   sessionWorkspaces: readonly RecentWorkspaceOption[];
   hostRecentWorkdirs: readonly RemoteRecentWorkdirRow[];
+  /** True once the controlled host's `local-db:recent-workdirs:list` has loaded; entries removed from the host table are omitted instead of resurrected by session history. */
+  hostAuthoritative?: boolean;
   deviceId: string;
   projectAliases?: ProjectAliasesByDevice;
   limit?: number;
@@ -97,6 +99,9 @@ export function mergeRecentWorkspaceOptions(input: {
     const hostMatch = input.hostRecentWorkdirs.find((row) =>
       workspacePathsEqual(row.path, sessionWs.workingDir),
     );
+    if (input.hostAuthoritative && !hostMatch) {
+      continue;
+    }
     merged.push({
       ...sessionWs,
       ...(hostMatch?.exists !== undefined ? { exists: hostMatch.exists } : {}),

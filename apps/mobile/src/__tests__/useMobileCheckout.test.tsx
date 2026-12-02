@@ -13,6 +13,7 @@ import {
   type MobileCheckoutRequest,
   type MobileCheckoutStatus,
 } from '@/session/useMobileCheckout';
+import { useMobileBranchSync } from '@/session/useMobileBranchSync';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -327,5 +328,79 @@ describe('useMobileCheckout', () => {
     });
     expect(result.current.busy).toBe(false);
     expect(result.current.dialog?.branch).toBe('feat-b');
+  });
+});
+
+describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
+  it('clears busy state when closing and reopening the branch sheet mid-sync instead of stranding the button disabled', async () => {
+    let resolveSync!: (v: unknown) => void;
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel === 'worktree:branch-sync-status') {
+        return Promise.resolve({
+          branch: 'main',
+          remote: 'origin',
+          remoteBranch: 'main',
+          ahead: 0,
+          behind: 1,
+          dirtyFiles: 0,
+          remoteOnly: false,
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSync = resolve;
+      });
+    });
+
+    const { result, rerender } = renderHook(
+      (props: { enabled: boolean }) =>
+        useMobileBranchSync({
+          deviceId: 'dev-1',
+          baseRepo: '/repo/a',
+          branch: 'main',
+          enabled: props.enabled,
+          invoke: invoke as never,
+        }),
+      { enabled: true },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.disabled).toBe(false);
+
+    let syncPromise!: Promise<void>;
+    act(() => {
+      syncPromise = result.current.sync();
+    });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.disabled).toBe(true);
+
+    // Close the branch sheet while sync is still in flight, then reopen on the same branch.
+    rerender({ enabled: false });
+    expect(result.current.busy).toBe(false);
+
+    await act(async () => {
+      rerender({ enabled: true });
+      await Promise.resolve();
+    });
+    expect(result.current.busy).toBe(false);
+    expect(result.current.disabled).toBe(false);
+
+    // Clean up unresolved promise
+    await act(async () => {
+      resolveSync({
+        status: {
+          branch: 'main',
+          remote: 'origin',
+          remoteBranch: 'main',
+          ahead: 0,
+          behind: 0,
+          dirtyFiles: 0,
+          remoteOnly: false,
+        },
+        updated: 1,
+      });
+      await syncPromise;
+    });
   });
 });

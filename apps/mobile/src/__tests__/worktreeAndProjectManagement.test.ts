@@ -114,6 +114,21 @@ describe('remoteRecentWorkdirs', () => {
     expect(merged[1]).toMatchObject({ workingDir: '/Users/demo/Projects/archived-proto', title: 'archived-proto', exists: false, removable: true });
   });
 
+  it('omits session-derived directories absent from authoritative host recent_workdirs after removal', () => {
+    const merged = mergeRecentWorkspaceOptions({
+      deviceId: 'dev-1',
+      hostAuthoritative: true,
+      sessionWorkspaces: [
+        { workingDir: '/Users/demo/Projects/app', title: 'App', sessionCount: 3, lastActivityAt: '2026-11-30T00:00:00Z' },
+        { workingDir: '/Users/demo/Projects/removed-dir', title: 'Removed', sessionCount: 2, lastActivityAt: '2026-11-29T00:00:00Z' },
+      ],
+      hostRecentWorkdirs: [
+        { path: '/Users/demo/Projects/app', lastUsedAt: '2026-11-30T00:00:00Z', exists: true },
+      ],
+    });
+    expect(merged.map((m) => m.workingDir)).toEqual(['/Users/demo/Projects/app']);
+  });
+
   it('invokes local-db:recent-workdirs:remove with exact path payload', async () => {
     const invoke = vi.fn(async () => ({ removed: true })) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
     const res = await removeRemoteRecentWorkdir(invoke, 'dev-1', '/Users/demo/Projects/old');

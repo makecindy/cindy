@@ -683,8 +683,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
   const [hostRecentWorkdirs, setHostRecentWorkdirs] = useState<{
     deviceId: string;
+    loaded: boolean;
     rows: RemoteRecentWorkdirRow[];
-  }>({ deviceId: '', rows: [] });
+  }>({ deviceId: '', loaded: false, rows: [] });
   const recentWorkdirsUnsupportedRef = useRef<{ deviceId: string; epoch: number } | null>(null);
   const recentWorkdirsConnectionEpoch = selectedDeviceId
     ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
@@ -713,7 +714,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       if (res.kind !== 'ok') return;
       recentWorkdirsUnsupportedRef.current = null;
-      setHostRecentWorkdirs({ deviceId: selectedDeviceId, rows: res.rows });
+      setHostRecentWorkdirs({ deviceId: selectedDeviceId, loaded: true, rows: res.rows });
     });
     return () => {
       cancelled = true;
@@ -735,6 +736,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => mergeRecentWorkspaceOptions({
       sessionWorkspaces: sessionRecentWorkspaces,
       hostRecentWorkdirs: hostRecentWorkdirs.deviceId === selectedDeviceId ? hostRecentWorkdirs.rows : [],
+      hostAuthoritative: hostRecentWorkdirs.deviceId === selectedDeviceId && hostRecentWorkdirs.loaded,
       deviceId: selectedDeviceId,
       projectAliases: projectInfoSnapshots,
     }),
