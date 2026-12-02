@@ -6952,5 +6952,319 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(onTurnComplete).toHaveBeenCalledTimes(1);
       await localRunner.disposeAllSessions();
     });
+
+    // Basis: model-groups.md §4.1 + im-turn-flow.md (IM & Companion IM must switch Smart Routing sources on non-overload quota/auth errors and pre-dispatch rejections without holding send lock).
+    // Coverage gap: #14668 only routed upstream-overload; 429 usageLimit and pre-dispatch provider rejections did not trigger Smart Routing fallback.
+    // Minimal failing input: (1) terminal 429 usageLimit error; (2) pre-dispatch provider-rejected-before-dispatch (429) while holding acquirePendingAgentSwitch lock. Tier: unit.
+    it('switches Smart Routing source on non-overload 429 usageLimit without duplicating user message', async () => {
+      const handle = {
+        messageId: 'stream-smart-quota',
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const sentOnFirst: unknown[] = [];
+      const sentOnSecond: unknown[] = [];
+      const firstHarness = createSessionHarness(async (msg) => {
+        sentOnFirst.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+      const secondHarness = createSessionHarness(async (msg) => {
+        sentOnSecond.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+      let activeSession = firstHarness.session;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => activeSession),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const tryModelGroupOverloadFallback = vi.fn(async () => {
+        activeSession = secondHarness.session;
+        emitMakerEvent({
+          type: 'session:closed',
+          sessionId: SESSION_ID,
+          session: firstHarness.session,
+          reason: 'agent-switch',
+        } as MakerEvent);
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'Claude Opus', to: 'GPT-5.4' },
+        };
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      const onTurnComplete = vi.fn();
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '额度耗尽测试问题',
+        attachments: [],
+        userMessageId: 'msg-im-quota-1',
+        onTurnComplete,
+      });
+
+      firstHarness.emit({
+        type: 'error',
+        data: {
+          message: 'You have reached your usage limit',
+          errorStatus: 429,
+          usageLimit: true,
+          isTerminal: true,
+        },
+      });
+      await vi.waitFor(() => expect(sentOnSecond).toHaveLength(1));
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.objectContaining({
+          hasImages: false,
+          accountUnavailable: true,
+          fallbackReason: 'usage-limit',
+        }),
+      );
+      expect(sentOnFirst).toHaveLength(1);
+      expect(String((sentOnSecond[0] as { content: unknown }).content)).toContain('额度耗尽测试问题');
+      expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
+
+      secondHarness.emit({ type: 'text', data: { text: '切源完成回答。', isFinal: true } });
+      secondHarness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      expect(String(handle.finalize.mock.calls[0][0])).toContain('切源完成回答。');
+      await localRunner.disposeAllSessions();
+    });
+
+    it('releases send lock before Smart Routing fallback when session.send is rejected pre-dispatch', async () => {
+      const handle = {
+        messageId: 'stream-startup-reject',
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      let lockHeld = false;
+      let lockHeldDuringFallback: boolean | null = null;
+      const acquirePendingAgentSwitch = vi.fn(async () => {
+        lockHeld = true;
+        return () => {
+          lockHeld = false;
+        };
+      });
+      const firstHarness = createSessionHarness(async () => ({
+        accepted: false,
+        reason: 'provider-rejected-before-dispatch',
+        upstreamStatus: 429,
+      }), SESSION_ID);
+      const secondHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      let activeSession = firstHarness.session;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => activeSession),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const tryModelGroupOverloadFallback = vi.fn(async () => {
+        lockHeldDuringFallback = lockHeld;
+        activeSession = secondHarness.session;
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'Claude Opus', to: 'GPT-5.4' },
+        };
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        acquirePendingAgentSwitch,
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      const onTurnComplete = vi.fn();
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '首派被拒测试',
+        attachments: [],
+        userMessageId: 'msg-im-startup-reject',
+        onTurnComplete,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(lockHeldDuringFallback).toBe(false);
+      expect(secondHarness.send).toHaveBeenCalledTimes(1);
+
+      secondHarness.emit({ type: 'text', data: { text: '首派切源成功。', isFinal: true } });
+      secondHarness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      expect(String(handle.finalize.mock.calls[0][0])).toContain('首派切源成功。');
+      await localRunner.disposeAllSessions();
+    });
+
+    // Basis: model-groups.md §4 & im-turn-flow.md (plain Error thrown by session.send with 401/network signal must trigger fallback rather than being rejected by log-display normalized.reason='Error').
+    // Coverage gap: previously dispatchQueuedSend passed normalized.reason ('Error') as errorReason to isChannelFallbackCandidateError.
+    // Minimal failing input: first session.send throws new Error('401: invalid api key'). Tier: unit.
+    it('triggers Smart Routing fallback when session.send throws a plain Error with 401 auth signal', async () => {
+      const handle = {
+        messageId: 'stream-send-throw-401',
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const firstHarness = createSessionHarness(async () => {
+        throw new Error('401: invalid api key');
+      }, SESSION_ID);
+      const secondHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      let activeSession = firstHarness.session;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => activeSession),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const tryModelGroupOverloadFallback = vi.fn(async () => {
+        activeSession = secondHarness.session;
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'Broken Key', to: 'Backup Model' },
+        };
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      const onTurnComplete = vi.fn();
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: 'send 抛 401 异常测试',
+        attachments: [],
+        userMessageId: 'msg-im-send-throw-401',
+        onTurnComplete,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.objectContaining({
+          accountUnavailable: true,
+          fallbackReason: 'auth',
+        }),
+      );
+      expect(secondHarness.send).toHaveBeenCalledTimes(1);
+
+      secondHarness.emit({ type: 'text', data: { text: '401 抛错切源成功。', isFinal: true } });
+      secondHarness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      expect(String(handle.finalize.mock.calls[0][0])).toContain('401 抛错切源成功。');
+      await localRunner.disposeAllSessions();
+    });
+
+    // Basis: im-turn-flow.md & model-groups.md (early-persisted IM input must pass retryClientId into startup fallback and deduplicated handoff peek; zero-output continuation-only terminal failures must send CONTINUE_AFTER_ERROR_PROMPT without replaying original text).
+    // Coverage gap: previously dispatchQueuedSend startup fallback omitted retryClientId and peeked without clientId, and executeOverloadRetryAsync only checked turn.hadOutput.
+    // Minimal failing input: (1) prePersistedUserMessage + startup rejection; (2) acp-agent-exited with hadOutput=false. Tier: unit.
+    it('passes prePersisted retryClientId during startup fallback and forces continuation prompt on zero-output acp-agent-exited', async () => {
+      const handle = {
+        messageId: 'stream-dedup-and-cont',
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const sentOnSecond: unknown[] = [];
+      const sentOnThird: unknown[] = [];
+      const firstHarness = createSessionHarness(async () => ({
+        accepted: false,
+        reason: 'provider-rejected-before-dispatch',
+        upstreamStatus: 401,
+      }), SESSION_ID);
+      const secondHarness = createSessionHarness(async (msg) => {
+        sentOnSecond.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+      const thirdHarness = createSessionHarness(async (msg) => {
+        sentOnThird.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+      let activeSession = firstHarness.session;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => activeSession),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const tryModelGroupOverloadFallback = vi.fn(async (_sid: string, _opts?: object) => {
+        activeSession = activeSession === firstHarness.session ? secondHarness.session : thirdHarness.session;
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'A', to: 'B' },
+        };
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      const onTurnComplete = vi.fn();
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '请执行不可逆文件修改',
+        attachments: [],
+        userMessageId: 'msg-early-dedup',
+        prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'early-client-42' },
+        onTurnComplete,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenNthCalledWith(
+        1,
+        SESSION_ID,
+        expect.objectContaining({ retryClientId: 'early-client-42', fallbackReason: 'auth' }),
+      );
+      expect(mocks.peekPendingHandoff).toHaveBeenCalledWith(SESSION_ID, 'early-client-42');
+      expect(sentOnSecond).toHaveLength(1);
+
+      // Accepted turn drops with zero visible output (remote_agent_lost: immediate continuation-only switch): must send continuation prompt, NOT replay original text!
+      secondHarness.emit({
+        type: 'error',
+        data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      });
+      await vi.waitFor(() => expect(sentOnThird).toHaveLength(1));
+      const secondFallbackOpts = tryModelGroupOverloadFallback.mock.calls[1]?.[1];
+      expect(secondFallbackOpts).not.toHaveProperty('retryClientId');
+      expect(String((sentOnThird[0] as { content: unknown }).content)).not.toContain('请执行不可逆文件修改');
+
+      thirdHarness.emit({ type: 'text', data: { text: '续跑完成。', isFinal: true } });
+      thirdHarness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      await localRunner.disposeAllSessions();
+    });
   });
 });

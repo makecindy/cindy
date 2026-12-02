@@ -37,17 +37,18 @@ function stubElectron() {
     getCollaborationSettings: vi.fn(),
     setCollaborationSetting: vi.fn(),
   };
+  const onPatched = vi.fn<(cb: (p: unknown, ownerStamp?: unknown) => void) => () => void>(() => () => {});
   const invoke = vi.fn().mockResolvedValue(undefined);
   const onRemotePush = vi.fn<
     (cb: (p: { deviceId: string; channel: string; payload: unknown }) => void) => () => void
   >(() => () => {});
   vi.stubGlobal('window', {
     electronAPI: {
-      localDb: { orcaWorkflows: orcaSpies },
+      localDb: { orcaWorkflows: orcaSpies, sessionsPush: { onPatched } },
       deviceLink: { invoke, onRemotePush },
     },
   });
-  return { orcaSpies, invoke, onRemotePush };
+  return { orcaSpies, invoke, onRemotePush, onPatched };
 }
 
 const sess = (id: string): Session => ({ id }) as unknown as Session;
@@ -125,6 +126,33 @@ describe('subscribeOrcaWorkerChanged 分流', () => {
     handler({ leadSessionId: 'local-lead' }); // match → cb
     handler({ leadSessionId: 'other' }); // no
     expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  // Production subscription: a route attach/detach is a session patch, not a
+  // worker-state event. Filter by the actual worker and originating device so
+  // unrelated session updates cannot fan out a list refresh. Unit tier.
+  it.each(['local', 'remote'] as const)('refreshes only relevant %s worker runtime patches', async origin => {
+    const { onPatched, onRemotePush } = stubElectron();
+    const { subscribeOrcaWorkerChanged } = await import('@/lib/makerTransport');
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    await primeOwnerFence();
+    if (origin === 'remote') remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('lead')]);
+    const refresh = vi.fn();
+    subscribeOrcaWorkerChanged('lead', refresh, sessionId => sessionId === 'worker');
+    const patch = { sessionId: 'worker', patch: { modelGroupBinding: null } };
+    if (origin === 'remote') {
+      const handler = onRemotePush.mock.calls[0][0];
+      handler({ deviceId: 'dev-2', channel: 'local-db:sessions:patched', payload: patch });
+      handler({ deviceId: 'dev-1', channel: 'local-db:sessions:patched', payload: patch });
+      handler({ deviceId: 'dev-1', channel: 'local-db:sessions:patched', payload: { ...patch, sessionId: 'other' } });
+    } else {
+      const handler = onPatched.mock.calls[0][0];
+      handler(patch, { dataOwnerId: 'other', ownerGeneration: 1 });
+      handler(patch);
+      handler({ ...patch, sessionId: 'other' });
+      handler({ ...patch, patch: { title: 'updated' } });
+    }
+    expect(refresh).toHaveBeenCalledOnce();
   });
 
   it('远程 lead → device-link onRemotePush,按 channel + leadSessionId 过滤', async () => {
