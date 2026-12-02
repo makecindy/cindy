@@ -320,15 +320,15 @@ describe('PluginPublisherConfirmHost', () => {
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(501) }, members: [], unresolved: [],
     }));
     expect(within(over).getByText(`${audience}.tooMany`)).toBeTruthy();
-    expect(within(over).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
-    fireEvent.click(within(over).getByRole('button', { name: 'settings.ghosts.publish.cancel' }));
+    expect(within(over).getByText('settings.ghosts.publish.confirm', { selector: 'button' })).toHaveProperty('disabled', true);
+    fireEvent.click(within(over).getByText('settings.ghosts.publish.cancel', { selector: 'button' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     const within500 = deliver(request({
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(500) }, members: [], unresolved: [],
     }, 'request-2'));
     expect(within(within500).queryByText(`${audience}.tooMany`)).toBeNull();
-    expect(within(within500).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', false);
+    expect(within(within500).getByText('settings.ghosts.publish.confirm', { selector: 'button' })).toHaveProperty('disabled', false);
   });
 
   // Greptile review on #12469: adding by email waited for a successful colleague search. Minimal
