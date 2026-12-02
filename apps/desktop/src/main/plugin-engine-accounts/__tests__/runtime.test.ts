@@ -264,8 +264,8 @@ describe('plugin engine account pool', () => {
     expect(third!.accountId).toBe(second!.accountId);
   });
 
-  async function startQuotaHandle(initialModel = 'claude-sonnet') {
-    await writePluginEngineBindings(ENGINE, ['task:quota-task'], A, PROVIDER);
+  async function startQuotaHandle(initialModel = 'claude-sonnet', taskId = 'quota-task') {
+    await writePluginEngineBindings(ENGINE, [`task:${taskId}`], A, PROVIDER);
     const queue: AgentEvent[] = [];
     const capabilityListeners = new Set<() => void>();
     let effectiveModel = initialModel;
@@ -277,7 +277,7 @@ describe('plugin engine account pool', () => {
       kind: 'acp',
       async startSession() {
         return {
-          id: 'quota-native',
+          id: `native-${taskId}`,
           get model() { return effectiveModel; },
           send: async () => undefined,
           setModel: async (model: string) => { reportModel(model === 'default' ? '' : model); },
@@ -290,7 +290,7 @@ describe('plugin engine account pool', () => {
         } as unknown as AgentSessionHandle;
       },
     } as unknown as BaseAgent);
-    const handle = await agent.startSession({ providerId: PROVIDER, sessionId: 'quota-task', workingDir: '/w',
+    const handle = await agent.startSession({ providerId: PROVIDER, sessionId: taskId, workingDir: '/w',
       model: 'gemini-neon' } as StartSessionOptions);
     const models = (id = A, now = Date.now()) => readLocalPluginAccountQuotaModels(ENGINE, id, now);
     const emit = async (...events: AgentEvent[]) => {
@@ -422,6 +422,49 @@ describe('plugin engine account pool', () => {
     await publish('claude-sonnet');
     expect(models()).toEqual(['claude-sonnet']);
     await handle.close();
+  });
+
+  // Unit #14837: a failed probe is not a sign-out. A running Claude lease and the latest
+  // attributable receipt survive recovery of the same login, but never cross a confirmed break.
+  it('keeps quota evidence through a probe failure, not through a confirmed sign-out', async () => {
+    const signedIn = { state: 'signed-in', identity: { email: 'a@example.test' }, fingerprint: 'login-a' } as const;
+    h.status.set(A, signedIn);
+    const { handle, models, publish, reportModel } = await startQuotaHandle('gemini-neon');
+    const refresh = () => readPluginEnginePoolView(PROVIDER, undefined, true);
+    await handle.send({ type: 'user', content: 'Gemini' });
+    await publish('gemini-neon');
+
+    h.status.delete(A);
+    await refresh();
+    expect(models()).toEqual([]);
+    h.status.set(A, signedIn);
+    await refresh();
+    expect(models()).toEqual(['gemini-neon']);
+
+    reportModel('claude-sonnet');
+    await handle.send({ type: 'user', content: 'Claude' });
+    h.status.delete(A);
+    await refresh();
+    expect(models()).toEqual([]);
+    reportModel('claude-sonnet-2');
+    h.status.set(A, signedIn);
+    await refresh();
+
+    const other = await startQuotaHandle('gemini-neon', 'second-quota-task');
+    await other.handle.send({ type: 'user', content: 'Gemini alongside Claude' });
+    expect(models()).toEqual(expect.arrayContaining(['claude-sonnet-2', 'gemini-neon']));
+
+    h.status.set(A, { state: 'signed-out' });
+    await refresh();
+    h.status.set(A, signedIn);
+    await refresh();
+    await publish('claude-sonnet-2');
+    await other.publish('gemini-neon');
+    expect(models()).toEqual([]);
+    const afterLogin = await startQuotaHandle('gemini-neon', 'new-login-quota-task');
+    await afterLogin.handle.send({ type: 'user', content: 'Gemini after sign-in' });
+    expect(models()).toEqual(['gemini-neon']);
+    await Promise.all([handle.close(), other.handle.close(), afterLogin.handle.close()]);
   });
 
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {

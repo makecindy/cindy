@@ -97,10 +97,22 @@ const USAGE_FRESH_MS = 60_000;
 /** New assignment waits this long for every candidate's sign-in read, like the built-in pool. */
 const SELECTION_READ_BUDGET_MS = 2_000;
 
+/** A new object marks a newly confirmed login, even if a signed-out account signs back in. */
+interface QuotaLogin {
+  identity: string;
+  recent?: { models: readonly string[]; at: number };
+}
+
+interface QuotaDispatch {
+  login: QuotaLogin | undefined;
+  model: string;
+}
+
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   /** The plugin could not answer (busy, timed out, not running): not proof of a sign-out. */
   failed: boolean;
+  quotaLogin?: QuotaLogin;
   at: number;
   /** When the plugin was asked: a status asked before a quota read ended cannot reflect that read. */
   requestedAt: number;
@@ -117,7 +129,6 @@ interface LoginState {
 }
 
 const QUOTA_FOCUS_MAX_AGE_MS = 7 * 86_400_000;
-const QUOTA_FOCUS_ACCOUNT_CAP = 256;
 
 interface RuntimeState {
   owner: string;
@@ -125,9 +136,7 @@ interface RuntimeState {
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, { usage: GhostHarnessUsage | null; at: number }>;
   usageFlights: Map<string, Promise<GhostHarnessUsage | null>>;
-  running: Map<string, Map<string, string | undefined>>;
-  /** The last usage receipt from an actual local account lease, for the quota display only. */
-  lastQuotaUse: Map<string, { identity: string; models: readonly string[]; at: number }>;
+  running: Map<string, Map<string, QuotaDispatch | undefined>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
   lastPicked: Map<string, string>;
   /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
@@ -163,7 +172,6 @@ function currentRuntime(): RuntimeState {
       usage: new Map(),
       usageFlights: new Map(),
       running: new Map(),
-      lastQuotaUse: new Map(),
       pendingStarts: new Map(),
       lastPicked: new Map(),
       weightCounters: new Map(),
@@ -369,14 +377,15 @@ async function readStatus(
     const current = state.statusFlights.get(key);
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
+    // Keep the last confirmed login through failed probes, but do not render its evidence
+    // until it is confirmed again. Success after a real sign-out starts a new login.
+    const priorLogin = previous?.quotaLogin;
+    const reportedIdentity = quotaAccountIdentity(snapshot.status);
+    snapshot.quotaLogin = snapshot.failed || (reportedIdentity && priorLogin?.identity === reportedIdentity)
+      ? priorLogin : reportedIdentity ? { identity: reportedIdentity } : undefined;
+    const identityChanged = priorLogin !== snapshot.quotaLogin;
+    if (identityChanged && priorLogin) priorLogin.recent = undefined;
     state.status.set(key, snapshot);
-    const identityChanged = !snapshot.failed && quotaAccountIdentity(previous) !== quotaAccountIdentity(snapshot);
-    if (identityChanged) {
-      state.lastQuotaUse.delete(key);
-      // Preserve pool load, but an old lease must not label a different login's quota.
-      const active = state.running.get(key);
-      if (active) for (const token of active.keys()) active.set(token, undefined);
-    }
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
       || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
@@ -507,9 +516,8 @@ function persistCooling(state: RuntimeState, engineKey: string, accountId: strin
   void writePluginEngineAccountCooling({ [engineKey]: { [accountId]: scopes } });
 }
 
-function quotaAccountIdentity(snapshot: StatusSnapshot | undefined): string | null {
-  const status = snapshot?.status;
-  if (snapshot?.failed || status?.state !== 'signed-in') return null;
+function quotaAccountIdentity(status: GhostHarnessAccountStatus | null): string | null {
+  if (status?.state !== 'signed-in') return null;
   const email = status.identity?.email?.trim().toLowerCase();
   return status.fingerprint ? `fp:${status.fingerprint}` : email ? `email:${email}` : null;
 }
@@ -526,15 +534,19 @@ export function concretePluginQuotaModel(value: unknown): string {
 }
 
 function localQuotaModels(state: RuntimeState, key: string, nowMs: number): readonly string[] {
-  const recent = state.lastQuotaUse.get(key);
-  const identity = quotaAccountIdentity(state.status.get(key));
-  if (!identity) return [];
-  // Reservations use undefined until dispatch. A dispatched auto-model turn is different:
-  // it may draw on an unknown group, so it also prevents falling back to the last receipt.
-  const running = [...new Set(state.running.get(key)?.values())].filter(model => model !== undefined);
-  if (running.includes('')) return [];
-  if (running.length) return running;
-  return recent?.identity === identity && nowMs - recent.at < QUOTA_FOCUS_MAX_AGE_MS ? recent.models : [];
+  const snapshot = state.status.get(key);
+  if (!snapshot?.quotaLogin || snapshot.failed) return [];
+  const login = snapshot.quotaLogin;
+  const running = new Set<string>();
+  for (const dispatch of state.running.get(key)?.values() ?? []) {
+    if (!dispatch) continue; // A reservation has not sent a prompt.
+    if (!dispatch.login) return []; // A dispatched prompt without a confirmed login is ambiguous.
+    if (dispatch.login !== login) continue;
+    if (!dispatch.model) return []; // A still-unresolved automatic model.
+    running.add(dispatch.model);
+  }
+  if (running.size) return [...running];
+  return login.recent && nowMs - login.recent.at < QUOTA_FOCUS_MAX_AGE_MS ? login.recent.models : [];
 }
 
 /** Signed in, but the provider wants the account verified in a browser before it can be used. */
@@ -819,7 +831,7 @@ export async function acquirePluginEngineAccount(
   const { selected, pinned, reserved, pendingKey } = selection;
   const token = randomUUID();
   const key = accountKey(engineKey, selected);
-  const active = state.running.get(key) ?? new Map<string, string | undefined>();
+  const active = state.running.get(key) ?? new Map<string, QuotaDispatch | undefined>();
   state.running.set(key, active);
   if (reserved && pendingKey) {
     state.running.get(accountKey(engineKey, reserved.accountId))?.delete(reserved.token);
@@ -838,14 +850,18 @@ export async function acquirePluginEngineAccount(
       throw new Error('Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
-  const quotaIdentity = quotaAccountIdentity(state.status.get(key));
+  const quotaLogin = state.status.get(key)?.quotaLogin;
   const setRunning = (value: boolean, currentModel?: string) => {
     if (released) return;
     const was = active.has(token);
     const before = active.get(token);
-    if (value) active.set(token, quotaIdentity && quotaIdentity === quotaAccountIdentity(state.status.get(key))
-      ? (currentModel === undefined ? before : concretePluginQuotaModel(currentModel)) : undefined);
-    else active.delete(token);
+    if (!value) active.delete(token);
+    else if (currentModel === undefined) {
+      if (!was) active.set(token, undefined);
+    } else {
+      const model = concretePluginQuotaModel(currentModel);
+      if (!before || before.model !== model) active.set(token, { login: quotaLogin, model });
+    }
     if (was !== active.has(token)) changed(engineKey, 'load');
     else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
       quotaModelsChanged();
@@ -884,7 +900,11 @@ export async function acquirePluginEngineAccount(
       state.cooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
       persistCooling(state, engineKey, selected);
       // A sign-in failure means the plugin's last status is stale.
-      if (decision.cause === 'auth') state.status.delete(key);
+      if (decision.cause === 'auth') {
+        const login = state.status.get(key)?.quotaLogin;
+        if (login) login.recent = undefined;
+        state.status.delete(key);
+      }
       changed(engineKey);
       return true;
     },
@@ -910,16 +930,13 @@ export async function acquirePluginEngineAccount(
       if (active.get(token) !== undefined) setRunning(true, model);
     },
     observeQuotaUse(models) {
-      if (released || !quotaIdentity || runtime !== state || isAppSessionBoundaryPending()
-        || quotaIdentity !== quotaAccountIdentity(state.status.get(key))) return;
+      if (released || !quotaLogin || runtime !== state || isAppSessionBoundaryPending()
+        || quotaLogin !== state.status.get(key)?.quotaLogin) return;
       const at = Date.now();
       const before = localQuotaModels(state, key, at);
-      state.lastQuotaUse.delete(key);
-      if (models.length) state.lastQuotaUse.set(key, { identity: quotaIdentity, models, at });
-      const evicted = state.lastQuotaUse.size > QUOTA_FOCUS_ACCOUNT_CAP;
-      if (evicted) state.lastQuotaUse.delete(state.lastQuotaUse.keys().next().value!);
+      quotaLogin.recent = models.length ? { models, at } : undefined;
       const after = localQuotaModels(state, key, at);
-      if (evicted || before.length !== after.length || before.some(model => !after.includes(model)))
+      if (before.length !== after.length || before.some(model => !after.includes(model)))
         quotaModelsChanged();
     },
     release() {
@@ -1516,7 +1533,10 @@ export async function runPluginEngineAccountCommand(
         delete placement[command.accountId];
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
-      state.cooling.delete(accountKey(ref.engineKey, command.accountId));
+      const key = accountKey(ref.engineKey, command.accountId);
+      const login = state.status.get(key)?.quotaLogin;
+      if (login) login.recent = undefined;
+      state.cooling.delete(key);
       void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }
