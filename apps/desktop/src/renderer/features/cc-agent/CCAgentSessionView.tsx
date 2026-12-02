@@ -8200,7 +8200,7 @@ export function RunningStatusBar({
     backgroundTasksRunning && backgroundBashOnlyCount > 0 && backgroundBashWorkCount === 0;
   // 运行中且不是「只剩长驻服务」:文字取强调色,闪光模式下按产出呼吸。
   // 压缩上下文 / 后台子任务的区分(F-COMPACT-1)由状态动画按阶段换动作表达。
-  const statusActive = !isHidden && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly;
+  const statusActive = !isHidden && viewVisible && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly;
   // 完成那一刻(隐藏时一律摘动画类,见左段 className 注释)。
   const showDone = !isHidden && isDone;
   const textState = statusActive ? 'active' : showDone ? 'done' : null;
@@ -8228,10 +8228,10 @@ export function RunningStatusBar({
     }
   }, []);
   useEffect(() => {
-    // suppressContent 或 reduced-motion 期间 shimmer 类/动画被摘，
+    // suppressContent、会话视图不可见或 reduced-motion 期间 shimmer 类/动画被摘，
     // onAnimationEnd 不会到来。立即清零播放态，确保运行期关闭减弱动效后
     // 下一次真实动静能重新触发呼吸，不必等 visible 先变 false。
-    if (!visible || suppressContent || reducedMotion || reconnecting || queuedWaiting || !shimmerText) {
+    if (!visible || !viewVisible || suppressContent || reducedMotion || reconnecting || queuedWaiting || !shimmerText) {
       // 运行结束把播放态清零,下一轮 turn 的首次动静立即触发而不是误判在播。
       shimmerPlayingRef.current = false;
       shimmerPendingRef.current = false;
@@ -8245,6 +8245,7 @@ export function RunningStatusBar({
     setShimmerCycle((n) => n + 1);
   }, [
     visible,
+    viewVisible,
     suppressContent,
     reducedMotion,
     reconnecting,

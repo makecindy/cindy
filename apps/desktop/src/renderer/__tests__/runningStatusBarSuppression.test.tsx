@@ -107,7 +107,7 @@ const RunningStatusBar = new Function(
 
 afterEach(cleanup);
 
-// 文件页收起聊天 rail 时组件仍挂载、任务仍在跑:图标要停在静态帧,不能继续逐帧绘制。
+// 文件页收起聊天 rail 时组件仍挂载、任务仍在跑:图标要停在静态帧、文字动画也要摘掉,不能继续逐帧绘制。
 it('keeps the running icon still while the session view is not visible', () => {
   deps.useReducedMotion.mockReturnValue(false);
   const props = {
@@ -116,9 +116,12 @@ it('keeps the running icon still while the session view is not visible', () => {
   };
   const { container, rerender } = render(<RunningStatusBar {...props} />);
   const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+  const textClass = () => container.querySelector('[data-running-status-text]')!.className;
   expect(still()).toBe('false');
+  expect(textClass()).toContain('status-bar-shimmer');
   rerender(<RunningStatusBar {...props} viewVisible={false} />);
   expect(still()).toBe('true');
+  expect(textClass()).not.toContain('status-bar-shimmer');
 });
 
 // Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another
