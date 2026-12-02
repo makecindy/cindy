@@ -191,6 +191,10 @@ export function CompanionVoiceOverrideSettings({
     [speechModels, speechSelection],
   );
 
+  const speechProtocol = speechSelection?.protocol ?? speechModel?.protocol ??
+    (speechModel && (speechModel.providerId ?? 'xd') === 'xd' ? 'openai' : undefined);
+  const speechOverrideActive = Boolean(override?.speechVoice && !effective?.voiceOverrideFallback);
+
   const globalModeLabel = t(
     globalPref.mode === 'realtime'
       ? 'settings.voiceInput.conversation.mode.realtime'
@@ -331,7 +335,7 @@ export function CompanionVoiceOverrideSettings({
             ) : null}
           </div>
         ) : null
-      ) : speechSelection && speechModel ? (
+      ) : speechSelection && speechModel && speechProtocol ? (
         <SpeechVoicePicker
           label={t('bots.voiceMode.companionOverride.voiceLabel')}
           botId={botId}
@@ -343,12 +347,8 @@ export function CompanionVoiceOverrideSettings({
               ? { protocol: speechSelection.protocol }
               : {}),
           }}
-          protocol={
-            speechSelection.protocol ??
-            speechModel.protocol ??
-            ((speechModel.providerId ?? 'xd') === 'xd' ? 'openai' : undefined)
-          }
-          voice={speechManualDraft ?? override?.speechVoice ?? speechSelection.voice}
+          protocol={speechProtocol}
+          voice={speechManualDraft ?? speechSelection.voice}
           autoSelectFirstVoice={false}
           speed={speechSelection.speed}
           disabled={disabled || loading || saving}
@@ -360,7 +360,7 @@ export function CompanionVoiceOverrideSettings({
             label: t('bots.voiceMode.companionOverride.followGlobalVoice', {
               voice: globalSpeechVoice || speechSelection.voice,
             }),
-            active: !override?.speechVoice && speechManualDraft === undefined,
+            active: !speechOverrideActive && speechManualDraft === undefined,
           }}
           onSelectInherit={() => {
             setSpeechManualDraft(undefined);
@@ -368,6 +368,7 @@ export function CompanionVoiceOverrideSettings({
               ...(override ?? {}),
               speechVoice: undefined,
               speechModelKey: undefined,
+              speechProtocol: undefined,
             });
           }}
           onChange={(voice, save) => {
@@ -377,6 +378,7 @@ export function CompanionVoiceOverrideSettings({
               ...(override ?? {}),
               speechVoice: voice,
               speechModelKey: voiceModelKey(speechModel),
+              speechProtocol,
             });
           }}
         />

@@ -12,6 +12,7 @@ import {
   type CompanionVoiceOverride,
   type EffectiveVoiceCallConfig,
   type GlobalVoiceConversationPreference,
+  type SpeechProtocol,
   type VoiceCallMode,
   type VoiceConversationModel,
   type VoiceConversationPreference,
@@ -276,20 +277,19 @@ function isRealtimeVoiceOverrideCompatible(
 
 function isSpeechVoiceOverrideCompatible(
   override: CompanionVoiceOverride,
-  resolved: { selection: VoiceConversationSelection; model: VoiceConversationModel },
+  resolved: { protocol: SpeechProtocol; model: VoiceConversationModel },
 ): boolean {
   const voice = normalizeSpeechVoiceId(override.speechVoice);
-  if (!voice) return false;
-  if (!override.speechModelKey || override.speechModelKey === voiceModelKey(resolved.model)) {
-    return true;
+  if (!voice || (override.speechProtocol && override.speechProtocol !== resolved.protocol)) {
+    return false;
   }
+  const sameModel = !override.speechModelKey || override.speechModelKey === voiceModelKey(resolved.model);
+  // Without a recorded protocol, custom IDs are safe only on a fixed-protocol model.
+  if (sameModel && (override.speechProtocol || resolved.model.protocolLocked)) return true;
   const refs =
     (resolved.model.providerId ?? 'xd') === 'xd'
       ? gatewayReferenceSpeechVoices(resolved.model.id).map((v) => v.id)
-      : referenceSpeechVoices(
-          resolved.model.id,
-          resolved.selection.protocol ?? resolved.model.protocol,
-        );
+      : referenceSpeechVoices(resolved.model.id, resolved.protocol);
   return refs.includes(voice);
 }
 
@@ -336,7 +336,7 @@ function resolveCatalogRealtime(
 function resolveCatalogSpeech(
   saved: VoiceConversationSelection | null,
   models: readonly VoiceConversationModel[],
-): { selection: VoiceConversationSelection; model: VoiceConversationModel } | null {
+): { selection: VoiceConversationSelection; model: VoiceConversationModel; protocol: SpeechProtocol } | null {
   const selectedModel = saved
     ? models.find((m) => voiceModelKey(m) === voiceModelKey(saved))
     : models.find((m) => m.pickerVisible !== false);
@@ -362,7 +362,7 @@ function resolveCatalogSpeech(
     voice,
     ...(speed !== undefined ? { speed } : {}),
   });
-  return normalized ? { selection: normalized, model: selectedModel } : null;
+  return normalized ? { selection: normalized, model: selectedModel, protocol } : null;
 }
 
 /**

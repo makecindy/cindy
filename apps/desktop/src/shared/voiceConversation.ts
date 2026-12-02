@@ -29,6 +29,8 @@ export type CompanionVoiceOverride = {
   speechVoice?: string;
   /** Model key `speechVoice` was chosen for; detects global speech model changes. */
   speechModelKey?: string;
+  /** Effective protocol used when choosing the speech voice, including inferred protocols. */
+  speechProtocol?: SpeechProtocol;
 };
 
 /** App-level global voice conversation preferences (default + sparse overrides). */
@@ -426,6 +428,10 @@ export function normalizeCompanionVoiceOverride(value: unknown): CompanionVoiceO
     raw.speechModelKey.length <= 512
       ? raw.speechModelKey
       : undefined;
+  const speechProtocol =
+    speechVoice && raw.speechProtocol && SPEECH_PROTOCOLS.includes(raw.speechProtocol)
+      ? raw.speechProtocol
+      : undefined;
   if (!mode && !realtimeVoice && !speechVoice) return undefined;
   return {
     ...(mode ? { mode } : {}),
@@ -433,6 +439,7 @@ export function normalizeCompanionVoiceOverride(value: unknown): CompanionVoiceO
     ...(realtimeProtocol ? { realtimeProtocol } : {}),
     ...(speechVoice ? { speechVoice } : {}),
     ...(speechModelKey ? { speechModelKey } : {}),
+    ...(speechProtocol ? { speechProtocol } : {}),
   };
 }
 

@@ -340,13 +340,22 @@ describe('remote voice call device-link contract', () => {
       parseRemoteVoiceCallRequest({
         op: 'set-settings',
         botId: 'bot-1',
-        override: { mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts' },
+        override: {
+          mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts',
+          speechProtocol: 'openai',
+        },
       }),
     ).toEqual({
       op: 'set-settings',
       botId: 'bot-1',
-      override: { mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts' },
+      override: {
+        mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts',
+        speechProtocol: 'openai',
+      },
     });
+    expect(parseRemoteVoiceCallRequest({
+      op: 'set-settings', botId: 'bot-1', override: { speechVoice: 'nova', speechProtocol: 'unknown' },
+    })).toBeNull();
     expect(
       parseRemoteVoiceCallRequest({
         op: 'set-settings',

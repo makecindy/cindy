@@ -139,6 +139,7 @@ export type RemoteVoiceCallCompanionOverride = {
   realtimeProtocol?: RemoteVoiceCallProtocol;
   speechVoice?: string;
   speechModelKey?: string;
+  speechProtocol?: RemoteVoiceCallSpeechProtocol;
 };
 
 export type RemoteVoiceCallSettingsResult = {
@@ -420,12 +421,20 @@ function parseRemoteCompanionOverride(raw: unknown): RemoteVoiceCallCompanionOve
     if (!parsed) return null;
     if (speechVoice) speechModelKey = parsed;
   }
+  let speechProtocol: RemoteVoiceCallSpeechProtocol | undefined;
+  if (raw.speechProtocol !== undefined) {
+    if (typeof raw.speechProtocol !== 'string' || !VALID_SPEECH_PROTOCOLS.has(raw.speechProtocol)) {
+      return null;
+    }
+    if (speechVoice) speechProtocol = raw.speechProtocol as RemoteVoiceCallSpeechProtocol;
+  }
   return {
     ...(mode ? { mode } : {}),
     ...(realtimeVoice ? { realtimeVoice } : {}),
     ...(realtimeProtocol ? { realtimeProtocol } : {}),
     ...(speechVoice ? { speechVoice } : {}),
     ...(speechModelKey ? { speechModelKey } : {}),
+    ...(speechProtocol ? { speechProtocol } : {}),
   };
 }
 

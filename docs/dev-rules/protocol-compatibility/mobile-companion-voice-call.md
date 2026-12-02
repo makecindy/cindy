@@ -13,7 +13,7 @@
      - `get-voices`: `{ op: 'get-voices', providerId?, agent?, modelId, protocol? }` (append-only v2 op; queries TTS voices for a desktop-configured speech model without leaking credentials)
      - `set-settings` (three backward-compatible variants):
        - v1 companion full selection: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (retained for older mobile clients)
-       - v2 companion override: `{ op: 'set-settings', botId, override: RemoteVoiceCallCompanionOverride | null }` (stores mode and/or compatible voice override only)
+       - v2 companion override: `{ op: 'set-settings', botId, override: RemoteVoiceCallCompanionOverride | null }` (stores mode and/or compatible voice override only; optional speechProtocol binds a speech voice to the effective synthesis protocol)
        - v2 global settings: `{ op: 'set-settings', scope: 'global', mode?, realtimeSelection?, speechSelection?, sentencePlayback? }` (sparse patch; `null` clears an override to restore default)
      - `start`: `{ op: 'start', callId, botId?, sessionId, locale? }` (`botId` omitted for ordinary local tasks; returns `{ ok, callId, mode?, modelName, voice, inputGeneration }`; runs either realtime or desktop-orchestrated speech/TTS mode reusing the same 16 kHz uplink / 24 kHz downlink PCM channels)
      - `audio`: `{ op: 'audio', callId, inputGeneration, pcmBase64 }` (base64 PCM16 mono 16 kHz, bounded to `REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000`)

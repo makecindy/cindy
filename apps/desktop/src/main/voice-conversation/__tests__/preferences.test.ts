@@ -1,3 +1,4 @@
+import { voiceModelKey } from '../../../shared/voiceConversation.js';
 import { expect, it } from 'vitest';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import {
@@ -222,4 +223,36 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
   });
   expect(incompatibleProtocol.realtimeSelection?.voice).toBe('tongtong');
   expect(incompatibleProtocol.voiceOverrideFallback).toBe(true);
+});
+
+it('keeps a companion speech voice on its saved protocol and falls back when only the protocol changes', () => {
+  const model: VoiceConversationModel = {
+    id: 'custom-tts', name: 'Custom TTS', providerId: 'custom', providerName: 'Custom',
+    agent: 'codex', protocol: 'openai', protocolLocked: false,
+  };
+  const resolve = (protocol: 'openai' | 'elevenlabs', speechProtocol?: 'openai') =>
+    resolveEffectiveVoiceCallConfig({
+      botId: 'bot-1',
+      realtimeModels: [],
+      speechModels: [model],
+      settings: normalizeVoiceInputSettings({
+        voiceCallMode: 'speech',
+        conversationSelection: {
+          providerId: model.providerId, agent: model.agent, modelId: model.id, protocol,
+          voice: 'global-voice',
+        },
+        companionVoiceOverrides: {
+          'bot-1': { speechVoice: 'private-voice', speechModelKey: voiceModelKey(model), speechProtocol },
+        },
+      }),
+    });
+  expect(resolve('openai', 'openai')).toMatchObject({
+    speechSelection: { voice: 'private-voice' }, voiceOverrideFallback: false,
+  });
+  expect(resolve('elevenlabs', 'openai')).toMatchObject({
+    speechSelection: { voice: 'global-voice', protocol: 'elevenlabs' }, voiceOverrideFallback: true,
+  });
+  expect(resolve('elevenlabs')).toMatchObject({
+    speechSelection: { voice: 'global-voice' }, voiceOverrideFallback: true,
+  });
 });

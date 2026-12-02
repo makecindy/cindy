@@ -98,7 +98,10 @@ function MobileVoiceSettingsSheetContent({
   const [saveError, setSaveError] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualVoice, setManualVoice] = useState('');
-  const [speechVoices, setSpeechVoices] = useState<RemoteVoiceCallVoiceOption[]>([]);
+  const [speechVoices, setSpeechVoices] = useState<{
+    key: string;
+    voices: RemoteVoiceCallVoiceOption[];
+  }>();
   const [speechVoicesLoading, setSpeechVoicesLoading] = useState(false);
 
   const epochRef = useRef(0);
@@ -231,60 +234,49 @@ function MobileVoiceSettingsSheetContent({
     () => findRemoteSpeechModel(speechModels, globalSpeechSelection),
     [speechModels, globalSpeechSelection],
   );
-  const activeSpeechSelectionKey = globalSpeechSelection
-    ? remoteSpeechSelectionKey(globalSpeechSelection)
+  const detectedSpeechProtocol = activeSpeechModel?.protocol ??
+    (activeSpeechModel?.providerId === 'xd' ? 'openai' : undefined);
+  const activeSpeechProtocol = activeSpeechModel?.protocolLocked
+    ? detectedSpeechProtocol
+    : globalSpeechSelection?.protocol ?? detectedSpeechProtocol;
+  const speechCatalogKey = globalSpeechSelection && activeSpeechProtocol
+    ? JSON.stringify([deviceId, remoteSpeechSelectionKey(globalSpeechSelection), activeSpeechProtocol])
     : null;
 
-  // Load TTS voices on demand when the effective mode for this companion is Speech.
+  // Load voices only for the active device and speech protocol.
   useEffect(() => {
-    if (!visible || !online || !isV2 || effectiveV2Mode !== 'speech' || !globalSpeechSelection) {
-      setSpeechVoices([]);
+    if (!visible || !online || effectiveV2Mode !== 'speech' || !globalSpeechSelection || !speechCatalogKey) {
+      setSpeechVoices(undefined);
       setSpeechVoicesLoading(false);
       return;
     }
-    const seeded = activeSpeechModel?.voices ?? [];
-    setSpeechVoices(seeded);
+    setSpeechVoices(undefined);
     const epoch = ++voicesEpochRef.current;
     setSpeechVoicesLoading(true);
     void openLink(deviceId)
-      .then(() =>
-        invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
+      .then(() => {
+        if (voicesEpochRef.current !== epoch) return;
+        return invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
           {
             op: 'get-voices',
-            ...(globalSpeechSelection.providerId
-              ? { providerId: globalSpeechSelection.providerId }
-              : {}),
+            ...(globalSpeechSelection.providerId ? { providerId: globalSpeechSelection.providerId } : {}),
             ...(globalSpeechSelection.agent ? { agent: globalSpeechSelection.agent } : {}),
             modelId: globalSpeechSelection.modelId,
-            ...(globalSpeechSelection.protocol
-              ? { protocol: globalSpeechSelection.protocol }
-              : {}),
+            protocol: activeSpeechProtocol,
           },
-        ]),
-      )
+        ]);
+      })
       .then((raw) => {
         if (voicesEpochRef.current !== epoch) return;
         const parsed = parseRemoteVoiceVoicesResult(raw);
-        if (parsed && parsed.voices.length > 0) {
-          setSpeechVoices(parsed.voices);
-        }
+        if (parsed?.voices.length) setSpeechVoices({ key: speechCatalogKey, voices: parsed.voices });
       })
       .catch(() => undefined)
       .finally(() => {
         if (voicesEpochRef.current === epoch) setSpeechVoicesLoading(false);
       });
-  }, [
-    activeSpeechModel,
-    activeSpeechSelectionKey,
-    deviceId,
-    effectiveV2Mode,
-    globalSpeechSelection,
-    invoke,
-    isV2,
-    online,
-    openLink,
-    visible,
-  ]);
+    return () => { ++voicesEpochRef.current; };
+  }, [activeSpeechProtocol, deviceId, effectiveV2Mode, globalSpeechSelection, invoke, online, openLink, speechCatalogKey, visible]);
 
   const visibleModels = useMemo(
     () => visibleRemoteVoiceModels(models, selection, previousSelection),
@@ -380,18 +372,23 @@ function MobileVoiceSettingsSheetContent({
   );
   const v2VoiceOptions = useMemo<RemoteVoiceCallVoiceOption[]>(() => {
     if (effectiveV2Mode === 'speech') {
-      return speechVoices.length > 0 ? speechVoices : activeSpeechModel?.voices ?? [];
+      if (speechVoices?.key === speechCatalogKey) return speechVoices.voices;
+      return activeSpeechProtocol === detectedSpeechProtocol ? activeSpeechModel?.voices ?? [] : [];
     }
     if (!globalRealtimeSelection) return [];
     return resolveRemoteVoiceOptions(globalRealtimeModel, globalRealtimeSelection.protocol);
-  }, [activeSpeechModel, effectiveV2Mode, globalRealtimeModel, globalRealtimeSelection, speechVoices]);
+  }, [activeSpeechModel, activeSpeechProtocol, detectedSpeechProtocol, effectiveV2Mode, globalRealtimeModel, globalRealtimeSelection, speechCatalogKey, speechVoices]);
 
   const activeSpeechCompatKey = speechModelCompatibilityKey(globalSpeechSelection);
   const v2OverrideVoice = useMemo(() => {
     if (!companionOverride) return null;
     if (effectiveV2Mode === 'speech') {
-      if (!companionOverride.speechVoice) return null;
+      if (!companionOverride.speechVoice || data?.voiceOverrideFallback) return null;
+      if (companionOverride.speechProtocol && companionOverride.speechProtocol !== activeSpeechProtocol) {
+        return null;
+      }
       if (
+        data?.voiceOverrideFallback === undefined &&
         companionOverride.speechModelKey &&
         activeSpeechCompatKey &&
         companionOverride.speechModelKey !== activeSpeechCompatKey
@@ -409,7 +406,7 @@ function MobileVoiceSettingsSheetContent({
       return null;
     }
     return companionOverride.realtimeVoice;
-  }, [activeSpeechCompatKey, companionOverride, effectiveV2Mode, globalRealtimeSelection?.protocol]);
+  }, [activeSpeechCompatKey, activeSpeechProtocol, companionOverride, data?.voiceOverrideFallback, effectiveV2Mode, globalRealtimeSelection?.protocol]);
 
   const v2GlobalVoice =
     effectiveV2Mode === 'speech'
@@ -463,11 +460,14 @@ function MobileVoiceSettingsSheetContent({
       const trimmed = voice?.trim() ?? '';
       if (effectiveV2Mode === 'speech') {
         if (trimmed) {
+          if (!activeSpeechProtocol || !activeSpeechCompatKey) return;
           next.speechVoice = trimmed;
-          if (activeSpeechCompatKey) next.speechModelKey = activeSpeechCompatKey;
+          next.speechProtocol = activeSpeechProtocol;
+          next.speechModelKey = activeSpeechCompatKey;
         } else {
           delete next.speechVoice;
           delete next.speechModelKey;
+          delete next.speechProtocol;
         }
       } else if (trimmed) {
         next.realtimeVoice = trimmed;
@@ -483,6 +483,7 @@ function MobileVoiceSettingsSheetContent({
     },
     [
       activeSpeechCompatKey,
+      activeSpeechProtocol,
       companionOverride,
       effectiveV2Mode,
       globalRealtimeSelection?.protocol,

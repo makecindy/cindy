@@ -223,6 +223,7 @@ function toRemoteCompanionOverride(
     ...(override.realtimeProtocol ? { realtimeProtocol: override.realtimeProtocol } : {}),
     ...(override.speechVoice ? { speechVoice: override.speechVoice } : {}),
     ...(override.speechModelKey ? { speechModelKey: override.speechModelKey } : {}),
+    ...(override.speechProtocol ? { speechProtocol: override.speechProtocol } : {}),
   };
 }
 
