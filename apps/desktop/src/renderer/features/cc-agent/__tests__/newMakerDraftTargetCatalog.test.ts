@@ -31,6 +31,7 @@ import {
   type RemoteDraftDefaults,
 } from '../deviceLinkDraftDefaults';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
+import { projectEngineRestorePatch } from '../newMakerDraftProjectEngine';
 import { isCloudDeviceId } from '@cindy/device-link';
 import { rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
 
@@ -204,6 +205,10 @@ function harness(options: {
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
     setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+    // #14669 的引擎恢复走真实 helper;这些用例只关心目录归属,给空历史 → 保持当前选择。
+    projectEngineRestorePatch,
+    currentPrefs: { model: 'pi-default' },
+    sessionsStore: { getByFilter: () => [] },
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
