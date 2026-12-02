@@ -17,7 +17,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 
@@ -1657,6 +1657,43 @@ describe('buddy-set persistence feedback', () => {
     expect(mocks.cancelBuddySetChange).toHaveBeenCalledOnce();
     expect(mocks.cancelBuddySetChange).toHaveBeenCalledWith(change.requestId);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  /**
+   * 测试价值(本轮新增命名弹窗失败反馈用例)
+   * - 生产入口与可观察结果:TeammatesSection 的 BuddySetNameDialog 在读取或写入失败时,
+   *   弹窗内部显示对应错误与重试用按钮;点击后用同一 requestId 和草稿重提交,不关闭弹窗。
+   * - Bug／规则依据:PR #11701 的 P2 review thread r4765734197;DESIGN.md §4
+   *   「表单提交失败恢复编辑」与 Error notices;侧栏提示被 Radix 模态隔离。
+   * - 现有覆盖缺口:已有用例只覆盖侧栏重试和失败留窗,没有覆盖弹窗内的可见、可操作反馈。
+   * - 最小失败输入:读取失败 / 写入失败时打开新建弹窗,输入名称并保存失败,再点击弹窗内重试。
+   * - tier:unit(jsdom,真实组件 + hook 替身),纯同步、无真实等待,沿用本文件避免新增文件。
+   * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+   */
+  it.each([
+    { mode: 'read', status: 'error', saveFailed: false, message: 'bots.buddySets.loadFailed', retry: 'bots.buddySets.retry' },
+    { mode: 'save', status: 'ready', saveFailed: true, message: 'bots.buddySets.saveFailed', retry: 'bots.buddySets.retrySave' },
+  ])('shows an actionable $mode failure inside the name dialog', async ({ status, saveFailed, message, retry }) => {
+    mocks.buddySetsStatus = status;
+    mocks.buddySetsSaveFailed = saveFailed;
+    mocks.updateBuddySets.mockReturnValue(false);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('alert').textContent).toBe(message);
+    expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
+    fireEvent.click(within(dialog).getByRole('button', { name: retry }));
+
+    const changes = mocks.updateBuddySets.mock.calls.map(([change]) => change as ((state: BuddySetsState) => BuddySetsState) & { requestId?: string });
+    expect(changes).toHaveLength(2);
+    expect(changes[1]!.requestId).toBe(changes[0]!.requestId);
+    expect(changes[1]!(emptyBuddySets()).sets[0]?.name).toBe('Writers');
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 });
 

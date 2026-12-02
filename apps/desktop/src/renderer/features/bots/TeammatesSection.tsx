@@ -201,6 +201,13 @@ export function TeammatesSection() {
   // 「伙伴集」是纯本机展示偏好:用户命名的可折叠容器,只收伙伴私聊行。
   const [buddySets, updateBuddySets, buddySetsStatus, retryBuddySets, buddySetsSaveFailed, retrySaveBuddySets, cancelBuddySetChange] = useBuddySets();
   const buddySetText = buddySetCopy(t);
+  // The sidebar notices sit behind the Radix modal scrim; the open naming form
+  // owns its visible failure feedback and retries the same draft request.
+  const buddySetNameFailure = buddySetsStatus === 'error'
+    ? { message: buddySetText.loadFailed, retryLabel: buddySetText.retry }
+    : buddySetsSaveFailed
+      ? { message: buddySetText.saveFailed, retryLabel: buddySetText.retrySave }
+      : null;
   const [buddySetNameRequest, setBuddySetNameRequest] = useState<BuddySetNameRequest | null>(null);
   const submitBuddySetName = (name: string) => {
     const request = buddySetNameRequest;
@@ -1514,6 +1521,7 @@ export function TeammatesSection() {
         key={buddySetNameRequest?.buddySetId ?? 'none'}
         open={buddySetNameRequest !== null}
         initialName={buddySetNameRequest?.kind === 'rename' ? buddySetNameRequest.name : ''}
+        failure={buddySetNameRequest ? buddySetNameFailure : null}
         onOpenChange={(open) => {
           if (open) return;
           // Cancel/Esc owns this request's pending intent; a successful submit

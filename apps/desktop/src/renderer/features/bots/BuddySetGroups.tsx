@@ -234,9 +234,16 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
 }
 
 /** Name dialog for creating or renaming a buddy set (Radix Dialog + standard controls). */
-export function BuddySetNameDialog({ open, initialName, onOpenChange, onSubmit }: {
+export interface BuddySetNameDialogFailure {
+  message: string;
+  retryLabel: string;
+}
+
+export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, onSubmit }: {
   open: boolean;
   initialName: string;
+  /** A local read/write failure stays visible and actionable inside the modal. */
+  failure?: BuddySetNameDialogFailure | null;
   onOpenChange: (open: boolean) => void;
   onSubmit: (name: string) => boolean | void;
 }) {
@@ -266,7 +273,9 @@ export function BuddySetNameDialog({ open, initialName, onOpenChange, onSubmit }
             className="flex flex-col gap-3"
             onSubmit={(event) => { event.preventDefault(); save(); }}
           >
-            <FormField label={copy.nameLabel} required>
+            <FormField label={copy.nameLabel} required error={failure ? (
+              <span role="alert" data-testid="buddy-set-name-error">{failure.message}</span>
+            ) : undefined}>
               {(control) => (
                 <Input
                   {...control}
@@ -277,10 +286,14 @@ export function BuddySetNameDialog({ open, initialName, onOpenChange, onSubmit }
                 />
               )}
             </FormField>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                 {copy.cancel}
               </Button>
+              {failure ? <Button type="button" size="sm" compact variant="secondary"
+                disabled={!name.trim()} data-testid="buddy-set-name-retry" onClick={save}>
+                {failure.retryLabel}
+              </Button> : null}
               <Button type="submit" disabled={!name.trim()}>
                 {initialName ? copy.saveAction : copy.createAction}
               </Button>

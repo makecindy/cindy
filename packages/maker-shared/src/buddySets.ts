@@ -190,13 +190,17 @@ export function reconcileBuddySetMembers(
   const selected = new Set(
     selectedIds.map(cleanId).filter((id): id is string => id !== null && candidates.has(id)),
   );
-  // Decide who actually fits before touching any set. Buddies beyond the target's
-  // capacity keep their previous membership instead of vanishing from all sets.
+  // Decide who actually fits before touching any set. Hidden and still-selected
+  // members already in the target keep their slots first; only new additions
+  // compete for the remaining capacity, and an unadmitted addition keeps its
+  // previous membership instead of vanishing from all sets.
   const target = state.sets.find((set) => set.buddySetId === buddySetId)!;
+  const targetIds = new Set(target.buddyIds);
   const kept = target.buddyIds.filter((id) => !candidates.has(id));
-  const admitted = [...candidates]
-    .filter((id) => selected.has(id) && !kept.includes(id))
-    .slice(0, Math.max(0, BUDDY_SET_MEMBER_LIMIT - kept.length));
+  const retained = target.buddyIds.filter((id) => candidates.has(id) && selected.has(id));
+  const additions = [...candidates].filter((id) => selected.has(id) && !targetIds.has(id));
+  const capacity = Math.max(0, BUDDY_SET_MEMBER_LIMIT - kept.length - retained.length);
+  const admitted = [...retained, ...additions.slice(0, capacity)];
   const claimed = new Set(admitted);
   const sets = state.sets.map((set) => {
     if (set.buddySetId !== buddySetId) {
