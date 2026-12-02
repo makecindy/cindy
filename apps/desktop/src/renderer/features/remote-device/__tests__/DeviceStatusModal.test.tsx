@@ -332,6 +332,51 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(stoppedCloudCard!);
     expect(screen.getByTestId('standalone-power-banner')).toBeTruthy();
   });
+
+  it.each([
+    { presentation: 'modal', listError: 'Device directory unavailable' },
+    { presentation: 'settings', listError: null },
+  ] as const)('keeps cloud recovery available with an incomplete directory ($presentation)', ({ presentation, listError }) => {
+    const cloudDevice = makeDevice('cloud-stopped', 'Connected Cloud');
+    const s = {
+      ...makeSettings([cloudDevice]),
+      devices: listError ? [cloudDevice] : null,
+      listError,
+    };
+    const startCloud = vi.fn();
+    const cloud: MyDevicesCloudSlot = {
+      isManaged: () => true,
+      remoteDesktopReady: () => false,
+      status: () => null,
+      extras: () => null,
+      extraRows: [],
+      notice: null,
+      standaloneCards: [{
+        deviceId: cloudDevice.deviceId,
+        name: 'Stopped Cloud',
+        live: false,
+        statusLabel: 'Stopped',
+        extras: <button type="button" onClick={startCloud}>Start Cloud</button>,
+      }],
+    };
+    const cards = (settings: DeviceLinkSettings) => (
+      <MemoryRouter>
+        <DeviceManagementCards s={settings} peerLinks={PEER_LINKS} relayName="Official" presentation={presentation} cloud={cloud} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(cards(s));
+
+    expect(screen.getByText(listError ?? 'ccAgent.common.loading')).toBeTruthy();
+    expect(screen.queryByText('Connected Cloud')).toBeNull();
+    expect(screen.queryByText('settings.devices.empty')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Stopped Cloud/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Cloud' }));
+    expect(startCloud).toHaveBeenCalledOnce();
+
+    rerender(cards({ ...s, devices: [cloudDevice], listError: null }));
+    expect(screen.getByRole('button', { name: /Connected Cloud/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Stopped Cloud/ })).toBeNull();
+  });
 });
 
 describe('DeviceStatusModal self-device settings navigation', () => {

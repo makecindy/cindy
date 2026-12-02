@@ -323,11 +323,12 @@ export function DeviceManagementCards({
   );
 
   const allOthers = useMemo(() => {
+    if (s.listError) return [];
     const raw = (s.devices ?? []).filter((d) => !d.isSelf);
     const filtered =
       excludeManagedCloud && cloud ? raw.filter((d) => !cloud.isManaged(d.deviceId)) : raw;
     return filtered.sort(compareDevicesByName);
-  }, [s.devices, excludeManagedCloud, cloud]);
+  }, [s.devices, s.listError, excludeManagedCloud, cloud]);
 
   type GridItem =
     | { kind: 'device'; deviceId: string; device: DeviceLinkDeviceView }
@@ -1294,7 +1295,7 @@ export function DeviceManagementCards({
         </div>
       ) : null}
       {s.listError ? (
-        <div className="rounded-xl border border-[var(--border-default)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
+        <div className="rounded-xl border border-[var(--border-default)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]" role="alert">
           {s.listError}
         </div>
       ) : s.devices === null ? (
@@ -1302,7 +1303,8 @@ export function DeviceManagementCards({
           <Spinner size={14} />
           <span>{t('ccAgent.common.loading')}</span>
         </div>
-      ) : !hasAnyItems ? (
+      ) : null}
+      {!hasAnyItems && !s.listError && s.devices !== null ? (
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-[var(--border-default)] px-5 py-8 text-center">
           <p className="text-12 text-[var(--text-tertiary)]">{t('settings.devices.empty')}</p>
           {onOpenPair && (
@@ -1311,7 +1313,8 @@ export function DeviceManagementCards({
             </Button>
           )}
         </div>
-      ) : (
+      ) : null}
+      {hasAnyItems ? (
         <>
           {/* 在线设备分组（含在线云主机，统一等宽卡片网格） */}
           <section className="flex flex-col gap-2.5">
@@ -1374,7 +1377,7 @@ export function DeviceManagementCards({
             </section>
           )}
         </>
-      )}
+      ) : null}
     </div>
   );
 
