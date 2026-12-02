@@ -68,6 +68,15 @@ Desktop 远程卡片复用查看端 Main 验证真实 frame 的通道；本机 I
 目标 View。新查看端 Main 可连接既有 v1 Host，外链仍要求 `authorize-link` 明确回执；
 Mobile 和旧查看端的 wire 保持原样，完整 frame 边界需更新 Desktop 查看端。
 没有新增 channel、allowlist、relay 或原生配置。回归见 `remoteViews.test.ts`。
+
+已安装插件的页面可用原 `ui/open-link` 打开 `cindy://session/…` 与
+`get_settings_link` 生成的 `cindy://settings-link/…`。本机、同账号远程查看与 Mobile
+均由查看端导航。远程 Desktop 和 Mobile 缺设备的任务链接以 View 绑定的执行电脑为目标。
+执行端以实际安装和可信查看者身份判断。共享任务访客与自定义 MCP 无内链授权。
+同账号新查看端只在 `open` / `open-session` 的 `context` 中声明 `cindy/open-link: true`。
+新执行端只在建立 View 时读取这个标记，旧执行端的链接处理不使用它。旧查看端不发标记。两种组合都只失败
+该次内链，保留页面和 HTTP(S)，也不会把未知协议的打开事件交给旧查看端。成功的内链
+沿用 `authorize-link`、poll 和 `link-result`，无需新增网络通道或原生依赖。
 本机与远控 Desktop 的 open IPC 只返回 `viewId`、`transport: "sandbox"` 与 `prefersBorder`，
 用于同版本 Main/Renderer 切换到 Main 验证真实 frame 的直连通道。凭证读取的 HTML、CSP 与
 资源策略只由 Main 供给隔离 frame，不进入顶层 Renderer。该描述符不向远程设备返回；

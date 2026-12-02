@@ -38,7 +38,7 @@ export function buildNewMakerDraftMirrorPayload(options: {
   if (!providerModelMemory) return null;
   const agentDeviceModelMemory = snapshotAllAgentDeviceModelMemoryForOwner(options.ownerStamp.dataOwnerId);
   if (!agentDeviceModelMemory) return null;
-  const localSelectedRoute = readLocalBuiltinFallbackRoute(draft);
+  const localSelectedRoute = readLocalBuiltinFallbackRoute(draft) ?? undefined;
   const effectiveAppDefaultRoute = readAppDefaultModelRoute(draft) ?? localSelectedRoute;
   const selectedOverlay = {
     modelGroupId: draft.modelGroup?.id ?? null,

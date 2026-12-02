@@ -511,7 +511,8 @@
       "view": {
         "card": "卡片",
         "text": "文字",
-        "list": "列表"
+        "list": "列表",
+        "avatars": "頭像"
       },
       "taskInfoHeading": "任務資訊",
       "taskInfo": {
@@ -589,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "切換到收件匣",
         "leaveInbox": "切換到任務列表"
+      },
+      "sortByHeading": "排序",
+      "groupHint": {
+        "device": "最外層",
+        "dialogue": "沒有專案的任務",
+        "automation": "自動化執行的任務"
+      },
+      "sortByHint": {
+        "priority": "等你處理的在前",
+        "recency": "剛動過的在前",
+        "created": "新建的在前"
+      },
+      "projectOrderHint": {
+        "custom": "長按並拖曳專案列"
+      },
+      "filterSelectedHarnesses": "已選 {{count}} 個",
+      "filterVendorPluginHeading": "來自插件",
+      "hideHeading": "隱藏",
+      "hideOptions": {
+        "automations": "自動化任務",
+        "taskCreated": "由其他任務建立的任務",
+        "teammates": "夥伴的任務"
+      },
+      "taskInfoSection": {
+        "identity": "任務標識",
+        "meta": "右側資訊 · 按勾選順序顯示"
       }
     },
     "search": {

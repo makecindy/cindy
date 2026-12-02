@@ -210,6 +210,10 @@ function notifyDeviceProviders(deviceId: string, payload: DeviceProvidersPayload
   for (const listener of listeners.get(deviceId) ?? []) listener(payload);
 }
 
+export function hasDeviceProvidersConsumers(deviceId: string): boolean {
+  return listeners.has(deviceId);
+}
+
 /** 订阅某设备缓存的新快照；provider revision push 刷新后通知已挂载 hook。 */
 export function subscribeDeviceProviders(
   deviceId: string,

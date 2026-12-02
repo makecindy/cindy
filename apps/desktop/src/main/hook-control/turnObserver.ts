@@ -29,6 +29,10 @@ import {
   type ProgressBodyMode,
   type TurnPresenter,
 } from '../im/shared/turnPresenter.js';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  type ClientRenderCapabilities,
+} from '../im/shared/outboundRichAnswer.js';
 import { buildActivityRecord, type TurnActivityRecord } from '../im/shared/turnActivity.js';
 import { overloadRetryNotice, terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { isImSubagentEvent } from '../im/shared/agentEventScope.js';
@@ -93,6 +97,8 @@ export interface HookTurnObserverDeps {
   onProgress?: (text: string) => void;
   /** 运行中正文范围；官方 Telegram 用 whole 对齐个人 bot，其它车道保留 latest。 */
   progressBodyMode?: ProgressBodyMode;
+  /** 目标客户端渲染能力；默认外部 IM（流式进度投影 cindy-ui 为可读 Markdown）。 */
+  renderCapabilities?: ClientRenderCapabilities;
   /** done 时跳过尾沿节流并先发最新进度；仅官方 Telegram 车道启用。 */
   flushProgressOnDone?: boolean;
   /** tool_result 全文旁路(出站图片收集留在调用方, 观察器不碰 IO)。 */
@@ -154,6 +160,7 @@ export function observeHookTurn(
     presenter: sharedPresenter,
     onProgress,
     progressBodyMode,
+    renderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
     flushProgressOnDone,
     onToolResult,
     onTurnTerminal,
@@ -172,6 +179,7 @@ export function observeHookTurn(
     mode: 'finalized-segments',
     onProgress,
     progressBodyMode,
+    renderCapabilities,
   });
 
   let errorReason: string | null = null;

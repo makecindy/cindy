@@ -982,3 +982,99 @@ describe('rich answer delivery guide', () => {
     expect(deviceProseIndex).toBeGreaterThan(selectIndex);
   });
 });
+
+/*
+ * 测试价值（cindy-ui 外部 IM 降级可读性与围栏容错）
+ * - 生产入口与可观察结果：splitRichAnswer / richAnswerText，即外部 IM 出站与复制降级链路。
+ * - 依据：Telegram 等外部 IM 不支持 cindy-ui，需稳定降级标题、列表、链接、代码块与关键状态，
+ *   且不能误伤普通代码块或外层围栏内引用的 cindy-ui 示例。
+ * - 覆盖缺口：既有用例未覆盖 level 标题、空容器(details/tabs)、select 选项名、range 单位、
+ *   空 repeat、未点击 call 占位、动态媒体与音视频链接、大小写/单行折叠围栏与缝隙空行清理。
+ * - 最小失败输入：各场景最小 cindy-ui 围栏；tier：unit（纯内存）。
+ */
+describe('richAnswerText external IM degradation', () => {
+  it('degrades headings, lists, links, code blocks, media and status components cleanly', async () => {
+    const { richAnswerText } = await import('../richAnswer');
+    const source = 'Before\n\n```Cindy-UI\n' + [
+      line(1, { version: 1, op: 'create', id: 'h2', kind: 'heading', props: { text: 'Deployment Summary', level: 2 } }),
+      line(2, { op: 'create', id: 'emptyHeading', kind: 'heading', props: { text: '' } }),
+      line(3, { op: 'create', id: 'md', kind: 'markdown', props: { text: '- Item one\n- Item two\n\nSee [release notes](https://example.com/notes)' } }),
+      line(4, { op: 'create', id: 'code', kind: 'code', props: { language: 'ts', text: 'const ok = true;' } }),
+      line(5, { op: 'create', id: 'stat', kind: 'stat', props: { value: 99.5, suffix: '%' } }),
+      line(6, { op: 'create', id: 'badge', kind: 'badge', props: { label: 'Status', text: 'Healthy' } }),
+      line(7, { op: 'create', id: 'badgeLabelOnly', kind: 'badge', props: { label: 'Ready' } }),
+      line(8, { op: 'create', id: 'env', kind: 'select', props: { label: 'Env', default: 'prod', options: [{ label: 'Production', value: 'prod' }] } }),
+      line(9, { op: 'create', id: 'budget', kind: 'range', props: { label: 'Budget', default: 50, prefix: '$', suffix: 'k' } }),
+      line(10, { op: 'create', id: 'note', kind: 'input', props: { label: 'Note', default: '' } }),
+      line(11, { op: 'create', id: 'emptyDetails', kind: 'details', props: { label: 'More details' } }),
+      line(12, { op: 'create', id: 'emptyTabs', kind: 'tabs', props: {} }),
+      line(13, { op: 'create', id: 'emptyRepeat', kind: 'repeat', props: { items: [], empty: 'No warnings' } }),
+      line(14, { op: 'create', id: 'openBtn', kind: 'button', props: { label: 'Open Dashboard', open: 'https://example.com/dash' } }),
+      line(15, { op: 'create', id: 'clip', kind: 'video', props: { alt: 'Demo Clip', src: 'https://example.com/demo(1).mp4' } }),
+      line(16, { op: 'create', id: 'callBtn', kind: 'button', props: { label: 'Run', call: { plugin: 'p', tool: 'run', result: 'res' } } }),
+      line(17, { op: 'create', id: 'awaitedStat', kind: 'stat', props: { label: 'Ticket', value: { ref: 'res.id' } } }),
+      line(18, { op: 'create', id: 'chart', kind: 'chart', props: { data: [{ label: 'CPU', value: 42 }] } }),
+      line(19, { op: 'create', id: 'localClip', kind: 'video', props: { src: '/tmp/clip.mp4', caption: 'Local clip caption' } }),
+      line(20, { op: 'create', id: 'managedAudio', kind: 'audio', props: { src: 'cindy-media://blobs/audio.mp3', alt: 'Office audio' } }),
+    ].join('') + '```\n\nAfter';
+
+    const out = richAnswerText(source);
+    expect(out).toContain('Before\n\n## Deployment Summary');
+    expect(out).toContain('- Item one\n- Item two');
+    expect(out).toContain('[release notes](https://example.com/notes)');
+    expect(out).toContain('```ts\nconst ok = true;\n```');
+    expect(out).toContain('99.5%');
+    expect(out).not.toContain(': 99.5%');
+    expect(out).toContain('Status: Healthy');
+    expect(out).toContain('Ready');
+    expect(out).toContain('Env: Production');
+    expect(out).toContain('Budget: $50k');
+    expect(out).toContain('More details');
+    expect(out).not.toContain('More details: false');
+    expect(out).not.toContain('Note: ');
+    expect(out).toContain('No warnings');
+    expect(out).toContain('[Open Dashboard](https://example.com/dash)');
+    expect(out).toContain('[Demo Clip](<https://example.com/demo(1).mp4>)');
+    expect(out).toContain('\n\nLocal clip caption\n\nOffice audio\n\n');
+    expect(out).not.toContain('/tmp/clip.mp4');
+    expect(out).not.toContain('cindy-media://');
+    expect(out).toContain('CPU: 42');
+    expect(out).not.toContain('Ticket: —');
+    expect(out).not.toContain('### \n');
+    expect(out).not.toContain('cindy-ui');
+    expect(out).not.toContain('"op"');
+    expect(out.endsWith('\n\nAfter')).toBe(true);
+    expect(out).not.toContain('\n\n\n');
+  });
+
+  it.each([
+    [
+      'boundary blank lines with CRLF without losing Markdown indentation or hard breaks',
+      ' \t\r\n  前文  \r\n \t\r\n~~~cindy-ui {"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"组件"}}~~~\r\n\t\r\n    后文  \r\n \t',
+      '  前文  \n\n组件\n\n    后文  ',
+    ],
+    [
+      'collapsed single-line block',
+      '```cindy-ui {"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"单行组件"}} ```',
+      '单行组件',
+    ],
+    [
+      'collapsed opening followed by closing line',
+      '```cindy-ui {"version":1,"seq":1,"op":"create","id":"a","kind":"heading","props":{"text":"标题"}}\n```',
+      '### 标题',
+    ],
+    [
+      'quoted cindy-ui inside outer markdown fence stays untouched',
+      '````markdown\n```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"x"}}\n```\n````',
+      '````markdown\n```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"x"}}\n```\n````',
+    ],
+    [
+      'ordinary json fence stays untouched',
+      '```json\n{"version":1,"op":"create"}\n```',
+      '```json\n{"version":1,"op":"create"}\n```',
+    ],
+  ])('handles %s', async (_label, input, expected) => {
+    const { richAnswerText } = await import('../richAnswer');
+    expect(richAnswerText(input)).toBe(expected);
+  });
+});
