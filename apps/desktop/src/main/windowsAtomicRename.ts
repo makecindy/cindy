@@ -82,9 +82,19 @@ export async function atomicReplaceWindowsDirectoryEntry(
   destination: string,
 ): Promise<void> {
   const binary = await (resolvingBinary ??= resolveBinary());
-  await promisify(execFile)(binary, [source, destination], {
-    timeout: 15_000,
-    windowsHide: true,
-    maxBuffer: 64 * 1024,
-  });
+  try {
+    await promisify(execFile)(binary, [source, destination], {
+      timeout: 15_000,
+      windowsHide: true,
+      maxBuffer: 64 * 1024,
+    });
+  } catch (error) {
+    const status = (error as { code?: unknown }).code;
+    if (status === 5 || status === 32 || status === 33) {
+      throw Object.assign(new Error('Windows atomic replacement denied', { cause: error }), {
+        code: status === 5 ? 'EACCES' : 'EBUSY',
+      });
+    }
+    throw error;
+  }
 }

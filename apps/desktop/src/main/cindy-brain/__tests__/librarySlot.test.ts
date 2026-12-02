@@ -81,6 +81,57 @@ describe('GhostLibrarySlot', () => {
   let slotDeps: GhostLibrarySlotDeps;
   let clock: number;
 
+  // #14943, filesystem integration. A locked clean ledger must reject the
+  // payload, report the write restriction, and allow a later call to recover.
+  it('preserves a clean checkpoint until a locked ledger can be published', async () => {
+    const write = (content: string) => slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'work.txt', content });
+    expect(await write('old')).toMatchObject({ ok: true });
+    await slot.disposeAll();
+    await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const ledger = path.join(root, '.cindy-library', 'usage.json');
+    const original = await fs.promises.readFile(ledger, 'utf8');
+    const rename = fs.promises.rename;
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const locked = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (dst === ledger) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+      return rename(src, dst);
+    });
+    try {
+      expect(await write('new')).toMatchObject({ ok: false, errorCode: 'LIBRARY_READONLY' });
+      expect(await fs.promises.readFile(ledger, 'utf8')).toBe(original);
+      expect(await fs.promises.readFile(path.join(root, 'work.txt'), 'utf8')).toBe('old');
+    } finally {
+      locked.mockRestore();
+      platform.mockRestore();
+    }
+    expect(await write('new')).toMatchObject({ ok: true });
+  });
+
+  it('cancels a locked publication when the active owner changes', async () => {
+    const write = (content: string) => slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'work.txt', content });
+    expect(await write('old')).toMatchObject({ ok: true });
+    const target = path.join(defaultRootBase, GHOST_ID, 'work.txt');
+    const rename = fs.promises.rename;
+    let attempts = 0;
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const locked = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (dst === target && ++attempts === 1) {
+        scopeKey = 'local:owner-b:2';
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+      }
+      return rename(src, dst);
+    });
+    try {
+      expect(await write('new')).toMatchObject({ ok: false });
+      expect(attempts).toBe(1);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('old');
+    } finally {
+      locked.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
   beforeEach(async () => {
     tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-library-slot-'));
     defaultRootBase = path.join(tmp, 'owners', 'a', 'libraries');

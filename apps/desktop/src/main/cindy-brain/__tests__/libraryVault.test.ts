@@ -75,6 +75,56 @@ describe('LibraryVault', () => {
     return new LibraryVault(deps);
   };
 
+  // #14943, filesystem integration: exercise actual publication through write().
+  it.each([
+    ['win32', 'EBUSY', 2, true], ['win32', 'EPERM', 9, false],
+    ['win32', 'ENOENT', 1, false], ['linux', 'EACCES', 1, false],
+  ] as const)('publishes through a bounded lock on %s (%s, %i failures)', async (platform, code, failures, succeeds) => {
+    const vault = makeVault();
+    await vault.open();
+    await vault.write({ path: 'locked.txt', content: 'old' });
+    const target = path.join(libraryRoot, 'locked.txt');
+    const rename = fs.promises.rename;
+    let attempts = 0;
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (dst === target && ++attempts <= failures) throw Object.assign(new Error(code), { code });
+      return rename(src, dst);
+    });
+    try {
+      expect((await vault.write({ path: 'locked.txt', content: 'new' })).ok).toBe(succeeds);
+      expect(attempts).toBe(succeeds ? 3 : failures === 9 ? 6 : 1);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe(succeeds ? 'new' : 'old');
+    } finally {
+      spy.mockRestore();
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('preserves a replacement work folder during lock recovery', async () => {
+    const vault = makeVault();
+    await vault.open();
+    await vault.write({ path: 'work/item', content: 'old' });
+    const folder = path.join(libraryRoot, 'work');
+    const target = path.join(folder, 'item');
+    const rename = fs.promises.rename;
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const locked = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(async () => {
+      await rename(folder, path.join(libraryRoot, 'parked'));
+      await fs.promises.mkdir(folder);
+      await fs.promises.writeFile(target, 'replacement');
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    });
+    try {
+      expect((await vault.write({ path: 'work/item', content: 'new' })).ok).toBe(false);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('replacement');
+      expect(await fs.promises.readFile(path.join(libraryRoot, 'parked/item'), 'utf8')).toBe('old');
+    } finally {
+      locked.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
   const identityStub = (
     size: number,
     isFile = true,
@@ -149,6 +199,9 @@ describe('LibraryVault', () => {
         .toBe((await fs.promises.stat(path.dirname(target))).dev);
       const rename = fs.promises.rename.bind(fs.promises);
       nativeReplace.mockImplementation(async (source, destination) => {
+        if (entry === 'importStream' && nativeReplace.mock.calls.length === 1) {
+          throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+        }
         if (source === destination || path.dirname(source) !== path.dirname(destination))
           throw new Error('source and destination must be distinct siblings');
         await rename(source, destination);
@@ -168,7 +221,7 @@ describe('LibraryVault', () => {
           await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'new' });
           result = await vault.writeCommit({ streamId: begin.streamId });
         }
-        expect(nativeReplace).toHaveBeenCalledOnce();
+        expect(nativeReplace).toHaveBeenCalledTimes(entry === 'importStream' ? 2 : 1);
         expect(result).toMatchObject({ ok: true, bytes: 3, sha256: sha256Of('new') });
         expect(await fs.promises.readFile(target, 'utf8')).toBe('new');
         expect(await fs.promises.readdir(path.dirname(target))).toEqual(['input.txt']);

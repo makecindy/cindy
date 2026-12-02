@@ -155,6 +155,11 @@ fn main() {
     }
     if let Err(error) = atomic_replace(&source.unwrap(), &destination.unwrap()) {
         eprintln!("atomic directory entry replacement failed: {error}");
-        std::process::exit(1);
+        // Preserve only access denied, sharing violation and lock violation for
+        // callers with a bounded retry policy. Other failures remain generic.
+        std::process::exit(match error.raw_os_error() {
+            Some(code @ (5 | 32 | 33)) => code,
+            _ => 1,
+        });
     }
 }

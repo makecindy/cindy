@@ -717,6 +717,14 @@ export class GhostLibrarySlot {
       : this.deps.getDefaultRoot(ghostId);
     const vault = this.deps.createVault({
       rootDir: () => root,
+      assertRetryCurrent: async () => {
+        const live = await this.confirmLiveCustomRoot(await this.deps.bindingStore.resolveLibraryRoot(ghostId));
+        const session = this.sessions.get(ghostId);
+        this.assertRequestCurrent(ghostId, requestTarget);
+        if (!session || session.vault !== vault || !this.sessionMatchesResolution(session, live)) {
+          throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
+        }
+      },
       onStreamClosed: (streamId) => { this.writeEpochByStream.delete(streamId); },
       ghostId,
       getDiskFreeBytes: this.deps.getDiskFreeBytes,

@@ -132,6 +132,8 @@ export interface LibraryReadHandle {
 }
 
 export interface LibraryVaultDeps {
+  /** Recheck the slot owner, binding and session after a Windows sharing violation. */
+  assertRetryCurrent?(): Promise<void>;
   /** Host bookkeeping follows commit, abort, idle expiry and IO failure. */
   onStreamClosed?(streamId: string): void;
   /** Library 根(生产 = 默认根或 binding 解析结果;每次现取,支持切换)。 */
@@ -332,6 +334,8 @@ function fsFailure(err: unknown, fallback: LibraryErrorCode, message: string): L
 }
 
 const fail = (errorCode: LibraryErrorCode, message: string): LibraryFailure => ({ ok: false, errorCode, message });
+
+class LibraryLockExhausted extends Error {}
 
 /**
  * `dev + ino` 是 policy-checked 路径与已打开 fd 之间的稳定身份。ino=0 表示
@@ -897,6 +901,41 @@ export class LibraryVault {
 
   /* ── 原子写核心 ─────────────────────────────────────────────────── */
 
+  private async publishWithRetry(
+    operation: () => Promise<void>, source: string, target: string,
+    expectedSource: fs.BigIntStats | null, assertCurrent?: () => void,
+  ): Promise<void> {
+    if (process.platform !== 'win32' || !expectedSource?.ino) return operation();
+    const root = this.root;
+    const directory = this.usageDirectory;
+    const targetParent = path.dirname(target);
+    const originalParent = await fs.promises.stat(targetParent, { bigint: true }).catch(() => null);
+    assertCurrent?.();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await operation();
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')
+          || !directory?.ino || !originalParent?.ino) throw error;
+        if (attempt >= 5) throw new LibraryLockExhausted('文件仍被占用', { cause: error });
+        await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+        // Keep the captured staging inode and both parent paths inside the original vault.
+        const realRoot = await fs.promises.realpath(root);
+        const parents = await Promise.all([source, target].map(file => fs.promises.realpath(path.dirname(file))));
+        const current = await this.lstatTargetBigInt(source);
+        const parent = await fs.promises.stat(targetParent, { bigint: true });
+        if (!current || current.dev !== expectedSource.dev || current.ino !== expectedSource.ino
+          || parent.dev !== originalParent.dev || parent.ino !== originalParent.ino
+          || parents.some(parent => !isInsideDir(realRoot, parent)) || this.root !== root
+          || !(await this.isUsageDirectoryCurrent(directory))) throw error;
+        await this.deps.assertRetryCurrent?.();
+        assertCurrent?.();
+      }
+    }
+  }
+
   /**
    * 原子落盘:tmp 独占创建(wx)→ 写 → fsync → rename/link 就位 → identity
    * (dev/ino)复验。ifNotExists 用 link+EEXIST(原子排他);覆盖用 rename
@@ -923,7 +962,7 @@ export class LibraryVault {
       fh = null;
       if (opts.ifNotExists) {
         try {
-          await fs.promises.link(tmp, target);
+          await this.publishWithRetry(() => fs.promises.link(tmp, target), tmp, target, openedStat);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
             return fail('ALREADY_EXISTS', '目标已存在(ifNotExists)');
@@ -932,7 +971,7 @@ export class LibraryVault {
         }
         await fs.promises.unlink(tmp).catch(() => {});
       } else {
-        await fs.promises.rename(tmp, target);
+        await this.publishWithRetry(() => fs.promises.rename(tmp, target), tmp, target, openedStat);
       }
       const after = await this.lstatTargetBigInt(target);
       if (!after || !after.isFile() || after.dev !== openedStat.dev || after.ino !== openedStat.ino) {
@@ -943,6 +982,9 @@ export class LibraryVault {
       renameVerified = !opts.ifNotExists;
       return { ok: true as const, dev: after.dev, ino: after.ino };
     } catch (err) {
+      if (err instanceof LibraryLockExhausted && target === this.usageFile) {
+        return fail('LIBRARY_READONLY', '无法保存 Library 用量恢复状态，文件被占用，请稍后重试');
+      }
       return this.tmpFailure(err, '写入失败(主机 IO 错误)');
     } finally {
       if (fh) await fh.close().catch(() => {});
@@ -974,9 +1016,10 @@ export class LibraryVault {
       && directory.dev === expected.dev && directory.ino === expected.ino;
   }
 
-  private async persistUsageUnlocked(checkpoint: 'clean' | 'dirty', durable: boolean): Promise<boolean> {
+  private async persistUsageUnlocked(checkpoint: 'clean' | 'dirty', durable: boolean): Promise<LibraryFailure | null> {
+    const unavailable = fail('LIBRARY_UNAVAILABLE', '无法保存 Library 用量恢复状态，暂不允许写入');
     try {
-      if (!(await this.isUsageDirectoryCurrent())) return false;
+      if (!(await this.isUsageDirectoryCurrent())) return unavailable;
       const ledger = {
         files: this.usage.files, bytes: this.usage.bytes, mutations: this.usage.mutations,
         updatedAt: this.now(), checkpoint,
@@ -984,19 +1027,21 @@ export class LibraryVault {
       const result = await this.atomicWrite(this.usageFile, Buffer.from(JSON.stringify(ledger), 'utf8'), {
         sync: durable, createParent: false,
       });
-      if (!result.ok || !(await this.isUsageDirectoryCurrent())) return false;
-      return !durable || (await this.fsyncAbsDir(this.metaDir)).ok;
+      if (!(await this.isUsageDirectoryCurrent())) return unavailable;
+      if (!result.ok) return result.errorCode === 'LIBRARY_READONLY' ? result : unavailable;
+      return !durable || (await this.fsyncAbsDir(this.metaDir)).ok ? null : unavailable;
     } catch {
-      return false;
+      return unavailable;
     }
   }
 
   private async prepareUsageMutationUnlocked(): Promise<LibraryFailure | null> {
     this.usageChanged = true;
     if (!this.usageDirtyOnDisk) {
-      if (!(await this.persistUsageUnlocked('dirty', true))) {
+      const failure = await this.persistUsageUnlocked('dirty', true);
+      if (failure) {
         this.usagePrepareFailed = true;
-        return fail('LIBRARY_UNAVAILABLE', '无法保存 Library 用量恢复状态，暂不允许写入');
+        return failure;
       }
       this.usageDirtyOnDisk = true;
     }
@@ -1007,7 +1052,7 @@ export class LibraryVault {
   private async recordUsageMutationUnlocked(): Promise<void> {
     this.usage.mutations += 1;
     if (this.usage.mutations % USAGE_BATCH_SIZE === 0 && !this.usageNeedsRescan && this.sqliteUsage.size === 0) {
-      if (!(await this.persistUsageUnlocked('dirty', false))) this.deps.log?.warn('library usage persist failed', {});
+      if (await this.persistUsageUnlocked('dirty', false)) this.deps.log?.warn('library usage persist failed', {});
     }
   }
 
@@ -1383,9 +1428,12 @@ export class LibraryVault {
         req.assertCurrent?.();
         // Native Windows replacement requires distinct siblings. A cross-volume
         // mount fails this rename before touching the destination; never copy over it.
-        await fs.promises.rename(stream.tmpAbs, publishing);
+        const staged = process.platform === 'win32' ? await this.lstatTargetBigInt(stream.tmpAbs) : null;
+        await this.publishWithRetry(() => fs.promises.rename(stream.tmpAbs, publishing),
+          stream.tmpAbs, publishing, staged, req.assertCurrent);
         req.assertCurrent?.();
-        await replaceFile(publishing, resolved.target);
+        await this.publishWithRetry(() => replaceFile(publishing, resolved.target),
+          publishing, resolved.target, staged, req.assertCurrent);
         published = true;
       } catch (err) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
@@ -1797,12 +1845,12 @@ export class LibraryVault {
       try {
         await fs.promises.mkdir(path.dirname(dst.target), { recursive: true });
         if (req.overwrite === true) {
-          await fs.promises.rename(src.target, dst.target);
+          await this.publishWithRetry(() => fs.promises.rename(src.target, dst.target), src.target, dst.target, st);
         } else {
           // 原子排他:link 失败 EEXIST = 目标刚被并发创建;成功后 unlink 源。
           // link+unlink 两步之间崩溃会留下两份同容文件(内容不变,无损坏),
           // 下次覆盖写/rename 自愈——比「先查再 rename」的 TOCTOU 窗口安全。
-          await fs.promises.link(src.target, dst.target);
+          await this.publishWithRetry(() => fs.promises.link(src.target, dst.target), src.target, dst.target, st);
           linked = true;
           await fs.promises.unlink(src.target);
         }
@@ -1993,7 +2041,7 @@ export class LibraryVault {
         if (!scanned.tripped) {
           const checkpoint = await this.prepareUsageMutationUnlocked();
           if (checkpoint) return checkpoint;
-          if (!(await this.persistUsageUnlocked('dirty', false))) this.deps.log?.warn('library usage persist failed', {});
+          if (await this.persistUsageUnlocked('dirty', false)) this.deps.log?.warn('library usage persist failed', {});
         }
         return { ok: true as const, files: scanned.files, bytes: scanned.bytes, tripped: scanned.tripped };
       } catch (err) {
@@ -2019,7 +2067,7 @@ export class LibraryVault {
         if (!(await this.isUsageDirectoryCurrent())) return;
         if (this.usageNeedsRescan) await this.rescanUsageUnlocked();
         else await this.settleSqliteUsageUnlocked();
-        if (!this.usageTripped && !this.usageScanIncomplete && !(await this.persistUsageUnlocked('clean', true))) {
+        if (!this.usageTripped && !this.usageScanIncomplete && await this.persistUsageUnlocked('clean', true)) {
           this.deps.log?.warn('library usage checkpoint at close failed', {});
         }
       } catch {
