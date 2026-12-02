@@ -110,20 +110,35 @@
     "quotaResetSoon": "まもなくリセット",
     "quotaResetIn": "{{duration}}後にリセット",
     "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
-    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。"
+    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。",
+    "mixed": {
+      "current": "使用中",
+      "sources": "すべてのソース",
+      "expiringShort": "まもなく失効",
+      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringMore_one": "ほか {{count}} 件",
+      "expiringMore_other": "ほか {{count}} 件",
+      "expiringHint": "リセット後は残りません。今のうちに使いましょう。",
+      "memberNote": "{{name}}：{{note}}",
+      "off": "使用していません",
+      "unreadable": "クォータを読み取れません"
+    },
+    "brandTabs": "メーカーで絞り込む"
   },
   "modelGroups": {
     "title": "モデルグループ",
+    "routing": "スマートルーティング",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
     "strategy": {
-      "expiring": "失効が近いものを先に",
-      "order": "順番どおり",
+      "expiring": "自動",
+      "order": "順番に使う",
       "rotate": "交代で",
       "cheapest": "最も安く",
-      "drain": "使い切ってから次へ",
+      "drain": "1つ使い切ってから次へ",
       "headroom": "残りが多い順",
-      "weighted": "重み付け"
+      "weighted": "比率で配分"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
@@ -140,7 +155,7 @@
       "drainNext": "前のソースを使い切ったか使えなくなったため、こちらに切り替え",
       "headroom": "残りクォータが最も多い",
       "headroomQuota": "残り {{left}}% で、ほかのどのソースよりも多い",
-      "weighted": "重みにより今回はこのソース",
+      "weighted": "比率により今回はこのソース",
       "exceptionImage": "メッセージに画像があるため、画像を扱えるソースの中から選択",
       "exceptionImageFallback": "メッセージに画像がありますが、画像を扱えるソースがないため通常どおり選択",
       "exceptionHours": "この時間帯は「{{name}}」を使用",
@@ -158,7 +173,11 @@
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
-      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。"
+      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
+      "autoTab": "自動",
+      "routeDefault": "ルート既定",
+      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
+      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

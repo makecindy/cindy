@@ -2898,6 +2898,9 @@ export interface AgentSessionHandle {
   /** 事件流（streaming + 翻译后的统一事件） */
   events(): AsyncIterable<AgentEvent>;
 
+  /** Optional redacted diagnostics explaining why the handle's event stream ended (for crash triage). */
+  getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
+
   /** 当前 usage 快照 */
   getUsageSnapshot(): UsageSnapshot;
   /** Replayable authoritative usage for Host-synthesized terminal events. */

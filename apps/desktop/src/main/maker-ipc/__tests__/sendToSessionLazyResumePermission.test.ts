@@ -1344,7 +1344,7 @@ describe('idle forwarded request authorization', () => {
     expect(h.bootstrapped[0]).toMatchObject({ effort: 'high' });
     expect(pinRoutedLocalSource).toHaveBeenCalledWith('child-mg', 'openai', 'second');
     expect(h.bootstrapped[0]).toMatchObject({ id: 'child-mg', modelGroupStart: 'mg-start-token' });
-    expect(markModelGroupSessionTaskEffort).toHaveBeenCalledWith('child-mg');
+    expect(markModelGroupSessionTaskEffort).toHaveBeenCalledWith('child-mg', 'high');
 
     // Explicit modelGroup with no available candidate must fail closed.
     const unavailable = await h.sendToSessionInternal({

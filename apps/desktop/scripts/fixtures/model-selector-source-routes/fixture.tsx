@@ -64,8 +64,9 @@ Object.assign(window, { sourceRoutesFixture: {
 
 // Stands in for the new-task draft: it keeps the chosen model, effort and Fast, and separately which route decides the member.
 function Draft({ hidden, sharedMembers, running }: { hidden: boolean; sharedMembers: boolean; running: boolean }) {
+  // `pinned`：在某个供应商自己那一格里选的(「只用这一家」)，与真实草稿的 sourcePinned 同一件事。
   const [draft, setDraft] = useState({ providerId: 'xd', modelId: 'gpt-5.5', effort: 'medium', route: null as ModelGroupSelection | null,
-    agentDeviceId: null as string | null });
+    agentDeviceId: null as string | null, pinned: false });
   return (
     <div data-source-routes-trigger>
       <ModelSelector purpose="chat" modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={draft.agentDeviceId ? 'claude-code' : 'codex'}
@@ -84,11 +85,11 @@ function Draft({ hidden, sharedMembers, running }: { hidden: boolean; sharedMemb
           choosing = true;
           queueMicrotask(() => { choosing = false; });
           setDraft({ providerId: selection.providerId ?? '', modelId: selection.modelId, effort: selection.effort ?? draft.effort, route: null,
-            agentDeviceId: selection.agentDevice?.deviceId ?? null });
+            agentDeviceId: selection.agentDevice?.deviceId ?? null, pinned: true });
         }}
         modelGroups={{
-          config: sharedMembers ? sharedConfig : config(hidden), active: draft.route,
-          onSelect: (route) => setDraft((current) => ({ ...current, route })),
+          config: sharedMembers ? sharedConfig : config(hidden), active: draft.route, memberPinned: draft.pinned,
+          onSelect: (route) => setDraft((current) => ({ ...current, route, pinned: false })),
           // A running task: the route picks the member where the task runs; the picker does not switch to a member first.
           ...(running ? {
             managedMeta: draft.route ? { selection: draft.route, routeName: 'OpenAI', isSourceRoute: true,
@@ -102,7 +103,7 @@ function Draft({ hidden, sharedMembers, running }: { hidden: boolean; sharedMemb
             onAttach: (route: ModelGroupSelection) => {
               calls.attached.push(route);
               calls.attachedInSameClick.push(choosing);
-              setDraft((current) => ({ ...current, route }));
+              setDraft((current) => ({ ...current, route, pinned: false }));
             },
           }),
         }} />

@@ -125,6 +125,7 @@ import {
   isReceivedSharesReady,
   getReceivedSharesSnapshot,
   leaveProviderShare,
+  notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
   refreshReceivedShares,
@@ -632,6 +633,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   startProviderShareGuest({
     catalogChanged(deviceId) {
       emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
+      notifyReceivedShareCatalogChanged(deviceId);
       notifyControlledModelCatalogChanged();
     },
     changed(received, changed) {
