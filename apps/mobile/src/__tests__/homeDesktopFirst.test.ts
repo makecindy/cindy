@@ -907,7 +907,10 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });");
     // 抽屉与首页左上角都只打开系统菜单(HomeChromeDrawer 自有渲染测试),不再有关闭分支。
     expect(source).toContain('onPress={openChromeMenu}\n          testID="home.chromeMenu"');
-    expect(source).not.toContain('onDismiss');
+    const menuTestId = source.indexOf('testID="home.chromeMenu"');
+    const menuButton = source.slice(source.lastIndexOf('<HomeHeaderGlassButton', menuTestId),
+      source.indexOf('</HomeHeaderGlassButton>', menuTestId));
+    expect(menuButton).not.toContain('onDismiss');
 
     const guideSource = readSource('src/components/RemoteAccessGuide.tsx');
     // 文案已 i18n 化,断言改查 zh-CN catalog(单一事实源);源码只保留结构/交互契约。

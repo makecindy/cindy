@@ -17,6 +17,7 @@ import {
   loadCachedRateHistory,
 } from "@cindy/maker-shared/usage-format";
 import { useRunningTokenRateHistory } from "../session/useRunningTokenRateHistory";
+import { useForegroundNow } from "@/hooks/useForegroundNow";
 import { RunningTokenRatePopover } from "@/session/RunningTokenRatePopover";
 import {
   keyboardControlRegion,
@@ -41,6 +42,7 @@ vi.mock("react-native", () => {
   const view = ({ children, testID }: any) =>
     createElement("div", { "data-testid": testID }, children);
   return {
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     View: forwardRef((props: any, ref) => {
       useImperativeHandle(ref, () => ({
         testID: props.testID,
@@ -56,6 +58,8 @@ vi.mock("react-native", () => {
       return view(props);
     }),
     AccessibilityInfo: {
+      isReduceMotionEnabled: async () => true,
+      addEventListener: () => ({ remove() {} }),
       sendAccessibilityEvent: (target: any) =>
         harness.focus.push(target?.testID ?? target),
     },
@@ -195,6 +199,7 @@ const bindings = {
   iconStroke: {},
   RunningTokenRatePopover,
   useRunningTokenRateHistory,
+  useForegroundNow,
   formatComposerActivityElapsed: () => "1s",
   formatComposerActivityTokenCount: () => "100",
 };
@@ -202,6 +207,44 @@ const ActivityStatus = new Function(
   ...Object.keys(bindings),
   `${compiledStatus}; return ComposerActivityStatus;`,
 )(...Object.values(bindings));
+
+// Reuse the route AST fixture so the status guard is production code too.
+let localPhaseSource: ts.Expression | undefined;
+function findLocalPhase(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(route) === "localSlowPhase") {
+    localPhaseSource = node.initializer;
+  }
+  ts.forEachChild(node, findLocalPhase);
+}
+findLocalPhase(route);
+if (!localPhaseSource) throw new Error("Missing local send phase in session route");
+const localPhase = new Function("canStopQueue", "remoteSessionRunning", "currentTurnStreaming", "localSlowSend",
+  ts.transpileModule(`return (${localPhaseSource.getText(route)});`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText);
+
+// Unit regression for PR #14696: existing tests supplied a finished phase directly,
+// missing the page guard. Minimal failure: an idle send enters the optimistic queue
+// before enqueue resolves; it must still say sending, not thinking. Real remote
+// activity takes priority, and settling the attempt removes the local message.
+it('keeps the slow enqueue phase through optimistic queueing until it settles', async () => {
+  vi.useFakeTimers();
+  const cases = [
+    { queued: false, running: false, streaming: false, phase: 'sending', label: 'session.new.slowSend.sending' },
+    { queued: true, running: false, streaming: false, phase: 'sending', label: 'session.new.slowSend.sending' },
+    { queued: true, running: true, streaming: false, phase: 'sending', label: 'session.screen.thinking' },
+    { queued: true, running: false, streaming: true, phase: 'sending', label: 'session.screen.replyStreaming' },
+    { queued: true, running: false, streaming: false, phase: null, label: 'session.screen.thinking' },
+  ];
+  for (const state of cases) {
+    const slowSendPhase = localPhase(state.queued, state.running, state.streaming, { phase: state.phase });
+    await act(async () => root.render(createElement(ActivityStatus, {
+      ...base, visible: true, tokenUsage: 0, sideTaskRunning: false, reconnectAttempt: null,
+      replyStreaming: state.streaming, slowSendPhase,
+    })));
+    expect(host.querySelector('[data-testid="session.composerActivityPill"]')?.textContent).toBe(state.label);
+  }
+});
 
 it.each(["onPress", "onLongPress"])(
   "records the first completed interval before enabling %s, without sampling inactive gaps",

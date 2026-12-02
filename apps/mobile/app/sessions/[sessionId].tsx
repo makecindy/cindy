@@ -4994,7 +4994,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   // 新建任务的创建管线也走这一行:慢的时候同一行显示阶段,完成后原地接上「思考中」。
   const localSlowSend = useLocalSlowSend(JSON.stringify([auth.accountGeneration, deviceId, sessionId]));
-  const localSlowPhase = !canStopQueue && !remoteSessionRunning && !currentTurnStreaming
+  // An optimistic queue entry does not acknowledge enqueue: retain the local phase
+  // until this send settles or the host actually starts running/streaming.
+  const localSlowPhase = !remoteSessionRunning && !currentTurnStreaming
     ? localSlowSend.phase : null;
   const creationRunning = creationTask?.status === 'running';
   const creationStartedAt = creationRunning ? creationTask.startedAt : null;

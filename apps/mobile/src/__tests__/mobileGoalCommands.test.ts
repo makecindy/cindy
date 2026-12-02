@@ -122,6 +122,8 @@ function existingHarness(args = 'target') {
     canUseComposer: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
     beginSendHandoff: () => () => false,
+    // Presentation-only port; Goal/draft assertions still execute the actual send callback.
+    localSlowSend: { begin: () => ({ setPhase: noop, finish: noop }) },
     invalidateHistoryRecoveryNavigation: vi.fn(),
     outboxConnectionBlockedNow: () => false, getPendingUploadCount: () => 0,
     outboxRef: { current: [] }, remoteSessionRunning: false, currentTurnStreaming: false,
