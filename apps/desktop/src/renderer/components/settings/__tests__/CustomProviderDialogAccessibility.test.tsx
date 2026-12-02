@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
 import { customProviderModelConfigFromCatalogModel } from '@/lib/customProviders';
 
+import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
 import { fetchProviderModels as fetchModelsThroughMain } from '../../../../main/maker-host/provider-model-fetch';
 
@@ -55,6 +56,29 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+// #14714: changing the endpoint drops saved credentials but still needs the preset's manifest.
+it.each(['claude-code', 'pi'] as const)('discovers the Sub2API manifest after editing the %s endpoint', async agent => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'sub2api')!;
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  customProviderMocks.readCustomProviderKey.mockResolvedValue('old-test-key');
+  const transport = vi.fn<typeof fetch>(async url => {
+    const current = String(url) === `https://new.example.test/v1/models?client_version=${codexPackage.version}`;
+    return new Response(JSON.stringify({ data: [{ id: current ? 'new-model' : 'old-model' }] }));
+  });
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  render(<ProviderConnectionDialog initial={{ id: 'edited-sub2api', name: 'Sub2API', runtimes: {
+    [agent]: { ...preset.runtimes[agent]!, catalogPresetId: preset.id, baseUrl: 'https://old.example.test/v1' },
+  } }} focusAgent={agent} onClose={vi.fn()} onSaved={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.change(screen.getByDisplayValue('https://old.example.test/v1'), { target: { value: 'https://new.example.test/v1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+  await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+  expect(screen.getAllByText('new-model').length).toBeGreaterThan(0);
+  expect(transport).toHaveBeenCalledOnce();
+  expect(new Headers(transport.mock.calls[0][1]?.headers).has('authorization')).toBe(false);
+  expect(vi.mocked(window.electronAPI.maker.fetchProviderModels).mock.calls[0][0].savedProviderId).toBeUndefined();
+});
 
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
   const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;

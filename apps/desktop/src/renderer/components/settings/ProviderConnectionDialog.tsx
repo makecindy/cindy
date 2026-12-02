@@ -1726,6 +1726,7 @@ export function ProviderConnectionDialog({
         authMethod: authMode,
         ...(rf.wireProtocol ? { wireProtocol: rf.wireProtocol } : {}),
         modelsUrl: rf.modelsUrl.trim() || null,
+        ...(rf.catalogPresetId === 'sub2api' ? { catalogPresetId: rf.catalogPresetId } : {}),
         apiKey: authMode === 'apiKey' && canSendApiKey ? rf.apiKey.trim() || null : null,
         ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
         ...(reuseSaved ? { savedProviderId: initial!.id } : {}),
