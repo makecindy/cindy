@@ -9399,7 +9399,9 @@
         "originLocalFolder": "Dossier local",
         "originSourceChanged": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour. Continuez uniquement si vous faites confiance au dépôt indiqué ci-dessus.",
         "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
-        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour."
+        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
+        "runningEngineTasksWarning": "Tâches actives utilisant le moteur de ce plugin : {{count}}. La mise à jour redémarre le moteur et interrompt ces tâches.",
+        "confirmUpdateRunningEngine": "Interrompre et mettre à jour"
       },
       "trust": {
         "official": "Plugin Cindy officiel",
@@ -13018,6 +13020,7 @@
         "allHint": "Personnes uniquement",
         "label": "Mentionner un ami",
         "allBots": "Tous les amis",
+        "groupBuddyTag": "Ami du groupe",
         "allBotsHint": "Amis uniquement"
       },
       "composer": {
