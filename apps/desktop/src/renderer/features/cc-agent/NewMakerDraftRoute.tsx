@@ -3056,7 +3056,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned, draft.remoteModelChoice?.sourcePinned, draft.pluginEngine, draft.pluginEngineSourcePinned],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.deviceLinkDeviceId, draft.remoteHostId, draft.sourcePinned, draft.remoteModelChoice?.sourcePinned, draft.pluginEngine, draft.pluginEngineSourcePinned],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId

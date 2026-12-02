@@ -235,7 +235,10 @@ async function submit(options: {
   sourceRoutes?: ModelGroupsConfig;
   /** 用户或工具显式固定到单个来源时的 draft 快照或 sourcePinned 标记。 */
   sourcePinned?: boolean;
-  sourcePinnedDraft?: Pick<draftStore.NewMakerDraft, 'sourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'>;
+  sourcePinnedDraft?: Pick<
+    draftStore.NewMakerDraft,
+    'deviceLinkDeviceId' | 'remoteHostId' | 'sourcePinned' | 'remoteModelChoice' | 'pluginEngine' | 'pluginEngineSourcePinned'
+  >;
   /** 草稿那台电脑的模型目录读到哪一步；默认 ready。 */
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
@@ -427,14 +430,16 @@ async function submit(options: {
     controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     // 没选模型组的用例：发送路径不解析、不写说明、不记绑定。
     activeModelGroup: options.modelGroupRoute && !options.sourceRoutes ? { type: 'route', id: 'r1' } : null,
-    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit + isDraftSourcePinned 判据。
+    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit + isDraftSourcePinned 判据(本机与被控端一致)。
     sourceRoutesImplicit: runInNewContext(sourceRoutesImplicitCode, {
-      modelGroupsAllowed: !!options.sourceRoutes && !options.deviceId,
+      modelGroupsAllowed: !!options.sourceRoutes,
       effectiveRemoteHostId: options.remoteHostId ?? null,
       activePluginModel: options.pluginRoute ? { pluginId: 'router' } : null,
       dlPluginEngine: options.dlPluginEngine ?? null,
       isDraftSourcePinned: draftStore.isDraftSourcePinned,
       draft: options.sourcePinnedDraft ?? {
+        deviceLinkDeviceId: options.deviceId ?? null,
+        remoteHostId: options.remoteHostId ?? null,
         sourcePinned: options.sourcePinned ?? false,
         remoteModelChoice: undefined,
         pluginEngine: null,
@@ -1450,6 +1455,166 @@ describe('homepage submission to Main admission and first-message handoff', () =
           expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:local-codex' }, expect.anything());
           expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'codex', providerId: 'local-b', model: modelId });
         }
+      } finally {
+        draftStore.__resetForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  // Review #14634 P2 (unit): existing submission tests only exercised the new nested
+  // remoteModelChoice.sourcePinned format. Minimal failure: a draft written by main has root
+  // sourcePinned: true and a remoteModelChoice on computer A with no nested sourcePinned; after
+  // upgrade reload, both normal send and goal task must stay pinned to A instead of routing to B.
+  it.each(['send', 'goal'] as const)(
+    'keeps upgraded legacy main-format pinned remote A on %s instead of implicitly routing to B',
+    async (entry) => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal('window', { localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      } });
+      const ownerId = 'legacy-upgrade-owner';
+      storage.set(`${draftStore.__STORAGE_KEY}:${ownerId}`, JSON.stringify({
+        vendor: 'pi',
+        sourcePinned: true,
+        remoteModelChoice: {
+          deviceId: 'computer-a',
+          deviceName: 'Computer A',
+          vendor: 'pi',
+          model: modelId,
+          providerId,
+          effort: 'medium',
+          fastMode: false,
+        },
+      }));
+      draftStore.__resetForTest();
+      try {
+        draftStore.setNewMakerDraftOwner(ownerId);
+        const reloaded = draftStore.getDraft();
+        expect(reloaded.agentDeviceId).toBe('computer-a');
+        expect(draftStore.isDraftSourcePinned(reloaded)).toBe(true);
+
+        const sourceRoutes: ModelGroupsConfig = { routes: [{
+          id: 'src:multi-pc-legacy', name: modelId, strategy: 'order', parent: { id: 'merged', name: 'Merged' },
+          candidates: [
+            { agentKind: 'pi', providerId, model: modelId, agentDeviceId: 'computer-b' },
+            { agentKind: 'pi', providerId, model: modelId, agentDeviceId: 'computer-a' },
+          ],
+        }] };
+        const routePrefersB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged', modelName: modelId, sourceName: 'Computer B',
+          route: { agentKind: 'pi', model: modelId, providerId, agentDeviceId: 'computer-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-b',
+        };
+        const result = await submit({
+          entry,
+          sourceRoutes,
+          modelGroupRoute: routePrefersB,
+          sourcePinnedDraft: reloaded,
+          agentDeviceId: reloaded.agentDeviceId ?? undefined,
+          providerId,
+          model: modelId,
+          backendProviders: [provider(providerId, ['medium'])],
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+          agentKind: 'pi', model: modelId, providerId, agentDeviceId: 'computer-a',
+        });
+      } finally {
+        draftStore.__resetForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  // Review #14634 P2 (unit): existing submission tests never combined a stashed unpinned local
+  // remoteModelChoice (computer A) with switching the task target to controlled computer B and
+  // manually pinning a provider on B. Minimal failure: isDraftSourcePinned read stashed A's false
+  // instead of B's pinned selection, causing send and goal on B to route to another provider.
+  it.each(['send', 'goal'] as const)(
+    'uses manually pinned provider on controlled computer B for %s while preserving stashed remote A default',
+    async (entry) => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal('window', { localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      } });
+      const ownerId = 'controlled-b-pin-owner';
+      draftStore.__resetForTest();
+      try {
+        draftStore.setNewMakerDraftOwner(ownerId);
+        // 1. Local task holds an unpinned remote default on computer A.
+        draftStore.patchDraft({
+          agentDeviceId: 'computer-a',
+          agentDeviceName: 'Computer A',
+          remoteModelChoice: {
+            deviceId: 'computer-a',
+            deviceName: 'Computer A',
+            vendor: 'pi',
+            model: modelId,
+            providerId,
+            effort: 'medium',
+            fastMode: false,
+            sourcePinned: false,
+          },
+          sourcePinned: false,
+        });
+        expect(draftStore.isDraftSourcePinned(draftStore.getDraft())).toBe(false);
+
+        // 2. Switch task target to controlled computer B (applyDraftTarget sequence).
+        draftStore.patchDraft({
+          deviceLinkDeviceId: 'computer-b',
+          deviceLinkDeviceName: 'Computer B',
+          workingDir: null,
+          remoteHostId: null,
+        });
+        expect(draftStore.getDraft().deviceLinkDeviceId).toBe('computer-b');
+        expect(draftStore.getDraft().agentDeviceId).toBeNull();
+        expect(draftStore.getDraft().remoteModelChoice?.deviceId).toBe('computer-a');
+
+        // 3. Manually pick a specific provider on B (handleUnifiedDraftSelect sequence).
+        draftStore.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+        const draftOnB = draftStore.getDraft();
+        expect(draftStore.isDraftSourcePinned(draftOnB)).toBe(true);
+        expect(draftOnB.remoteModelChoice).toMatchObject({ deviceId: 'computer-a', sourcePinned: false });
+
+        const sourceRoutesOnB: ModelGroupsConfig = { routes: [{
+          id: 'src:b-route', name: modelId, strategy: 'order', parent: { id: 'merged-b', name: 'Merged B' },
+          candidates: [
+            { agentKind: 'pi', providerId: 'other-on-b', model: modelId },
+            { agentKind: 'pi', providerId, model: modelId },
+          ],
+        }] };
+        const routePrefersOtherOnB: ModelGroupResolveResult = {
+          outcome: 'routed', groupName: 'Merged B', modelName: modelId, sourceName: 'Other on B',
+          route: { agentKind: 'pi', model: modelId, providerId: 'other-on-b' },
+          why: 'order', quota: null, trace: [], decisionId: 'prefer-other-b',
+        };
+        const result = await submit({
+          entry,
+          deviceId: 'computer-b',
+          sourceRoutes: sourceRoutesOnB,
+          modelGroupRoute: routePrefersOtherOnB,
+          sourcePinnedDraft: draftOnB,
+          providerId,
+          model: modelId,
+          providers: [provider(providerId, ['medium']), provider('other-on-b', ['medium'])],
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+        const createdOnB = result.invokeRemote.mock.calls.find((call) => call[1] === 'maker:create-session');
+        expect(createdOnB?.[0]).toBe('computer-b');
+        expect(createdOnB?.[2]?.[0]).toMatchObject({ agentKind: 'pi', providerId, model: modelId });
+
+        // 4. Returning to a local task restores stashed computer A with its unpinned state intact.
+        draftStore.patchDraft({ deviceLinkDeviceId: null, deviceLinkDeviceName: null, workingDir: null });
+        expect(draftStore.getDraft().agentDeviceId).toBe('computer-a');
+        expect(draftStore.getDraft().remoteModelChoice).toMatchObject({ deviceId: 'computer-a', sourcePinned: false });
+        expect(draftStore.isDraftSourcePinned(draftStore.getDraft())).toBe(false);
       } finally {
         draftStore.__resetForTest();
         vi.unstubAllGlobals();

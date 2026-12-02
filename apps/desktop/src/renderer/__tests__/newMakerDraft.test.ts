@@ -3023,6 +3023,53 @@ describe('confirmed provider deletion default recovery', () => {
       expect(store.getDraft().sourcePinned).toBe(localInitiallyPinned);
     },
   );
+
+  // Review #14634 P2 (unit): existing per-source sourcePinned tests only wrote the new nested
+  // field. Minimal failure: (a) an upgraded main-branch draft has root sourcePinned: true and
+  // remoteModelChoice without a nested sourcePinned — reload must preserve pinning; (b) a new-
+  // format draft with explicit remoteModelChoice.sourcePinned: false must stay unpinned even when
+  // root sourcePinned is true.
+  it('preserves legacy root sourcePinned on upgrade while respecting explicit false in the new format', async () => {
+    const { store, scope } = await setup();
+    const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
+    memStorage.setItem(key, JSON.stringify({
+      vendor: 'pi',
+      sourcePinned: true,
+      remoteModelChoice: {
+        deviceId: 'computer-a',
+        deviceName: 'Computer A',
+        vendor: 'pi',
+        model: 'test-shared-model',
+        providerId: 'test-source-a',
+        effort: 'high',
+        fastMode: false,
+      },
+    }));
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().agentDeviceId).toBe('computer-a');
+    expect(store.getDraft().remoteModelChoice?.sourcePinned).toBe(true);
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+
+    memStorage.setItem(key, JSON.stringify({
+      vendor: 'pi',
+      sourcePinned: true,
+      remoteModelChoice: {
+        deviceId: 'computer-a',
+        deviceName: 'Computer A',
+        vendor: 'pi',
+        model: 'test-shared-model',
+        providerId: 'test-source-a',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: false,
+      },
+    }));
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().remoteModelChoice?.sourcePinned).toBe(false);
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(false);
+  });
 });
 
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。
