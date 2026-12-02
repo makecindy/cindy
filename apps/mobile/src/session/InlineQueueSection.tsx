@@ -26,6 +26,7 @@ import {
 } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { Text } from '@/components/AppText';
 import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
@@ -87,8 +88,11 @@ export function InlineQueueSection({
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
 
+  const hasVisiblePendingQueue = (projection.pendingQueue ?? []).some(
+    (item) => !isHiddenPendingQueueClientId(item.clientId),
+  );
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
-    && (projection.pendingQueue?.length ?? 0) > 0
+    && hasVisiblePendingQueue
     && isRunning === true
     && !projection.queuePaused
     && !projection.queueAbortPending;

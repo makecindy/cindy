@@ -14,6 +14,7 @@ import { updateQueuedMessageText } from '../../shared/agentInputQueue';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
+  UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn';
 import {
   getPendingQueueRowPresentation,
@@ -461,6 +462,25 @@ describe('pending queue timeline', () => {
       .toEqual(['msg-client-1', 'msg-question-reply:request-2']);
     expect(pending).toEqual([answer, first, supplement]);
     expect(appendPendingQueueItems([], [answer], [])).toEqual([]);
+  });
+
+  // Unit: cindy_exec background-command exit wakeups enqueue under remote-exec-bg:
+  // while a turn is busy; hiding them prevents a confusing 「系统指令 · 排队中」 bubble.
+  it('omits remote-exec background wakeups while keeping visible messages and other triggers', () => {
+    const first = queuedMessage().chatMessage;
+    const bgWakeup = {
+      ...first,
+      clientId: 'remote-exec-bg:job-batch-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 completed (exit code 0).`,
+    };
+    const otherTrigger = {
+      ...first,
+      clientId: 'mivo-trigger-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX} regenerate image`,
+    };
+    expect(appendPendingQueueItems([], [bgWakeup], [])).toEqual([]);
+    expect(appendPendingQueueItems([], [bgWakeup, first, otherTrigger], []).map(item => item.key))
+      .toEqual(['msg-client-1', 'msg-mivo-trigger-1']);
   });
 
   it('keeps queue order and the delivered message key while dropping stale queue echoes', () => {

@@ -3,13 +3,16 @@ import {
   buildQueuePanelSummary,
   buildQueueRowPresentation,
   isAutoSentQueueItem,
+  isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  mapVisibleQueueTargetIndex,
   queueItemVisibleText,
   queueMoveTargetIndex,
   stopOptionsForProjection,
 } from '../queue.js';
 import {
   CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
   UI_ACTION_TRIGGER_PREFIX,
 } from '../syntheticTrigger.js';
 
@@ -402,5 +405,30 @@ describe('queueItemVisibleText', () => {
   it('keeps the agent text for composer and Orca items', () => {
     expect(queueItemVisibleText({ text: 'hello', persistedContent: 'other' })).toBe('hello');
     expect(queueItemVisibleText({ text: 'wire', persistedContent: '{}', origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe('wire');
+  });
+});
+
+// Unit: cindy_exec background-command wakeups queue under remote-exec-bg: and
+// must stay invisible in queue UIs without breaking reorder math for visible items.
+describe('hidden pending queue items and reorder index mapping', () => {
+  it('marks remote-exec background wakeups and answered card replies as hidden', () => {
+    expect(isHiddenPendingQueueClientId(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}batch-1`)).toBe(true);
+    expect(isHiddenPendingQueueClientId('question-reply:answered:req-1')).toBe(true);
+    expect(isHiddenPendingQueueClientId('question-reply:req-1')).toBe(false);
+    expect(isHiddenPendingQueueClientId('user-msg-1')).toBe(false);
+    expect(isHiddenPendingQueueClientId(null)).toBe(false);
+  });
+
+  it('maps visible insertion indices back to the full queue across hidden entries', () => {
+    const bg = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`);
+    const a = queued('a');
+    const b = queued('b');
+    const c = queued('c');
+
+    expect(mapVisibleQueueTargetIndex([bg, a, b], [a, b], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([bg, a, b], [a, b], 2)).toBe(3);
+    expect(mapVisibleQueueTargetIndex([a, bg, b, c], [a, b, c], 2)).toBe(3);
+    expect(mapVisibleQueueTargetIndex([a, bg, b, c], [a, b, c], 1)).toBe(2);
+    expect(mapVisibleQueueTargetIndex([a, bg, b, c], [a, b, c], 3)).toBe(4);
   });
 });

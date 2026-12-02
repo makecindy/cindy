@@ -515,6 +515,10 @@ import {
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
 import {
+  isHiddenPendingQueueClientId,
+  mapVisibleQueueTargetIndex,
+} from '@cindy/maker-shared/queue';
+import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
   buildQueueRowPresentation,
@@ -6775,13 +6779,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         string,
         { actions: MobilePendingSendActions; hint: string | null }
       >();
-      inputProjection.pendingQueue.forEach((item, index) => {
+      const visibleQueue = inputProjection.pendingQueue.filter(
+        (entry) => !isHiddenPendingQueueClientId(entry.clientId),
+      );
+      visibleQueue.forEach((item, index) => {
         const presentation = buildQueueRowPresentation({
           busy: queueBusy,
           item,
           originalIndex: index,
           projection: inputProjection,
-          queueLength: inputProjection.pendingQueue.length,
+          queueLength: visibleQueue.length,
           readOnlyReason: queueAvailabilityReason,
         });
         presentationByClientId.set(item.clientId, {
@@ -8752,17 +8759,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const moveQueueItem = useCallback((clientId: string, direction: 'up' | 'down') => {
     // 菜单打开期间队列可能变化：按最新位置重新判断方向和目标。
     const projection = remoteSessionStore.getInputProjection(sessionId);
-    const originalIndex = projection.pendingQueue.findIndex((entry) => entry.clientId === clientId);
-    const item = projection.pendingQueue[originalIndex];
+    const visibleQueue = projection.pendingQueue.filter(
+      (entry) => !isHiddenPendingQueueClientId(entry.clientId),
+    );
+    const visibleIndex = visibleQueue.findIndex((entry) => entry.clientId === clientId);
+    const item = visibleQueue[visibleIndex];
     if (!item) return;
     const { actions } = buildQueueRowPresentation({
-      busy: queueBusy, item, originalIndex, projection,
-      queueLength: projection.pendingQueue.length,
+      busy: queueBusy, item, originalIndex: visibleIndex, projection,
+      queueLength: visibleQueue.length,
       readOnlyReason: queueAvailabilityReason,
     });
     const action = actions[direction === 'up' ? 'moveUp' : 'moveDown'];
     if (action.disabled || action.targetIndex == null) return;
-    const targetIndex = action.targetIndex;
+    const targetIndex = mapVisibleQueueTargetIndex(
+      projection.pendingQueue,
+      visibleQueue,
+      action.targetIndex,
+    );
     setQueueSelectedClientId(null);
     void runQueueAction(() => maker.input.move(sessionId, clientId, targetIndex));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
@@ -11644,7 +11658,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 else setSearchOpen(true);
               }}
               pendingCount={pending.length}
-              queueCount={inputProjection?.pendingQueue.length ?? 0}
+              queueCount={inputProjection?.pendingQueue.filter(
+                (entry) => !isHiddenPendingQueueClientId(entry.clientId),
+              ).length ?? 0}
               queuePaused={inputProjection?.queuePaused ?? false}
               remoteUnavailableReason={remoteUnavailableReason}
               searchOpen={searchOpen}
