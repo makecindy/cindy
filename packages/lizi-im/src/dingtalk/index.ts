@@ -860,7 +860,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const downloaded = await this.requireApi().downloadFile(
       file.downloadCode,
       media?.fetchRemoteImage
-        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes)
+        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes, { includeNonImageMime: true })
         : undefined,
     );
     if (connectionVersion !== this.connectionVersion) return { attachment: null };

@@ -178,6 +178,7 @@ export interface IMHostMediaCache {
   fetchRemoteImage?(
     url: string,
     maxBytes: number,
+    options?: { includeNonImageMime?: boolean },
   ): Promise<{ buffer: Uint8Array; mimeType?: string }>;
 }
 

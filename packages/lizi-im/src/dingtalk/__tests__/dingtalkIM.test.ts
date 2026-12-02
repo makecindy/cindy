@@ -687,6 +687,35 @@ describe("DingTalkIM", () => {
     ]);
   });
 
+  // Unit regression #14801: an extensionless file needs the guarded response MIME
+  // to reach media storage; the existing video-msgtype case cannot cover this path.
+  it("routes an extensionless file using its guarded response MIME", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const cacheMedia = vi.fn(async () => ({ absPath: "/media/clip.mp4", url: "cindy-media://clip", mimeType: "video/mp4" }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => { throw new Error("unexpected image"); }),
+      cacheMedia,
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage: vi.fn(async (_url, _maxBytes, options) => ({
+        buffer: Uint8Array.from([0, 0, 0, 24]),
+        ...(options?.includeNonImageMime ? { mimeType: "video/mp4" } : {}),
+      })),
+    };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ downloadUrl: "https://temporary-media.example-cdn.net/signed/file" })));
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+    client.emit(directMessage({ msgId: "file-video", msgtype: "file", content: { downloadCode: "download-video", fileName: "clip" } }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]?.attachments).toEqual([expect.objectContaining({ originalName: "clip", url: "cindy-media://clip", mimeType: "video/mp4" })]);
+  });
+
   it("routes a direct-chat video to the media cache", async () => {
     const { host, secrets } = makeHost();
     secrets.set("dingtalk-bot-owner-user-id", "owner-1");

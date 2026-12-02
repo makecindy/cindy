@@ -46,7 +46,7 @@
   预览就复制一份。远程设备或 SSH 文件必须保留真实来源，不能把远程绝对路径当成本机路径。
 - docx、PDF、zip 等非媒体文件不进入媒体字节仓，继续使用已有 `xdt-file` 等受控文件
   通道。交给插件的非媒体文件同样不入仓，由插件交接副本（`ghost-handoff`，7 天未使用即删除）承接。`xdt-audio` 只保留播放用户本地散文件的直读职责，不作为新的托管媒体写入口。
-- 飞书、Discord、Telegram、企业微信四个个人 IM 渠道的入站附件，去处只由 `@cindy/im` 的
+- 飞书、Discord、Telegram、企业微信以及钉钉私聊的文件／视频消息，入站附件去处由 `@cindy/im` 的
   `classifyInboundAttachment` 判定（MIME 或扩展名任一命中即可）：
   - 图片与音视频经 `IMHost.media` 进总仓（`cacheImage` 一律带 `staging: true`，另有
     `cacheMedia`），以可回收暂存写入。host 入仓前按真实字节核验类型（`im/shared/inboundMediaVerify.ts`），
@@ -56,12 +56,10 @@
     `im-attachments/<渠道>/sessions/<任务ID>/`。群历史附件和受保护内容不落库，留在暂存区按龄回收。
     实现见 `im/shared/inboundFileStaging.ts`。
   - host 缺对应能力或总仓拒收格式时标为不支持，不回落写 `cc-agent/*-media`。
-- 另外两个个人 IM 渠道暂未接入上述分流，各自保留现有做法：
-  - 钉钉只收图片，经 `cacheImage`（未带 `staging`）直接按用户附件入仓。
-  - 微信由 `im/wechat/mediaStaging.ts` 在已知任务后直接 `ingestMedia` 媒体，并把文件写入同一棵
-    `im-attachments/wechat/sessions/<任务ID>/`。
-  - 任务删除时，两者与上述四个渠道统一由 `removeImSessionAttachmentDirs` 清理。迁移这两个渠道前，
-    先对齐本条规则。
+- 钉钉原有图片消息仍经 `cacheImage`（未带 `staging`）直接按用户附件入仓；群文件／视频暂不支持。
+  微信暂未接入上述分流，由 `im/wechat/mediaStaging.ts` 在已知任务后直接 `ingestMedia` 媒体，
+  并把文件写入同一棵 `im-attachments/wechat/sessions/<任务ID>/`。任务删除时，所有渠道统一由
+  `removeImSessionAttachmentDirs` 清理附件目录；迁移既有路径前先对齐本条规则。
 - 插件经 `cindy.tasks.send` / `cindy.targets.send` 转进任务的附件（例如微信群插件转发的照片、视频、文件）
   按同一判据分流（`cindy-media/pluginMessageAttachments.ts`）：Host 按真实字节识别，总仓白名单内的图片与音视频
   进总仓，其余按非媒体文件放进同一棵 `im-attachments/plugin/`（消息本身的文件领养进 `sessions/<任务ID>/`，
