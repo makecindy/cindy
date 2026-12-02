@@ -434,13 +434,37 @@ export function createHostDaemonsService(deps: HostDaemonsServiceDeps): HostDaem
     const entries: HostDaemonEntry[] = [];
     let unrelatedCount = 0;
     let pendingCount = 0;
+    // 先各自核对归属，再合并展示：timer 与它的执行面谁归属、谁无关，只有核对了才知道。
+    const judged = new Map<
+      string,
+      { bucket: 'owned' | 'unrelated' | 'pending'; owner: HostDaemonOwnerRecord | null }
+    >();
     for (const daemon of scan.entries) {
       const stampMs = definitionStamp(daemon, capturedAtMs);
       const owner = deps.ledger.getOwner(daemon.id);
       // 定义变了的旧记录不认（撤销在前面已经提交，这里只是不采用）。
-      if (owner && ownerMatchesTask(owner, daemon, stampMs)) {
-        entries.push(toEntry(daemon, owner));
-      } else if (deps.ledger.getMissMtime(daemon.id) === stampMs) {
+      judged.set(
+        daemon.id,
+        owner && ownerMatchesTask(owner, daemon, stampMs)
+          ? { bucket: 'owned', owner }
+          : deps.ledger.getMissMtime(daemon.id) === stampMs
+            ? { bucket: 'unrelated', owner: null }
+            : { bucket: 'pending', owner: null },
+      );
+    }
+    for (const daemon of scan.entries) {
+      const { bucket } = judged.get(daemon.id)!;
+      // timer 的执行面（service）默认由 timer 那一行代表，一对算一条；但前提是
+      // 两半的归属都核过：未归属（或还没结论）的 timer 不得隐藏已归属的 service ——
+      // 那半必须照常显示，否则用户停不了、删不了这项常驻。未归属的 service 也不计数
+      // （timer 那半已经计数）。
+      if (daemon.pairedTimerIds?.length) {
+        const timerOwned = daemon.pairedTimerIds.some((id) => judged.get(id)?.bucket === 'owned');
+        if (bucket !== 'owned' || timerOwned) continue;
+      }
+      if (bucket === 'owned') {
+        entries.push(toEntry(daemon, judged.get(daemon.id)!.owner!));
+      } else if (bucket === 'unrelated') {
         unrelatedCount += 1;
       } else {
         pendingCount += 1;

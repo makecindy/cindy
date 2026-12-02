@@ -566,7 +566,9 @@ describe('systemd 动作契约（真目录 + 假 systemctl）', () => {
     });
     try {
       const items = await adapter.scan();
-      expect(items[0].attributionNeedles).toEqual(['cron-a.timer']);
+      // 两半都上报（service 由编排层决定合并与否），追溯词断言只看 timer 那半。
+      const timer = items.find((item) => item.id === 'systemd-user:cron-a.timer');
+      expect(timer?.attributionNeedles).toEqual(['cron-a.timer']);
     } finally {
       await cleanup();
     }
@@ -582,6 +584,31 @@ describe('systemd 动作契约（真目录 + 假 systemctl）', () => {
       lastRunAtMs: null,
     });
     expect(windows.attributionNeedles).toEqual(['backup']);
+  });
+
+  it('两半都上报：service 带上指向它的 timer 名单（合并裁决在编排层）', async () => {
+    // 扫描时丢条目会让两半都不可见：用户后来手加的 timer（未归属）会把 Cindy 建的
+    // service 也一起藏掉，用户就停不了、删不了。适配器只带出配对事实，裁决在编排层。
+    const { adapter, cleanup } = await withUnits({
+      'daily.timer': '[Timer]\nUnit=backup.service\nOnCalendar=daily\n',
+      'backup.service': '[Service]\nExecStart=/usr/local/bin/backup.sh\n',
+      'standalone.service': '[Service]\nExecStart=/bin/true\n',
+    });
+    try {
+      const items = await adapter.scan();
+      expect(items.map((item) => item.id)).toEqual([
+        'systemd-user:backup.service',
+        'systemd-user:daily.timer',
+        'systemd-user:standalone.service',
+      ]);
+      const backup = items.find((item) => item.id === 'systemd-user:backup.service');
+      expect(backup?.pairedTimerIds).toEqual(['systemd-user:daily.timer']);
+      // 没被任何 timer 指名的 service、timer 自己，都不带配对名单。
+      expect(items.find((item) => item.id === 'systemd-user:standalone.service')?.pairedTimerIds).toBeUndefined();
+      expect(items.find((item) => item.id === 'systemd-user:daily.timer')?.pairedTimerIds).toBeUndefined();
+    } finally {
+      await cleanup();
+    }
   });
 
   it('删 timer 先停执行面；执行面被别的 timer 指名时留在盘上', async () => {

@@ -1808,3 +1808,104 @@ describe('扫描不完整时不下结论；清单只来自一轮更新', () => {
     });
   });
 });
+
+describe('systemd timer 与 service 两半：归属核对之后才合并', () => {
+  const T0 = 1_700_000_000_000;
+
+  function unit(overrides: Partial<RawHostDaemon> & { id: string }): RawHostDaemon {
+    return {
+      name: overrides.id.slice('systemd-user:'.length),
+      kind: 'systemd-unit',
+      state: 'ready',
+      command: '/bin/true',
+      trigger: 'schedule',
+      attributionNeedles: [overrides.id],
+      definitionMtimeMs: T0,
+      lastRunAtMs: null,
+      ...overrides,
+    };
+  }
+
+  function serviceOf(entries: RawHostDaemon[], ledger: ReturnType<typeof memoryLedger>) {
+    return createHostDaemonsService({
+      target: combineHostDaemonAdapters([
+        {
+          idPrefix: 'systemd-user:',
+          scan: async () => entries,
+          stop: async () => {},
+          run: async () => {},
+          remove: async () => {},
+        },
+      ]),
+      ledger,
+      readToolUses: async () => windowOf([]),
+      readToolUsesFrom: async () => ({ rows: [], next: null, exhausted: true }),
+      now: () => T0,
+    });
+  }
+
+  function ownedRecord(daemon: RawHostDaemon): HostDaemonOwnerRecord {
+    return {
+      sessionId: 'session-a',
+      title: null,
+      atMs: T0,
+      definitionMtimeMs: T0,
+      command: daemon.command,
+    };
+  }
+
+  it('两半都归属：只显示 timer 那一行（一对一条）', async () => {
+    const timer = unit({ id: 'systemd-user:backup.timer' });
+    const serviceUnit = unit({
+      id: 'systemd-user:backup.service',
+      pairedTimerIds: ['systemd-user:backup.timer'],
+    });
+    const ledger = memoryLedger();
+    ledger.setOwner(timer.id, ownedRecord(timer));
+    ledger.setOwner(serviceUnit.id, ownedRecord(serviceUnit));
+
+    expect(await refreshed(serviceOf([serviceUnit, timer], ledger))).toMatchObject({
+      entries: [expect.objectContaining({ id: 'systemd-user:backup.timer' })],
+      unrelatedCount: 0,
+      pendingCount: 0,
+    });
+  });
+
+  it('timer 未归属、service 归属：service 照常显示，timer 记无关', async () => {
+    // 用户后来手加的 timer 指名了 Cindy 建的 service：扫描层已经不再丢条目，
+    // 合并裁决在归属之后 —— 未归属的 timer 不能把已归属的 service 也藏掉，
+    // 否则用户既停不了也删不了这项常驻。
+    const timer = unit({ id: 'systemd-user:daily.timer' });
+    const serviceUnit = unit({
+      id: 'systemd-user:backup.service',
+      pairedTimerIds: ['systemd-user:daily.timer'],
+    });
+    const ledger = memoryLedger();
+    ledger.setMissMtime(timer.id, T0);
+    ledger.setOwner(serviceUnit.id, ownedRecord(serviceUnit));
+
+    expect(await refreshed(serviceOf([serviceUnit, timer], ledger))).toMatchObject({
+      entries: [expect.objectContaining({ id: 'systemd-user:backup.service' })],
+      unrelatedCount: 1,
+      pendingCount: 0,
+    });
+  });
+
+  it('两半都未归属：计数 1 条，不是 2 条', async () => {
+    // 与旧行为一致：一对未归属的 timer + service 只算一条无关（timer 那半计数）。
+    const timer = unit({ id: 'systemd-user:daily.timer' });
+    const serviceUnit = unit({
+      id: 'systemd-user:backup.service',
+      pairedTimerIds: ['systemd-user:daily.timer'],
+    });
+    const ledger = memoryLedger();
+    ledger.setMissMtime(timer.id, T0);
+    ledger.setMissMtime(serviceUnit.id, T0);
+
+    expect(await refreshed(serviceOf([serviceUnit, timer], ledger))).toMatchObject({
+      entries: [],
+      unrelatedCount: 1,
+      pendingCount: 0,
+    });
+  });
+});

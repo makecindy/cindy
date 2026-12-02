@@ -37,6 +37,12 @@ export interface RawHostDaemon {
    */
   attributionNeedles?: readonly string[];
   /**
+   * systemd：把这个 service 当执行面的 timer 条目 id（`Unit=` 指名或同名配对）。
+   * 配对是平台事实，由适配器如实带出；「两半合并成一行还是都显示」是归属结论，
+   * 由编排层在核对之后裁决（未归属的 timer 不得隐藏已归属的 service）。非 service 条目省略。
+   */
+  pairedTimerIds?: readonly string[];
+  /**
    * 定义写入时刻，是判定「什么时候被创建」的证据：有它就只查那一刻前后的时间窗。
    * null = 本平台/来源读不到（crontab 没有文件级定义）：只能把工具调用历史从旧到新
    * 读完再下结论（见 service.ts 的全历史回看）；「首次扫描到它的时刻」只用来定

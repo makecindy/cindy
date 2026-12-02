@@ -9,10 +9,11 @@
  * （ExecStart / 时间表达式）从单元文件本身读 —— 前者回答「现在在跑吗」，后者回答
  * 「删了以后怎么恢复」，两者都不需要为每个单元再起一个子进程。
  *
- * `foo.timer` 与 `foo.service` 是同一项常驻物的两半：只列 timer（schedule 语义），
- * 跳过被它拉起的 service，避免界面上出现两条几乎一样的条目。执行面按 timer 的
- * `Unit=` 认（没写才同名），删除时只连同能确认属于它、且没有别的单元在用的另一半
- * 一起删。
+ * `foo.timer` 与 `foo.service` 是同一项常驻物的两半：两半都上报（service 带
+ * `pairedTimerIds`），合并与否由编排层在归属核对之后裁决 —— 在扫描时丢条目会让
+ * 两半都不可见：未归属的 timer 挡不住已归属的 service，用户也就停不了、删不了。
+ * 执行面按 timer 的 `Unit=` 认（没写才同名），删除时只连同能确认属于它、且没有
+ * 别的单元在用的另一半一起删。
  */
 
 import type { Dirent } from 'node:fs';
@@ -273,14 +274,19 @@ export function createSystemdUserAdapter(deps: SystemdUserAdapterDeps = {}): Hos
       }
 
       const entries: RawHostDaemon[] = [];
-      // timer 指名的执行面（`Unit=` 优先、没写才同名）：一个 service 只能有一行。
-      const timerTargets = new Set<string>();
+      // 指名关系（平台事实）：谁把哪个单元当执行面。原样带出名单；「隐藏哪一半」
+      // 是归属结论，由编排层在各自核对之后裁决 —— 在这里丢条目会让两半都不可见：
+      // 未归属的 timer 挡不住已归属的 service，用户也就停不了、删不了。
+      const timersByTarget = new Map<string, string[]>();
       for (const [unit, file] of parsed) {
-        if (unit.endsWith('.timer')) timerTargets.add(pairedUnit(unit, file.declaredUnit));
+        if (!unit.endsWith('.timer')) continue;
+        const target = pairedUnit(unit, file.declaredUnit);
+        const timers = timersByTarget.get(target);
+        if (timers) timers.push(`systemd-user:${unit}`);
+        else timersByTarget.set(target, [`systemd-user:${unit}`]);
       }
       for (const [unit, file] of parsed) {
-        // service 只是 timer 拉起来的执行面，清单里只留 timer 那一行。
-        if (!unit.endsWith('.timer') && timerTargets.has(unit)) continue;
+        const pairedTimerIds = timersByTarget.get(unit);
         let definitionMtimeMs: number | null = null;
         try {
           definitionMtimeMs = (await stat(join(dir, unit))).mtimeMs;
@@ -290,6 +296,7 @@ export function createSystemdUserAdapter(deps: SystemdUserAdapterDeps = {}): Hos
         const serviceFile = parsed.get(pairedUnit(unit, file.declaredUnit));
         entries.push({
           id: `systemd-user:${unit}`,
+          ...(pairedTimerIds ? { pairedTimerIds } : {}),
           name: unit,
           kind: 'systemd-unit',
           state: stateOf(unit, runtime, file.declaredUnit),
