@@ -139,6 +139,18 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
   return pending;
 }
 
+// Reconnect also invalidates a snapshot retained while the picker is closed.
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    const cache = active;
+    if (!cache) return;
+    cache.updatedAt = null;
+    if (!cache.users) return;
+    cache.refreshRequested = true;
+    void read(cache, 'refresh');
+  });
+}
+
 /** A freshly opened detail can invalidate a stale discovery entry without caching installation facts. */
 export function invalidateOfficialModelPlugin(owner: DataOwnerGeneration, pluginId: string, item?: OfficialModelPlugin) {
   const cache = active;
@@ -169,11 +181,6 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
     cache.users++;
     if (cache.releaseTimer) clearTimeout(cache.releaseTimer);
     void read(cache, 'open');
-    const online = () => {
-      cache.updatedAt = null;
-      cache.refreshRequested = true;
-      void read(cache, 'refresh');
-    };
     const refreshAfterReconnect = () => {
       if (cache.refreshRequested && isWindowShown()) void read(cache, 'refresh');
     };
@@ -186,9 +193,7 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
     });
     // Either the native window or the document can become visible last.
     document.addEventListener('visibilitychange', refreshAfterReconnect);
-    window.addEventListener('online', online);
     return () => {
-      window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', refreshAfterReconnect);
       offHidden?.();
       cache.users--;

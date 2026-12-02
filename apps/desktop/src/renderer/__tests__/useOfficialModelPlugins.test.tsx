@@ -77,6 +77,21 @@ describe('official model discovery cache', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it('invalidates a retained catalog on reconnect without reading until reopened', async () => {
+    const picker = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    await flush();
+    picker.unmount();
+
+    await act(async () => window.dispatchEvent(new Event('online')));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    read.mockResolvedValueOnce(page(['fresh']));
+    const reopened = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    await flush();
+    expect(read.mock.calls).toEqual([[null], [null]]);
+    expect(reopened.result.current.items).toEqual([item('fresh')]);
+  });
+
   it('replaces an expired batch instead of appending with its stale cursor', async () => {
     const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
     await flush();
