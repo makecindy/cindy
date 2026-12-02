@@ -1225,6 +1225,10 @@ describe('session runtime control wiring', () => {
     expect(body).not.toContain('prepareNativeSessionRecovery(');
     expect(body).toContain('codexAuthInjection: getCodexProxyAuthInjectionState()');
     expect(body).toContain('confirmedTargetPressure:');
+    // Saved automation routes accept the documented smaller-window handoff;
+    // Agent catalog refreshes must still request confirmation.
+    expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
+    expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     // The agent switch deps' selectSameAgentModel (register.ts binds it from this file).

@@ -280,6 +280,11 @@ function hasScheduledModelOverride(schedule: Schedule): boolean {
     schedule.fastMode !== undefined);
 }
 
+/** Only a saved model/source accepts its smaller-window handoff; effort/Fast do not. */
+function hasScheduledRouteOverride(schedule: Schedule): boolean {
+  return !!(schedule.model?.trim() || schedule.providerId?.trim());
+}
+
 /**
  * A bound schedule saved without `modelAgentKind` stores a model chosen for its own
  * `agentKind` (the form and the legacy Mobile normalization read it that way). While the
@@ -432,7 +437,7 @@ export interface MakerScheduleRunnerDeps {
     model: string,
     providerId: string | null,
     previousRoute: { model: string; providerId: string | null },
-    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent' },
+    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
   ) => Promise<{ status: 'applied' | 'deferred' }>;
   /** 新建可见会话落库后通知本机窗口与 device-link 列表订阅者。 */
   onSessionCreated?: (sessionId: string) => void;
@@ -2408,7 +2413,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const applied = await this.deps.applyPiModelSelectionUnderLock(
         sessionId, model, createProviderId,
         { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
-        { refreshPiConfiguration: true, source: 'agent' },
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
       );
       if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
       resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
@@ -2515,7 +2520,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const applied = await this.deps.applyPiModelSelectionUnderLock(
             session.id, model, reusedPiRouteProviderId,
             { model: session.model, providerId: getSessionProvider(session.id) ?? heartbeatProviderId },
-            { refreshPiConfiguration: true, source: 'agent' },
+            { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
           );
           if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
           // A protected window handoff can retire the old Pi handle. Resume from
@@ -2851,7 +2856,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const applied = await this.deps.applyPiModelSelectionUnderLock(
           session.id, runtimeModel, verdict.providerId,
           { model: session.model, providerId: currentProviderId },
-          { refreshPiConfiguration: true, source: 'agent' },
+          { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
         );
         if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
         if (this.deps.maker.getSession(session.id) !== session) {
@@ -4318,7 +4323,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const applied = await this.deps.applyPiModelSelectionUnderLock(
       sessionId, model, providerId,
       { model: live?.model ?? baseline.model ?? model, providerId: currentProviderId },
-      { refreshPiConfiguration: true, source: 'agent' },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
     );
     if (applied.status !== 'applied') {
       throw new QueuedPiRouteSyncError('Scheduled Pi model selection was deferred');
