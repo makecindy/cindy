@@ -194,6 +194,8 @@
     "uninstallBody": "Ini menghapus Plugin, kredensial, dan pengaturan pribadinya dari {{device}}. Item pustaka karya dan konten tugas yang sudah ada tetap disimpan.",
     "reject": "Batal",
     "allow": "Izinkan dan lanjutkan",
+    "confirmUpdateRunningEngine": "Hentikan dan perbarui",
+    "runningEngineTasksWarning": "Tugas aktif yang menggunakan engine Plugin ini: {{count}}. Memperbarui akan memulai ulang engine dan menghentikan sementara tugas-tugas tersebut.",
     "review": "Tinjau sumber dan izin",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "Versi yang akan dipasang: {{version}}",
