@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHostProductTurn } from './product-turn.ts';
 import { createHostAutoResume } from './auto-resume.ts';
+import { createTurnExecutor } from './turn-executor.mjs';
+import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
 
 /**
  * 测试价值
@@ -33,6 +35,7 @@ function fakeSession(id) {
 
 function harness() {
   const revoked = [];
+  const restored = [];
   const team = {
     captureWorkerTerminalTurn: (sessionId) => ({
       sessionId,
@@ -41,6 +44,7 @@ function harness() {
       outOfTurnTargetIdentity: { target: sessionId },
     }),
     revokeOutOfTurnWorkerTarget: (sessionId, capture) => { revoked.push({ sessionId, capture }); },
+    restoreOutOfTurnWorkerTarget: (capture) => { restored.push(capture); },
     noteWorkerProductTerminal: () => {},
     handleWorkerTerminalTurn: async () => {},
   };
@@ -49,7 +53,7 @@ function harness() {
     getOrcaTeam: () => team,
     log: { warn: () => {} },
   });
-  return { productTurn, revoked };
+  return { productTurn, revoked, restored };
 }
 
 test('a held Worker terminal revokes the out-of-turn report target its capture registered', () => {
@@ -74,6 +78,74 @@ test('a session that is not an Orca Worker has no out-of-turn target to revoke',
   productTurn.revokeOutOfTurnTarget(owner);
 
   assert.deepEqual(revoked, []);
+});
+
+/**
+ * The context recovery that gave up (turn-executor.mjs): the error is the product terminal now,
+ * so the target its claim revoked goes back — a child agent that answers afterwards still owes
+ * the Lead its result. The same capture, not a rebuilt one: the restore keeps the assignment
+ * identity (as register.ts's settleDeferredOrcaWorkerTerminal).
+ */
+test('a held Worker terminal puts its out-of-turn report target back when the recovery gave up', () => {
+  clearOrcaManualInterruptTestingState();
+  markKnownOrcaWorkerSession('worker-session-1');
+  const { productTurn, revoked, restored } = harness();
+
+  const owner = productTurn.capture(fakeSession('worker-session-1'), { type: 'done', data: { result: '好了' } });
+  productTurn.revokeOutOfTurnTarget(owner);
+  productTurn.restoreOutOfTurnTarget(owner);
+
+  assert.equal(revoked.length, 1);
+  assert.equal(restored.length, 1);
+  assert.deepEqual(restored[0].outOfTurnTargetIdentity, { target: 'worker-session-1' });
+  clearOrcaManualInterruptTestingState();
+});
+
+test('a session that is not an Orca Worker has no out-of-turn target to restore', () => {
+  clearOrcaManualInterruptTestingState();
+  const { productTurn, restored } = harness();
+
+  const owner = productTurn.capture(fakeSession('plain-session'), { type: 'done', data: { result: '好了' } });
+  productTurn.restoreOutOfTurnTarget(owner);
+
+  assert.deepEqual(restored, []);
+});
+
+/**
+ * The Host's context recovery that gave up (turn-executor.mjs): the claim holds the terminal and
+ * revokes the out-of-turn report target its capture registered; when the recovery fails the error
+ * is the product terminal now, so the target goes back — a child agent that answers afterwards
+ * still owes the Lead its result. A recovery that succeeded keeps it revoked.
+ */
+test('a context recovery that gave up puts the held Worker terminal\'s out-of-turn target back', async () => {
+  clearOrcaManualInterruptTestingState();
+  markKnownOrcaWorkerSession('worker-session-1');
+  const { productTurn, revoked, restored } = harness();
+  const listeners = new Set();
+  const session = {
+    id: 'worker-session-1', instanceId: 'instance-1', agentKind: 'claude-code', remoteHostId: null,
+    getTurnGeneration: () => 3, isTurnRunning: () => false,
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    holdEventStream() {}, async abort() {},
+  };
+  const executor = createTurnExecutor({
+    getMaker: () => ({ getSession: id => (id === 'worker-session-1' ? session : null), async closeSession() {} }),
+    assertCurrent() {}, isCurrent: () => true, isStoppingRuntime: () => false,
+    hub: { publish() {} }, persistMessage: async () => {}, onPersistenceError: () => {}, onTerminal() {},
+    markStarted: async () => {}, markEnded: async () => {},
+    getRecoveryRollover: () => ({ claim: () => 'claimed', tryRecover: async () => false }),
+    productTurn,
+  });
+  await executor.beginHostTurn('worker-session-1');
+  for (const listener of [...listeners]) {
+    listener({ type: 'error', data: { message: 'prompt is too long', reason: CONTEXT_OVERFLOW_REASON, isTerminal: true } });
+  }
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(revoked.length, 1, 'the claim revoked the out-of-turn target');
+  assert.equal(restored.length, 1, 'the failed recovery put it back');
+  assert.deepEqual(restored[0].outOfTurnTargetIdentity, { target: 'worker-session-1' });
+  clearOrcaManualInterruptTestingState();
 });
 
 /**

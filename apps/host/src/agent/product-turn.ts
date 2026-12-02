@@ -127,6 +127,18 @@ export function createHostProductTurn(deps: {
         state.terminal.capture,
       );
     },
+    /**
+     * A held terminal that now becomes the product terminal (a context recovery that gave up):
+     * put the out-of-turn report target the hold revoked back — the error row is the product
+     * terminal now, but a child agent that answers afterwards still owes the Lead its result
+     * (as register.ts's settleDeferredOrcaWorkerTerminal). A recovery that succeeded keeps it
+     * revoked: the rebuilt turn registers its own target.
+     */
+    restoreOutOfTurnTarget: (owner: ProductTurnFailureOwner): void => {
+      const state = (owner as OrcaTurnOwner)[workerTerminal];
+      if (!state) return;
+      deps.getOrcaTeam?.()?.restoreOutOfTurnWorkerTarget(state.terminal.capture);
+    },
     /** An unheld unsuccessful terminal, or a holder's final failure (register.ts interruptProductTurn). */
     interrupt(sessionId: string, owner: ProductTurnFailureOwner): void {
       void finalize(sessionId, owner).catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
