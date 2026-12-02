@@ -24,6 +24,8 @@ export interface SessionQueueControlSnapshot {
   consumingClientIds: string[];
 }
 
+export type UnsupportedQueueSnapshot = { ok: false; errorCode: 'UNSUPPORTED_CAPABILITY'; message: string };
+
 /** 排队消息转插话没插成时的原因；消息仍留在队列里。 */
 export type QueuedSteerFallbackReason =
   'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' | 'STEER_UNCERTAIN';
@@ -48,7 +50,7 @@ export type SessionQueueHoldReleaseResult =
   | Exclude<SessionQueueControlResult, { ok: true }>;
 
 export interface SessionQueueControlDeps {
-  getSnapshot(sessionId: string): Promise<SessionQueueControlSnapshot>;
+  getSnapshot(sessionId: string): Promise<SessionQueueControlSnapshot | UnsupportedQueueSnapshot>;
   replaceQueuedMessage(sessionId: string, clientId: string, next: AgentInputQueuedMessage, expected?: AgentInputQueuedMessage): boolean;
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
@@ -86,6 +88,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     | Exclude<SessionQueueControlResult, { ok: true }>
   > {
     const snapshot = await deps.getSnapshot(params.sessionId);
+    if ('errorCode' in snapshot) return snapshot;
     if (snapshot.consumingClientIds.includes(params.queuedMessageId)) {
       return consumingFailure(params.queuedMessageId);
     }
@@ -111,6 +114,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     queuedMessageId: string,
   ): Promise<Exclude<SessionQueueControlResult, { ok: true }>> {
     const latest = await deps.getSnapshot(sessionId);
+    if ('errorCode' in latest) return latest;
     return latest.consumingClientIds.includes(queuedMessageId)
       ? consumingFailure(queuedMessageId)
       : missingFailure(queuedMessageId);

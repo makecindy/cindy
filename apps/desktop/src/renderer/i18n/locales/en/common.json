@@ -2652,6 +2652,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -4856,8 +4857,7 @@
     },
     "experimental": {
       "title": "Experimental",
-      "toggleAria": "Toggle experimental feature: {{title}}",
-      "features": {}
+      "toggleAria": "Toggle experimental feature: {{title}}"
     },
     "lspMode": {
       "cell": {
@@ -15264,7 +15264,6 @@
       }
     }
   },
-  "markdown": {},
   "diffPanel": {
     "shell": {
       "resizeHandleAria": "Resize panel width",
@@ -24723,6 +24722,7 @@
       "deviceTitle": "Smart routing · {{device}}",
       "switched": "“{{name}}” switched this task to {{model}}",
       "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
+      "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",

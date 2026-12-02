@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HistoryViewController, historyAfter, projectHistoryView, type HistoryWorkReference } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, historyAfter, historyWorkSummaries, projectHistoryView, type HistoryWorkReference } from '@cindy/maker-shared/message-window';
 import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '../session/mobileHistoryRender';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '../session/messageRenderModel';
 import type { RemoteMessage } from '../session/types';
 import { reconcileMobileMessageRenderItems } from '../session/messageRenderReconcile';
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
 import { companionConversationItems } from '../session/companionConversationPresentation';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
@@ -18,8 +19,10 @@ const outline = (items: MobileMessageRenderItem[]): unknown[] => items.map((item
   ? { key: item.key, type: item.type, children: outline(item.children.filter((child) => child.type === 'work_group' || child.type === 'message')) }
   : { key: item.key, type: item.type });
 
-function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false) {
+function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
+  beforeDetailPage?: (after: string) => Promise<void>) {
   const details = vi.fn(async (summary: HistoryWorkReference, after?: string) => {
+    if (after && beforeDetailPage) await beforeDetailPage(after);
     const start = rows.findIndex((item) => item.id === (after ?? summary.firstMessageId)) + (after ? 1 : 0);
     const end = rows.findIndex((item) => item.id === summary.lastMessageId) + 1;
     const messages = rows.slice(start, Math.min(start + 2, end));
@@ -35,6 +38,306 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false) 
 }
 
 describe('remote history preserves original folding', () => {
+  // Unit #14561: cold projection can prove advancement across identity domains
+  // without keeping or loading activity details, even beyond the previous leaf.
+  it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
+    'proves cold history advancement from a %s', async (start) => {
+      const question = row(0, 'user', 'Work');
+      const first = start === 'nonadjacent reply' ? row(2, 'assistant', 'First reply') : thought(2);
+      const live = { ...first, id: `history-live:${first.clientId}` };
+      const rows = start === 'prior folded work' ? [question, thought(1), live] : [question, live];
+      const { view, details } = harness(rows, false, true);
+      const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+      });
+      try {
+        await view.refresh();
+        const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+          readingTail: window([question]).readingTail };
+        expect(saved.readingTail?.clientId).toBe(first.clientId);
+        rows[rows.length - 1] = first;
+        await view.refresh();
+        expect(shouldRestoreMobileReadingPosition(saved, window([question]).readingTail)).toBe(true);
+
+        if (start !== 'live work start') rows.push(row(3, 'assistant', 'Another reply'));
+        rows.push(call(4));
+        await view.refresh();
+        const current = window([question]).readingTail;
+        expect(current?.storedId).toBe(rows.at(-1)?.id);
+        expect(shouldRestoreMobileReadingPosition(saved, current)).toBe(false);
+        expect(details).not.toHaveBeenCalled();
+      } finally {
+        view.setActive(false);
+      }
+    },
+  );
+
+  // Unit #14561: /context is visible in the raw list, but cannot become
+  // the identity a later confirmed work summary is compared with.
+  it('uses the last host message before a local card as the reading tail', async () => {
+    const question = row(0, 'user', 'Work');
+    const answer = row(1, 'assistant', 'First reply');
+    const card = { ...row(2, 'system', ''), id: 'mobile-system-context-1', clientId: 'mobile-system-context-1' };
+    const rows = [question, answer];
+    const { view, details } = harness(rows, false, true);
+    const window = () => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages: [question, answer, card],
+        streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages: [question, answer, card], options: { sessionId: 'session' } },
+    });
+    try {
+      const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: window().readingTail };
+      expect(saved.readingTail?.clientId).toBe(answer.clientId);
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window().readingTail)).toBe(true);
+      rows.push(thought(3));
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window().readingTail)).toBe(false);
+      expect(details).not.toHaveBeenCalled();
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  // Unit #14561: the cold outline lacks the raw work row, but a displayed
+  // optimistic user message is still the same reading tail after persistence.
+  it('keeps the bookmark when the displayed local user message is confirmed', async () => {
+    const question = row(0, 'user', 'Work');
+    const thinking = thought(1);
+    const sent = row(2, 'user', 'Follow up');
+    const pending = { ...sent, id: sent.clientId, createdAt: question.createdAt };
+    const rows = [question, thinking];
+    const { view, details } = harness(rows, false, true);
+    const window = (messages: RemoteMessage[], localUserClientIds?: ReadonlySet<string>) =>
+      buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, localUserClientIds,
+          streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+      });
+    try {
+      await view.refresh();
+      const folded = window([question]).readingTail;
+      const optimistic = window([question, pending], new Set([pending.clientId]));
+      expect(optimistic.items.at(-1)).toMatchObject({ type: 'message', message: { source: { clientId: sent.clientId } } });
+      expect(optimistic.readingTail?.clientId).toBe(sent.clientId);
+      const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 }, readingTail: optimistic.readingTail };
+      expect(shouldRestoreMobileReadingPosition(saved, folded)).toBe(true);
+
+      rows.push(sent);
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window([question, sent]).readingTail)).toBe(true);
+      rows.push(row(3, 'assistant', 'New reply'));
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window([question, sent]).readingTail)).toBe(false);
+      expect(details).not.toHaveBeenCalled();
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  // #14561: stored replies can start before a preceding thinking range
+  // finishes. Only the source order is evidence of reading-tail movement.
+  it('uses folded source order rather than display times for reading bookmarks', async () => {
+    const question = row(0, 'user', 'Work');
+    const finishedAt = Date.parse(question.createdAt) + 10_000;
+    const thinking = { ...thought(1), content: { text: 'reasoning', finishedAt } };
+    const answer = row(2, 'assistant', 'Finished');
+    const rows = [question, thinking];
+    const { view, details } = harness(rows, false, true);
+    const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+    });
+    try {
+      await view.refresh();
+      expect(historyWorkSummaries(view.getSnapshot().items).at(-1)?.endedAtMs).toBe(finishedAt);
+      const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: window([question]).readingTail };
+      rows.push(answer);
+      await view.refresh();
+      const advanced = window([question]).readingTail;
+      expect(shouldRestoreMobileReadingPosition(saved, advanced)).toBe(false);
+      rows.pop();
+      await view.refresh();
+      // A future-dated raw row not in the history order must not win, and
+      // removing the reply returns to a known predecessor, not a new tail.
+      const stray = { ...row(3, 'assistant', 'Unordered'), createdAt: new Date(finishedAt + 1000).toISOString() };
+      const earlier = window([question, stray]).readingTail;
+      expect(earlier?.storedId).toBe(thinking.id);
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: advanced }, earlier)).toBe(true);
+      expect(details).not.toHaveBeenCalled();
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  // Unit regression for #14561: the same host history must restore a bookmark
+  // after its lazy details are dropped, while a new source row in that same
+  // group must still take the reader to the latest message.
+  it('preserves a reading bookmark across deferred work detail load and eviction', async () => {
+    const rows = [row(0, 'user', 'Work'), thought(1), call(2), call(3)];
+    let nextPageStarted!: () => void;
+    let releasePage!: () => void;
+    const nextPage = new Promise<void>(resolve => { nextPageStarted = resolve; });
+    const paused = new Promise<void>(resolve => { releasePage = resolve; });
+    const { view } = harness(rows, false, true, () => { nextPageStarted(); return paused; });
+    const cold = harness(rows, false, true);
+    let detailRead: Promise<void> | undefined;
+    const window = (owner: typeof view, messages = rows, staleTail?: ReadonlySet<string>,
+      pendingHandoff?: ReadonlySet<string>) => buildMobileSessionRenderWindow({
+      history: { view: owner, snapshot: owner.getSnapshot(), messages, streaming: false, sessionId: 'session', staleTail, pendingHandoff },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+    });
+    try {
+      const rawTail = window(view).readingTail;
+      await view.refresh();
+      const summary = historyWorkSummaries(view.getSnapshot().items).at(-1)!;
+      detailRead = view.loadDetails(summary, { allowCollapsed: true });
+      await Promise.race([nextPage, detailRead]);
+      expect(view.getSnapshot().details.get(summary.key)?.complete).toBe(false);
+      const warm = window(view);
+      const end = warm.items.at(-1);
+      expect(end?.type === 'work_group' && end.children.length).toBeGreaterThan(0);
+      expect(warm.readingTail?.storedId).toBe(rawTail?.storedId);
+      const saved = {
+        atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: warm.readingTail,
+      };
+
+      await cold.view.refresh();
+      const reopened = window(cold.view);
+      expect(reopened.items.at(-1)).toMatchObject({ type: 'work_group', children: [] });
+      expect(shouldRestoreMobileReadingPosition(saved, reopened.readingTail)).toBe(true);
+
+      const newTool = call(4);
+      const live = window(cold.view, [...rows, newTool], new Set([newTool.clientId]));
+      expect(shouldRestoreMobileReadingPosition(saved, live.readingTail)).toBe(false);
+      rows.push(newTool);
+      await cold.view.refresh();
+      const storedWork = window(cold.view).readingTail;
+      expect(storedWork?.storedId).toBe(live.readingTail?.storedId);
+      const lastStored = { ...saved, readingTail: storedWork };
+      const liveReply = { ...row(5, 'assistant', 'Latest reply'), id: 'client-5', agentMeta: { isStreaming: true } };
+      expect(shouldRestoreMobileReadingPosition(lastStored, window(cold.view, [...rows, liveReply]).readingTail)).toBe(false);
+      // Live clock clamping can give a new reply the same time as the folded tail.
+      const clampedReply = { ...liveReply, createdAt: newTool.createdAt };
+      const clampedTail = window(cold.view, [...rows, clampedReply]).readingTail;
+      expect(clampedTail?.clientId).toBe(clampedReply.clientId);
+      expect(shouldRestoreMobileReadingPosition(lastStored, clampedTail)).toBe(false);
+      const echoedReply = { ...clampedReply, id: 'id-5', agentMeta: null };
+      const echoed = harness([...rows, echoedReply], false, true);
+      try {
+        await echoed.view.refresh();
+        expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: clampedTail },
+          window(echoed.view, [...rows, echoedReply]).readingTail)).toBe(true);
+      } finally {
+        echoed.view.setActive(false);
+      }
+      // The mirror lacks the folded body. Handoff renders the clamped reply
+      // after the work even though the previous raw row is the old question.
+      const earlyReply = { ...liveReply, createdAt: rows[0].createdAt };
+      const sparse = window(cold.view, [rows[0], earlyReply], undefined, new Set([earlyReply.clientId]));
+      expect(sparse.items.at(-1)).toMatchObject({ type: 'message', message: { source: { clientId: earlyReply.clientId } } });
+      expect(sparse.readingTail?.clientId).toBe(earlyReply.clientId);
+      const persisted = { ...earlyReply, id: 'id-5', agentMeta: null };
+      const persistedView = harness([...rows, persisted], false, true);
+      try {
+        await persistedView.view.refresh();
+        expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: sparse.readingTail },
+          window(persistedView.view, [rows[0], persisted]).readingTail)).toBe(true);
+      } finally {
+        persistedView.view.setActive(false);
+      }
+      // The confirmed raw fallback also contains the original row before the live overlay.
+      const rawFallback = harness(rows, false, true);
+      expect(shouldRestoreMobileReadingPosition(lastStored, window(rawFallback.view, [...rows, liveReply]).readingTail)).toBe(false);
+
+      // A fresh collapsed host outline can see live work before the local
+      // mirror does. Compare both directions across the stored/live boundary.
+      const liveThought = { ...thought(5), id: 'history-live:client-5' };
+      rows.push(liveThought);
+      await cold.view.refresh();
+      const liveWork = window(cold.view, rows.slice(0, -1)).readingTail;
+      expect(liveWork?.clientId).toBe(liveThought.clientId);
+      expect(shouldRestoreMobileReadingPosition(lastStored, liveWork)).toBe(false);
+      rows[rows.length - 1] = { ...liveThought, id: 'id-5' };
+      await cold.view.refresh();
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(true);
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view, rows.slice(0, 1)).readingTail)).toBe(true);
+      rows.push(call(6));
+      await cold.view.refresh();
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view, rows.slice(0, 1)).readingTail)).toBe(false);
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(false);
+    } finally {
+      view.setActive(false);
+      cold.view.setActive(false);
+      releasePage();
+      await detailRead;
+    }
+  });
+
+  // Unit regression #14561: a persistence echo assigns a host ID but must
+  // not invalidate the reading position saved while the same reply was live.
+  it.each(['plain reply', 'folded work'] as const)(
+    'keeps the live bookmark on persistence, but skips it after new %s', async (nextKind) => {
+      const question = row(0, 'user', 'Work');
+      const stored = row(1, 'assistant', 'Answer');
+      const live = { ...stored, id: stored.clientId, agentMeta: { isStreaming: true } };
+      const rows = [question, stored];
+      const { view } = harness(rows, false, true);
+      const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+      });
+      try {
+        const saved = {
+          atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+          readingTail: window([question, live]).readingTail,
+        };
+        await view.refresh();
+        expect(shouldRestoreMobileReadingPosition(saved, window(rows).readingTail)).toBe(true);
+        rows.push(nextKind === 'folded work' ? call(2) : row(2, 'assistant', 'New answer'));
+        await view.refresh();
+        const nextTail = window(rows).readingTail;
+        if (nextKind === 'folded work') {
+          expect(nextTail?.clientId).toBe(rows.at(-1)?.clientId);
+          expect(nextTail?.storedId).toBe(rows.at(-1)?.id);
+        }
+        expect(shouldRestoreMobileReadingPosition(saved, nextTail)).toBe(false);
+      } finally {
+        view.setActive(false);
+      }
+    },
+  );
+
+  // A range end can move when thinking finishes, with no new source row.
+  // Unit: hydrate that same live thought as a single folded source.
+  it('does not mistake a completed thinking range for a newly appended message', async () => {
+    const question = row(0, 'user', 'Work');
+    const stored = { ...thought(1), content: { text: 'reasoning', finishedAt: 1_700_000_004_000 } };
+    const live = { ...stored, id: stored.clientId, agentMeta: { isStreaming: true } };
+    const { view } = harness([question, stored], false, true);
+    const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+    });
+    try {
+      const saved = {
+        atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: window([question, live]).readingTail,
+      };
+      await view.refresh();
+      const current = window([question, stored]).readingTail;
+      expect(current?.storedId).toBe(stored.id);
+      expect(current?.clientId).toBe(saved.readingTail?.clientId);
+      expect(shouldRestoreMobileReadingPosition(saved, current)).toBe(true);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   // Unit: ready history previously normalized old message bodies on every delta.
   // Exercise the screen entry; stale/changed history must still invalidate reuse.
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {

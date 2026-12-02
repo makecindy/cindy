@@ -328,6 +328,7 @@ interface UseCCAgentChatReturn {
   lastExpandedPlanViewerState: 'expanded' | 'half' | 'edit';
   /** Whether the initial message history has been fetched for this session */
   historyLoaded: boolean;
+  historyReadSource?: SessionChatState['historyReadSource'];
   /** True when no message has ever been sent in this session (pre-clear sessions are false) */
   isFirstMessage: boolean;
   /** Fast Mode toggle state — session-level, OFF by default. */
@@ -998,6 +999,7 @@ export function useCCAgentChat(
     updatePlanContent,
     lastExpandedPlanViewerState: lightState.lastExpandedPlanViewerState,
     historyLoaded: lightState.historyLoaded,
+    historyReadSource: heavyState.historyReadSource,
     isFirstMessage: lightState.isFirstMessage,
     fastMode: lightState.fastMode,
     setFastMode,

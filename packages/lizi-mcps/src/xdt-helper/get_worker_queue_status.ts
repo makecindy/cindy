@@ -51,7 +51,7 @@ export interface GetWorkerQueueStatusDeps {
         queueHeld?: boolean;
         messages: WorkerQueuedMessageEntry[];
       },
-      'WORKER_NOT_FOUND'
+      'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'
     >
   >;
 }
@@ -66,7 +66,7 @@ const DESCRIPTION =
   'consuming=true 表示该条正在投递中,已不可修改/撤回。' +
   'held=true 是用户设置的队列停点:该条及其之后的条目都不会自动执行,也不能转插话,' +
   '需要用户先恢复;此时 queue_held=true。' +
-  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND。';
+  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / UNSUPPORTED_CAPABILITY（Lead 无法查看远端 Worker 队列）。';
 
 export function registerGetWorkerQueueStatusTool(
   registry: XdtHelperToolRegistry,

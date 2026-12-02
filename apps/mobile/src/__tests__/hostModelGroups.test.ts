@@ -16,8 +16,12 @@
  * - tier：unit(纯函数与注入 invoke 的 transport，无原生依赖)。
  */
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import * as modelRoute from '@cindy/maker-shared/model-route';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   applyHostModelGroupResult,
@@ -26,6 +30,7 @@ import {
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
   parseHostModelGroupSwitchOffer,
@@ -86,6 +91,98 @@ describe('the host computer\'s model groups over device-link', () => {
       expect(cachedHostModelGroups('desk')?.map((group) => group.id)).toEqual(['daily']);
     } finally {
       vi.useRealTimers();
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: unlike an account switch, a push retires only one host's in-flight answer.
+  // The first post-push callers must share one replacement; an idle host is not queried.
+  it('discards a pre-push read and shares a single follow-up without touching another host', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const result = (id: string) => ({ routes: [{ id, name: id }] });
+    let settleOld!: (value: unknown) => void;
+    let settleNew!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockResolvedValueOnce(result('shown'))
+      .mockImplementationOnce(() => new Promise(resolve => { settleOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { settleNew = resolve; }));
+    try {
+      await readHostModelGroups('other', { listModelGroups: async () => result('other') });
+      await readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
+      const old = readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
+      const next = readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
+      const another = readHostModelGroups('desk', { listModelGroups });
+      expect(listModelGroups).toHaveBeenCalledTimes(2);
+      settleOld(result('obsolete'));
+      expect(await old).toBe(false);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('shown');
+      settleNew(result('new'));
+      await Promise.all([next, another]);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
+      markHostModelGroupsStale('desk');
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
+      expect(cachedHostModelGroups('other')?.[0].id).toBe('other');
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: a transient failure is not a successful TTL read. Two concurrent
+  // picker reads must share the failure, then a new read can recover without a second push.
+  it('retains the displayed groups on a failed refresh and allows an immediate single-flight retry', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const listModelGroups = vi.fn().mockResolvedValueOnce({ routes: [{ id: 'shown', name: 'Shown' }] })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ routes: [{ id: 'next', name: 'Next' }] });
+    const read = () => readHostModelGroups('desk', { listModelGroups });
+    try {
+      await read();
+      const shown = cachedHostModelGroupsPayload('desk');
+      markHostModelGroupsStale('desk');
+      expect(await Promise.all([read(), read()])).toEqual([false, false]);
+      expect(cachedHostModelGroupsPayload('desk')).toBe(shown);
+      expect(await Promise.all([read(), read()])).toEqual([true, true]);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('next');
+      expect(await read()).toBe(false);
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: an idle picker can have a snapshot without scheduled catalog work.
+  // Forgetting that peer must retire both an in-flight read and a caller waiting behind it.
+  it('cannot restore a forgotten host from an in-flight read or a queued reread', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const refresh = createDeviceCatalogRefresh({ readProviders: vi.fn(), readCapabilities: vi.fn(), connectionEpoch: () => 1 });
+    const result = { routes: [{ id: 'shown', name: 'Shown' }] };
+    let finish!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockResolvedValueOnce(result)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(result);
+    const read = () => readHostModelGroups('desk', { listModelGroups });
+    try {
+      await read();
+      refresh.notify('desk', 'groups');
+      const old = read();
+      refresh.notify('desk', 'groups');
+      const queued = read();
+      refresh.cancel('desk');
+      expect(cachedHostModelGroups('desk')).toBeNull();
+      finish(result);
+      expect(await Promise.all([old, queued])).toEqual([false, false]);
+      expect(cachedHostModelGroups('desk')).toBeNull();
+      expect(listModelGroups).toHaveBeenCalledTimes(2);
+    } finally {
+      refresh.dispose();
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
     }
@@ -573,4 +670,51 @@ describe('host model group strategies', () => {
     expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 智能路由（2 个来源）');
     expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队 xAI · 智能路由（1 个来源）');
   });
+});
+
+// #14225, unit: existing-task picker must use the legacy concrete-model
+// write + binding for the same ACP engine/location; every other new-host
+// choice still stages a route. The transport tests above only cover the two
+// requests separately, not the branch selecting between them.
+it.each([
+  { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
+  { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },
+  { name: 'other ACP location', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin to ACP', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: false },
+  { name: 'builtin same source', runningKind: 'codex', runningProvider: 'openai', runningDevice: null, targetKind: 'codex', targetProvider: 'openai', targetDevice: undefined, immediate: false },
+])('chooses the existing-task route write boundary: $name', async scenario => {
+  const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('  const switchSessionByModelGroup = useCallback(');
+  const callback = source.slice(start, source.indexOf('  const detachSessionModelGroup =', start));
+  const compiled = ts.transpileModule(callback + '\nreturn switchSessionByModelGroup;', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const result = { ...routed, supportsDeferredSessionSelection: true, route: {
+    agentKind: scenario.targetKind, providerId: scenario.targetProvider, model: 'B',
+    ...(scenario.targetDevice ? { agentDeviceId: scenario.targetDevice } : {}),
+  } };
+  const bind = vi.fn(async (request: { deferSelection?: unknown }) => request.deferSelection ? { deferred: true } : {});
+  const maker = { bindModelGroupSession: bind, commitModelGroupDecision: vi.fn(async () => {}) };
+  let currentModel = 'A';
+  const selectComposerPluginEngine = vi.fn(async (selection: { modelId: string }) => { currentModel = selection.modelId; return true; });
+  const deps = {
+    ...modelRoute, useCallback: (fn: unknown) => fn,
+    currentSession: { agentKind: scenario.runningKind, providerId: scenario.runningProvider, agentDeviceId: scenario.runningDevice, model: 'A' },
+    pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
+    canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
+    maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
+    selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
+    deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
+    stageHostSessionModelGroup, applyHostModelGroupResult,
+  };
+  const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+  expect(await pick('r')).toBe(true);
+  expect(currentModel).toBe(scenario.immediate ? 'B' : 'A');
+  if (scenario.immediate) {
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, route: result.route }));
+  } else {
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
+  }
 });
