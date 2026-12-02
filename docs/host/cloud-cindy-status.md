@@ -225,9 +225,21 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
 
    同日隔离 CN 桌面两次读取专用群详情，传输层记录 6 条 GET、HTTP 200、响应体缓冲区合计 5,382 字节，
    客户端在途峰值为 2。SGP 应用日志按请求 ID 各命中一次，服务端均记录 HTTP 304，耗时 7–10 ms。
-   原迁入场景的 Host HTTP 请求数、响应体字节和在途峰值均未测得。
-   同次实网复验发现，群卡发出后冷启动的子任务可能失去首条输入。含 [#14831](https://github.com/makecindy/cindy/pull/14831)
-   修复的 Host 包仍待实网验证，iPhone 同群终态仍待同账号登录后核对。
+   原迁入场景 09:24:35–09:25:15 UTC 的 40 秒 Host 窗口中，HTTP 请求数、响应体字节和在途峰值均未测得。
+
+   原实网复验发现，群卡发出后冷启动的子任务可能失去首条输入。2026-12-02 19:18:28–19:25:30 UTC，
+   同一 US Host 部署了经过校验的 CN pin `3acc91458fe65`。该 [Host Actions 制品](https://github.com/makecindy/cindy/actions/runs/46945567248)
+   来自 [#14831](https://github.com/makecindy/cindy/pull/14831) 的合并提交 `bf3123f4e453`。该进程观测了
+   7 分 2 秒，重启 0 次。上文 5 小时 42 分 56 秒的长稳结果对应旧候选 `5dc12185975`、旧 pin `7132424af874`。
+
+   新 pin 的实网验收通过三项。冷启动只创建一个子任务，首条输入在创建后 8,471 ms 落库，
+   112 ms 后持久化成功回执。Host 与隔离桌面读到同一张群任务卡、同一引用回复和执行 ID，
+   终态均为 `idle`。在产品权限入口实际拒绝建任务请求时，父任务记录拒绝回执，未创建对应子任务，
+   两端读到同一拒绝轮终态。切换前后及实测后，原停止回报的摘要、队列位置和停止标记均一致。
+
+   首条输入落库后供应商明确拒收、落库前停止和回执重放由隔离回归覆盖。明确拒收时，调用方收到
+   `CREATED_NOT_DELIVERED` 和原任务 ID，模型接收为 0。上述隔离场景与新 pin 的长稳尚未在实网验证。
+   iPhone 同群终态仍待同账号登录后核对。
    见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
    见[伙伴执行与互通记录](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#主任务执行b2)。
 3. **模型可用性（复验未再现）。** 2026-11-25 10:54 UTC，使用 Claude Code 和
