@@ -26,7 +26,7 @@ interface ProfileOwner { client: Client; userDataDir: string; assertCurrent(): v
 interface BotProfileWriterPorts<T> {
   captureOwner(intent?: 'create'): ProfileOwner;
   legacyUserDataDir(): string;
-  readProfile(client: Client, id: string): Promise<T>;
+  readProfile(client: Client, id: string, options?: { pendingSamplingOnly?: boolean }): Promise<T>;
   readBotCreationDraft?: typeof import('../../maker-ipc/botCreationDraft.js').readBotCreationDraft;
   readBotInvitationLocale?: (value: unknown) => SupportedLocale;
   queueBotInvitation?: (id: string, retry?: boolean) => void;
@@ -338,7 +338,8 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
 
   /** Shared profile mutation for trusted settings and owner-bound capability selection. */
   async function updateBotProfile(raw: unknown, expectedVersion?: number,
-    validateAdditions?: (update: BotCapabilityUpdate) => Promise<void>, restored?: RestoredBotOrigin) {
+    validateAdditions?: (update: BotCapabilityUpdate) => Promise<void>, restored?: RestoredBotOrigin,
+    receipt?: 'local-settings') {
     const body =
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const id = readText(body.id, 'botId', 128, true);
@@ -637,7 +638,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       if (canonical) ports.requestRuntimeRefresh(canonical.sessionId,
         acceptsModelSelection ? 'model' : 'profile');
     }
-    const profile = await ports.readProfile(client, id);
+    const profile = await ports.readProfile(client, id, { pendingSamplingOnly: receipt === 'local-settings' && acceptsSavedModel });
     owner.assertCurrent();
     ports.onChanged(id, 'updated');
     return profile;
