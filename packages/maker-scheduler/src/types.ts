@@ -596,7 +596,7 @@ export interface CreateScheduleInput {
   notify: ScheduleNotifyConfig;
   /** null explicitly clears the deadline across JSON transports. */
   expireAt?: number | null;
-  /** In-process option: create the schedule directly in 'paused' status (never active before pause). */
+  /** In-process option: create or update the schedule directly in 'paused' status (never active before pause, and never reactivating an expired schedule on renewal). */
   initialPaused?: boolean;
 }
 

@@ -21,6 +21,8 @@ const CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,127}$/;
 export interface ProjectAutomationEntry {
   config: { id: string } & Record<string, unknown>;
   paused: boolean;
+  /** False when the definition is present in schedules.json without a matching scheduler row yet. */
+  scheduled?: boolean;
 }
 
 /** Cloud value of one automation. */
@@ -164,7 +166,7 @@ export async function applyProjectAutomations(input: {
     // The former local definition may still be active from before a hand-over.
     // Keep the newer cloud value and prevent the old prompt from running here.
     input.assertCurrent();
-    if (here && !here.paused) await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
+    if (here && here.scheduled !== false && !here.paused) await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
     unrestored.set(id, reason);
   }
   for (const { id, value } of input.rows) {
@@ -188,10 +190,11 @@ export async function applyProjectAutomations(input: {
     const hook = config.preRunHook as { command?: unknown } | undefined;
     const foreignCheck = typeof hook?.command === 'string' && !!hook.command.trim() && arrived.originDeviceId !== input.selfDeviceId;
     const paused = arrived.paused || foreignCheck;
-    const needsUpsert = !here || canonicalJson(here.config) !== canonicalJson(config);
-    // Safe direction first: if an existing active automation must be paused, pause it BEFORE
-    // updating its definition so an interruption never leaves the updated definition running.
-    if (paused && here && !here.paused) {
+    const hasSchedule = here !== undefined && here.scheduled !== false;
+    const needsUpsert = !here || !hasSchedule || canonicalJson(here.config) !== canonicalJson(config);
+    // Safe direction first: if an existing automation must be paused, pause it BEFORE updating its
+    // definition so an interruption never leaves the updated definition running.
+    if (paused && hasSchedule && !here.paused) {
       await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
       here.paused = true;
       input.assertCurrent();
@@ -209,7 +212,7 @@ export async function applyProjectAutomations(input: {
       }
     }
     input.assertCurrent();
-    if (here ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused, input.assertCurrent);
+    if (hasSchedule ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused, input.assertCurrent);
   }
   return unrestored;
 }

@@ -346,7 +346,11 @@ export class ProjectAutomationLoader {
     const current = (await this.projectSchedulesIn(workingDir))
       .find((s) => s.projectConfigId === config.id);
     options.assertCurrent?.();
-    if (options.paused === true && current && current.status === 'active') {
+    const shouldPrePause = current !== undefined && (
+      current.status === 'active'
+      || (current.status === 'expired' && (config.recurring !== false || current.lastFiredAt === undefined))
+    );
+    if (options.paused === true && shouldPrePause) {
       await this.deps.scheduler.pause(current.id);
       options.assertCurrent?.();
     }
@@ -367,8 +371,10 @@ export class ProjectAutomationLoader {
       if (!current) {
         await this.deps.scheduler.create(options.paused ? { ...input, initialPaused: true } : input);
       } else if (updated) {
+        const updateInput = scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification);
         await this.deps.scheduler.update(
-          current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
+          current.id,
+          options.paused ? { ...updateInput, initialPaused: true } : updateInput,
         );
       }
     } catch (err) {
@@ -400,21 +406,33 @@ export class ProjectAutomationLoader {
     if (!id.trim()) {
       throwInvalidParams('project schedule id is required');
     }
-    // Safe direction first: delete live scheduler records BEFORE updating schedules.json so an
-    // interrupted delete never leaves an active orphan schedule invisible to file-based replay.
     const selected = (await this.projectSchedulesIn(workingDir))
       .filter((s) => s.projectConfigId === id);
+    // Step 1 (safe direction first): pause live/expired scheduler records BEFORE editing
+    // schedules.json. Keeping the paused row in storage until the file entry is removed prevents
+    // an interleaved project reconcile from recreating it as active, while the schedule cannot
+    // fire in the meantime.
     for (const schedule of selected) {
       options.assertCurrent?.();
-      await this.deps.scheduler.delete(schedule.id);
+      if (schedule.status === 'active'
+        || (schedule.status === 'expired' && (schedule.recurring || schedule.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(schedule.id);
+      }
     }
     options.assertCurrent?.();
+    // Step 2: remove the entry from schedules.json; once removed, any subsequent reconcile cleans
+    // up remaining paused scheduler rows on its own.
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     options.assertCurrent?.();
     if (read.kind === 'loaded' && read.schedules.some((item) => item.id === id)) {
       await this.writeProjectAutomationsFile(workingDir, {
         version: 1, schedules: read.schedules.filter((item) => item.id !== id),
       }, options.assertCurrent);
+    }
+    // Step 3: delete the (already paused) scheduler records.
+    for (const schedule of selected) {
+      options.assertCurrent?.();
+      await this.deps.scheduler.delete(schedule.id);
     }
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
@@ -446,14 +464,14 @@ export class ProjectAutomationLoader {
       }
       cleanup?.assertCurrent();
       await cleanup?.finish();
-      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      if (cleanup) this.cache.delete(await physicalWorkingDir(workingDir));
       return existing.length;
     });
   }
 
   /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
-    const key = workingDirKey(workingDir);
+    const key = await physicalWorkingDir(workingDir);
     const previous = this.mutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -473,7 +491,7 @@ export class ProjectAutomationLoader {
     options: { force?: boolean } = {},
   ): Promise<CachedRead> {
     if (!workingDir) return { kind: 'missing' };
-    const key = path.resolve(workingDir);
+    const key = await physicalWorkingDir(workingDir);
     const now = Date.now();
     const cached = this.cache.get(key);
     if (!options.force && cached && now - cached.ts < CACHE_TTL_MS) {
@@ -559,7 +577,7 @@ export class ProjectAutomationLoader {
         error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
       });
     } finally {
-      this.cache.delete(path.resolve(workingDir));
+      this.cache.delete(await physicalWorkingDir(workingDir));
       if (tmpPath) await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
         this.deps.logger.warn?.('[project-automation] restore temp cleanup failed', {
           workingDir,
@@ -590,7 +608,7 @@ export class ProjectAutomationLoader {
       throw error;
     }
     // A read cached before this write (e.g. "no file yet") must not hide it.
-    this.cache.delete(path.resolve(workingDir));
+    this.cache.delete(await physicalWorkingDir(workingDir));
     return content;
   }
 
@@ -600,19 +618,7 @@ export class ProjectAutomationLoader {
    * and comparisons resolve aliases instead of treating each spelling as its own project (#13669).
    */
   private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
-    const target = await physicalWorkingDir(workingDir);
-    const bySpelling = new Map<string, string>();
-    const matches: Schedule[] = [];
-    for (const schedule of await this.deps.storage.list()) {
-      if (schedule.source !== 'project' || !schedule.workingDir) continue;
-      let physical = bySpelling.get(schedule.workingDir);
-      if (physical === undefined) {
-        physical = await physicalWorkingDir(schedule.workingDir);
-        bySpelling.set(schedule.workingDir, physical);
-      }
-      if (physical === target) matches.push(schedule);
-    }
-    return matches;
+    return listProjectSchedulesIn(workingDir, await this.deps.storage.list());
   }
 
   private async listKnownWorkingDirs(): Promise<string[]> {
@@ -786,11 +792,35 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
 }
 
 /**
+ * Stored project schedules that mean the same physical folder as `workingDir`. Shared across the
+ * loader, companion project host, and routine migrators so symlink/junction aliases resolve to the
+ * same project record (#13669).
+ */
+export async function listProjectSchedulesIn(
+  workingDir: string,
+  allSchedules: readonly Schedule[],
+): Promise<Schedule[]> {
+  const target = await physicalWorkingDir(workingDir);
+  const bySpelling = new Map<string, string>();
+  const matches: Schedule[] = [];
+  for (const schedule of allSchedules) {
+    if (schedule.source !== 'project' || !schedule.workingDir) continue;
+    let physical = bySpelling.get(schedule.workingDir);
+    if (physical === undefined) {
+      physical = await physicalWorkingDir(schedule.workingDir);
+      bySpelling.set(schedule.workingDir, physical);
+    }
+    if (physical === target) matches.push(schedule);
+  }
+  return matches;
+}
+
+/**
  * The same folder once aliases are resolved. Called once per distinct folder per operation, so
  * the result is not cached: a retargeted link or a folder that appears later must not stay stale.
  * Missing folders keep their resolved spelling.
  */
-async function physicalWorkingDir(workingDir: string): Promise<string> {
+export async function physicalWorkingDir(workingDir: string): Promise<string> {
   let physical: string;
   try {
     physical = await fs.realpath(workingDir);

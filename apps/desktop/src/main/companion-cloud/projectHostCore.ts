@@ -20,7 +20,7 @@ import {
 import { isTeammateProjectIgnoreReady } from '../maker-ipc/botProjectGitignore.js';
 import { BOT_V2_CARRYOVER_FILE } from '../maker-ipc/botV2Carryover.js';
 import { readTeammateProjectMode } from '../maker-ipc/botWorkspaceRuntime.js';
-import type { ProjectScheduleConfig } from '../scheduler-host/project-automation-loader.js';
+import { listProjectSchedulesIn, type ProjectScheduleConfig } from '../scheduler-host/project-automation-loader.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths.js';
 import type { CompanionProjectIo } from './project.js';
 
@@ -60,20 +60,12 @@ export async function backupTeammateProject(ownerRoot: string, botId: string, ta
   }
 }
 
-function sameDir(a: string | undefined, b: string): boolean {
-  if (!a) return false;
-  const left = path.resolve(a);
-  const right = path.resolve(b);
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-
 type ProjectScheduler = Pick<import('@cindy/maker-scheduler').Scheduler, 'list' | 'pause' | 'resume'>;
 type AutomationLoader = Pick<import('../scheduler-host/project-automation-loader.js').ProjectAutomationLoader,
   'loadProjectSchedules' | 'upsertSchedule' | 'removeSchedule'>;
 
 async function projectSchedules(workingDir: string, scheduler: ProjectScheduler): Promise<Schedule[]> {
-  return (await scheduler.list())
-    .filter(schedule => schedule.source === 'project' && sameDir(schedule.workingDir, workingDir));
+  return listProjectSchedulesIn(workingDir, await scheduler.list());
 }
 
 async function writeAtomic(file: string, content: string, assertCurrent?: () => void): Promise<void> {
@@ -119,8 +111,14 @@ export function createCompanionProjectIo(ports: {
       const configs = await (await ports.loader()).loadProjectSchedules(workingDir);
       if (!configs) throw new Error('AUTOMATIONS_UNREADABLE');
       const schedules = await projectSchedules(workingDir, await ports.scheduler());
-      return configs.map(config => ({ config: config as unknown as { id: string } & Record<string, unknown>,
-        paused: schedules.find(schedule => schedule.projectConfigId === config.id)?.status === 'paused' }));
+      return configs.map(config => {
+        const matched = schedules.find(schedule => schedule.projectConfigId === config.id);
+        return {
+          config: config as unknown as { id: string } & Record<string, unknown>,
+          paused: matched?.status === 'paused',
+          scheduled: matched !== undefined,
+        };
+      });
     },
     upsertAutomation: async (workingDir, config, assertCurrent, options) => {
       assertCurrent?.();
@@ -144,8 +142,10 @@ export function createCompanionProjectIo(ports: {
       assertCurrent?.();
       const target = (await projectSchedules(workingDir, scheduler)).find(schedule => schedule.projectConfigId === configId);
       assertCurrent?.();
-      if (!target) return;
-      if (paused && target.status === 'active') await scheduler.pause(target.id);
+      if (!target) throw new Error(`AUTOMATION_NOT_FOUND:${configId}`);
+      const canPause = target.status === 'active'
+        || (target.status === 'expired' && (target.recurring || target.lastFiredAt === undefined));
+      if (paused && canPause) await scheduler.pause(target.id);
       else if (!paused && target.status === 'paused') await scheduler.resume(target.id);
     },
   };

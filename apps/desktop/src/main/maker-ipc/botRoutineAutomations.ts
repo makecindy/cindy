@@ -7,14 +7,13 @@
  * (`migratedAutomationId`: `routine-<base>`, `routine-<base>-2`, …), so the callers stay idempotent
  * and can pause or resume them later.
  */
-import path from 'node:path';
-
 import { app } from 'electron';
 import type { Routine, Schedule } from '@cindy/maker-scheduler';
 
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { readBotSettingsProfile } from '../localDb/ipc/bots.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
+import { listProjectSchedulesIn } from '../scheduler-host/project-automation-loader.js';
 import { ensureBotWorkspaceDir } from './botProfileFolder.js';
 import { convertRoutine, migratedAutomationId } from './botV2Carryover.js';
 
@@ -22,10 +21,6 @@ import { convertRoutine, migratedAutomationId } from './botV2Carryover.js';
 const schedulerHost = () => import('../scheduler-host/index.desktop.js');
 
 const localTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-
-function sameDir(a: string | undefined, b: string): boolean {
-  return !!a && path.resolve(a) === path.resolve(b);
-}
 
 /** Whether a project automation config id was written for this routine. */
 export function isRoutineAutomationId(configId: string | undefined, routineId: string): boolean {
@@ -36,26 +31,32 @@ export function isRoutineAutomationId(configId: string | undefined, routineId: s
 
 /** The scheduled automations this routine became in the project at `workingDir`. */
 export async function findRoutineAutomations(workingDir: string, routineId: string): Promise<Schedule[]> {
-  return (await (await schedulerHost()).getScheduler().list()).filter((schedule) => schedule.source === 'project'
-    && sameDir(schedule.workingDir, workingDir) && isRoutineAutomationId(schedule.projectConfigId, routineId));
+  return (await listProjectSchedulesIn(workingDir, await (await schedulerHost()).getScheduler().list()))
+    .filter((schedule) => isRoutineAutomationId(schedule.projectConfigId, routineId));
 }
 
 /** Pause the project automation saved from `configId` (project files carry no paused flag). */
 async function pauseProjectAutomation(workingDir: string, configId: string): Promise<void> {
   const scheduler = (await schedulerHost()).getScheduler();
-  const target = (await scheduler.list()).find((schedule) => schedule.source === 'project'
-    && schedule.projectConfigId === configId && sameDir(schedule.workingDir, workingDir));
-  if (target && target.status === 'active') await scheduler.pause(target.id);
+  const target = (await listProjectSchedulesIn(workingDir, await scheduler.list()))
+    .find((schedule) => schedule.projectConfigId === configId);
+  if (target && (target.status === 'active'
+    || (target.status === 'expired' && (target.recurring || target.lastFiredAt === undefined)))) {
+    await scheduler.pause(target.id);
+  }
 }
 
 async function pauseProjectAutomationGuarded(workingDir: string, configId: string, assertCurrent?: () => void): Promise<void> {
   assertCurrent?.();
   const scheduler = (await schedulerHost()).getScheduler();
   assertCurrent?.();
-  const target = (await scheduler.list()).find((schedule) => schedule.source === 'project'
-    && schedule.projectConfigId === configId && sameDir(schedule.workingDir, workingDir));
+  const target = (await listProjectSchedulesIn(workingDir, await scheduler.list()))
+    .find((schedule) => schedule.projectConfigId === configId);
   assertCurrent?.();
-  if (target && target.status === 'active') await scheduler.pause(target.id);
+  if (target && (target.status === 'active'
+    || (target.status === 'expired' && (target.recurring || target.lastFiredAt === undefined)))) {
+    await scheduler.pause(target.id);
+  }
 }
 
 /**

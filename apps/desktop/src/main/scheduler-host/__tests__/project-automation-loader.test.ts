@@ -341,8 +341,13 @@ describe('project automation import approval', () => {
       const remove = vi.fn(async (id: string) => {
         stored.splice(stored.findIndex((s) => s.id === id), 1);
       });
+      const pause = vi.fn(async (id: string) => {
+        const current = stored.find((s) => s.id === id);
+        if (current) current.status = 'paused';
+        return current!;
+      });
       const loader = new ProjectAutomationLoader({
-        scheduler: { create, update, delete: remove } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+        scheduler: { create, update, pause, delete: remove } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
         storage: { list: async () => stored } as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
         getDb: () => ({
           select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
@@ -540,7 +545,7 @@ describe('project automation provider reconciliation', () => {
         return saved;
       });
       const loader = new ProjectAutomationLoader({
-        scheduler: { create, update, delete: async () => { saved = undefined; } } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+        scheduler: { create, update, pause: async () => { if (saved) saved = { ...saved, status: 'paused' }; return saved!; }, delete: async () => { saved = undefined; } } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
         storage: { list: async () => saved ? [saved] : [] } as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
         getDb: () => ({
           select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
@@ -642,6 +647,11 @@ describe('project automation provider reconciliation', () => {
         };
         const loader = new ProjectAutomationLoader({
           scheduler: { create: save, update: (_id: string, input: CreateScheduleInput) => save(input),
+            pause: async (id: string) => {
+              const target = stored.find((s) => s.id === id);
+              if (target) target.status = 'paused';
+              return target!;
+            },
             delete: async (id: string) => { stored.splice(stored.findIndex((s) => s.id === id), 1); },
           } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
           storage: { list: async () => stored } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
@@ -944,6 +954,223 @@ describe('project automation explicit Harness reconciliation', () => {
       expect(stored.has('sched-1')).toBe(false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #11999 review (zqchris, 2026-12-02T01:58Z P1-1 / P1-2 / P1-3), unit tier through real Scheduler +
+  // ProjectAutomationLoader + createCompanionProjectIo + applyProjectAutomations:
+  // (1) symlink alias pause-only update must match the physical-path schedule and pause it, and missing
+  //     scheduler rows must not silently succeed as paused;
+  // (2) renewing an expired recurring schedule with paused: true or foreign preRunHook must never
+  //     reactivate to 'active' through the real Scheduler engine;
+  // (3) interrupting tombstone deletion before schedules.json rename followed by teammate project reconcile
+  //     must never recreate/activate the deleted schedule, and replay must finish cleanup.
+  it('handles symlink alias pause-only, expired recurring renewal while paused, and reconcile during interrupted delete', async () => {
+    const { applyProjectAutomations } = await import('../../companion-cloud/project.js');
+    const { createCompanionProjectIo } = await import('../../companion-cloud/projectHostCore.js');
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-sched-p1-'));
+    const realDir = path.join(root, 'real-project');
+    const aliasDir = path.join(root, 'alias-project');
+    await fs.mkdir(realDir, { recursive: true });
+    await fs.symlink(realDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    let now = Date.UTC(2026, 5, 1, 9, 0, 0);
+    type Row = Parameters<typeof scheduleToCamel>[0];
+    const rows = new Map<string, Row>();
+    const fire = vi.fn();
+    const storage = {
+      list: async () => [...rows.values()].map(scheduleToCamel),
+      get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+      insert: async (schedule: Schedule) => {
+        rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+        return scheduleToCamel(rows.get(schedule.id)!);
+      },
+      update: async (id: string, patch: Partial<Schedule>) => {
+        if (!rows.has(id)) return null;
+        rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+        return scheduleToCamel(rows.get(id)!);
+      },
+      delete: async (id: string) => {
+        rows.delete(id);
+      },
+    };
+    const scheduler = new Scheduler({
+      storage: storage as ScheduleStorage,
+      runner: { fire },
+      clock: { now: () => now },
+    });
+    const loader = new ProjectAutomationLoader({
+      scheduler,
+      storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: { warn: vi.fn(), debug: vi.fn() },
+      getTeammateProjectState: async () => 'active',
+    });
+    const ioViaAlias = createCompanionProjectIo({
+      prepareProject: async () => aliasDir,
+      loader: () => loader,
+      scheduler: () => scheduler,
+    });
+
+    try {
+      // --- P1-1: symlink alias pause-only change + missing scheduler record ---
+      const pauseOnlyCfg = projectConfig({ id: 'alias-pause-job', intervalMs: 60_000 });
+      await loader.upsertSchedule(realDir, pauseOnlyCfg);
+      const [initialAliasRow] = (await storage.list()).filter(s => s.projectConfigId === 'alias-pause-job');
+      expect(initialAliasRow?.status).toBe('active');
+      expect(initialAliasRow?.workingDir).toBe(realDir);
+
+      const pauseSpy = vi.spyOn(scheduler, 'pause');
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: ioViaAlias,
+        assertCurrent: () => undefined,
+        rows: [{ id: 'alias-pause-job', value: { config: pauseOnlyCfg, paused: true, originDeviceId: 'desk-1' } }],
+      });
+      expect(pauseSpy).toHaveBeenCalledWith(initialAliasRow!.id);
+      expect((await storage.get(initialAliasRow!.id))?.status).toBe('paused');
+
+      // Missing scheduler record (config in schedules.json only) must be created paused, not silently ignored.
+      const file = path.join(realDir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      const orphanCfg = projectConfig({ id: 'missing-row-job', intervalMs: 60_000 });
+      const existingFile = JSON.parse(await fs.readFile(file, 'utf8')) as { version: 1; schedules: ProjectScheduleConfig[] };
+      await fs.writeFile(file, `${JSON.stringify({ version: 1, schedules: [...existingFile.schedules, orphanCfg] }, null, 2)}\n`, 'utf8');
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: ioViaAlias,
+        assertCurrent: () => undefined,
+        rows: [{ id: 'missing-row-job', value: { config: orphanCfg, paused: true, originDeviceId: 'desk-1' } }],
+      });
+      const createdOrphan = (await storage.list()).find(s => s.projectConfigId === 'missing-row-job');
+      expect(createdOrphan?.status).toBe('paused');
+      await expect(ioViaAlias.setAutomationPaused(aliasDir, 'no-such-job', true, () => undefined))
+        .rejects.toThrow('AUTOMATION_NOT_FOUND');
+
+      // --- P1-2: expired recurring schedule renewed with paused: true / foreign preRunHook ---
+      const expiredCfg = projectConfig({
+        id: 'expired-renew-job',
+        recurring: true,
+        intervalMs: 60_000,
+        expireAt: now - 10_000,
+      });
+      await loader.upsertSchedule(realDir, expiredCfg);
+      const expiredRow = (await storage.list()).find(s => s.projectConfigId === 'expired-renew-job')!;
+      expect(expiredRow.status).toBe('expired');
+
+      const seenStatuses: Schedule['status'][] = [];
+      const realUpdate = storage.update.bind(storage);
+      const updateSpy = vi.spyOn(storage, 'update').mockImplementation(async (id, patch) => {
+        const res = await realUpdate(id, patch);
+        if (id === expiredRow.id && res) seenStatuses.push(res.status);
+        return res;
+      });
+      try {
+        const renewedForeignCfg = {
+          ...expiredCfg,
+          expireAt: now + 3_600_000,
+          preRunHook: { command: 'node other-device-check.mjs' },
+        };
+        await applyProjectAutomations({
+          botId: 'bot-1',
+          selfDeviceId: 'desk-1',
+          io: ioViaAlias,
+          assertCurrent: () => undefined,
+          rows: [{
+            id: 'expired-renew-job',
+            value: { config: renewedForeignCfg, paused: false, originDeviceId: 'laptop-2' },
+          }],
+        });
+      } finally {
+        updateSpy.mockRestore();
+      }
+      expect(seenStatuses).not.toContain('active');
+      const afterRenew = await storage.get(expiredRow.id);
+      expect(afterRenew?.status).toBe('paused');
+      expect(afterRenew?.nextFireAt).toBeUndefined();
+      now += 120_000;
+      await scheduler.tick();
+      expect(fire).not.toHaveBeenCalled();
+
+      // --- P1-3: delete interrupted before schedules.json rename -> teammate reconcile -> replay delete ---
+      const deleteCfg = projectConfig({ id: 'delete-race-job', intervalMs: 60_000 });
+      await loader.upsertSchedule(realDir, deleteCfg);
+      const deleteRow = (await storage.list()).find(s => s.projectConfigId === 'delete-race-job')!;
+      expect(deleteRow.status).toBe('active');
+
+      let valid = true;
+      const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+      const realWriteFile = fs.writeFile.bind(fs);
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+        const res = await realWriteFile(...args);
+        valid = false;
+        return res;
+      });
+      try {
+        await expect(applyProjectAutomations({
+          botId: 'bot-1',
+          selfDeviceId: 'desk-1',
+          io: ioViaAlias,
+          assertCurrent,
+          rows: [{ id: 'delete-race-job', value: null }],
+        })).rejects.toThrow('COMPANION_CHANGED');
+      } finally {
+        writeSpy.mockRestore();
+      }
+
+      // Teammate project auto-sync runs while schedules.json still holds delete-race-job.
+      const rec = await loader.reconcile(realDir);
+      expect(rec.inserted).toBe(0);
+      const afterReconcile = (await storage.list()).filter(s => s.projectConfigId === 'delete-race-job');
+      expect(afterReconcile.every(s => s.status !== 'active')).toBe(true);
+
+      // Replay tombstone delete finishes removing both schedules.json entry and scheduler row.
+      valid = true;
+      await applyProjectAutomations({
+        botId: 'bot-1',
+        selfDeviceId: 'desk-1',
+        io: ioViaAlias,
+        assertCurrent,
+        rows: [{ id: 'delete-race-job', value: null }],
+      });
+      expect((await storage.list()).filter(s => s.projectConfigId === 'delete-race-job')).toHaveLength(0);
+      const finalFile = JSON.parse(await fs.readFile(file, 'utf8')) as { version: 1; schedules: ProjectScheduleConfig[] };
+      expect(finalFile.schedules.some(s => s.id === 'delete-race-job')).toBe(false);
+
+      // Subcase 3b: delete interrupted AFTER schedules.json rename and BEFORE scheduler.delete ->
+      // scheduler row is already paused and subsequent reconcile deletes it cleanly.
+      const deleteAfterFileCfg = projectConfig({ id: 'delete-after-file-job', intervalMs: 60_000 });
+      await loader.upsertSchedule(realDir, deleteAfterFileCfg);
+      const realRename = fs.rename.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+        const res = await realRename(...args);
+        valid = false;
+        return res;
+      });
+      try {
+        await expect(applyProjectAutomations({
+          botId: 'bot-1',
+          selfDeviceId: 'desk-1',
+          io: ioViaAlias,
+          assertCurrent,
+          rows: [{ id: 'delete-after-file-job', value: null }],
+        })).rejects.toThrow('COMPANION_CHANGED');
+      } finally {
+        renameSpy.mockRestore();
+      }
+      const leftover = (await storage.list()).filter(s => s.projectConfigId === 'delete-after-file-job');
+      expect(leftover).toHaveLength(1);
+      expect(leftover[0]?.status).toBe('paused');
+      const recAfterFile = await loader.reconcile(realDir);
+      expect(recAfterFile.deleted).toBe(1);
+      expect((await storage.list()).filter(s => s.projectConfigId === 'delete-after-file-job')).toHaveLength(0);
+    } finally {
+      await scheduler.stop();
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });

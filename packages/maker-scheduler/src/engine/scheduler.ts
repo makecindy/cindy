@@ -3059,8 +3059,10 @@ export class Scheduler extends EventEmitter {
     ) {
       patch = { ...patch, workspaceKind: 'project' };
     }
+    const pauseOnUpdate = patch.initialPaused === true;
     const now = this.clock.now();
     const updates = { ...patch, updatedAt: now } as Partial<Schedule>;
+    delete (updates as { initialPaused?: boolean }).initialPaused;
     if (patch.prTrigger) updates.prTrigger = normalizePrTrigger(patch.prTrigger);
     const expiryChanged = Object.prototype.hasOwnProperty.call(patch, 'expireAt');
     if (expiryChanged) updates.expireAt = normalizeExpireAt(patch.expireAt);
@@ -3158,7 +3160,9 @@ export class Scheduler extends EventEmitter {
     await this.validateModelSelection?.(candidate, existing);
     // 到期但尚未执行的 Once 可以通过修改截止时间恢复；已经消费的 Once 保持终态。
     // 改成循环任务也可恢复。状态恢复集中在引擎层，让各调用方共享相同语义。
+    // 调用方显式要求以 paused 落盘（initialPaused: true）时，禁止恢复为 active。
     const shouldReactivateExpired =
+      !pauseOnUpdate &&
       existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
       (candidate.recurring || (expiryChanged && existing.expireAt !== undefined && existing.lastFiredAt === undefined));
     if (shouldReactivateExpired) {
@@ -3233,6 +3237,13 @@ export class Scheduler extends EventEmitter {
     if (nextSchedule.status === 'expired' || hasExpired(nextSchedule, now)) {
       updates.nextFireAt = undefined;
       if (nextSchedule.status === 'active') updates.status = 'expired';
+    }
+    const isConsumedOneShot =
+      existing.status === 'expired' && !candidate.recurring && existing.lastFiredAt !== undefined;
+    if (pauseOnUpdate && !isConsumedOneShot) {
+      if (existing.status === 'active') await this.abortInflightAndWait(id);
+      if (!hasExpired(nextSchedule, now)) updates.status = 'paused';
+      updates.nextFireAt = undefined;
     }
     const updated = await this.storage.update(id, updates, existing);
     // Do not reuse scheduling or validation decisions after a concurrent write.

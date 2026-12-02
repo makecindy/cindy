@@ -10010,4 +10010,50 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(typeof resumed.nextFireAt).toBe('number');
     await h.scheduler.stop();
   });
+
+  // #11999 review (zqchris, 2026-12-02T01:58Z P1-2), unit tier through real Scheduler:
+  // renewing an expired recurring schedule with initialPaused: true must land directly in 'paused'
+  // (never reactivating to 'active' or firing on tick), and must not reactivate a completed one-shot.
+  it('keeps an expired recurring schedule paused atomically on renewal when initialPaused is set', async () => {
+    const h = makeHarness();
+    const now = h.clock.now();
+    const expired = await h.scheduler.create({
+      ...baseInput,
+      recurring: true,
+      intervalMs: 60_000,
+      expireAt: now - 1_000,
+    });
+    expect(expired.status).toBe('expired');
+    expect(expired.nextFireAt).toBeUndefined();
+
+    const renewed = await h.scheduler.update(expired.id, {
+      expireAt: now + 3_600_000,
+      initialPaused: true,
+    });
+    expect(renewed.status).toBe('paused');
+    expect(renewed.nextFireAt).toBeUndefined();
+    expect('initialPaused' in renewed).toBe(false);
+
+    // Advancing past the interval must never fire the paused schedule.
+    h.clock.advance(120_000);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(0);
+
+    // Consumed one-shot schedules (expired with lastFiredAt) remain terminal even when updated with initialPaused: true.
+    const consumed = await h.scheduler.create({
+      ...baseInput,
+      recurring: false,
+      expireAt: now + 3_600_000,
+    });
+    await h.storage.update(consumed.id, { status: 'expired', lastFiredAt: now - 5_000, nextFireAt: undefined });
+    const afterConsumed = await h.scheduler.update(consumed.id, {
+      prompt: 'updated prompt',
+      expireAt: now + 7_200_000,
+      initialPaused: true,
+    });
+    expect(afterConsumed.status).toBe('expired');
+    expect(afterConsumed.nextFireAt).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
 });
