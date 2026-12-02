@@ -165,4 +165,109 @@ describe('cli-proxy-bridge', () => {
     expect(first.requests).toEqual([]);
     expect(second.requests).toEqual([expect.objectContaining({ host: 'claude.ai', port: 443 })]);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ensureCliProxyBridge + 真实 TCP CONNECT；验证主进程事件循环卡顿、
+  //   resolver 悬挂及带认证 SOCKS5 出口下隧道是否仍能建立并转发数据，而非误超时返回 502。
+  // - Bug／规则依据：2026-12-02 实测大仓 I/O 期间 Electron 主进程卡顿 11–26s，同线程桥撞 15s
+  //   超时向 Antigravity ACP 返回 502 Bad Gateway。
+  // - 现有覆盖缺口：原有 7 条用例均在主线程畅通且无缓存/无主线程阻塞条件下运行，未覆盖 Worker
+  //   事件循环隔离、stale-while-revalidate、冷查超时 fail-open 及 SOCKS5 用户名/密码握手。
+  // - 最小失败输入：主线程同步阻塞超过 upstreamConnectTimeoutMs；resolver 永不 resolve。
+  // - tier：unit（本地 loopback + 独立 Worker，无外网）。
+  it('主线程同步阻塞超过建连超时时，已缓存目标在 Worker 线程内仍正常转发而不报 502', async () => {
+    const echoPort = await startEchoServer();
+    const resolver = vi.fn(async () => null);
+    const url = await ensureCliProxyBridge(resolver, {
+      upstreamConnectTimeoutMs: 200,
+      routeCacheTtlMs: 30_000,
+    });
+    const authority = `127.0.0.1:${echoPort}`;
+    // 预热缓存。
+    expect(await exchange(bridgePort(url), connectTo(authority), 'warm', 'warm')).toContain('warm');
+    expect(resolver).toHaveBeenCalledTimes(1);
+
+    // 启动第二条 CONNECT 并立刻同步卡住当前（主）线程 320ms（大于 200ms 建连超时）：
+    // Worker 线程独立跑事件循环且命中缓存，隧道必须在阻塞期间顺利完成而不撞超时报 502。
+    const reqPromise = exchange(bridgePort(url), connectTo(authority), 'during-stall', 'during-stall');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 320);
+
+    const received = await reqPromise;
+    expect(received).toContain('HTTP/1.1 200 Connection Established');
+    expect(received).toContain('during-stall');
+    expect(resolver).toHaveBeenCalledTimes(1);
+  });
+
+  it('缓存过期且主进程解析卡顿时复用上次有效出口（stale-while-revalidate），恢复后自动刷新', async () => {
+    const echoPort = await startEchoServer();
+    const first = await startStub({ tunnelToPort: echoPort });
+    const second = await startStub({ tunnelToPort: echoPort });
+    let releaseRefresh: ((value: string) => void) | null = null;
+    let callCount = 0;
+    const resolver = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 1) return `socks5://127.0.0.1:${first.port}`;
+      return await new Promise<string>((resolve) => {
+        releaseRefresh = resolve;
+      });
+    });
+
+    const url = await ensureCliProxyBridge(resolver, {
+      routeCacheTtlMs: 40,
+      resolveStaleWaitMs: 60,
+    });
+
+    // 首次解析走 first 并入缓存。
+    expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'a', 'a')).toContain('a');
+    expect(first.requests).toHaveLength(1);
+
+    // 等缓存过期，此时第二次解析会卡住，Worker 应在 60ms 后复用 first 而不是报 502。
+    await new Promise((r) => setTimeout(r, 60));
+    expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'b', 'b')).toContain('b');
+    expect(first.requests).toHaveLength(2);
+    expect(second.requests).toHaveLength(0);
+
+    // 后台刷新完成返回 second，后续请求应命中新缓存走 second。
+    releaseRefresh!(`socks5://127.0.0.1:${second.port}`);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'c', 'c')).toContain('c');
+    expect(second.requests).toHaveLength(1);
+  });
+
+  it('首次冷查超时时 fail-open 直连且不写缓存', async () => {
+    const echoPort = await startEchoServer();
+    const stub = await startStub({ tunnelToPort: echoPort });
+    let hang = true;
+    const resolver = vi.fn(async () => {
+      if (hang) return await new Promise<string>(() => {});
+      return `socks5://127.0.0.1:${stub.port}`;
+    });
+
+    const url = await ensureCliProxyBridge(resolver, {
+      routeCacheTtlMs: 30_000,
+      resolveColdTimeoutMs: 60,
+    });
+
+    const cold = await exchange(bridgePort(url), connectTo(`127.0.0.1:${echoPort}`), 'cold', 'cold');
+    expect(cold).toContain('HTTP/1.1 200 Connection Established');
+    expect(cold).toContain('cold');
+    expect(stub.requests).toHaveLength(0);
+
+    // 冷查超时结果未写入缓存；换一个目标验证恢复后的 resolver 能正常走代理。
+    hang = false;
+    const next = await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'next', 'next');
+    expect(next).toContain('next');
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it('SOCKS5 用户名密码认证在 Worker 内正常握手转发', async () => {
+    const echoPort = await startEchoServer();
+    const stub = await startStub({ tunnelToPort: echoPort, requireAuth: true });
+    const url = await ensureCliProxyBridge(async () => `socks5://u:p@127.0.0.1:${stub.port}`);
+    const received = await exchange(bridgePort(url), connectTo('daily-cloudcode-pa.googleapis.com:443'), 'ok', 'ok');
+    expect(received).toContain('HTTP/1.1 200 Connection Established');
+    expect(received).toContain('ok');
+    expect(stub.credentials).toEqual([{ username: 'u', password: 'p' }]);
+    expect(stub.requests).toEqual([expect.objectContaining({ host: 'daily-cloudcode-pa.googleapis.com', port: 443 })]);
+  });
 });

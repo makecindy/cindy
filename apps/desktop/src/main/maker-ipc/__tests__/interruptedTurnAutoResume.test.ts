@@ -1025,4 +1025,71 @@ describe('InterruptedTurnAutoResumeGuard', () => {
   it('allows acp-overloaded through isInterruptedTurnError like upstream-overload', () => {
     expect(isInterruptedTurnError({ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' })).toBe(true);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isInterruptedTurnError；单来源 ACP 会话遇到未结构化分类的瞬时网络/5xx
+  //   错误（reason: 'acp-request-failed'）时自动进入退避续跑，确定性失败（权限拒绝、上下文超限、
+  //   4xx/限额、安全策略拒答、OAuth 账号池耗尽）保持拒绝不误重试。
+  // - Bug／规则依据：2026-12-02 排查 Antigravity ACP 502 Bad Gateway 发现 isInterruptedTurnError
+  //   一刀切拒绝所有非白名单 reason，导致 acp-request-failed 永远走不到网络/过载判定。
+  // - 现有覆盖缺口：已有用例仅覆盖 acp-overloaded，未覆盖 acp-request-failed。
+  // - 最小失败输入：{ reason: 'acp-request-failed', message: '... Bad Gateway' }。
+  // - tier：unit（纯函数表驱动）。
+  it.each([
+    [
+      'ACP Bad Gateway 瞬时网关错误放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway',
+      },
+      true,
+    ],
+    [
+      'ACP 503 状态码放行自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 503, message: 'Service temporarily unavailable' },
+      true,
+    ],
+    [
+      'ACP ECONNRESET 连接重置放行自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): read ECONNRESET' },
+      true,
+    ],
+    [
+      'ACP 权限拒绝不自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): User denied permission' },
+      false,
+    ],
+    [
+      'ACP 上下文超限不自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Prompt too long for context window' },
+      false,
+    ],
+    [
+      'ACP 429 限流不进入秒级网络续跑',
+      { reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' },
+      false,
+    ],
+    [
+      'ACP usageLimit 限额交由额度重置等待，不进入秒级续跑',
+      { reason: 'acp-request-failed', usageLimit: true, message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      'ACP OAuth 账号池不可用不进入秒级续跑',
+      { reason: 'acp-request-failed', errorStatus: 503, message: '503 no available oauth accounts' },
+      false,
+    ],
+    [
+      '已结构化分类的 acp-auth-required 仍不放行',
+      { reason: 'acp-auth-required', message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      '已结构化分类的 acp-usage-limit 仍不放行',
+      { reason: 'acp-usage-limit', message: '502 Bad Gateway' },
+      false,
+    ],
+  ])('acp-request-failed 判定：%s', (_label, signals, expected) => {
+    expect(isInterruptedTurnError(signals)).toBe(expected);
+  });
 });
