@@ -687,9 +687,12 @@ export function parseMobileMarkdownDocument(
       && index !== containerParagraphEnd && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock) {
       const indent = leadingIndentColumns(line);
       const owner = referenceListColumns.filter(column => column <= indent).at(-1);
+      // Less indentation than a wide marker's content column can still
+      // lazily continue its prose unless a blank line separated the blocks.
+      const startsNewBlock = index === 0 || !lines[index - 1].trim();
       if (owner === undefined) {
-        isIndentedReferenceCodeLine = indent >= 4;
-      } else if ((index === 0 || !lines[index - 1].trim()) && indent - owner >= 4) {
+        isIndentedReferenceCodeLine = indent >= 4 && (referenceListColumns.length === 0 || startsNewBlock);
+      } else if (startsNewBlock && indent - owner >= 4) {
         listReferenceCodeColumn = owner + 4;
         isIndentedReferenceCodeLine = true;
       }

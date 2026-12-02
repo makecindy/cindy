@@ -2587,6 +2587,8 @@ describe('root reference links and images', () => {
   it.each([
     ['- item\n\n      [hidden][s] ![hidden][p]\n\n[outside][s]', ['outside']],
     ['- [item][s] > no quote\n      [prose][s]\n\n[outside][s]', ['item', 'prose', 'outside']],
+    ['100. item\n    [inside][s]\n\n[outside][s]', ['inside', 'outside']],
+    ['100. item\n\n    [hidden][s]\n\n[outside][s]', ['outside']],
     ['- > [seed][s]\n  >     [inside][s]\n  > [outside][s]', ['seed', 'inside', 'outside']],
     ['> a | b\n> --- | ---\n> x | y\n> <span>\n> [hidden][s] ![hidden][p]\n>\n> [outside][s]', ['outside']],
     ['> a | b\n> <span>\n> [prose][s]\n>\n> [outside][s]', ['prose', 'outside']],
