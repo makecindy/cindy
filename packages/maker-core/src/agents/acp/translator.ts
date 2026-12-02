@@ -156,6 +156,7 @@ export class AcpUpdateTranslator {
   private segmentText = '';
   private segmentMessageId: string | undefined;
   private lastText = '';
+  private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
   private planTurnSeq = 1;
@@ -167,13 +168,19 @@ export class AcpUpdateTranslator {
     this.now = options.now ?? Date.now;
   }
 
+  beginPrompt(): void {
+    this.flushedAnswerSegments = 0;
+  }
+
   verificationWarning(): boolean {
     return /^⚠\uFE0F?\s+Verification Required$/.test((this.segmentText || this.lastText).trim());
   }
 
   /** Antigravity answers a Google account without a product license with this lone warning (Google #3501). */
   licenseWarning(): boolean {
-    const text = (this.segmentText || this.lastText).trim();
+    const pendingText = this.segmentText.trim();
+    if (this.flushedAnswerSegments + Number(pendingText.length > 0) !== 1) return false;
+    const text = pendingText || this.lastText.trim();
     return text.length <= 1000 && /^⚠\uFE0F?\s+You do not have a valid license\b[\s\S]*\(#3501\)$/.test(text);
   }
 
@@ -460,7 +467,10 @@ export class AcpUpdateTranslator {
     const text = this.segmentText;
     this.segmentText = '';
     this.segmentMessageId = undefined;
-    if (text.trim().length > 0) this.lastText = text;
+    if (text.trim().length > 0) {
+      this.lastText = text;
+      this.flushedAnswerSegments += 1;
+    }
     events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
   }
 
