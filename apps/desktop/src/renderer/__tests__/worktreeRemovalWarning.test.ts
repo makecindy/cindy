@@ -120,4 +120,25 @@ describe('fetchDirtyWorktreeForRemoval', () => {
       summarizeWorktreesForRemoval([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]),
     ).resolves.toEqual({ dirtyCount: 1, gitOperationCount: 1, unverifiedCount: 1 });
   });
+
+  // Protects fail-closed preflight parsing: empty/null/undefined/malformed responses must never
+  // fall through to 'clean' and bypass archive confirmation; only explicit hasWorktree === false does.
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['empty object', {}],
+    ['missing dirty/state', { hasWorktree: true }],
+    ['unrecognized state', { hasWorktree: true, dirty: false, state: 'future-state' }],
+  ])('fails closed to unknown when preview is %s', async (_label, malformed) => {
+    remoteInvoke.mockResolvedValueOnce(malformed);
+    await expect(resolveWorktreeRemovalPreflight('s-malformed', 'device-1')).resolves.toBe('unknown');
+
+    localPreview.mockResolvedValueOnce(malformed);
+    await expect(resolveWorktreeRemovalPreflight('s-malformed-local')).resolves.toBe('unknown');
+  });
+
+  it('returns clean only when hasWorktree is explicitly false', async () => {
+    remoteInvoke.mockResolvedValueOnce({ hasWorktree: false, dirty: false });
+    await expect(resolveWorktreeRemovalPreflight('s-no-wt', 'device-1')).resolves.toBe('clean');
+  });
 });

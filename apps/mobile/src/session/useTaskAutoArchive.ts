@@ -137,8 +137,9 @@ async function hostStillAllowsAutoArchive(invoke: RemoteInvoke, deviceId: string
 async function worktreeConfirmedClean(invoke: RemoteInvoke, deviceId: string, sessionId: string): Promise<boolean> {
   try {
     const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
-    if (!preview) return false;
-    if (preview.hasWorktree !== true) return true;
+    if (!preview || typeof preview !== 'object') return false;
+    if (preview.hasWorktree === false) return true;
+    if (preview.hasWorktree !== true) return false;
     if (preview.state !== undefined) return preview.state === 'clean';
     return preview.dirty === false;
   } catch {

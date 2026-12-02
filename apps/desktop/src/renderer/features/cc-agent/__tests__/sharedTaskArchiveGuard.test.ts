@@ -5,7 +5,11 @@ import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
-import { deleteWorktreeWarningKey } from '@/lib/worktreeRemovalWarning';
+import {
+  deleteWorktreeWarningKey,
+  resetDirtyWorktreePreflightCache,
+  resolveWorktreeRemovalPreflight,
+} from '@/lib/worktreeRemovalWarning';
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
@@ -156,6 +160,35 @@ describe('sidebar shared-task archive/delete guard', () => {
         worktreeWarningKey: expectedWarningKey,
       });
       expect(h.runSessionAction).not.toHaveBeenCalled();
+    },
+  );
+  // Production entry: real resolveWorktreeRemovalPreflight -> CCAgentSidebarUpper prepareArchive.
+  // Verifies empty/null/undefined remote preview responses never bypass archive confirmation.
+  it.each([null, undefined, {}])(
+    'requires archive confirmation instead of silently archiving when remote removal-preview returns %j',
+    async (malformedPreview) => {
+      resetDirtyWorktreePreflightCache();
+      const invoke = vi.fn().mockResolvedValueOnce(malformedPreview);
+      vi.stubGlobal('window', {
+        electronAPI: {
+          worktreeRemovalPreview: vi.fn(),
+          deviceLink: { invoke },
+        },
+      });
+      try {
+        const h = harness(undefined, false, '');
+        h.preflight.mockImplementation((id: string, deviceId?: string | null) =>
+          resolveWorktreeRemovalPreflight(id, deviceId),
+        );
+        h.confirmDialog.mockResolvedValueOnce(false);
+        await h.archive();
+        expect(invoke).toHaveBeenCalledWith('device-1', 'worktree:removal-preview', ['task']);
+        expect(h.confirmDialog).toHaveBeenCalledWith('unknown', []);
+        expect(h.runSessionAction).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        resetDirtyWorktreePreflightCache();
+      }
     },
   );
 });

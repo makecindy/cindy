@@ -1261,12 +1261,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             [sessionId],
           );
           if (!preview || typeof preview !== 'object') return 'unknown';
-          if (preview.hasWorktree !== true) return 'clean';
+          if (preview.hasWorktree === false) return 'clean';
+          if (preview.hasWorktree !== true) return 'unknown';
           if (preview.state === 'timed-out' || preview.state === 'check-failed') return 'unknown';
           if (preview.state === 'clean') return 'clean';
           if (preview.state === 'dirty' || preview.state === 'git-operation') return 'dirty';
-          if (preview.dirty !== true) return 'clean';
-          return 'dirty';
+          if (preview.state !== undefined) return 'unknown';
+          if (preview.dirty === false) return 'clean';
+          if (preview.dirty === true) return 'dirty';
+          return 'unknown';
         } catch (err) {
           if (isWorktreeChannelNotAllowedError(err)) return 'unknown';
           return isOfflineInboxTransientError(err) ? 'transient' : 'unknown';
