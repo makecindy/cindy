@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
 // Execute the production component's layout/passive callbacks in their real
 // order. Only native list/animation APIs are injected; no positioning logic is
@@ -38,6 +39,7 @@ function fixture(focused: string | null = null, saved?: object) {
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
     listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
     scrollToEndProgrammatically: vi.fn(), reconcileReopeningAnchor: vi.fn(),
+    shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,
@@ -168,6 +170,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
+      refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
     const resize = callback('contentHeight: height', bindings);

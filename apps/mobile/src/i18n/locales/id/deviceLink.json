@@ -122,7 +122,7 @@
   },
   "avatarConnection": {
     "label": "Koneksi komputer",
-    "connecting": "Menyambungkan",
+    "connecting": "Menghubungkan",
     "waiting": "Menunggu komputer yang tersedia",
     "connected": "Terhubung ke komputer",
     "offline": "Terputus"
