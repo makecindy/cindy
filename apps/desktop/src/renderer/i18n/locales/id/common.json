@@ -9321,7 +9321,9 @@
         "originLocalFolder": "Folder lokal",
         "originSourceChanged": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui. Lanjutkan hanya jika kamu memercayai repositori yang ditampilkan di atas.",
         "sourceChangedIsolated": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui.",
-        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui."
+        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui.",
+        "runningEngineTasksWarning": "Tugas aktif yang menggunakan engine Plugin ini: {{count}}. Memperbarui akan memulai ulang engine dan menghentikan sementara tugas-tugas tersebut.",
+        "confirmUpdateRunningEngine": "Hentikan dan perbarui"
       },
       "trust": {
         "official": "Plugin resmi Cindy",

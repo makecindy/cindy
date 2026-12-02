@@ -9279,7 +9279,9 @@
         "originLocalFolder": "此機卷匣",
         "originSourceChanged": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。唯信上列之儲存庫，方可續之。",
         "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
-        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。"
+        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。",
+        "runningEngineTasksWarning": "目下有 {{count}} 樁差事正用此法器之引擎。更新將重啟引擎並中斷諸差事。",
+        "confirmUpdateRunningEngine": "中斷差事並更新"
       },
       "trust": {
         "official": "Cindy 官方法器",
