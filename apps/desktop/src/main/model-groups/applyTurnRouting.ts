@@ -84,7 +84,7 @@ export interface RunModelGroupBeforeSendPorts {
   ): Promise<ModelGroupTurnDecision>;
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
-  settleAppliedChoice?(sessionId: string): Promise<void>;
+  settleAppliedChoice?(sessionId: string, options?: { taskEffort?: boolean; taskEffortLevel?: string }): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
@@ -191,16 +191,29 @@ export async function runModelGroupBeforeSend(
     };
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
+    let deferredBindingOptions: { taskEffort?: boolean; taskEffortLevel?: string } | undefined;
     if (deferred && stored && ports.resolveDeferredSelection) {
-      const keepTaskEffort = binding?.taskEffort && binding.selection.type === deferred.selection.type
-        && binding.selection.id === deferred.selection.id && binding.selection.deviceId === deferred.selection.deviceId;
+      const explicitDeferredTaskEffort = deferred.options.taskEffort === true && !!deferred.options.effort;
+      const keepTaskEffort = !deferred.options.effort && !explicitDeferredTaskEffort
+        && binding?.taskEffort && binding.selection.type === deferred.selection.type
+        && binding.selection.id === deferred.selection.id && binding.selection.deviceId === deferred.selection.deviceId
+        && deferred.options.taskEffort !== undefined;
+      const effectiveDeferredEffort = explicitDeferredTaskEffort
+        ? deferred.options.effort
+        : keepTaskEffort
+          ? (binding?.taskEffortLevel ?? current.effort ?? undefined)
+          : deferred.options.effort;
+      const useTaskEffort = explicitDeferredTaskEffort || !!keepTaskEffort;
+      deferredBindingOptions = useTaskEffort
+        ? { taskEffort: true, ...(effectiveDeferredEffort ? { taskEffortLevel: effectiveDeferredEffort } : {}) }
+        : { taskEffort: false };
       const resolved = await ports.resolveDeferredSelection({
         selection: deferred.selection,
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
         ...(deferred.options.location ? { location: deferred.options.location } : {}),
         context: {
-          effort: deferred.options.effort ?? (keepTaskEffort ? current.effort ?? undefined : undefined),
-          ...(keepTaskEffort ? { taskEffort: true } : {}),
+          effort: effectiveDeferredEffort,
+          ...(useTaskEffort ? { taskEffort: true } : {}),
           fastMode: deferred.options.fastMode || undefined,
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
@@ -222,7 +235,7 @@ export async function runModelGroupBeforeSend(
         await ports.commitUnchangedDeferredChoice?.(sessionId, {
           expected: stored.raw, binding: { selection: deferred.selection, pickedKey },
         });
-        await ports.settleAppliedChoice?.(sessionId);
+        await ports.settleAppliedChoice?.(sessionId, deferredBindingOptions);
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
         return { switched: false };
       }
@@ -347,7 +360,7 @@ export async function runModelGroupBeforeSend(
     commitRoute();
 
     if (applyingDeferredChoice) {
-      await ports.settleAppliedChoice?.(sessionId);
+      await ports.settleAppliedChoice?.(sessionId, deferredBindingOptions);
       if (decisionId) ports.commitDeferredSelection?.(decisionId);
       return { switched: true, decision };
     }
