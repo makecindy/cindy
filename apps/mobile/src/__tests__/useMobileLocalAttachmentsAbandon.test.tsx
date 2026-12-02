@@ -22,7 +22,7 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
-  deleteAsync: vi.fn(async () => undefined),
+  deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
 
@@ -50,7 +50,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  deleteAsync: runtime.deleteAsync,
+  deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
   retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
@@ -88,7 +88,8 @@ beforeEach(() => {
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
-  runtime.deleteAsync.mockClear();
+  runtime.deleteFile.mockReset();
+  runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
   root = createRoot(document.createElement('div'));
 });
@@ -267,7 +268,7 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
       await picking;
     });
     if (source === 'library') expect(abandoned).toHaveBeenCalledOnce();
-    if (source === 'document') expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///late.jpg', { idempotent: true });
+    if (source === 'document') expect(runtime.deleteFile).toHaveBeenCalledWith('file:///late.jpg', { idempotent: true });
     expect(harness.latest().pendingUploads).toEqual([]);
     expect(harness.options.onPicked).not.toHaveBeenCalled();
     expect(runtime.uploads).toHaveLength(0);
@@ -562,7 +563,7 @@ describe('addDocument multi-select', () => {
     await act(async () => { await harness.first.addDocument(); });
     expect(runtime.pickDocument).toHaveBeenCalledWith({ copyToCacheDirectory: true, multiple: false });
     expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['keep.pdf']);
-    expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///cache/overflow.pdf', { idempotent: true });
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/overflow.pdf', { idempotent: true });
     expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
     expect(harness.options.onPicked).toHaveBeenCalledOnce();
   });
@@ -577,9 +578,9 @@ describe('addDocument multi-select', () => {
     expect(harness.latest().pendingUploads).toEqual([]);
     expect(harness.options.onPicked).not.toHaveBeenCalled();
     expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
-    expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///cache/nameless', { idempotent: true });
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/nameless', { idempotent: true });
 
-    runtime.deleteAsync.mockClear();
+    runtime.deleteFile.mockClear();
     runtime.pickDocument.mockResolvedValueOnce({
       canceled: false,
       assets: [
@@ -589,8 +590,53 @@ describe('addDocument multi-select', () => {
     });
     await act(async () => { await harness.latest().addDocument(); });
     expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['valid.pdf']);
-    expect(runtime.deleteAsync).toHaveBeenCalledWith('file:///cache/broken', { idempotent: true });
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/broken', { idempotent: true });
     expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
     expect(harness.options.onPicked).toHaveBeenCalledOnce();
   });
+});
+
+it('releases deferred candidate.cleanupLocalUris when preview is dropped or on unmount without deleting unowned URIs directly', async () => {
+  const harness = mount('session-a');
+  const cleanupReleased = vi.fn(async () => undefined);
+  const cleanupUnmounted = vi.fn(async () => undefined);
+  act(() => harness.first.enqueueUploads([
+    {
+      kind: 'image',
+      uri: 'file:///photos/dropped.png',
+      name: 'dropped.png',
+      size: 1000,
+      mimeType: 'image/png',
+      cleanupLocalUris: cleanupReleased,
+    },
+    {
+      kind: 'image',
+      uri: 'file:///photos/original.png',
+      name: 'original.png',
+      size: 1000,
+      mimeType: 'image/png',
+      cleanupLocalUris: cleanupUnmounted,
+    },
+  ], { token: 'token' }));
+  await act(async () => { await flush(); });
+  await act(async () => {
+    runtime.uploads[0].resolve();
+    runtime.uploads[1].resolve();
+    await harness.latest().waitForPendingUploads();
+  });
+  // Without a durable preview replacement, cleanup waits until releaseUploadedSources or unmount.
+  expect(cleanupReleased).not.toHaveBeenCalled();
+  expect(cleanupUnmounted).not.toHaveBeenCalled();
+
+  // BotGroup forget / composer remove or send releases the uploaded source before unmount.
+  act(() => harness.latest().releaseUploadedSources(['att-dropped.png']));
+  expect(cleanupReleased).toHaveBeenCalledExactlyOnceWith(['file:///photos/dropped.png']);
+  expect(cleanupUnmounted).not.toHaveBeenCalled();
+
+  act(() => root.unmount());
+  expect(cleanupReleased).toHaveBeenCalledOnce();
+  expect(cleanupUnmounted).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
+  // Candidate's unowned photo URIs must never be deleted directly via FileSystem.deleteAsync.
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
 });

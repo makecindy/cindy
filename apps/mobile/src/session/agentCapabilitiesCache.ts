@@ -93,6 +93,10 @@ export function subscribeAgentCapabilities(
   };
 }
 
+export function hasAgentCapabilitiesConsumers(deviceId: string, agentKind: string): boolean {
+  return listeners.has(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
+}
+
 /** 只提交当前设备代际的结果；成功后通知已挂载页面一次性换入完整快照。 */
 export function commitAgentCapabilities(
   deviceId: string,
