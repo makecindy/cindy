@@ -316,6 +316,7 @@ export function CompanionVoiceOverrideSettings({
               voiceModelKey(realtimeSelection),
               realtimeSelection.protocol,
               override?.realtimeVoice ?? '__inherit__',
+              override?.realtimeModelKey ?? '',
             ])}
             label={t('bots.voiceMode.companionOverride.voiceLabel')}
             model={realtimeModel}
@@ -329,13 +330,14 @@ export function CompanionVoiceOverrideSettings({
               label: t('bots.voiceMode.companionOverride.followGlobalVoice', {
                 voice: globalRealtimeVoice || realtimeSelection.voice,
               }),
-              active: !override?.realtimeVoice,
+              active: !override?.realtimeVoice || Boolean(effective?.voiceOverrideFallback),
             }}
             onSelectInherit={() =>
               persistOverride({
                 ...(override ?? {}),
                 realtimeVoice: undefined,
                 realtimeProtocol: undefined,
+                realtimeModelKey: undefined,
               })
             }
             onSelect={(voice) =>
@@ -343,6 +345,7 @@ export function CompanionVoiceOverrideSettings({
                 ...(override ?? {}),
                 realtimeVoice: voice,
                 realtimeProtocol: realtimeSelection.protocol,
+                realtimeModelKey: voiceModelKey(realtimeSelection),
               })
             }
           />

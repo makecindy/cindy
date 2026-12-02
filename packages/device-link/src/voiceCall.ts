@@ -147,6 +147,7 @@ export type RemoteVoiceCallCompanionOverride = {
   mode?: RemoteVoiceCallMode;
   realtimeVoice?: string;
   realtimeProtocol?: RemoteVoiceCallProtocol;
+  realtimeModelKey?: string;
   speechVoice?: string;
   speechModelKey?: string;
   speechProtocol?: RemoteVoiceCallSpeechProtocol;
@@ -419,6 +420,12 @@ function parseRemoteCompanionOverride(raw: unknown): RemoteVoiceCallCompanionOve
     }
     if (realtimeVoice) realtimeProtocol = raw.realtimeProtocol as RemoteVoiceCallProtocol;
   }
+  let realtimeModelKey: string | undefined;
+  if (raw.realtimeModelKey !== undefined) {
+    const parsed = boundedNonEmptyString(raw.realtimeModelKey, 512);
+    if (!parsed) return null;
+    if (realtimeVoice) realtimeModelKey = parsed;
+  }
   let speechVoice: string | undefined;
   if (raw.speechVoice !== undefined) {
     const parsed = parseRemoteVoiceId(raw.speechVoice);
@@ -442,6 +449,7 @@ function parseRemoteCompanionOverride(raw: unknown): RemoteVoiceCallCompanionOve
     ...(mode ? { mode } : {}),
     ...(realtimeVoice ? { realtimeVoice } : {}),
     ...(realtimeProtocol ? { realtimeProtocol } : {}),
+    ...(realtimeModelKey ? { realtimeModelKey } : {}),
     ...(speechVoice ? { speechVoice } : {}),
     ...(speechModelKey ? { speechModelKey } : {}),
     ...(speechProtocol ? { speechProtocol } : {}),

@@ -117,6 +117,15 @@ export function updateCompanionVoiceOverride(
   const overrides = normalizeCompanionVoiceOverrides(settings.companionVoiceOverrides);
   const normalized = override ? normalizeCompanionVoiceOverride(override) : undefined;
   if (normalized) {
+    const previous = Object.hasOwn(overrides, botId) ? overrides[botId] : undefined;
+    // Older clients may resend the same voice without its model key.
+    if (
+      !normalized.realtimeModelKey && previous?.realtimeModelKey &&
+      normalized.realtimeVoice === previous.realtimeVoice &&
+      normalized.realtimeProtocol === previous.realtimeProtocol
+    ) {
+      normalized.realtimeModelKey = previous.realtimeModelKey;
+    }
     Object.defineProperty(overrides, botId, {
       value: normalized,
       enumerable: true,
@@ -254,25 +263,21 @@ function isRealtimeVoiceOverrideCompatible(
   if (override.realtimeProtocol && override.realtimeProtocol !== resolved.selection.protocol) {
     return false;
   }
-  if (!resolved.model.protocolLocked) return true;
   const protocol = resolved.selection.protocol;
-  if (protocol === 'openai-realtime' || protocol === 'glm-realtime') {
-    const allowed =
-      resolved.model.systemVoices && resolved.model.systemVoices.length > 0
-        ? resolved.model.systemVoices
-        : realtimeSystemVoices(protocol, resolved.model.id);
-    return allowed.some((v) => v.id === voice);
-  }
+  const systemVoices = resolved.model.systemVoices?.length
+    ? resolved.model.systemVoices
+    : realtimeSystemVoices(protocol, resolved.model.id);
+  if (systemVoices.some((v) => v.id === voice)) return true;
+  const modelKey = override.realtimeModelKey;
+  const matchesModel = modelKey === voiceModelKey(resolved.model);
+  if (!resolved.model.protocolLocked) return !modelKey || matchesModel;
   if (protocol === 'qwen-audio-realtime') {
-    const systemVoices =
-      resolved.model.systemVoices && resolved.model.systemVoices.length > 0
-        ? resolved.model.systemVoices
-        : realtimeSystemVoices(protocol, resolved.model.id);
-    if (systemVoices.some((v) => v.id === voice)) return true;
-    if (!resolved.model.hasCustomVoiceCatalog) return false;
-    return !KNOWN_OPENAI_REALTIME_VOICES.has(voice) && !KNOWN_GLM_REALTIME_VOICES.has(voice);
+    return Boolean(
+      resolved.model.hasCustomVoiceCatalog && matchesModel &&
+      !KNOWN_OPENAI_REALTIME_VOICES.has(voice) && !KNOWN_GLM_REALTIME_VOICES.has(voice),
+    );
   }
-  return true;
+  return false;
 }
 
 function isSpeechVoiceOverrideCompatible(

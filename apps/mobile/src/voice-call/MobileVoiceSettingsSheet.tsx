@@ -13,6 +13,7 @@ import { Check, ChevronRight, RefreshCw, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
   DL_VOICE_CALL_CHANNEL,
+  voiceModelKey,
   type RemoteVoiceCallCompanionOverride,
   type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
@@ -55,6 +56,7 @@ import {
   remoteSpeechSelectionKey,
   remoteVoiceModelKey,
   remoteVoiceSelectionKey,
+  resolveCompanionOverrideVoice,
   resolveRemoteVoiceOptions,
   speechModelCompatibilityKey,
   visibleRemoteVoiceModels,
@@ -402,33 +404,34 @@ function MobileVoiceSettingsSheetContent({
   }, [activeSpeechModel, activeSpeechProtocol, detectedSpeechProtocol, effectiveV2Mode, globalRealtimeModel, globalRealtimeProtocol, speechCatalogKey, speechVoices]);
 
   const activeSpeechCompatKey = speechModelCompatibilityKey(globalSpeechSelection);
-  const v2OverrideVoice = useMemo(() => {
-    if (!companionOverride) return null;
-    if (effectiveV2Mode === 'speech') {
-      if (!companionOverride.speechVoice || data?.voiceOverrideFallback) return null;
-      if (companionOverride.speechProtocol && companionOverride.speechProtocol !== activeSpeechProtocol) {
-        return null;
-      }
-      if (
-        data?.voiceOverrideFallback === undefined &&
-        companionOverride.speechModelKey &&
-        activeSpeechCompatKey &&
-        companionOverride.speechModelKey !== activeSpeechCompatKey
-      ) {
-        return null;
-      }
-      return companionOverride.speechVoice;
-    }
-    if (!companionOverride.realtimeVoice) return null;
-    if (
-      companionOverride.realtimeProtocol &&
-      globalRealtimeProtocol &&
-      companionOverride.realtimeProtocol !== globalRealtimeProtocol
-    ) {
-      return null;
-    }
-    return companionOverride.realtimeVoice;
-  }, [activeSpeechCompatKey, activeSpeechProtocol, companionOverride, data?.voiceOverrideFallback, effectiveV2Mode, globalRealtimeProtocol]);
+  const activeRealtimeCompatKey = globalRealtimeSelection
+    ? voiceModelKey(globalRealtimeSelection)
+    : undefined;
+  const v2OverrideVoice = useMemo(
+    () =>
+      resolveCompanionOverrideVoice({
+        companionOverride,
+        effectiveMode: effectiveV2Mode,
+        hostEffectiveMode: data?.effectiveMode,
+        voiceOverrideFallback: data?.voiceOverrideFallback,
+        activeSpeechProtocol,
+        activeSpeechCompatKey,
+        globalRealtimeProtocol,
+        activeRealtimeCompatKey,
+        realtimeSystemVoices: effectiveV2Mode === 'realtime' ? v2VoiceOptions : undefined,
+      }),
+    [
+      activeRealtimeCompatKey,
+      activeSpeechCompatKey,
+      activeSpeechProtocol,
+      companionOverride,
+      data?.effectiveMode,
+      data?.voiceOverrideFallback,
+      effectiveV2Mode,
+      globalRealtimeProtocol,
+      v2VoiceOptions,
+    ],
+  );
 
   const v2GlobalVoice =
     effectiveV2Mode === 'speech'
@@ -494,11 +497,14 @@ function MobileVoiceSettingsSheetContent({
           delete next.speechProtocol;
         }
       } else if (trimmed) {
+        if (!globalRealtimeSelection || !globalRealtimeProtocol) return;
         next.realtimeVoice = trimmed;
-        if (globalRealtimeProtocol) next.realtimeProtocol = globalRealtimeProtocol;
+        next.realtimeProtocol = globalRealtimeProtocol;
+        next.realtimeModelKey = voiceModelKey(globalRealtimeSelection);
       } else {
         delete next.realtimeVoice;
         delete next.realtimeProtocol;
+        delete next.realtimeModelKey;
       }
       const isEmpty = !next.mode && !next.realtimeVoice && !next.speechVoice;
       void persistOverride(isEmpty ? null : next);
@@ -509,6 +515,7 @@ function MobileVoiceSettingsSheetContent({
       companionOverride,
       effectiveV2Mode,
       globalRealtimeProtocol,
+      globalRealtimeSelection,
       persistOverride,
     ],
   );

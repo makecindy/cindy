@@ -14,6 +14,7 @@ import {
   isRemoteVoiceSettingsV2,
   parseRemoteVoiceSettingsResult,
   parseRemoteVoiceVoicesResult,
+  resolveCompanionOverrideVoice,
   resolveRemoteVoiceOptions,
   speechModelCompatibilityKey,
   supportsRealtimeSpeed,
@@ -226,6 +227,54 @@ it('uses the host model identity for custom speech voice overrides', () => {
   const selection = { providerId: 'elevenlabs', modelId: 'multilingual_v2', agent: 'codex' as const };
   expect(speechModelCompatibilityKey(selection)).toBe('["elevenlabs","codex","multilingual_v2"]');
   expect(speechModelCompatibilityKey({ ...selection, agent: 'claude-code' })).not.toBe(speechModelCompatibilityKey(selection));
+});
+
+it('falls back to follow-global on mobile when the host flags a realtime or speech override fallback', () => {
+  const originalKey = '["dashscope","codex","qwen-audio-3.0-realtime-plus"]';
+  const switchedKey = '["dashscope","codex","qwen-audio-3.1-realtime-flash"]';
+  const qwenOverride = {
+    realtimeVoice: 'clone-voice',
+    realtimeProtocol: 'qwen-audio-realtime' as const,
+    realtimeModelKey: originalKey,
+  };
+  expect(
+    resolveCompanionOverrideVoice({
+      companionOverride: qwenOverride,
+      effectiveMode: 'realtime',
+      hostEffectiveMode: 'realtime',
+      voiceOverrideFallback: true,
+      globalRealtimeProtocol: 'qwen-audio-realtime',
+      activeRealtimeCompatKey: switchedKey,
+    }),
+  ).toBeNull();
+  expect(
+    resolveCompanionOverrideVoice({
+      companionOverride: qwenOverride,
+      effectiveMode: 'realtime',
+      hostEffectiveMode: 'realtime',
+      voiceOverrideFallback: false,
+      globalRealtimeProtocol: 'qwen-audio-realtime',
+      activeRealtimeCompatKey: originalKey,
+    }),
+  ).toBe('clone-voice');
+  expect(
+    resolveCompanionOverrideVoice({
+      companionOverride: qwenOverride,
+      effectiveMode: 'realtime',
+      globalRealtimeProtocol: 'qwen-audio-realtime',
+      activeRealtimeCompatKey: switchedKey,
+      realtimeSystemVoices: [{ id: 'longanqian_v3.1', name: 'longanqian_v3.1' }],
+    }),
+  ).toBeNull();
+  expect(
+    resolveCompanionOverrideVoice({
+      companionOverride: { ...qwenOverride, realtimeVoice: 'longanqian_v3.1' },
+      effectiveMode: 'realtime',
+      globalRealtimeProtocol: 'qwen-audio-realtime',
+      activeRealtimeCompatKey: switchedKey,
+      realtimeSystemVoices: [{ id: 'longanqian_v3.1', name: 'longanqian_v3.1' }],
+    }),
+  ).toBe('longanqian_v3.1');
 });
 
 it('preserves valid live per-minute estimates and drops malformed ones in settings payloads', () => {

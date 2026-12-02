@@ -2,6 +2,8 @@ import {
   REMOTE_CINDY_REALTIME_MODEL_ID,
   REMOTE_CINDY_REALTIME_PRO_MODEL_ID,
   voiceModelKey,
+  type RemoteVoiceCallCompanionOverride,
+  type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
   type RemoteVoiceCallPerMinuteEstimate,
   type RemoteVoiceCallProtocol,
@@ -180,6 +182,66 @@ export function speechModelCompatibilityKey(
   selection: Pick<RemoteVoiceCallSpeechSelection, 'providerId' | 'agent' | 'modelId'> | null | undefined,
 ): string | undefined {
   return selection?.modelId ? voiceModelKey(selection) : undefined;
+}
+
+export function resolveCompanionOverrideVoice(input: {
+  companionOverride: RemoteVoiceCallCompanionOverride | null | undefined;
+  effectiveMode: RemoteVoiceCallMode;
+  hostEffectiveMode?: RemoteVoiceCallMode;
+  voiceOverrideFallback?: boolean;
+  activeSpeechProtocol?: RemoteVoiceCallSpeechProtocol;
+  activeSpeechCompatKey?: string;
+  globalRealtimeProtocol?: RemoteVoiceCallProtocol;
+  activeRealtimeCompatKey?: string;
+  realtimeSystemVoices?: readonly RemoteVoiceCallVoiceOption[];
+}): string | null {
+  const {
+    companionOverride,
+    effectiveMode,
+    hostEffectiveMode,
+    voiceOverrideFallback,
+    activeSpeechProtocol,
+    activeSpeechCompatKey,
+    globalRealtimeProtocol,
+    activeRealtimeCompatKey,
+    realtimeSystemVoices = [],
+  } = input;
+  if (!companionOverride) return null;
+  const fallbackApplies =
+    Boolean(voiceOverrideFallback) && (!hostEffectiveMode || hostEffectiveMode === effectiveMode);
+  if (effectiveMode === 'speech') {
+    if (!companionOverride.speechVoice || fallbackApplies) return null;
+    if (companionOverride.speechProtocol && companionOverride.speechProtocol !== activeSpeechProtocol) {
+      return null;
+    }
+    if (
+      voiceOverrideFallback === undefined &&
+      companionOverride.speechModelKey &&
+      activeSpeechCompatKey &&
+      companionOverride.speechModelKey !== activeSpeechCompatKey
+    ) {
+      return null;
+    }
+    return companionOverride.speechVoice;
+  }
+  if (!companionOverride.realtimeVoice || fallbackApplies) return null;
+  if (
+    companionOverride.realtimeProtocol &&
+    globalRealtimeProtocol &&
+    companionOverride.realtimeProtocol !== globalRealtimeProtocol
+  ) {
+    return null;
+  }
+  if (
+    voiceOverrideFallback === undefined &&
+    companionOverride.realtimeModelKey &&
+    activeRealtimeCompatKey &&
+    companionOverride.realtimeModelKey !== activeRealtimeCompatKey &&
+    !realtimeSystemVoices.some((option) => option.id === companionOverride.realtimeVoice)
+  ) {
+    return null;
+  }
+  return companionOverride.realtimeVoice;
 }
 
 export function visibleRemoteSpeechModels(

@@ -51,6 +51,85 @@ it('persists each companion independently, preserves legacy inheritance, and del
     sentencePlayback: true,
   });
 });
+it('uses a DashScope realtime custom voice only on the route where it was selected', () => {
+  const original: RealtimeVoiceModel = {
+    id: 'qwen-audio-3.0-realtime-plus',
+    name: 'Qwen Realtime Plus',
+    providerId: 'dashscope',
+    providerName: 'DashScope',
+    agent: 'codex',
+    protocol: 'qwen-audio-realtime',
+    protocolLocked: true,
+    hasCustomVoiceCatalog: true,
+    systemVoices: [{ id: 'system-voice', name: 'System voice' }],
+  };
+  const switched = { ...original, id: 'qwen-audio-3.1-realtime-flash' };
+  const otherProvider = { ...original, providerId: 'other-dashscope' };
+  const override = {
+    realtimeVoice: 'clone-voice',
+    realtimeProtocol: 'qwen-audio-realtime' as const,
+    realtimeModelKey: voiceModelKey(original),
+  };
+  const fresh = normalizeVoiceInputSettings({});
+  const saved = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', override));
+  const resolve = (model: RealtimeVoiceModel, settings = saved) => resolveEffectiveVoiceCallConfig({
+    settings: {
+      ...settings,
+      defaultRealtimeSelection: {
+        mode: 'realtime', providerId: model.providerId, agent: model.agent, modelId: model.id,
+        protocol: 'qwen-audio-realtime', voice: 'global-voice',
+      },
+    },
+    botId: 'bot-1', realtimeModels: [model], speechModels: [],
+  });
+  const applies = { selection: { voice: 'clone-voice' }, voiceOverrideFallback: false };
+  const fallsBack = { selection: { voice: 'global-voice' }, voiceOverrideFallback: true };
+  expect(resolve(original)).toMatchObject(applies);
+  expect(resolve(switched)).toMatchObject(fallsBack);
+  expect(resolve(otherProvider)).toMatchObject(fallsBack);
+  expect(resolve({ ...original, hasCustomVoiceCatalog: false })).toMatchObject(fallsBack);
+  expect(resolve(original)).toMatchObject(applies);
+
+  const oldWrite = { realtimeVoice: override.realtimeVoice, realtimeProtocol: override.realtimeProtocol };
+  const unbound = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', oldWrite));
+  expect(resolve(original, unbound)).toMatchObject(fallsBack);
+  const unchangedVoice = normalizeVoiceInputSettings(updateCompanionVoiceOverride(saved, 'bot-1', oldWrite));
+  expect(resolve(original, unchangedVoice)).toMatchObject(applies);
+  expect(resolve(switched, unchangedVoice)).toMatchObject(fallsBack);
+
+  const systemVoice = normalizeVoiceInputSettings(updateCompanionVoiceOverride(saved, 'bot-1', {
+    ...override, realtimeVoice: 'system-voice',
+  }));
+  expect(resolve(switched, systemVoice)).toMatchObject({
+    selection: { voice: 'system-voice' }, voiceOverrideFallback: false,
+  });
+
+  const proxyA: RealtimeVoiceModel = {
+    id: 'rt-a', name: 'Proxy A', providerId: 'proxy-a', providerName: 'Proxy A',
+    agent: 'codex', protocol: 'openai-realtime', protocolLocked: false,
+  };
+  const proxyB: RealtimeVoiceModel = { ...proxyA, id: 'rt-b', providerId: 'proxy-b' };
+  const proxySaved = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', {
+    realtimeVoice: 'proxy-custom', realtimeProtocol: 'openai-realtime', realtimeModelKey: voiceModelKey(proxyA),
+  }));
+  const resolveProxy = (model: RealtimeVoiceModel, settings = proxySaved) => resolveEffectiveVoiceCallConfig({
+    settings: {
+      ...settings,
+      defaultRealtimeSelection: {
+        mode: 'realtime', providerId: model.providerId, agent: model.agent, modelId: model.id,
+        protocol: 'openai-realtime', voice: 'alloy',
+      },
+    },
+    botId: 'bot-1', realtimeModels: [model], speechModels: [],
+  });
+  expect(resolveProxy(proxyA)).toMatchObject({ selection: { voice: 'proxy-custom' }, voiceOverrideFallback: false });
+  expect(resolveProxy(proxyB)).toMatchObject({ selection: { voice: 'alloy' }, voiceOverrideFallback: true });
+  const proxySystem = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', {
+    realtimeVoice: 'coral', realtimeProtocol: 'openai-realtime', realtimeModelKey: voiceModelKey(proxyA),
+  }));
+  expect(resolveProxy(proxyB, proxySystem)).toMatchObject({ selection: { voice: 'coral' }, voiceOverrideFallback: false });
+});
+
 it('does not read prototype keys or retain malformed saved choices', () => {
   const settings = normalizeVoiceInputSettings({
     conversationSelections: { invalid: { modelId: 'tts', voice: '/' }, valid: a },

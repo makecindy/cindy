@@ -25,6 +25,8 @@ export type CompanionVoiceOverride = {
   realtimeVoice?: string;
   /** Protocol `realtimeVoice` was chosen for; detects global realtime model/protocol changes. */
   realtimeProtocol?: RealtimeProtocol;
+  /** Model key for realtime voices scoped to a specific route. */
+  realtimeModelKey?: string;
   /** Absent = inherit global speech (TTS) voice. */
   speechVoice?: string;
   /** Model key `speechVoice` was chosen for; detects global speech model changes. */
@@ -422,6 +424,13 @@ export function normalizeCompanionVoiceOverride(value: unknown): CompanionVoiceO
     COMPANION_REALTIME_PROTOCOLS.includes(raw.realtimeProtocol as RealtimeProtocol)
       ? (raw.realtimeProtocol as RealtimeProtocol)
       : undefined;
+  const realtimeModelKey =
+    realtimeVoice &&
+    typeof raw.realtimeModelKey === 'string' &&
+    raw.realtimeModelKey.trim().length > 0 &&
+    raw.realtimeModelKey.length <= 512
+      ? raw.realtimeModelKey
+      : undefined;
   const speechVoice = normalizeSpeechVoiceId(raw.speechVoice);
   const speechModelKey =
     speechVoice &&
@@ -439,6 +448,7 @@ export function normalizeCompanionVoiceOverride(value: unknown): CompanionVoiceO
     ...(mode ? { mode } : {}),
     ...(realtimeVoice ? { realtimeVoice } : {}),
     ...(realtimeProtocol ? { realtimeProtocol } : {}),
+    ...(realtimeModelKey ? { realtimeModelKey } : {}),
     ...(speechVoice ? { speechVoice } : {}),
     ...(speechModelKey ? { speechModelKey } : {}),
     ...(speechProtocol ? { speechProtocol } : {}),

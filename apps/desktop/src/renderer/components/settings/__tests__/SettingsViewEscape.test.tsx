@@ -56,6 +56,7 @@ const { Stub, voicePage, slowSection } = vi.hoisted(() => ({
   Stub: () => null, voicePage: { real: false },
   slowSection: { promise: null as Promise<void> | null, attempts: 0 },
 }));
+vi.mock('../VoiceConversationGlobalSettingsCard', () => ({ VoiceConversationGlobalSettingsCard: Stub }));
 vi.mock('../VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: Stub }));
 vi.mock('../VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: Stub }));
 vi.mock('../UserProfileCard', () => ({ UserProfileCard: Stub }));

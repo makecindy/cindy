@@ -565,12 +565,17 @@ describe('RemoteVoiceCallBridge', () => {
     ) as { voices: Array<{ id: string }> };
     expect(voices.voices.map((v) => v.id)).toEqual(['alloy', 'coral']);
 
+    const override = {
+      mode: 'speech' as const, speechVoice: 'coral', realtimeVoice: 'saved-voice',
+      realtimeModelKey: '["dashscope","codex","qwen-audio-3.0-realtime-plus"]',
+      realtimeProtocol: 'qwen-audio-realtime' as const,
+    };
     const updatedOverride = await bridge.handleInvoke(
       'mobile-1',
-      { op: 'set-settings', botId: 'bot-1', override: { mode: 'speech', speechVoice: 'coral' } },
+      { op: 'set-settings', botId: 'bot-1', override },
       sendPush,
-    ) as { companionOverride?: { speechVoice?: string } | null };
-    expect(updatedOverride.companionOverride?.speechVoice).toBe('coral');
+    );
+    expect(updatedOverride).toMatchObject({ companionOverride: override });
 
     const pcmSettings = settings;
     const mp3Selection = {

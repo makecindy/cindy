@@ -2147,6 +2147,7 @@ it('edits a manual realtime voice directly from the inherited companion choice',
   fireEvent.blur(input);
   await waitFor(() => expect(api.setCompanionOverride).toHaveBeenCalledWith('bot', {
     realtimeVoice: 'private-voice', realtimeProtocol: model.protocol,
+    realtimeModelKey: voiceModelKey(realtimeSelection),
   }));
 });
 

@@ -342,6 +342,8 @@ describe('remote voice call device-link contract', () => {
         botId: 'bot-1',
         override: {
           mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts',
+          realtimeVoice: 'voice-1', realtimeProtocol: 'qwen-audio-realtime',
+          realtimeModelKey: 'dashscope-qwen-realtime',
           speechProtocol: 'openai',
         },
       }),
@@ -350,6 +352,8 @@ describe('remote voice call device-link contract', () => {
       botId: 'bot-1',
       override: {
         mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts',
+        realtimeVoice: 'voice-1', realtimeProtocol: 'qwen-audio-realtime',
+        realtimeModelKey: 'dashscope-qwen-realtime',
         speechProtocol: 'openai',
       },
     });

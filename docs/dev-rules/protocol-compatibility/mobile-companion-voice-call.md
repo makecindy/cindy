@@ -24,6 +24,7 @@
      - `set-question`: `{ op: 'set-question', callId, pending }`
      - `ping`: `{ op: 'ping', callId }`
      - `end`: `{ op: 'end', callId }`
+   - Companion overrides accept an optional `realtimeModelKey` from the selecting client, using the same provider/agent/model identity as speech overrides. New hosts preserve an existing binding when an older client resends the same voice and protocol without a key. Unbound DashScope realtime custom voices fall back to the global voice until selected again. Older peers can omit or ignore this field.
    - The remote TTS catalog lists PCM-capable routes. Desktop-local MP3-only routes remain saved and usable on Desktop; mobile probe and start report `model_unavailable` before starting ASR or synthesis.
    - Priority & Agent-Net lane mapping:
      - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`audio`/`finish-utterance`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
