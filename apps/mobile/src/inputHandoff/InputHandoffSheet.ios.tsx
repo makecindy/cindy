@@ -9,6 +9,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import { Host } from "@expo/ui";
 import {
   BottomSheet,
@@ -136,13 +137,23 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         };
   // A QR step shows just the code; the whole window stays one tap away.
   const quietPicture = !snapshot.accountVerification && !snapshot.command && !snapshot.agentPicture && (!snapshot.picture || mode === "qr");
+  const presentation = useNativeSheetPresentation({
+    kind: "handoff-sheet",
+    name: "inputHandoff.sheet",
+    visible,
+    awaitDismiss: true,
+  });
   return (
     <Host colorScheme={scheme} seedColor={colors.textPrimary} pointerEvents="none" style={{ position: "absolute" }}>
       <BottomSheet
         isPresented={visible}
         onIsPresentedChange={(open) => {
-          if (!open && visible) onClose();
+          if (!open && visible) {
+            presentation.markCloseRequested();
+            onClose();
+          }
         }}
+        onDismiss={presentation.markDismissed}
       >
         {/* Reflow native focus after text size/orientation changes; in-memory drafts restore the fields. */}
         <Group key={`${width}:${fontScale}`} modifiers={[presentationDragIndicator("visible"), presentationDetents([{ height: sheetHeight }])]}>

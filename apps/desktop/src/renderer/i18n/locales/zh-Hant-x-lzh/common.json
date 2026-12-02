@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -12471,7 +12472,7 @@
       "pinFailed": "同伴置首未能更易",
       "hideFailed": "同伴隱顯未能更易",
       "moreActions": "{{name}} 之餘事",
-      "viewIcons": "圖標",
+      "viewIcons": "頭像",
       "showCollapsedTeammateAvatars": "收時示頭像",
       "sectionExpand": "展同伴",
       "showLess": "收",
@@ -22657,7 +22658,9 @@
       "bytedance": "字節跳動",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "階躍星辰"
     },
     "families": {
       "qwen": "千問",
@@ -24599,8 +24602,8 @@
         "hint": "訂閱限額餘多而將重設者先用，不使虛擲；限額不可讀之源居後。"
       },
       "order": {
-        "title": "依序",
-        "hint": "居前者不可用，方用其次。"
+        "title": "依序而用",
+        "hint": "常先居前者；不可用方易其次，復常則歸。"
       },
       "rotate": {
         "title": "輪值",
@@ -24611,16 +24614,16 @@
         "hint": "訂閱尚有限額者先用，不另費錢；餘者依標價由低至高，無標價者居後。"
       },
       "drain": {
-        "title": "盡而後易",
+        "title": "盡其一再易",
         "hint": "恆用前番之源，待其限額盡或不可用乃易其次；前者復可用，亦不復歸。"
       },
       "headroom": {
-        "title": "餘多者先",
+        "title": "所餘最多者先",
         "hint": "餘額之比最高者先用（有週限者視週限）；不得其限額者居後。"
       },
       "weighted": {
-        "title": "依權",
-        "hint": "新差事依諸源之權，錯落分之；不可用者此番不與。"
+        "title": "按比例分",
+        "hint": "新差事依各源比例交錯分派；不可用者此番不與。"
       }
     },
     "picker": {
@@ -24629,13 +24632,18 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」已將此差事易為 {{model}}",
       "switchUnavailable": "「{{name}}」今無可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所擇路由暫無可用之源，訊息未發。",
       "chooseUnavailable": "「{{name}}」今無可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智慧路由常管，仍用今之模型"
+      "detached": "已解智慧路由常管，仍用今之模型",
+      "autoTab": "自動",
+      "routeDefault": "路定",
+      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
+      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -24658,7 +24666,7 @@
       "drainNext": "前源已盡或不可用，易至此",
       "headroom": "餘額最多",
       "headroomQuota": "限額尚餘 {{left}}%，多於諸源",
-      "weighted": "依權此番分至彼",
+      "weighted": "按比例此番分至彼",
       "noVision": "訊中有圖，彼不能觀圖",
       "exceptionImage": "訊中有圖，唯於能觀圖之源中擇",
       "exceptionImageFallback": "訊中有圖，然無能觀圖之源，照常擇之",
@@ -24700,7 +24708,7 @@
       "effortHint": "所擇模型不支此檔時，依其常例而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
-      "weightHint": "依權分時，權愈重者得新差事愈多，一至一千。",
+      "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
       "sourcesEmptyMerged": "尚無源。於下增已連線之供應者。",

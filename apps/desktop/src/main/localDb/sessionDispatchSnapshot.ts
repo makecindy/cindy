@@ -55,6 +55,8 @@ export interface SessionRowSnapshot {
   activeTurnStartedAt?: number | null;
   /** 已知最近上下文 token 数，供智能路由任务中间换源避开小窗口缩容。 */
   contextTokens?: number | null;
+  /** 定时任务固定模型期间的恢复基线；非空时会话被定时模型锁定，不走智能路由自动换源。 */
+  scheduledModelBaseline?: string | null;
 }
 
 async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot | null> {
@@ -87,6 +89,7 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       contextTokens: sessions.contextTokens,
+      scheduledModelBaseline: sessions.scheduledModelBaseline,
     })
     .from(sessions)
     .where(eq(sessions.id, id))

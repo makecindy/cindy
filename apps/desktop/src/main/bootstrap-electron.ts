@@ -713,7 +713,11 @@ import { readFileBytesForPreview } from './fileReadBytes.js';
 import { copyPngToClipboard } from './pngClipboard.js';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
-import { copyFileToClipboardWindows, copyFileToClipboardMacOS } from './fileClipboard.js';
+import {
+  copyFileToClipboardLinux,
+  copyFileToClipboardMacOS,
+  copyFileToClipboardWindows,
+} from './fileClipboard.js';
 import { COPY_TEXT_TO_CLIPBOARD_CHANNEL } from '../shared/textClipboard.js';
 import {
   readLinuxClipboardSnapshot,
@@ -1370,6 +1374,7 @@ import {
   screenGhostControlPoint,
   resolveGhostControlPointPlugin,
   diagnoseScheduleHookPluginForActiveOwner,
+  getActiveOwnerPluginSkillProjection,
   getLiveScreenHost,
   getGhostLastActivityAt,
   pluginLiveScreenViews,
@@ -1867,6 +1872,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
+      resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
     });
     // startScheduler fences resets while its async startup is in flight. Keep
     // the boundary check immediately before listener publication as a second
@@ -9769,9 +9775,8 @@ const registerIpcHandlers = () => {
         // to write the file-list format:
         //   - Windows  → PowerShell  Set-Clipboard -LiteralPath
         //   - macOS    → osascript    set the clipboard to (POSIX file ...)
-        //   - Linux    → image: fall back to nativeImage bitmap.
-        //                video: not supported (no portable file-list format
-        //                across DEs without xclip/wl-copy pre-installed).
+        //   - Linux    → image: nativeImage bitmap for broad chat/doc paste.
+        //                video/files: RFC 2483 text/uri-list via Electron clipboard.
         try {
           if (process.platform === 'win32') {
             await copyFileToClipboardWindows(absPath);
@@ -9784,7 +9789,7 @@ const registerIpcHandlers = () => {
             }
             clipboard.writeImage(image);
           } else {
-            return { success: false, error: '当前平台暂不支持复制视频文件' };
+            await copyFileToClipboardLinux(absPath);
           }
         } catch (err) {
           return {
