@@ -5,7 +5,7 @@ export class PreparationCache {
 
   constructor(private readonly ttlMs: number, private readonly now = Date.now) {}
 
-  async ensure(key: string, prepare: () => Promise<boolean>): Promise<void> {
+  async ensure(key: string, prepare: () => Promise<boolean | { verifiedKey: string }>): Promise<void> {
     while (this.pending) {
       const pending = this.pending;
       if (pending.key === key) { await pending.promise; return; }
@@ -13,9 +13,12 @@ export class PreparationCache {
     }
     if (this.completed?.key === key && this.now() < this.completed.until) return;
     this.completed = null;
-    const promise = Promise.resolve().then(prepare).then((success) => {
-      this.completed = success && this.ttlMs > 0 ? { key, until: this.now() + this.ttlMs } : null;
-      return success;
+    const promise = Promise.resolve().then(prepare).then((result) => {
+      // A preparation that changes its inputs may return only a key it actually
+      // reverified, never an unchecked snapshot taken after its writes.
+      const completedKey = typeof result === 'object' ? result.verifiedKey : key;
+      this.completed = result && this.ttlMs > 0 ? { key: completedKey, until: this.now() + this.ttlMs } : null;
+      return result !== false;
     }).finally(() => { this.pending = null; });
     this.pending = { key, promise };
     await promise;
