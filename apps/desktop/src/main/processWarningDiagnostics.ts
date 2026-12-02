@@ -139,24 +139,23 @@ function extractListenerCount(warning: MaxListenersWarningLike): number | null {
   return null;
 }
 
-function sanitizeHomeUserSegments(text: string, homeDir?: string): string {
-  let out = text.replace(HOME_USER_DIR_SEGMENT_RE, '$1<user>');
-  const userName = homeUserName(homeDir);
-  if (userName && userName.length >= 3) {
-    out = out.split(userName).join('<user>');
-    const encoded = encodeURIComponent(userName);
-    if (encoded !== userName) {
-      out = out.split(encoded).join('<user>');
-    }
-  }
-  return out;
-}
-
 function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
   // 去掉控制字符并规整为单行，防止伪造换行/记录头。
   const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
-  // 先完整清洗含空格/编码的家目录用户名段，再跑 log-upload 红线脱敏器。
-  const redacted = redact(sanitizeHomeUserSegments(compact, homeDir), homeDir);
+  // 1. 先仅清洗标准家目录路径段（/Users/<name>/、/home/<name>/、C:\Users\<name>\ 等），
+  //    完整覆盖含空格/URL 编码用户名，且绝不在敏感字段脱敏前做全文用户名替换
+  //    （防止用户名恰好为 "token" 等敏感键名时破坏 ?token=... 的匹配）。
+  const homeSegmentCleaned = compact.replace(HOME_USER_DIR_SEGMENT_RE, '$1<user>');
+  // 2. 再跑 log-upload 红线脱敏器（先抹凭证/敏感字段/URL query/邮箱，再做全文 homeUserName 替换）。
+  let redacted = redact(homeSegmentCleaned, homeDir);
+  // 3. 在敏感字段脱敏后再替换 URL 编码形态的 homeUserName（覆盖非 Users 自定义家目录的 file:// 路径）。
+  const userName = homeUserName(homeDir);
+  if (userName && userName.length >= 3) {
+    const encoded = encodeURIComponent(userName);
+    if (encoded !== userName) {
+      redacted = redacted.split(encoded).join('<user>');
+    }
+  }
   const bounded =
     redacted.length > MAX_FRAME_LENGTH ? `${redacted.slice(0, MAX_FRAME_LENGTH)}...` : redacted;
   return `  ${bounded}`;

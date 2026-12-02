@@ -496,6 +496,26 @@ describe('main 日志的记录边界（写侧）', () => {
       );
     }
 
+    // 回归：当系统用户名与敏感参数名重合（例如 /Users/token）时，全文用户名替换不得早于
+    // 敏感字段与 URL query 脱敏，否则 ?token=opaque-value-123456 会先被改成 ?<user>=... 导致令牌漏出。
+    const tokenUserFormatted = formatMaxListenersWarning(
+      {
+        name: 'MaxListenersExceededWarning',
+        emitter: new EventEmitter(),
+        type: 'closed',
+        count: 11,
+        stack: [
+          'MaxListenersExceededWarning: leak',
+          '    at syncHook (https://example.com/hook?token=opaque-value-123456&secret=opaque-secret-999:12:3)',
+          '    at customPath (/Users/token/cindy/watcher.ts:393:12)',
+        ].join('\n'),
+      },
+      { homeDir: '/Users/token' },
+    );
+    expect(tokenUserFormatted).toContain('/Users/<user>/cindy/watcher.ts:393:12');
+    expect(tokenUserFormatted).not.toContain('opaque-value-123456');
+    expect(tokenUserFormatted).not.toContain('opaque-secret-999');
+
     const fakeProcess = new EventEmitter();
     const seen: string[] = [];
     const dispose = installMaxListenersWarningDiagnostics(fakeProcess, (msg) => seen.push(msg), {
