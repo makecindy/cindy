@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi_mock_react_i18next();
@@ -76,6 +77,50 @@ describe('Bot avatar auto assignment', () => {
 
 describe('Managed Bot avatar images', () => {
   const managed = `cindy-media://blobs/${'a'.repeat(64)}.webp`;
+
+  // #8423: a loaded local portrait offers a keyboard and pointer preview;
+  // existing avatar tests did not cover this interaction. Unit tier.
+  it('offers the loaded local portrait for pointer and keyboard preview', async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    const { container } = render(
+      <BotAvatar bot={{ name: 'Nova', avatar: managed }} size="sm" preview={{ label: 'View larger', open }} />,
+    );
+    const image = container.querySelector('img')!;
+    expect(image.getAttribute('data-share-avatar-fallback')).toBe('N');
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+    fireEvent.load(image);
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    await user.click(trigger);
+    expect(open).toHaveBeenLastCalledWith(managed, trigger);
+    trigger.blur();
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard('{Enter}');
+    expect(open).toHaveBeenCalledTimes(2);
+    fireEvent.error(image);
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+  });
+
+  // macOS pointer activation can leave focus in the composer. The production
+  // lightbox restores its previously focused element after closing, so the
+  // trigger must receive focus before the preview opens. Unit tier.
+  it('focuses the portrait before opening it when a click leaves the composer focused', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <>
+        <input aria-label="Composer" />
+        <BotAvatar bot={{ name: 'Nova', avatar: managed }} preview={{ label: 'View larger', open }} />
+      </>,
+    );
+    fireEvent.load(container.querySelector('img')!);
+    screen.getByRole('textbox', { name: 'Composer' }).focus();
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    open.mockImplementation(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(open).toHaveBeenCalledWith(managed, trigger);
+  });
 
   it('renders a managed image address as artwork', () => {
     render(<BotAvatar bot={{ name: 'Nova', avatar: managed, avatarColor: 'teal' }} />);
