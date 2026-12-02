@@ -1087,7 +1087,7 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           if (receipt) { receipt.result.status = 'needs-attention'; await saveReceipt(scope.root, receipt); }
           result.status = 'needs-attention';
         }
-        if (!snapshot.nativePackage && selection.deferSetup && result.saved && result.canonicalSessionId) {
+        if (!snapshot.nativePackage && (selection.deferSetup || snapshot.source.kind === 'grok-bot') && result.saved && result.canonicalSessionId) {
           const pending = result.checks.some(check => check.status === 'needs-attention');
           // Keep the legacy setup ID across upgrades, but do not let its
           // idempotency key swallow the later successful completion message.
@@ -1112,14 +1112,13 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           const failures = result.checks.filter(check => unsaved.has(check.entryId));
           const details = failures.slice(0, 20).map(check => `${redactText(unsaved.get(check.entryId)?.view.name ?? check.entryId).slice(0, 160)} · ${t(`bots.import.${check.progress?.saved ? 'partlySaved' : 'notSaved'}`)} · ${t(`bots.import.${companionImportReasonKey(check.message)}`)}`).join('\n');
           const partialKey = unsaved.size ? `:partial:${fingerprint(failures).slice(0, 16)}` : '';
+          const reviewMessage = grokReview && t('bots.import.chatGrokBotReview')
+            .replaceAll('{{memories}}', String(grokReview.pendingMemories))
+            .replaceAll('{{automations}}', String(grokReview.pendingAutomations))
+            .replaceAll('{{file}}', GROK_REVIEW_FILENAME);
           const messageContent = unsaved.size
-            ? `${t('bots.import.chatPartial')}\n\n${details}${failures.length > 20 ? `\n… (${failures.length})` : ''}`
-            : grokReview
-              ? t('bots.import.chatGrokBotReview')
-                .replaceAll('{{memories}}', String(grokReview.pendingMemories))
-                .replaceAll('{{automations}}', String(grokReview.pendingAutomations))
-                .replaceAll('{{file}}', GROK_REVIEW_FILENAME)
-              : t(`bots.import.${pending ? 'chatSetup' : 'chatReady'}`);
+            ? `${t('bots.import.chatPartial')}\n\n${details}${failures.length > 20 ? `\n… (${failures.length})` : ''}${reviewMessage ? `\n\n${reviewMessage}` : ''}`
+            : reviewMessage ?? t(`bots.import.${pending ? 'chatSetup' : 'chatReady'}`);
           await createMessage(result.canonicalSessionId, { clientId: `companion-import:${selection.requestId}${partialKey || (grokReview ? ':grok-review' : pending ? '' : ':ready')}`, role: 'assistant',
             content: messageContent });
           scope.assert();

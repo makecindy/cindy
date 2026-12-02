@@ -63,7 +63,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     const zip = new JSZip();
     zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
     zip.file('report/SKILL.md', '# Report');
-    zip.file('report/config.json', JSON.stringify({ api_key: 'opaque-fixture-value' }));
+    zip.file('report/config.json', JSON.stringify({ token: 'opaque-fixture-value' }));
     const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     await expect(parseGrokBotExportBuffer('export.zip', bytes)).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
 
@@ -72,7 +72,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
       .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
     zip.remove('report/config.yaml');
-    zip.file('report/config.json', JSON.stringify({ api_key: { entries: ['placeholder'] } }));
+    zip.file('report/config.json', JSON.stringify({ api_key: { entries: ['placeholder'] }, maxTokens: 2048 }));
     const safe = await parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
     expect(safe[0]?.skills[0]?.files.some(file => file.name === 'config.json')).toBe(true);
 

@@ -7,6 +7,7 @@ import yaml from 'js-yaml';
 import { parseRoutineInput, type RoutineInput, type RoutineTrigger } from '@cindy/maker-scheduler';
 import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
 import { normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
+import { isImportedCredentialField } from './connectionCatalog.js';
 import { captureImportReads, createImportBudget, fingerprint, readImportFile, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
 import {
   CompanionImportError,
@@ -39,8 +40,6 @@ const DOWNLOAD_EXPORT_PATTERNS = [
 ];
 
 const FORBIDDEN_ZIP_ENTRY_RE = /(?:^|\/)(?:\.git|node_modules)(?:\/|$)|(?:^|\/)\.env(?:\.[^/]+)?$|(?:^|\/)[^/]*private[^/]*key[^/]*$|(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|cookies?)(?:\.[^/]+)?$|\.(?:zip|tar|gz|tgz|7z|rar|pem|p12|pfx|key)$/i;
-
-const SECRET_KEY_RE = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|bearer[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|secret|password|passwd|private[_-]?key|cookie|cookies|authorization|session[_-]?token|seed[_-]?phrase)$/i;
 
 const PLACEHOLDER_VALUE_RE = /^(?:<[^>]{1,64}>|\[redacted\]|redacted|todo|changeme|placeholder|none|null|n\/a|your[_-][a-z0-9_-]+|\$\{[A-Z0-9_]+\}|x{4,}|\*{4,})$/i;
 
@@ -178,7 +177,16 @@ function entryId(prefix: string, seed: unknown): string {
   return `${prefix}-${fingerprint(seed).slice(0, 20)}`;
 }
 
-function assertNoSecretKeys(value: unknown): void {
+function grokCredentialField(name: string, value: unknown): boolean {
+  // A model's numeric token budget is not a token. Apply this exception only
+  // to the exact setting and a numeric value, not to arbitrary credential data.
+  if (/^(?:min|max)[_-]?(?:(?:input|output|completion|new|context)[_-]?)?tokens$/i.test(name)
+    && (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      || typeof value === 'string' && /^\d+$/.test(value.trim()))) return false;
+  return isImportedCredentialField(name) || /^seed[_-]?phrase$/i.test(name);
+}
+
+function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<object>): void {
   // YAML aliases may visit the same object first as ordinary metadata and
   // later as a credential. Verify each object once under each classification.
   const seenPublic = new WeakSet<object>();
@@ -194,7 +202,12 @@ function assertNoSecretKeys(value: unknown): void {
     seen.add(node);
     const record = node as Record<string, unknown>;
     for (const key in record) {
-      if (Object.hasOwn(record, key)) visit(record[key], credential || SECRET_KEY_RE.test(key), depth + 1);
+      if (!Object.hasOwn(record, key)) continue;
+      const child = record[key];
+      // OpenBot's manifest key names a Bot. A key in any other object is
+      // classified by the same policy as a skill resource or connection.
+      const botIdentity = key === 'key' && typeof child === 'string' && manifestBots?.has(record);
+      visit(child, credential || !botIdentity && grokCredentialField(key, child), depth + 1);
     }
   };
   visit(value, false, 0);
@@ -270,7 +283,8 @@ function sanitizeGrokBotResource(name: string, bytes: Buffer): Buffer {
     }
   } else if (/\.(?:toml|ini|cfg|conf|properties)$/i.test(name)) {
     for (const [, key, value] of text.matchAll(/^[\t ]*["']?([\w-]+)["']?[\t ]*=[\t ]*(.*)$/gm)) {
-      if (SECRET_KEY_RE.test(key)) assertPlaceholderSecret(value.trim().replace(/^(['"])(.*)\1$/, '$2'));
+      const scalar = value.trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (grokCredentialField(key, scalar)) assertPlaceholderSecret(scalar);
     }
   }
   const sanitized = sanitizeGrokBotText(text);
@@ -560,7 +574,6 @@ function convertScheduleToTrigger(routine: NormalizedGrokRoutine, defaultTimezon
 }
 
 function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudget, zipFiles?: GrokZipFiles): NormalizedGrokBot[] {
-  assertNoSecretKeys(doc);
   const format = string(doc.format).trim().toLowerCase();
   const exportedAt = sanitizeGrokBotText(string(doc.exported_at) || string(object(doc.source).exportedAt)).trim() || undefined;
 
@@ -582,6 +595,7 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
 
   if (!rawBots.length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   if (rawBots.length > MAX_BOTS_PER_EXPORT) throw new CompanionImportError('SOURCE_TOO_MANY_ITEMS');
+  assertNoSecretKeys(doc, new Set(rawBots));
 
   const usedKeys = new Set<string>();
   const bots: NormalizedGrokBot[] = [];
@@ -999,16 +1013,24 @@ export async function inspectGrokBotSource(
     if (converted.unsupported) issues.push('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
     const draft = {
       name: routine.name.slice(0, 200),
-      prompt: routine.instruction.slice(0, 100_000),
+      prompt: routine.instruction,
       enabled: false,
       silentWhenIdle: false,
     };
-    let input: RoutineInput;
+    let input: RoutineInput | undefined;
+    let captureIssue: string | undefined;
     try {
       input = parseRoutineInput({ ...draft, triggers: converted.trigger ? [converted.trigger] : [] });
     } catch {
-      issues.push('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
-      input = parseRoutineInput({ ...draft, triggers: [] });
+      try {
+        input = parseRoutineInput({ ...draft, triggers: [] });
+        issues.push('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
+      } catch {
+        // The scheduler rejected the actual text even without a trigger.
+        // Keep the original for review; do not create a clipped routine.
+        captureIssue = 'SOURCE_AUTOMATION_INVALID';
+        issues.unshift(captureIssue);
+      }
     }
     items.push({
       view: {
@@ -1027,6 +1049,7 @@ export async function inspectGrokBotSource(
         deliveries: [],
         fingerprint: fingerprint(routine.raw),
       },
+      ...(captureIssue ? { captureIssue } : {}),
     });
     reviewRoutines.push({
       entryId: id,

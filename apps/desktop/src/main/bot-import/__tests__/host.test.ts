@@ -15,6 +15,7 @@ import { createBotProfile, getBotRemoteResourceSource } from '../../localDb/ipc/
 import type { ImportSnapshot } from '../types.js';
 import { CompanionImportError } from '../types.js';
 import { previewImportRedactions } from '../environmentSelection.js';
+import { inspectGrokBotSource, parseGrokBotExportFromText } from '../grokBot.js';
 import { redactEnvironmentValues } from '../process.js';
 import { readStreamedSecret, writeStreamedSecret } from '../../secrets/streamedSecretFile.js';
 import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
@@ -1434,6 +1435,32 @@ it('keeps the Grok review checkpoint redacted and preserves edits when setup ret
   await withBotProfileLocks([result.botId], async () => {});
   expect(h.importDocument).toHaveBeenCalledTimes(2);
   expect(await fs.readFile(filePath, 'utf8')).toBe(edited);
+});
+
+// Unit, PR #14873: the scheduler cannot save an oversized Grok prompt.
+// Ordinary disabled-Routine fixtures don't check that the full prompt
+// stays in the review while nothing truncated is published.
+it('keeps an oversized Grok routine in review rather than saving a truncated automation', async () => {
+  const tail = 'Do not omit the final constraint.';
+  const instruction = 'a'.repeat(100_000) + tail;
+  const exported = await parseGrokBotExportFromText(JSON.stringify({ name: 'Ada', routines: [
+    { name: 'Report', instruction, schedule_cron: '0 9 * * *', timezone: 'UTC' },
+  ] }));
+  h.snapshot = await inspectGrokBotSource(exported.sources[0]!);
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const entryId = preview.entries.find(entry => entry.category === 'automations')!.id;
+  const result = await importFinished(await startCompanionImport({
+    requestId: 'fixture-grok-prompt-limit', previewId: preview.id, name: 'Ada', entryIds: [entryId], takeover: false,
+  }, 'fixture'));
+  expect(result.checks).toContainEqual(expect.objectContaining({ entryId, status: 'needs-attention', message: 'SOURCE_AUTOMATION_INVALID' }));
+  expect(result.savedEntryIds).not.toContain(entryId);
+  expect(h.routines).toHaveLength(0);
+  const draft = await fs.readFile(path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md'), 'utf8');
+  expect(draft.includes(instruction)).toBe(true);
+  expect(createMessage).toHaveBeenCalledWith('chat', expect.objectContaining({
+    content: expect.stringContaining('grok-bot-migration-review.md'),
+  }));
 });
 
 it.each([false, true])('publishes completion after deferred setup without duplicate notices (legacy setup: %s)', async legacySetup => {

@@ -358,6 +358,11 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
     if (reconcileOnly && needsAttention(item.view.id)
       && prior?.phase !== 'pausing-source' && prior?.phase !== 'source-paused') continue;
     const automation = item.automation!;
+    if (!prior && item.captureIssue) {
+      check(item.view.id, 'needs-attention', item.captureIssue);
+      await saveProgress(item.view.id);
+      continue;
+    }
     if (!automation.input) {
       // Retry checkpoints created before unsupported tasks had visible drafts.
       automationDependencies ??= indexAutomationDependencies(items);
