@@ -155,7 +155,7 @@ export function WorktreeBranchSheet({
     ? t('session.new.worktreeSourceBranch')
     : t('session.checkout.switchBranchTitle');
 
-  const showSyncCard = !sync.unsupported && Boolean(activeBranch);
+  const showSyncCard = !sync.unsupported && Boolean(activeBranch) && activeBranch !== 'HEAD';
   const syncButtonDisabled = Boolean(sync.disabled || checkout.busy || disabled);
 
   return (

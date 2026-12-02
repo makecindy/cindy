@@ -1942,12 +1942,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const worktreeBranchSheetVisible = worktreeBranchSheetOpen
     && worktreeEligibility.status === 'eligible'
     && worktreeBranchListMatchesTarget;
+  const syncableWorktreeBranch = displayedWorktreeBranch && displayedWorktreeBranch !== 'HEAD'
+    ? displayedWorktreeBranch
+    : '';
   const worktreeBranchSync = useMobileBranchSync({
     invoke,
     deviceId: selectedDeviceId,
     baseRepo: worktreeBranchBaseRepo || null,
-    branch: displayedWorktreeBranch,
-    enabled: worktreeBranchSheetVisible && Boolean(worktreeBranchBaseRepo),
+    branch: syncableWorktreeBranch,
+    enabled: worktreeBranchSheetVisible && Boolean(worktreeBranchBaseRepo) && Boolean(syncableWorktreeBranch),
   });
 
   const settleRenderedWorktreeBranchTransaction = useCallback((
