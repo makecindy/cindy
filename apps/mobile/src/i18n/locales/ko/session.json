@@ -404,7 +404,6 @@
     "forkConfirm": "새 세션 시작",
     "forkCancel": "취소",
     "modelSwitchPreparation": {
-      "pending": "다음 메시지",
       "preparing": "준비 중…",
       "failed": "전환 실패",
       "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
