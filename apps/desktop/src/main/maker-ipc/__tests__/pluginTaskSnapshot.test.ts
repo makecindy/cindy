@@ -154,7 +154,7 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
     readSessionRuntimeProfiles: async () => ({ effective: { agentKind: 'codex', model: 'old', effort: null, fastMode: false } }),
     readUsableAgentDeviceProviders: remote, getDesktopProviderService: local, assertModelRouteUsable: local,
     agentSwitchDeps: {},
-    updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    keepSessionTaskChoice: async () => {},
   };
   const run = createSessionControlRuntimeWriter(ports as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
   const request = { targetSessionId: 'task', expectedGeneration: getSessionRuntimeControlSnapshot('task').generation,

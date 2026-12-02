@@ -709,6 +709,7 @@ interface ChatInputProps {
   preserveDraftModel?: boolean;
   /** Freeze model/provider/effort/permission controls for audit-only tasks. */
   settingsLocked?: boolean;
+  manualCompacting?: boolean;
   /** When true, shows Stop button instead of Send button. */
   isStreaming?: boolean;
   /**
@@ -1271,6 +1272,7 @@ export function ChatInput({
   draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
+  manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
   onStop,
@@ -8579,8 +8581,10 @@ export function ChatInput({
           })) !== false
         );
       }
+      // 自定义智能路由持续托管中调思考强度：只改当前任务，不覆盖底层具体模型的全局草稿默认记忆（2026-12-02 用户裁决）。
+      const persistGlobalModelEffort = !(modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute);
       // 用户在当前模型上显式选了 effort → 记下来, 切走再切回来时能恢复
-      if (activeModel) {
+      if (activeModel && persistGlobalModelEffort) {
         setRememberedEffort(activeModel, newEffort);
       }
       try {
@@ -8619,7 +8623,7 @@ export function ChatInput({
               if (lockSelector && isSessionScopeCurrent(sessionId, currentSessionIdRef.current))
                 setRemoteSwitchInFlight(false);
             }
-            if (activeModel) {
+            if (activeModel && persistGlobalModelEffort) {
               syncSessionDraftModelPrefs(
                 activeModel,
                 { effort: newEffort, fast: fastMode },
@@ -8633,12 +8637,12 @@ export function ChatInput({
               persist: (targetSessionId, effort) =>
                 window.electronAPI.maker.setEffort(targetSessionId, effort, { taskChoice: true }),
               onCommitted: (targetSessionId, effort) => {
-                if (activeModel)
+                if (activeModel && persistGlobalModelEffort)
                   syncSessionDraftModelPrefs(activeModel, { effort, fast: fastMode });
                 // SSoT:持久化成功后直接把确切值交给父级，不再依赖一次竞态 GET。
                 onEffortDidChange?.(effort, targetSessionId);
                 // 记进当前来源的槽:effort 与 model 同维度记忆。
-                if (activeModel) rememberProviderChoice(activeModel, effort);
+                if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, effort);
               },
             });
             return true;
@@ -8646,7 +8650,7 @@ export function ChatInput({
           // 远程会话由被控端 patch 回流；把稳定 device scope 一并传给父级，避免 relay
           // origin 短暂缺失时被误当成本地 session patch。
           onEffortDidChange?.(newEffort, sessionId, remoteDeviceId);
-          if (activeModel) rememberProviderChoice(activeModel, newEffort);
+          if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, newEffort);
           return true;
         }
 
@@ -8654,7 +8658,7 @@ export function ChatInput({
         // patchVendorPrefs 落 lastByVendor;全局模型预设走 rememberProviderChoice。
         // 不再写服务端默认偏好——此前 await 服务端成功才刷 UI,token 失效时表现为"档位点不动"。
         onEffortDidChange?.(newEffort);
-        if (activeModel) rememberProviderChoice(activeModel, newEffort);
+        if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, newEffort);
         return true;
       } catch (err) {
         log.warn('effort change failed:', err);
@@ -8674,6 +8678,7 @@ export function ChatInput({
       fastMode,
       performAgentSwitch,
       settingsLocked,
+      modelGroups?.managedMeta,
     ],
   );
 
@@ -10516,6 +10521,7 @@ export function ChatInput({
                     onNavigateToProviders={handleNavigateToProviders}
                     onReconnectSource={handleReconnectSource}
                     switching={remoteSwitchInFlight}
+                    switchWaitingForCompaction={manualCompacting && agentSwitchInFlight}
                     disabled={
                       disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
                     }

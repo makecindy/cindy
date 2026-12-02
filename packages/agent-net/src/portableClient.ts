@@ -39,8 +39,31 @@ export interface AgentNetSigner {
   random(): Promise<string>;
 }
 export class PortableAgentNetClientError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly retryDelayMs?: number) { super(code); }
 }
+
+function requestError(response: Response, result: unknown, fallback: string): PortableAgentNetClientError {
+  const code = (result as { error?: { code?: unknown } } | null)?.error?.code;
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  let delay: number | undefined;
+  if (retryAfter && (response.status === 429 || response.status === 503)) {
+    const serverTime = Date.parse(response.headers.get('date') ?? '');
+    const ms = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
+      : Date.parse(retryAfter) - (Number.isFinite(serverTime) ? serverTime : Date.now());
+    if (Number.isFinite(ms)) delay = Math.min(1500, Math.max(200, ms));
+  }
+  return new PortableAgentNetClientError(response.status, typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : fallback, delay);
+}
+
+function waitForChunkRetry(delay: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(new Error('MEDIA_CANCELLED')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, delay);
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+interface ChunkReceipt { received: number; complete: boolean }
 export interface BinarySocket {
   readyState: number;
   bufferedAmount: number;
@@ -136,22 +159,23 @@ export class PortableAgentNetClient implements SocketClient {
     return (this.delegation ? 'AgentNetGuest ' : 'AgentNet ') + toBase64Url(utf8(JSON.stringify({
       ...(this.delegation ? { networkId: this.delegation.networkId, delegationId: this.delegation.id } : { certificate: this.certificate }), proof: { ...plain, signature } })));
   }
-  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
+  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; assertCurrent?(): void }): Promise<T> {
     const path = this.path(resource), body = input === undefined ? '' : JSON.stringify(input);
     const authorization = await this.header(method, path, body);
     this.options.assertCurrent();
+    options?.assertCurrent?.();
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 10_000);
     const abort = () => controller.abort();
     if (options?.signal?.aborted) controller.abort();
     else options?.signal?.addEventListener('abort', abort, { once: true });
-    const readTransport = async <R>(read: () => Promise<R>, status?: number): Promise<R> => {
+    const readTransport = async <R>(read: () => Promise<R>, response?: Response): Promise<R> => {
       try { return await read(); }
       catch (error) {
         this.options.assertCurrent();
         // Only Fetch/body transport errors are transient. Caller cancellation,
         // invalid JSON and authenticated server rejections keep their meaning.
         if (!options?.signal?.aborted) {
-          if (status && status >= 400) throw new PortableAgentNetClientError(status, 'AGENT_NET_REQUEST_FAILED');
+          if (response && !response.ok) throw requestError(response, undefined, 'AGENT_NET_REQUEST_FAILED');
           if (controller.signal.aborted) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
           if (error instanceof TypeError || (error as { name?: unknown } | null)?.name === 'AbortError') {
             throw new PortableAgentNetClientError(0, 'AGENT_NET_NETWORK_ERROR');
@@ -166,11 +190,9 @@ export class PortableAgentNetClient implements SocketClient {
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
       this.options.assertCurrent();
-      const result = await readTransport(() => response.json(), response.status) as { error?: { code?: unknown } };
+      const result: unknown = await readTransport(() => response.json(), response);
       this.options.assertCurrent();
-      if (!response.ok) throw new PortableAgentNetClientError(response.status,
-        typeof result.error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(result.error.code)
-          ? result.error.code : 'AGENT_NET_REQUEST_FAILED');
+      if (!response.ok) throw requestError(response, result, 'AGENT_NET_REQUEST_FAILED');
       return result as T;
     } finally {
       clearTimeout(timer); options?.signal?.removeEventListener('abort', abort);
@@ -200,9 +222,10 @@ export class PortableAgentNetClient implements SocketClient {
     return result.devices;
   }
   private async mediaRequest<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string, signal?: AbortSignal,
-    extraHeaders: Record<string, string> = {}): Promise<T> {
+    extraHeaders: Record<string, string> = {}, beforeSend?: () => void): Promise<T> {
     const path = this.path(resource), authorization = await this.header(method, path, body);
     this.options.assertCurrent();
+    beforeSend?.();
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), 60_000);
     const onByteProgress = (bytes: number) => {
@@ -216,7 +239,12 @@ export class PortableAgentNetClient implements SocketClient {
         ...(body ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': this.options.sha256(body) } : {}),
         ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: new Uint8Array(body) } : {}), redirect: 'error', signal: controller.signal });
       this.options.assertCurrent();
-      if (!response.ok) throw new PortableAgentNetClientError(response.status, 'AGENT_NET_MEDIA_REQUEST_FAILED');
+      if (!response.ok) {
+        const errorBody: unknown = await response.json().catch(() => undefined);
+        this.options.assertCurrent();
+        if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+        throw requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
+      }
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
     } finally {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
@@ -254,7 +282,9 @@ export class PortableAgentNetClient implements SocketClient {
     signal?: AbortSignal): Promise<T | typeof STORAGE_UNREACHABLE> {
     this.options.assertCurrent();
     const controller = new AbortController();
-    let timer = setTimeout(() => controller.abort(), 60_000);
+    // A range read can switch to the relay quickly. Uploads and a progressing response body keep the full idle budget.
+    const reading = target.method === 'GET' && !body;
+    let timer = setTimeout(() => controller.abort(), reading ? 6_000 : 60_000);
     const onByteProgress = (bytes: number) => {
       if (controller.signal.aborted || !Number.isFinite(bytes) || bytes <= 0) return;
       clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000);
@@ -271,34 +301,77 @@ export class PortableAgentNetClient implements SocketClient {
         this.options.assertCurrent(); return STORAGE_UNREACHABLE;
       }
       this.options.assertCurrent();
+      if (reading) { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000); }
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); controller.abort(); }
   }
-  private async putDirectMediaChunk(id: string, offset: number, body: Uint8Array, signal?: AbortSignal): Promise<{ received: number; complete: boolean }> {
+  private async putDirectMediaChunk(id: string, offset: number, body: Uint8Array, signal: AbortSignal | undefined,
+    guard: () => void): Promise<ChunkReceipt | PortableAgentNetClientError | typeof STORAGE_UNREACHABLE> {
     const resource = '/media/' + encodeURIComponent(id);
     const md5 = toBase64Url(this.options.md5!(body)).replace(/-/g, '+').replace(/_/g, '/') + '==';
-    const target = this.directRequest((await this.request<{ request: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal })).request);
-    // A lost reply does not mean a lost write: the relay reads the stored length from the storage.
-    let rejected: number | undefined, unreachable = false;
+    let target: DirectMediaRequest;
     try {
-      const stored = await this.storageRequest(target, async response => { await response.body?.cancel().catch(() => undefined); return response.ok ? undefined : response.status; }, body, undefined, signal);
+      const grant = await this.request<{ request: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal, assertCurrent: guard });
+      target = this.directRequest(grant.request);
+    } catch (error) {
+      if (error instanceof PortableAgentNetClientError && (error.status === 429 || error.status === 503)) return error;
+      throw error;
+    }
+    guard();
+    // A lost reply does not mean a lost write: the relay reads the stored length from the storage.
+    let rejected: PortableAgentNetClientError | undefined, unreachable = false;
+    try {
+      const stored = await this.storageRequest(target, async response => {
+        await response.body?.cancel().catch(() => undefined);
+        return response.ok ? undefined : requestError(response, undefined, 'MEDIA_STORAGE_REJECTED');
+      }, body, undefined, signal);
       if (stored === STORAGE_UNREACHABLE) unreachable = true; else rejected = stored;
     } catch (error) { if (signal?.aborted) throw error; this.options.assertCurrent(); }
-    const result = await this.request<{ received: number; complete: boolean }>('POST', resource + '/commit', undefined, { signal });
+    guard();
+    const result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
+    guard();
     if (unreachable && result.received === offset) {
       // Nothing landed: the rest of this upload goes through the relay.
       this.directUploads.delete(id); this.directUnreachable();
-      return this.putMediaChunk(id, offset, body, signal);
+      return STORAGE_UNREACHABLE;
     }
-    if (result.received !== offset + body.length) throw new PortableAgentNetClientError(rejected ?? 0, rejected ? 'MEDIA_STORAGE_REJECTED' : 'MEDIA_OFFSET_MISMATCH');
+    if (result.received === offset && (rejected?.status === 429 || rejected?.status === 503)) return rejected;
+    if (result.received !== offset + body.length) throw rejected ?? new PortableAgentNetClientError(0, 'MEDIA_OFFSET_MISMATCH');
     if (result.complete) this.directUploads.delete(id);
     return result;
   }
-  async putMediaChunk(id: string, offset: number, body: Uint8Array, signal?: AbortSignal): Promise<{ received: number; complete: boolean }> {
+  async putMediaChunk(id: string, offset: number, body: Uint8Array, signal?: AbortSignal, assertCurrent?: () => void): Promise<ChunkReceipt> {
     if (!Number.isSafeInteger(offset) || offset < 0 || body.length < 1 || body.length > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('INVALID_MEDIA_CHUNK');
-    if (this.directUploads.has(id)) return this.putDirectMediaChunk(id, offset, body, signal);
-    return this.mediaRequest('PUT', '/media/' + encodeURIComponent(id) + '?offset=' + offset,
-      response => response.json(), body, undefined, signal);
+    const guard = () => {
+      this.options.assertCurrent();
+      assertCurrent?.();
+      if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+    };
+    const write = async (): Promise<ChunkReceipt | PortableAgentNetClientError> => {
+      guard();
+      if (this.directUploads.has(id)) {
+        const result = await this.putDirectMediaChunk(id, offset, body, signal, guard);
+        if (result !== STORAGE_UNREACHABLE) return result;
+      }
+      try {
+        return await this.mediaRequest<ChunkReceipt>('PUT', '/media/' + encodeURIComponent(id) + '?offset=' + offset,
+          response => response.json(), body, undefined, signal, {}, guard);
+      } catch (error) {
+        // Storage/state failures and a lost replica response can follow append(). Only these admission errors precede it.
+        if (error instanceof PortableAgentNetClientError &&
+          ((error.status === 429 && (error.code === 'MEDIA_UPLOAD_BUSY' || error.code === 'TOO_MANY_REQUESTS'))
+          || (error.status === 503 && error.code === 'SERVER_CLOSING'))) return error;
+        throw error;
+      }
+    };
+    const first = await write();
+    guard();
+    if (!(first instanceof PortableAgentNetClientError)) return first;
+    await waitForChunkRetry(first.retryDelayMs ?? 200, signal);
+    const second = await write();
+    guard();
+    if (second instanceof PortableAgentNetClientError) throw second;
+    return second;
   }
   /** Consume the body within this scope so abort/timeout outlive the headers. */
   async withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T> {

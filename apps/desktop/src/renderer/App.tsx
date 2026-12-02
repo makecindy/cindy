@@ -77,7 +77,9 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  getDraftPermissionPreference,
   applyAppDefaultModelSelection,
+  appDefaultModelRouteForDraft,
   applyPluginEngineDraftRoute,
   subscribeDraft,
   setEffortForModel,
@@ -180,19 +182,13 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。故
   // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
   // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
-  const selected = draft.lastByVendor[draft.vendor];
   window.electronAPI.syncNewMakerDraft({
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
     selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedRoute: {
-      ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
-      harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-      providerId: selected.providerId ?? null,
-      model: selected.model,
-      effort: selected.effort ?? '',
-      fastMode: (draft.fastModeByModel[selected.model] ?? false),
-    },
+    selectedModelGroup: draft.modelGroup ?? undefined,
+    permissionMode: getDraftPermissionPreference(draft),
+    selectedRoute: appDefaultModelRouteForDraft(draft),
     lastByVendor: {
       cc: {
         model: draft.lastByVendor.cc.model,
