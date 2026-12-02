@@ -679,6 +679,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(stopped).toHaveBeenCalledOnce();
     expect(knobs.spawnedEnvs).toHaveLength(2);
     await handle.close();
+    // Quarantine release starts file cleanup without awaiting it. The old home
+    // must finish removal before afterEach deletes the enclosing fixture.
+    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
   });
 
   it('reports confirmed startup cleanup only after the proc closes, preserving the RPC error', async () => {
@@ -834,6 +837,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(knobs.spawnedEnvs).toHaveLength(2);
     expect(stopped).toHaveBeenCalledOnce();
     await handle.close();
+    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
   });
 
   it('retries every quarantined startup process during dispose and remains idempotent', async () => {
@@ -858,6 +862,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     expect(knobs.closeCount).toBe(4);
     expect(stopped).toHaveBeenCalledOnce();
+    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
   });
 
   it('reclaims a startup cleanup entry registered after dispose begins', async () => {
@@ -879,6 +884,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await disposing;
     expect(knobs.closeCount).toBe(2);
     await expect(agent.startSession(opts())).rejects.toThrow(/disposing/);
+    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
   });
 
   it('shares a late dispose cleanup and fences replacement startup', async () => {
@@ -906,6 +912,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     expect(knobs.spawnedEnvs).toHaveLength(1);
     expect(knobs.closeCount).toBe(2);
+    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
   });
 
   it('does not dispose ctx on the success path (dispose is deferred to close())', async () => {
@@ -3238,11 +3245,42 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await expect(agent.startSession(opts())).rejects.toThrow(/close unconfirmed/);
     expect(knobs.spawnedEnvs).toHaveLength(1);
-    knobs.closeRejects = false;
-    knobs.switchSessionRejects = false;
-    const fresh = await agent.startSession(opts());
-    expect(knobs.spawnedEnvs).toHaveLength(2);
-    await fresh.close();
+    const quarantinedHome = knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!;
+    const { promises: fs } = await import('node:fs');
+    const originalRm = fs.rm.bind(fs);
+    // Regression from #13567's Windows CI: quarantine release only confirms
+    // process exit. Its file cleanup can outlive the replacement handle, so
+    // hold that removal pending to reproduce the fixture teardown race without
+    // sleeps or a real Pi process (unit tier).
+    let releaseRemoval!: () => void;
+    const removalGate = new Promise<void>((resolve) => { releaseRemoval = resolve; });
+    const pendingRemovals: Promise<void>[] = [];
+    vi.spyOn(fs, 'rm').mockImplementation((target, options) => {
+      if (path.resolve(String(target)) !== path.resolve(quarantinedHome)) {
+        return originalRm(target, options);
+      }
+      const pendingRemoval = removalGate.then(() => originalRm(target, options));
+      pendingRemovals.push(pendingRemoval);
+      return pendingRemoval;
+    });
+    try {
+      knobs.closeRejects = false;
+      knobs.switchSessionRejects = false;
+      const fresh = await agent.startSession(opts());
+      expect(knobs.spawnedEnvs).toHaveLength(2);
+      await fresh.close();
+      expect(pendingRemovals.length).toBeGreaterThan(0);
+      expect(existsSync(quarantinedHome)).toBe(true);
+    } finally {
+      // Join the old runtime's removal before afterEach restores mocks and
+      // recursively deletes its parent. Closing `fresh` only joins its own home.
+      releaseRemoval();
+      // The replacement's orphan sweep can also remove this home. Individual
+      // attempts may reject and retry; wait for the result, then drain the I/O.
+      await waitFor(() => !existsSync(quarantinedHome));
+      await Promise.allSettled(pendingRemovals);
+    }
+    expect(existsSync(quarantinedHome)).toBe(false);
   });
 
   it('allows fresh fallback after Pi explicitly rejects resume and the CAS clears its identity', async () => {
