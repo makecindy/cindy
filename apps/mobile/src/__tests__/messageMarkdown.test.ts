@@ -2402,6 +2402,7 @@ describe('root reference links and images', () => {
     '- > <!--\n  > [hidden][s]\n  [after][s]',
     '- > <!--\n> [after][s]',
     '- > <!--\n  > --> [hidden][s]\n  > [after][s]',
+    '- > > <!--\n  > > [hidden][s]\n  > [after][s]',
   ])('keeps list-owned block comments literal and resumes references outside them (%j)', body => {
     const source = '[s]: https://example.com/\n\n' + body;
     const full = parseMobileMarkdownDocument(source);

@@ -853,8 +853,10 @@ export function parseMobileMarkdownDocument(
           const quote = REFERENCE_QUOTE_PREFIX.exec(literalContent);
           if (quote) {
             const seed = literalContent.slice(quote[0].length);
-            if (/<|\$\$|`{2}|~{2}/.test(seed) && collectQuoteReferenceLiteralSpans([seed], 0, 0, false).length) {
-              listQuoteSeed = { content: seed, column: literalColumn, ownsBlockComment: /^ {0,3}<!--/.test(seed) };
+            if (/<|\$\$|`{2}|~{2}/.test(seed)) {
+              let ownsBlockComment = false;
+              const spans = collectQuoteReferenceLiteralSpans([seed], 0, 0, false, undefined, () => { ownsBlockComment = true; });
+              if (spans.length) listQuoteSeed = { content: seed, column: literalColumn, ownsBlockComment };
             }
             break;
           }
@@ -2490,7 +2492,7 @@ function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): bool
 // The existing quote renderer flattens marker-stripped lines into one body.
 // Record the literal subranges without changing that body or its source lines.
 function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: number, trimOffset: number,
-  startsInComment: boolean, initialEnd?: RegExp): Array<[number, number]> {
+  startsInComment: boolean, initialEnd?: RegExp, onBlockComment?: () => void): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   type Literal = { start: number; depth: number } & (
     { kind: 'html' | 'math' } | { kind: 'raw'; end: RegExp } | { kind: 'code'; fence: ParsedOpeningCodeFence }
@@ -2551,7 +2553,9 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
     }
     depth = frames.length;
     const trimmed = content.trim();
-    const rawEnd = /^ {0,3}<!--/.test(content) ? /-->/ : referenceRawHtmlEnd(content);
+    const startsBlockComment = /^ {0,3}<!--/.test(content);
+    if (startsBlockComment) onBlockComment?.();
+    const rawEnd = startsBlockComment ? /-->/ : referenceRawHtmlEnd(content);
     const fence = rawEnd ? null : parseOpeningCodeFence(content);
     const math = rawEnd || fence ? null : parseReferenceMathFence(content);
     if (rawEnd) {
