@@ -817,8 +817,15 @@ async function visualMockInvoke<T = unknown>(
     }
     case 'maker:get-context-usage':
       return UI_MOCK_PI_CONTEXT_USAGE as T;
-    case 'maker:regenerate-title':
-      return { title: 'Visual rename draft' } as T;
+    case 'maker:regenerate-title': {
+      const id = (args[0] as { sessionId: string }).sessionId;
+      const title = id === 'visual-running' || id === 'ui-mock-rich-answer' ? '修复窄窗口登录表单'
+        : id === 'visual-pending' ? '清理构建目录中的旧缓存'
+        : id === 'visual-queue' ? '补齐设置页深色模式截图'
+        : visualMockMessages(id).find(message => message.role === 'user')?.content;
+      await new Promise(resolve => setTimeout(resolve, 480));
+      return { title: typeof title === 'string' ? title.trim().split('\n')[0]?.slice(0, 36) : null } as T;
+    }
     case 'maker:predict-prompt':
       return { prompt: (args[0] as { sessionId?: string } | undefined)?.sessionId === 'visual-prompt-recommendation'
         ? '继续跟进 PR #4670' : null } as T;
@@ -880,8 +887,8 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:provider:list':
       {
         // 「我分享的供应商」演示(另加开关才启用)：用它建了组、允许被远程调用的 Anthropic 顶替示例里的同名供应商；
-        // 不开演示时与示例目录相同。
-        const listed = visualPickerProviders();
+        // 不开演示时与原来相同(真实数据快照下不放示例供应商)。
+        const listed = realDataSnapshot ? [] : visualPickerProviders();
         const shared = providerShareVisualProviders() as Array<{ id: string }>;
         return { providers: [
           ...listed.map((provider) => shared.find((entry) => entry.id === provider.id) ?? provider),
