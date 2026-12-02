@@ -619,42 +619,52 @@ export function useNewSessionInitialWorkspace(
     setBrowseOpen,
     loadBrowsePath,
   } = input;
-  // 空等上限用的计时器:同一个决定只等一次,不因为 effect 重跑而重新起表。
+  // 等登记行的上限计时器:同一个决定只起一次表,不因为 effect 重跑而顺延。
   const waitTimerRef = useRef<{
     key: string;
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
-  useEffect(() => () => {
-    // 页面离开了就别再兜底:这个决定已经没有意义了。
+  const clearWaitTimer = useCallback(() => {
     const pending = waitTimerRef.current;
     if (!pending) return;
     clearTimeout(pending.timer);
     waitTimerRef.current = null;
   }, []);
+  useEffect(() => () => {
+    // 页面离开了就别再兜底:这个决定已经没有意义了。
+    clearWaitTimer();
+  }, [clearWaitTimer]);
   useEffect(() => {
+    // 不需要/不能定初始工作区时(对话模式、已有目录、等默认设备同步),之前起的
+    // 计时器也要撤掉,别让它在几百毫秒后把用户推进目录浏览器。
     if (
       !selectedDeviceId ||
       draft.workspaceKind !== "project" ||
       draft.workingDir.trim()
-    )
+    ) {
+      clearWaitTimer();
       return;
+    }
     // 恢复项目模式后，等默认设备同步完成再选目录，避免借用上一台电脑的路径。
-    if (!newSessionPreferencesLoaded) return;
+    if (!newSessionPreferencesLoaded) {
+      clearWaitTimer();
+      return;
+    }
     if (
       !userTouchedDeviceRef.current &&
       selectedDeviceId !== preferredDefaultDevice?.deviceId
-    )
+    ) {
+      clearWaitTimer();
       return;
+    }
 
     const key = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
-    if (initialWorkspaceKeyRef.current === key) return;
-
-    const clearWaitTimer = () => {
-      const pending = waitTimerRef.current;
-      if (!pending) return;
-      clearTimeout(pending.timer);
-      waitTimerRef.current = null;
-    };
+    if (initialWorkspaceKeyRef.current === key) {
+      clearWaitTimer();
+      return;
+    }
+    // 换了决定(切电脑等)就别让上一台电脑的计时器到点改写这个决定。
+    if (waitTimerRef.current?.key !== key) clearWaitTimer();
     // 先用该设备记住的上次显式选择(#4103),没有再取最近项目首项。
     const rememberedWorkingDir =
       newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
@@ -675,9 +685,7 @@ export function useNewSessionInitialWorkspace(
     // 清单空着:登记目录可能还在路上,等它一小会儿,但有上限——被控端不回时这次读
     // 要等十几秒,不能一直空等(否则既不选目录也不开浏览器,页面什么都不发生)。
     if (!registeredProjectsSettled) {
-      const pending = waitTimerRef.current;
-      if (pending?.key !== key) {
-        if (pending) clearTimeout(pending.timer);
+      if (waitTimerRef.current?.key !== key) {
         const timer = setTimeout(() => {
           waitTimerRef.current = null;
           if (initialWorkspaceKeyRef.current === key) return;
@@ -705,5 +713,6 @@ export function useNewSessionInitialWorkspace(
     newSessionPreferencesLoaded,
     newSessionPreferences?.workingDirByDevice,
     preferredDefaultDevice?.deviceId,
+    clearWaitTimer,
   ]);
 }

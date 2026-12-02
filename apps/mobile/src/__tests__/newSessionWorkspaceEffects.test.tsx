@@ -609,4 +609,49 @@ describe('new task page reads the host project catalog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not fall back into the browser after the user leaves project mode', async () => {
+    // 等待期间切到对话模式:那次兜底已经没有意义,不能在几百毫秒后把用户推进
+    // 目录浏览器。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      let kind: NewSessionWorkspaceKind = 'project';
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: kind },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef: { current: null },
+          recentWorkspaces: buildNewSessionProjectOptions({
+            sessions: [], deviceId: 'a', registered: catalog.rows,
+          }),
+          registeredProjectsSettled: catalog.settled,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      kind = 'dialogue';
+      await act(async () => { root!.render(createElement(Harness)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+      expect(loadBrowsePath).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
