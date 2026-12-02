@@ -22044,7 +22044,8 @@
       "complete": "Selesai",
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
-      "capacityLimited": "Layanan model sibuk"
+      "capacityLimited": "Layanan model sibuk",
+      "waiting": "Waiting"
     },
     "turns": "{{used}} giliran",
     "turnsWithMax": "{{used}} / {{max}} giliran",
@@ -22097,7 +22098,8 @@
       "failed": "Gagal menetapkan tujuan",
       "set": "Tujuan ditetapkan, mulai berjalan otomatis",
       "cleared": "Tujuan dihapus"
-    }
+    },
+    "wake": "Wake goal"
   },
   "review": {
     "sessionTitle": "Tinjauan · {{title}}",
