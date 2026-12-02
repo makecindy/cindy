@@ -205,6 +205,8 @@ export type MobileModelPickerSource = { remote: UnifiedMobileRemoteOptions | und
 export type UnifiedMobilePickerOptions = UnifiedMobilePickerBaseOptions & MobileModelPickerSource;
 
 export interface UnifiedMobilePickerBaseOptions {
+  /** Keep local candidate effort in this opening until the companion route is selected. */
+  draftCandidateEffort?: boolean;
   /** Request-owned edits, including favorites, never change persisted preferences. */
   preferenceScope?: 'request';
   /**
@@ -510,6 +512,9 @@ export function UnifiedModelPickerSheet(
   const [remoteConfigs, setRemoteConfigs] = useState<
     ReadonlyMap<string, MobileModelConfiguration>
   >(new Map());
+  const [candidateEfforts, setCandidateEfforts] = useState<
+    ReadonlyMap<string, Pick<MobileModelConfiguration, 'agent' | 'effort'>>
+  >(new Map());
   // 本次打开期间各来源内选中的二级页签(厂商 / 收藏)；打开时按当前选中模型自动定位(2026-12-02 用户裁决)。
   const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>({});
   // 用户这次打开后自己点过来源或二级页签：之后不再自动把列表挪到当前选中模型所在栏。
@@ -582,6 +587,7 @@ export function UnifiedModelPickerSheet(
     setPluginTarget(null);
     setPluginEfforts(new Map());
     setRemoteConfigs(new Map());
+    setCandidateEfforts(new Map());
     setFavoriteEdit(null);
     setPluginFavoriteEdit(null);
     setNotice(null);
@@ -947,18 +953,30 @@ export function UnifiedModelPickerSheet(
   ): UnifiedMobileRow => {
     const provider = displayProviders.find((item) => item.id === entry.providerId);
     const routed = isMobileSourceRouteProviderId(entry.providerId);
-    const selected =
+    const selectedModel =
       entry.providerId === sourceId && matchesEntry(entry, p.activeModelId);
-    const config = resolveMobileModelConfig(entry, {
+    const selected = !favorite && selectedModel && !otherChoiceActive;
+    const modelIdentity = modelKey(entry.providerId, entry.modelId);
+    const draft = !favorite && !selected ? candidateEfforts.get(modelIdentity) : undefined;
+    const draftAgent = draft && caps[draft.agent] && entry.capabilities[draft.agent]
+      ? draft.agent
+      : undefined;
+    const resolved = resolveMobileModelConfig(entry, {
       favorite,
-      live: !favorite && selected ? selection : undefined,
+      live: !favorite && selectedModel && (!draftAgent || draftAgent === selection.agent)
+        ? selection
+        : undefined,
       pinned: p.existingSessionRoute ? p.agentKind : undefined,
-      override: prefs.value.engines[modelKey(entry.providerId, entry.modelId)],
+      override: draftAgent ?? prefs.value.engines[modelIdentity],
       memory: p.modelMemory,
       fastCapable,
     });
+    const config = draft && draftAgent === resolved.agent &&
+      entry.capabilities[resolved.agent]?.efforts.some(effort => effort === draft.effort)
+      ? { ...resolved, effort: draft.effort }
+      : resolved;
     return {
-      key: favorite?.uid ?? modelKey(entry.providerId, entry.modelId),
+      key: favorite?.uid ?? modelIdentity,
       entry,
       config,
       favorite,
@@ -970,7 +988,7 @@ export function UnifiedModelPickerSheet(
         customIcon: provider?.customIcon,
         ...(routed ? { routed: true } : {}),
       },
-      selected: !favorite && selected && !otherChoiceActive,
+      selected,
       disabled:
         !caps[config.agent] ||
         budgetRowDisabled(
@@ -1864,6 +1882,29 @@ export function UnifiedModelPickerSheet(
       return;
     }
     const remoteDevice = row.remoteDevice;
+    const previousConfig =
+      row.favorite && sameConfiguration(row.config, live)
+        ? live
+        : row.selected
+          ? selection
+          : undefined;
+    if (
+      !reset && p.unified.draftCandidateEffort && !remoteDevice && !previousConfig &&
+      sameConfiguration(row.config, { ...config, effort: row.config.effort })
+    ) {
+      if (lock.current || p.disabled || !prefs.ready) return;
+      const key = modelKey(row.entry.providerId, row.entry.modelId);
+      setCandidateEfforts(current => {
+        const next = new Map(current);
+        next.set(key, { agent: config.agent, effort: config.effort });
+        return next;
+      });
+      if (target?.config) {
+        setTarget({ ...target, config });
+        setNotice(t(favoriteToRemove ? "models.unified.originalFavoriteKept" : "models.unified.parametersSaved"));
+      }
+      return;
+    }
     if (remoteDevice) {
       // 正在用的那行直接生效。effort / Fast 记在这台远程电脑自己的记忆里,
       // 不写被控电脑的引擎偏好或本机模型记忆。引擎调整仍只留在这次打开期间。
@@ -1928,12 +1969,6 @@ export function UnifiedModelPickerSheet(
       return routed ? configure(...routed) : configure(next);
     };
     void transact(async (isCurrent) => {
-      const previousConfig =
-        row.favorite && sameConfiguration(row.config, live)
-          ? live
-          : row.selected
-            ? selection
-            : undefined;
       if (previousConfig && !(await apply(config))) return;
       // Selection can await remote work or a confirmation. Do not begin another
       // write for a panel that closed or changed its binding while waiting.
@@ -1982,7 +2017,15 @@ export function UnifiedModelPickerSheet(
             config.fast,
           );
         }
-        if (!isCurrent() || !detail) return;
+        if (!isCurrent()) return;
+        if ((reset || config.agent !== row.config.agent) && candidateEfforts.has(key)) {
+          setCandidateEfforts(current => {
+            const next = new Map(current);
+            next.delete(key);
+            return next;
+          });
+        }
+        if (!detail) return;
         if (target?.config) setTarget({ ...target, config });
         setNotice(
           t(
