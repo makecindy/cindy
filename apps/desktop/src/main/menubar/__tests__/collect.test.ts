@@ -1136,6 +1136,7 @@ describe('plugin engine quota collection', () => {
       usage?: UsageHistoryPayload;
       allUsage?: UsageHistoryPayload;
       runningModel?: string;
+      reportedModel?: string | null;
       cachedTaskModel?: string;
       remoteRoute?: boolean;
       otherRunning?: Array<{ model: string | null; remote?: boolean }>;
@@ -1173,6 +1174,8 @@ describe('plugin engine quota collection', () => {
         sessionRow: async (sessionId) => {
           const route = routes.get(sessionId);
           return route ? { title: 'Antigravity task', model: route.model, agentKind: 'acp',
+            effectivePluginModel: sessionId === 'agy-run' && options.reportedModel !== undefined
+              ? options.reportedModel : route.model,
             providerId: agy.providerId, routeUsesOtherMachine: route.remote } : null;
         },
         selfDeviceName: 'Mac',
@@ -1197,6 +1200,12 @@ describe('plugin engine quota collection', () => {
         usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500)]),
         runningModel: 'gemini-4-neon', cachedTaskModel: 'claude-sonnet-5-5',
       }, '91', NOW + 5 * DAY_MS],
+      ['a legacy engine fell back from requested Gemini to actual Claude', {
+        runningModel: 'gemini-4-neon', reportedModel: 'claude-sonnet-5-5',
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a requested model is not proof when the legacy engine reports no model', {
+        runningModel: 'gemini-4-neon', reportedModel: null,
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       ['a remote Gemini route is not a local running model', {
         runningModel: 'gemini-4-neon', remoteRoute: true,
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],

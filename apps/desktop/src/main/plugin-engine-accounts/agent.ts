@@ -68,7 +68,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
           lease.assertDispatchable();
-          lease.running(true, currentModel || 'default');
+          lease.running(true, target.model?.trim() || 'default');
           try {
             return await target.send(...args);
           } catch (error) {
@@ -105,7 +105,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
               if (models.length) lease.observeQuotaUse(models);
               if (isTerminalTurnEvent(event)) lease.running(false);
             }
-            if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning && !closing) lease.running(true, currentModel || 'default');
+            if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning && !closing) lease.running(true, target.model?.trim() || 'default');
             yield event;
           }
         };

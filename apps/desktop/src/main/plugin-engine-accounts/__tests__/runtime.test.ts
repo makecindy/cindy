@@ -269,13 +269,15 @@ describe('plugin engine account pool', () => {
   it('keeps running and recent quota models on the executing account, not on another login', async () => {
     await writePluginEngineBindings(ENGINE, ['task:quota-task'], A, PROVIDER);
     const queue: AgentEvent[] = [];
+    let effectiveModel = 'claude-sonnet'; // Restoring the saved Gemini model failed in the engine.
     const agent = withPluginEngineAccounts({
       kind: 'acp',
       async startSession() {
         return {
           id: 'quota-native',
+          get model() { return effectiveModel; },
           send: async () => undefined,
-          setModel: async () => undefined,
+          setModel: async (model: string) => { effectiveModel = model === 'default' ? '' : model; },
           events: async function* () { for (const event of queue.splice(0)) yield event; },
           close: async () => undefined,
         } as unknown as AgentSessionHandle;
@@ -291,8 +293,15 @@ describe('plugin engine account pool', () => {
 
     expect(models(A)).toEqual([]);
     await handle.send({ type: 'user', content: 'hello' });
-    expect(models(A)).toEqual(['gemini-neon']);
+    expect(models(A)).toEqual(['claude-sonnet']);
     expect(models(B)).toEqual([]);
+    queue.push({ type: 'status', data: { isRunning: true } } as AgentEvent);
+    for await (const _ of handle.events()) { /* refresh from the engine */ }
+    expect(models(A)).toEqual(['claude-sonnet']);
+    await publish('claude-sonnet');
+    await handle.setModel?.('gemini-neon');
+    await handle.send({ type: 'user', content: 'use Gemini' });
+    expect(models(A)).toEqual(['gemini-neon']);
     await publish('gemini-neon');
     expect(models(A)).toEqual(['gemini-neon']);
     expect(models(A, Date.now() + 7 * 86_400_000)).toEqual([]);

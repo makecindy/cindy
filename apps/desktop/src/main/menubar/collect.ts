@@ -79,6 +79,8 @@ export interface MenubarSessionRow {
   /** Provider the session sends to; marks the source a running task is drawing on. */
   providerId?: string | null;
   routeUsesOtherMachine?: boolean;
+  /** Model reported by the live ACP handle, not the saved selection. */
+  effectivePluginModel?: string | null;
 }
 
 export interface MenubarCollectDeps {
@@ -984,8 +986,8 @@ async function collectTasks(
         const tokens = tokensBySession.get(sessionId) ?? 0;
         const rate = rates.get(model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
-        // Usage metadata still describes the earlier turn after an ACP model switch.
-        const routeModel = isPluginEngineKind(row?.agentKind) ? row?.model?.trim() : model;
+        // ACP may silently keep its engine default when the saved selection cannot be restored.
+        const routeModel = isPluginEngineKind(row?.agentKind) ? row?.effectivePluginModel?.trim() : model;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,

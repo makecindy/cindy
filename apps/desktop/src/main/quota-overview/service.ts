@@ -49,6 +49,7 @@ import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i1
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
+import { getMakerIfReady } from '../maker-host/index.js';
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
 import { onProviderPresentationChanged } from '../maker-host/provider-presentation-store.js';
@@ -592,13 +593,16 @@ export class QuotaOverviewService {
       activities: () => getAgentIslandService()?.getSessionActivitySnapshots() ?? [],
       sessionRow: async (sessionId) => {
         const row = await getSessionRowSnapshot(sessionId);
+        const live = row?.agentKind === 'acp' ? getMakerIfReady()?.getSession(sessionId) : undefined;
+        const routeUsesOtherMachine = sessionUsesOtherMachineAccount(row) || sessionUsesOtherMachineAccount(live);
         return row
           ? {
               title: row.title,
               model: row.model ?? null,
               agentKind: row.agentKind ?? null,
               source: row.source ?? null,
-              routeUsesOtherMachine: sessionUsesOtherMachineAccount(row),
+              routeUsesOtherMachine,
+              effectivePluginModel: !routeUsesOtherMachine && live?.agentKind === 'acp' ? live.model : null,
               // The in-memory route is newer than the row (a provider switched this turn).
               providerId: hasSessionProvider(sessionId) ? getSessionProvider(sessionId) : (row.providerId ?? null),
             }
