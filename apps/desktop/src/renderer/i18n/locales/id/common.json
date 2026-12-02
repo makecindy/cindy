@@ -16018,7 +16018,11 @@
       "editSaveAria": "Simpan perubahan (Enter)",
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
-      "syntheticTriggerLabel": "Instruksi sistem"
+      "syntheticTriggerLabel": "Instruksi sistem",
+      "holdAction": "Jeda pengiriman",
+      "releaseHoldAction": "Lanjutkan pengiriman",
+      "heldRowLabel": "Dijeda mulai pesan ini",
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
     },
     "newChatView": {
       "missing": {

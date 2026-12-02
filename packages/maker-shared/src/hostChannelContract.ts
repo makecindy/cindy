@@ -344,6 +344,14 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
+    desktopChannel: 'maker:input:set-hold',
+    webPath: 'maker.input.setHold',
+    hostPath: '/api/input/set-hold',
+    // clientId 有值 = 在该条设置停点, null = 解除停点(同一处入口的两个方向)。
+    // options 带远程控制端的清空边界前置条件,与 remove 一致地转给 Host 核对。
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
+  },
+  {
     desktopChannel: 'maker:input:retry-last-error',
     webPath: 'maker.input.retryLastError',
     hostPath: '/api/input/retry-last-error',

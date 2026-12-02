@@ -76,6 +76,7 @@ test('while held, an install consent can be declined but not accepted; a plugin 
 const REFUSED = {
   sends: ['/api/input/enqueue', '/api/input/steer', '/api/input/resume', '/api/input/retry-last-error'],
   'queue edits': ['/api/input/remove', '/api/input/update-text', '/api/input/update-content', '/api/input/move',
+    '/api/input/set-hold',
     '/api/input/clear-session', '/api/input/clear-error', '/api/input/set-interaction-lock', '/api/input/set-edit-lock',
     '/api/input/set-expanded'],
   'tasks': ['/api/sessions/create', '/api/sessions/update', '/api/sessions/delete', '/api/sessions/discard',
