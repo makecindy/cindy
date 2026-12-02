@@ -212,6 +212,7 @@ vi.mock('@/lib/makerChatStore', () => ({
 import { TodaySpendChip } from '../TodaySpendChip';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
+import { __resetUsageChipCollapsedForTests } from '@/hooks/useUsageChipCollapsed';
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 const TURN_USAGE_DETAILS = {
@@ -269,6 +270,7 @@ function openCardFromHover() {
 }
 
 beforeEach(() => {
+  __resetUsageChipCollapsedForTests();
   // Existing detail-card cases keep the expanded view; the compact default has its own case.
   localStorage.setItem('usageChip.collapsed', 'false');
   const history = new QuotaFullCelebrations();
@@ -418,6 +420,37 @@ it('restores keyboard focus to the trigger when collapsing', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+// Unit regression #14774: the collapsed summary keeps the quota/balance-first choice
+// even when the same provider also shows an API Key segment.
+it('summarizes the account balance instead of the API Key segment when collapsed', async () => {
+  localStorage.clear();
+  mocks.providers = [{
+    id: 'deepseek',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: {
+      pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+      codex: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+    },
+  } as unknown as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    snapshot: {
+      kind: 'deepseek-balance',
+      isAvailable: true,
+      balances: [{ currency: 'USD', totalBalance: '12.5', grantedBalance: '12.5', toppedUpBalance: '0' }],
+      fetchedAt: 1_700_000_000_000,
+    },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="deepseek" sessionId="session-1" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('providerAccountUsage.deepSeek.chipBalance');
+  expect(trigger.textContent).not.toContain('menubar.detail.apiKey');
+  fireEvent.click(trigger);
+  expect(trigger.textContent).toContain('menubar.detail.apiKey');
+});
+
 // Unit regression for #14774: storage failure must not discard the in-memory
 // choice and remount a stale reader; both chips share the custom event.
 function UnavailableStorageChip() {
@@ -433,13 +466,16 @@ it('keeps a storage-unavailable expansion across chip remounts', async () => {
   const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
   try {
     render(<UnavailableStorageChip />);
-    const expanded = screen.getAllByTestId('task-usage-trigger').filter((node) => node.textContent !== 'quotaCard.expandDetails');
-    expect(expanded).toHaveLength(1);
-    fireEvent.click(expanded[0]);
+    const trigger = () => screen.getAllByTestId('task-usage-trigger')[0];
+    expect(trigger().textContent).toContain('展开用量明细');
+    fireEvent.click(trigger());
+    expect(trigger().textContent).not.toContain('展开用量明细');
     fireEvent.click(screen.getByRole('button', { name: '切换账号' }));
-    expect(screen.getAllByTestId('task-usage-trigger').every((node) => node.textContent !== 'quotaCard.expandDetails')).toBe(true);
+    // 重挂载后仍读得到本会话的选择：写不进 localStorage 时不能退回默认收起。
+    expect(trigger().textContent).not.toContain('展开用量明细');
   } finally {
     setItem.mockRestore();
+    __resetUsageChipCollapsedForTests();
   }
 });
 

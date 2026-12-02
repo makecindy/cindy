@@ -1811,6 +1811,7 @@ export function TodaySpendChip({
       ) : (
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
+    summaryNode ??= labelNode;
   } else if (usesCodexQuotaForm || usesXaiQuotaForm || isClaudeSubscription || usesProviderAccountUsageForm) {
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
@@ -1833,7 +1834,7 @@ export function TodaySpendChip({
         : 'GitHub Copilot');
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
-    summaryNode = windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
+    summaryNode ??= windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
     const codexQuotaTokenFallback =
       codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
     if (codexQuotaTokenFallback) {
@@ -1864,12 +1865,12 @@ export function TodaySpendChip({
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
     if (chipSegments.length > 0) {
-      summaryNode = chipSegments[0];
+      summaryNode ??= chipSegments[0];
     } else if (codexQuotaEmptyState) {
       summaryNode = t(codexQuotaEmptyState === 'no-usage'
         ? 'todaySpend.codex.noUsageLabel' : 'todaySpend.codex.unavailableLabel');
     } else {
-      summaryNode = summaryNode ?? DEFAULT_MONEY_SYMBOL;
+      summaryNode = summaryNode ?? labelNode;
     }
     if (!remoteHostId) {
       account = usesCopilotUsageForm
@@ -2036,7 +2037,7 @@ export function TodaySpendChip({
 
   if (mixed) {
     labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
-    summaryNode = mixedBalanceSegments(mixed, t, windowLabelNowMs)[0] ?? sessionSegment ?? null;
+    summaryNode = mixedBalanceSegments(mixed, t, windowLabelNowMs)[0] ?? sessionSegment ?? labelNode;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
