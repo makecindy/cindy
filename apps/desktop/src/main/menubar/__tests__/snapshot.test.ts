@@ -468,6 +468,10 @@ describe('buildMenubarView', () => {
     const drained = buildMenubarView(input([cindyBalance(), codex('a', 95), codex('b', 95), codex('c', 95), codex('d', 95), claude('e', 10), claude('f', 10)]));
     expect(drained.sourceGroups?.[0]).toMatchObject({ level: 'error' });
     expect(drained.sourceGroups?.[0]?.fill).toBeCloseTo(0.05);
+    // Fifteen accounts at exactly 10% left average to 10.000000000000002 in floating point:
+    // the pool must still read red like each of its members (PR #14974 review).
+    const edge = buildMenubarView(input(Array.from({ length: 15 }, (_, i) => codex(`p${i}`, 90))));
+    expect(edge.sourceGroups?.[0]).toMatchObject({ level: 'error' });
     expect(seven.sources.map((cell) => [cell.id, cell.groupId ?? null, cell.low ?? false])).toEqual([
       ['cindy', null, false], ['a', 'pool:codex:Codex', false], ['b', 'pool:codex:Codex', true], ['c', 'pool:codex:Codex', true],
       ['d', 'pool:codex:Codex', true], ['e', null, false], ['f', null, true],

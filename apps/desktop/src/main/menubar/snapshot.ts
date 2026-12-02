@@ -845,13 +845,16 @@ class Builder {
           level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
         };
       }
-      const fill = members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length;
+      // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10%
+      // a hair above 10, which would color the pool milder than every one of its members.
+      const percent = Math.round(members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length * 1e8) / 1e6;
+      const fill = percent / 100;
       groups.push({
         id,
         logoSvg: source.logoSvg,
         name: source.brand,
         fill,
-        level: levelOf(fill * 100),
+        level: levelOf(percent),
         summary,
         accessibilityLabel: `${source.brand} · ${this.t('verdict.count', { n: members.length })}`,
       });
