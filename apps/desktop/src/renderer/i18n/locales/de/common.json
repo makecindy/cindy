@@ -12880,6 +12880,7 @@
         "allHint": "Nur Personen",
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
+        "groupBuddyTag": "Gruppenfreund",
         "allBotsHint": "Nur Freunde"
       },
       "composer": {

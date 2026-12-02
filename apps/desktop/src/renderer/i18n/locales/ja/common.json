@@ -12830,6 +12830,7 @@
         "allHint": "人間のみ",
         "label": "仲間をメンション",
         "allBots": "すべての仲間",
+        "groupBuddyTag": "グループの仲間",
         "allBotsHint": "仲間のみ"
       },
       "composer": {

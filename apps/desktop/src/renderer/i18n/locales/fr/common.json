@@ -12979,6 +12979,7 @@
         "allHint": "Personnes uniquement",
         "label": "Mentionner un ami",
         "allBots": "Tous les amis",
+        "groupBuddyTag": "Ami du groupe",
         "allBotsHint": "Amis uniquement"
       },
       "composer": {

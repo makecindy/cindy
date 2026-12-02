@@ -1496,7 +1496,7 @@ describe('chat interaction controls', () => {
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
       const expectedOrder = [
-        'Kimibots.groupChat.server.settings.assistant',
+        'Kimibots.groupChat.mention.groupBuddyTag',
         '小满bots.groupChat.server.settings.teammateTag',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
@@ -1509,7 +1509,7 @@ describe('chat interaction controls', () => {
       // Prefix search preserves the same tier order within identical match strength.
       type(input, '@k');
       expect(labels()).toEqual([
-        'Kimibots.groupChat.server.settings.assistant',
+        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kbots.groupChat.server.settings.owner',
         'Kate',
       ]);

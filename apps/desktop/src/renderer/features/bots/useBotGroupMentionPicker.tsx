@@ -56,7 +56,7 @@ import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSe
 const mentionHintKeys = {
   all: 'bots.groupChat.mention.allHint',
   allBots: 'bots.groupChat.mention.allBotsHint',
-  assistant: 'bots.groupChat.server.settings.assistant',
+  assistant: 'bots.groupChat.mention.groupBuddyTag',
   buddy: 'bots.groupChat.server.settings.teammateTag',
   owner: 'bots.groupChat.server.settings.owner',
   admin: 'bots.groupChat.server.settings.admin',

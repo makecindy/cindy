@@ -12830,6 +12830,7 @@
         "allHint": "仅真人",
         "label": "点名伙伴",
         "allBots": "所有伙伴",
+        "groupBuddyTag": "群伙伴",
         "allBotsHint": "仅伙伴"
       },
       "composer": {
