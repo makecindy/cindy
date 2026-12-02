@@ -63,7 +63,7 @@ export interface HostCoordinatorExecutor {
       (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
-  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string): void;
+  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string): string | void;
   /** The task's event persistence (historyFor), for the reply anchor of a user row. */
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
   onPersistedSendRejected(sessionId: string, message: string): void;
@@ -243,7 +243,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         return;
       }
       const recovery = ctx.coordinator().getProjection(id).recovery;
-      executor.persistTerminalSendError(id, message, recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined);
+      return executor.persistTerminalSendError(id, message, recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined);
     },
     // As register.ts: the scheduler bridge first (a scheduled prompt's persisted failure), then the
     // Pi prompt timeout's runtime close (turn-executor).

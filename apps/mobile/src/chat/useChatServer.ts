@@ -1047,7 +1047,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       attachments: input.attachments as RemoteSerializedAttachment[] | undefined,
       ...(input.quote && typeof input.quote === 'object' && 'messageId' in input.quote
         ? { quote: { messageId: String(input.quote.messageId) } } : {}),
-      ...(mentions.botIds.length ? { mentionRecencyActorId: latest.self } : {}),
       mentions: { ...mentions, botIds: [...new Set(recipients)] },
     }, latest.page.messages.length, input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
     latest.page.messages.reduce<string | undefined>((seq, message) => !seq || BigInt(message.seq) > BigInt(seq) ? message.seq : seq, undefined));

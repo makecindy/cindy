@@ -25,6 +25,7 @@
  */
 
 import { ApiError } from '@/lib/httpClient';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { rewindCommit as rewindCommitService } from '@/lib/sessionService';
 // origin-aware 传输:device-link 远程会话的消息在被控端 DB,直连本机
 // messageService.list 会查到空库(bot review 指出)。listMessagesFor 与
@@ -51,6 +52,7 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentInputReference } from '../../shared/agentInputQueue';
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn';
 
 export interface CommitEditAndResendOptions {
   sessionId: string;
@@ -140,7 +142,9 @@ const defaultDeps: CommitEditAndResendDeps = {
       attachments,
     }),
   hasPendingQueue: (sessionId) =>
-    makerChatStore.getSnapshot(sessionId).pendingQueue.length > 0,
+    makerChatStore.getSnapshot(sessionId).pendingQueue.some(
+      (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+    ),
   fetchLatestUserMessageClientId: (sessionId) => fetchLatestUserMessageClientIdViaDb(sessionId),
   expandForSend: defaultExpandForSend,
 };
@@ -150,6 +154,8 @@ type LatestUserRow = {
   clientId: string;
   role: string;
   createdAt: number | string;
+  content?: unknown;
+  agentMeta?: unknown;
 };
 
 const rowTs = (v: number | string): number => (typeof v === 'number' ? v : Date.parse(v));
@@ -187,7 +193,7 @@ export async function fetchLatestUserMessageClientIdViaDb(
       ) {
         oldest = row;
       }
-      if (row.role !== 'user') continue;
+      if (!isEditableVisibleUserRow(row)) continue;
       if (
         !latestUser ||
         rowTs(row.createdAt) > rowTs(latestUser.createdAt) ||
