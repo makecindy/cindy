@@ -111,8 +111,9 @@ export function chatGroupMentionRoster(
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
-): 'owner' | 'admin' | 'buddy' | null {
-  if (member.assistant || member.actorKind === 'bot') return 'buddy';
+): 'owner' | 'admin' | 'buddy' | 'assistant' | null {
+  if (member.assistant) return 'assistant';
+  if (member.actorKind === 'bot') return 'buddy';
   return member.role === 'owner' || member.role === 'admin' ? member.role : null;
 }
 
@@ -136,7 +137,7 @@ export function botGroupMentionOptions(
   }
   for (const member of matches) {
     const badge = botGroupMentionMemberRoleBadge(member);
-    const section = badge === 'buddy' ? buddies : others;
+    const section = badge === 'assistant' || badge === 'buddy' ? buddies : others;
     section.push({ kind: 'member', label: member.name, member, badge });
   }
   if (buddies.length && others[0]) others[0].dividerBefore = true;

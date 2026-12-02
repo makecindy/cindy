@@ -82,6 +82,7 @@ export interface BotGroupSendInput {
 const mentionHintKeys = {
   all: 'groupChat.mention.allHint',
   allBots: 'groupChat.mention.allBotsHint',
+  assistant: 'groupChat.groupSettings.assistant',
   buddy: 'groupChat.groupSettings.teammateTag',
   owner: 'groupChat.settings.roles.owner',
   admin: 'groupChat.settings.roles.admin',
