@@ -659,6 +659,12 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    被抑制的终态（auto-resume 仍拥有这次失败）不是产品终态，刚登记的资格要撤销：这一轮还没结束，
    它之后的文字不能算这次派活的结果；被压住的终态最终放弃、真正 surface 成产品终态时，用同一份
    capture 把资格放回来（还是原来那次派单），前提不成立（派单已变、已主动回报、已停止）就不恢复。
+   **桌面与 Host 的终态语义不同，撤销/恢复按各自的语义来，别强行统一**：Host 在上下文恢复扣住
+   终态期间派单还开着（Lead 还没收到任何回报），所以撤销是对的；恢复失败、错误行成为产品终态时，
+   用同一份 capture 放回来（放回动作必须在那次报告关掉派单之前做完，否则资格要不回来）。桌面那边
+   被 claim 的终态在同一次投递里就报给 Lead、派单当场关闭，那份资格已经不可能再结清这次派单的账
+   （`ownsReportState` 此时为 false），反过来它是恢复重建后那个回答唯一能回传到 Lead 的通道
+   （重建回合自己的终态不再登记资格），所以桌面这一处不撤销。
    派单回滚不恢复 Worker 已主动回报过的派单（结果已经在 Lead 手里）。不变量：资格存在 ⇔ 这次派单
    还可能写出要回传的回合外回答；资格只认它绑定的那份派单状态，不以 `autoBridge` 当前条目为准——
    派单收口后条目会移除、窗口仍开着，所以「还欠不欠账 / 有没有在途回报」都按派单身份判断。
@@ -669,7 +675,9 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    `restoreOutOfTurnWorkerTarget`、判定收口的 `ownsReportState`、报在途的 `trackInFlightReport`，
    还有 `sessionEventStreamCore.ts` 的 text 分支、
    `sessionEventTerminal.ts` 的终态抑制分支、`register.ts` 与 Host `auto-resume.ts` 的
-   surface 路径；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
+   surface 路径、Host `turn-executor.mjs` 的 `notifyProductTurn`（恢复失败时放回资格）；
+   回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例与
+   `apps/host/src/agent/product-turn.test.mjs`。
 
 5. **手动中断不 auto-bridge（状态：不变量）**<br>
    用户手动 stop / abort worker 后，terminal turn 不应把最后消息 auto-bridge 给 Lead。实现指针：`register.ts` 的 stop / abort IPC handlers，以及 `orcaTeamService.ts` 的 `handleWorkerTerminalTurn`。
