@@ -1108,15 +1108,23 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   /**
-   * catalog id → SDK wire 串,[1m] 由目录 contextWindow 驱动(见 toSdkModelString)。
-   * 模型不在 capabilities(目录外/host 未注入)时窗口传 undefined → 走 legacy 兜底链。
+   * catalog id → SDK wire 串,[1m] 由目录物理容量（contextWindowMax ?? contextWindow）驱动
+   * (见 toSdkModelString)。工作默认（如 Claude 400K）通过 CLAUDE_CODE_AUTO_COMPACT_WINDOW
+   * 收紧自动压缩,绝不能把 1M 通道型号（如 claude-opus-4-6 / claude-sonnet-4-6）的 [1m]
+   * 剥掉导致 CLI 硬限到 200K。模型不在 capabilities 时传 undefined → 走 legacy 兜底链。
    */
   private sdkModelFor(model: string): string {
     const descriptor = this.capabilities.availableModels.find((m) => m.id === model);
-    const window =
+    const contextWindow =
       descriptor && Number.isFinite(descriptor.contextWindow) && descriptor.contextWindow > 0
         ? descriptor.contextWindow
-        : undefined;
+        : 0;
+    const contextWindowMax =
+      descriptor && Number.isFinite(descriptor.contextWindowMax) && (descriptor.contextWindowMax ?? 0) > 0
+        ? descriptor.contextWindowMax!
+        : 0;
+    const capacity = Math.max(contextWindow, contextWindowMax);
+    const window = capacity > 0 ? capacity : undefined;
     return toSdkModelString(model, window);
   }
 

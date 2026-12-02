@@ -1468,4 +1468,56 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-24 三条 P2', () => {
       expect(screen.queryAllByRole('radio').every((row) => (row as HTMLButtonElement).disabled)).toBe(true);
     });
   });
+
+  it('offers 400K default, 700K midpoint, and 1M tiers for Claude 1M models and lets users raise or restore default', async () => {
+    const claudeCatalog = {
+      providers: [
+        {
+          id: 'anthropic',
+          routing: { 'claude-code': {} },
+          models: {
+            'claude-code': [
+              {
+                id: 'claude-opus-5-5',
+                contextWindow: 400_000,
+                contextWindowMax: 1_000_000,
+                contextWindowVerified: true,
+              },
+            ],
+          },
+        },
+      ],
+    } as unknown as React.ComponentProps<typeof ContextWindowBudgetChip>['providers'];
+
+    renderChip({
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      providers: claudeCatalog,
+    });
+    const options = await openTierCard();
+    expect(options.map((el) => el.getAttribute('data-token'))).toEqual([
+      '400000',
+      '700000',
+      '1000000',
+    ]);
+    const defaultRow = options.find((el) => el.getAttribute('data-token') === '400000')!;
+    const midpointRow = options.find((el) => el.getAttribute('data-token') === '700000')!;
+    expect(defaultRow.textContent).toContain('"percent":40');
+    expect(defaultRow.textContent).toContain('400K');
+    expect(defaultRow.textContent).toContain('optionDefault');
+    expect(midpointRow.textContent).toContain('"percent":70');
+    expect(midpointRow.textContent).toContain('700K');
+    expect(defaultRow.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(options.find((el) => el.getAttribute('data-token') === '1000000')!);
+    await waitFor(() => {
+      expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 1_000_000 });
+    });
+
+    fireEvent.click(defaultRow);
+    await waitFor(() => {
+      expect(mockUpdate).toHaveBeenLastCalledWith(SESSION_ID, { contextWindowBudget: null });
+    });
+  });
 });

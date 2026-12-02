@@ -203,6 +203,12 @@ Registry 的全部模型及其 routes，防止只翻译当前默认启用的几�
   但按 2026-09-07 用户更正，界面恢复「兼容模式」、默认关闭，允许用户手动开启。
   不新增「支持」协议分类；用户显式开关保持优先。GPT 窗口默认与自动压缩修复不回退。
 
+### Claude 1M 模型 400K 默认上下文（2026-12-02 更新）
+
+- Claude 1M 聊天模型（`contextWindow > 400_000`）采用至多 400,000 tokens 的日常默认工作窗口（对齐 Claude Code 400K auto-compact 默认策略），覆盖 Anthropic 订阅、XD、自定义 API／Sub2API、第三方预设和组织连接，以及 Claude Code、Codex、Pi 三个引擎。200K 型号不扩容。
+- 识别口径与 OpenAI 一致：已解析的公共型号身份（`anthropic/*`）优先于名称；仅未解析身份时按 `^(?:anthropic\/)?claude-` 回退，任意私有命名空间和媒体模型不套用。`contextWindowMax` 保留供应商 1M 容量；Anthropic 订阅若在 Server Registry 声明 `perAgent['claude-code'].contextWindow`（Pi 跟随 `claude-code`）则优先遵循。用户显式窗口、本地补丁及模型级/任务级设置始终优先，恢复默认后回到 400K。
+- `ModelDescriptor` 保留 `contextWindowMax`，`ClaudeCodeAgent.sdkModelFor()` 按物理容量（`Math.max(contextWindow, contextWindowMax)`）决定 `[1m]` 通道后缀，防止 `claude-opus-4-6` / `claude-sonnet-4-6` 等需要 `[1m]` 通道的型号在 400K 默认下被 CLI 硬限回 200K；运行期自动压缩仍由 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 精确控制在工作预算（默认 400K，可调至 1M）。实现与回归见 `active-catalog.ts`、`catalog-to-descriptors.ts`、`claude-code/index.ts`、`claudeContextDefaults.test.ts` 与 `ModelAdvancedDrawer.tsx`（含 400K/500K/1M 快捷预设）。
+
 ### 三引擎上下文预算（2026-09-09）
 
 - 远程 Agent 目录在供应商视图的模型行附加 `contextWindowOverride`，只取来源电脑当前账号的

@@ -44,6 +44,7 @@ import { PiMark } from '@/components/icons/PiMark';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
 import { useModelImageInputOverride } from '@/hooks/useModelImageInputOverride';
 import { parseContextTokenInput } from '../../../shared/modelContextLimit';
+import { buildContextWindowBudgetOptions } from '../../../shared/sessionContextWindowBudget';
 import { ModelCompactionSettings } from './ModelCompactionSettings';
 import {
   modelAdvancedLayoutClasses, ModelAdvancedContent, ModelAdvancedFooter,
@@ -125,6 +126,19 @@ function approxTokens(tokens: number): string {
   }
   if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`;
   return String(tokens);
+}
+
+/** 快捷档位按钮的 token 缩写（与底栏上下文档位面板同口径：K 段一位小数、M 段两位、去尾零）。 */
+function formatPresetTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
+  const trim = (text: string): string =>
+    text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+  if (tokens >= 1_000_000) return `${trim((tokens / 1_000_000).toFixed(2))}M`;
+  if (tokens >= 1_000) {
+    if (tokens / 1_000 >= 999.95) return `${trim((tokens / 1_000_000).toFixed(2))}M`;
+    return `${trim((tokens / 1_000).toFixed(1))}K`;
+  }
+  return String(Math.round(tokens));
 }
 
 /** Select only shows a value through a matching option. A current state that is not one of
@@ -352,10 +366,12 @@ export function ModelAdvancedDrawer({
 
   const [ctxDraft, setCtxDraft] = useState('');
   const ctxDirtyRef = useRef(false);
+  const catalogDefaultWindow =
+    planDetails ? planDetails.contextWindow ?? 0 : contextModel?.contextWindow ?? 0;
   const defaultWindow =
-    contextAgent === 'codex' && ctx.codexContext
+    contextAgent === 'codex' && ctx.codexContext && !ctx.isCustomized
       ? ctx.codexContext.contextWindow
-      : (planDetails ? planDetails.contextWindow ?? 0 : contextModel?.contextWindow ?? 0);
+      : catalogDefaultWindow;
   // The editor guard is not a native request-capacity limit. Keep small/local
   // model windows selectable and never derive this floor from a saved override.
   // Local runtimes own their loaded window; their catalog maximum cannot set an editor floor.
@@ -934,12 +950,30 @@ export function ModelAdvancedDrawer({
                     </Section>
                   )}
 
-                  {conversational && (
+                  {conversational && (() => {
+                    const presetDefaultWindow = catalogDefaultWindow > 0 ? catalogDefaultWindow : defaultWindow;
+                    const contextLimitPresets = !supportsMillionContext && presetDefaultWindow > 0 && routeWindow > 0
+                      ? buildContextWindowBudgetOptions({ defaultWindow: presetDefaultWindow, maxWindow: routeWindow })
+                      : [];
+                    const isGptContextHint = /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id)
+                      && provider.source !== 'user'
+                      && ['openai', 'xd'].includes(provider.id);
+                    const isClaudeContextHint = !isGptContextHint
+                      && presetDefaultWindow > 0
+                      && routeWindow > presetDefaultWindow
+                      && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
+                    return (
                     <Section
                       title={t('settings.providers.models.advanced.contextLimit')}
-                      hint={t(supportsMillionContext ? 'settings.providers.models.advanced.contextLimitLocalMillionHint' : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id) && provider.source !== 'user' && ['openai', 'xd'].includes(provider.id)
-                        ? 'settings.providers.models.advanced.contextLimitGptHint'
-                        : 'settings.providers.models.advanced.contextLimitHint')}
+                      hint={t(
+                        supportsMillionContext
+                          ? 'settings.providers.models.advanced.contextLimitLocalMillionHint'
+                          : isGptContextHint
+                            ? 'settings.providers.models.advanced.contextLimitGptHint'
+                            : isClaudeContextHint
+                              ? 'settings.providers.models.advanced.contextLimitClaudeHint'
+                              : 'settings.providers.models.advanced.contextLimitHint',
+                      )}
                     >
                       {contextTarget && (
                         <>
@@ -959,7 +993,41 @@ export function ModelAdvancedDrawer({
                               ))}
                             </div>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                          {contextLimitPresets.length > 1 && (
+                            <div className="mb-2 mt-1 flex flex-wrap gap-2" data-context-limit-presets>
+                              {contextLimitPresets.map((preset) => {
+                                const isDefaultPreset = preset.kind === 'default';
+                                const isActive = !ctx.mixed && effectiveLimit === preset.tokens;
+                                const sizeLabel = formatPresetTokens(preset.tokens);
+                                const label = isDefaultPreset
+                                  ? `${sizeLabel} · ${t('settings.providers.models.advanced.compaction.defaultBadge')}`
+                                  : sizeLabel;
+                                return (
+                                  <Button
+                                    key={`${preset.kind}-${preset.tokens}`}
+                                    variant={isActive ? 'primary' : 'secondary'}
+                                    compact
+                                    aria-pressed={isActive}
+                                    data-context-limit-preset={preset.tokens}
+                                    data-settings-search-action="Select a preset context window limit for this model"
+                                    disabled={paymentRequired || ctx.loading || localConfigurationBlocked}
+                                    onClick={() => {
+                                      if (isDefaultPreset) {
+                                        if (ctx.isCustomized || ctx.mixed || ctxDirtyRef.current) resetCtx();
+                                        return;
+                                      }
+                                      ctxDirtyRef.current = false;
+                                      setCtxDraft(String(preset.tokens));
+                                      void ctx.setLimit(preset.tokens);
+                                    }}
+                                  >
+                                    {label}
+                                  </Button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                             <span
                               className={cn(
                                 'inline-flex h-7 items-center gap-1 rounded-full border px-2',
@@ -992,14 +1060,6 @@ export function ModelAdvancedDrawer({
                               />
                               <span className="text-11 text-[var(--text-tertiary)]">tokens</span>
                             </span>
-                            <span className="min-w-0 flex-1 text-11 tabular-nums text-[var(--text-tertiary)]">
-                              {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
-                                tokens: formatExactTokens(
-                                  !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
-                                  locale,
-                                ),
-                              })}
-                            </span>
                             {ctx.isCustomized && (
                               <ResetGroupButton data-settings-search-action="Restore the default context limit for this model"
                                 onClick={resetCtx}
@@ -1008,6 +1068,19 @@ export function ModelAdvancedDrawer({
                                 label={t('settings.providers.models.advanced.restoreDefault')}
                               />
                             )}
+                            <span
+                              className={cn(
+                                'whitespace-nowrap text-11 tabular-nums text-[var(--text-tertiary)]',
+                                ctx.isCustomized && 'basis-full',
+                              )}
+                            >
+                              {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
+                                tokens: formatExactTokens(
+                                  !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
+                                  locale,
+                                ),
+                              })}
+                            </span>
                           </div>
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
@@ -1033,7 +1106,8 @@ export function ModelAdvancedDrawer({
                           onChange={ctx.setCompaction} />
                       )}
                     </Section>
-                  )}
+                    );
+                  })()}
 
                   <Section title={t('settings.providers.models.advanced.spec')}>
                     <Row label={t('settings.providers.models.advanced.contextWindow')}>
