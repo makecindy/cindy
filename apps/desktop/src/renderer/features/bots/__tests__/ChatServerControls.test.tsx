@@ -1327,7 +1327,7 @@ describe('chat interaction controls', () => {
       const input = renderThread();
       type(input, '@');
       const listbox = screen.getByRole('listbox', { name: 'bots.groupChat.mention.label' });
-      // Everyone first, then active teammates only (the departed one is not offered).
+      // This section contains the human broadcast and active members only.
       expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Ann', 'Ann', 'Bo']);
       expect(input.getAttribute('aria-controls')).toBe(listbox.id);
       expect(input.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[0]!.id);
@@ -1506,7 +1506,7 @@ describe('chat interaction controls', () => {
         'Kate',
       ];
       expect(labels()).toEqual(expectedOrder);
-      // Prefix search preserves the same tier order within identical match strength.
+      // §9, unit: a buddy prefix stays first visually while the exact human is the keyboard default.
       type(input, '@k');
       expect(labels()).toEqual([
         'Kimibots.groupChat.mention.groupBuddyTag',
@@ -1515,6 +1515,13 @@ describe('chat interaction controls', () => {
       ]);
       const divider = () => screen.getByRole('listbox').querySelector('hr');
       expect(divider()?.nextElementSibling?.textContent).toContain('Kbots.');
+      expect(screen.getByRole('option', { selected: true }).textContent).toContain('Kbots.');
+      fireEvent.keyDown(input, { key: 'Tab' });
+      expect(input.value).toBe('@K ');
+      type(input, '@Ｋ');
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(input.value).toBe('@Kimi ');
       type(input, '@小满');
       expect(divider()).toBeNull();
       type(input, '@k');

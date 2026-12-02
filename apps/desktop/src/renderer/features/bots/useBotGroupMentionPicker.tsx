@@ -2,7 +2,7 @@ import { botGroupInputElement, type BotGroupTextInput } from './botGroupTextInpu
 /**
  * 群聊 @ 点名候选：主群输入框与 Thread 回复框共用的一套状态与候选列表。
  *
- * 输入 `@` 弹出候选，第一项固定是「所有人」，上下键移动、Enter / Tab 选中、Esc 收起；
+ * 输入 `@` 弹出分组候选，完整名称唯一匹配时默认高亮该项。上下键移动、Enter / Tab 选中、Esc 收起。
  * 收起只对当次的 `@` 生效。选中候选时记下 botId（绑定到正文里那一个点名，随编辑移动、
  * 删改即忘记），发送时与正文一起交给 resolveBotGroupMentions，同名伙伴靠它区分。
  * 解析规则本身在 botGroupMentions.ts（Desktop 与手机同一套）。
@@ -62,6 +62,18 @@ const mentionHintKeys = {
   admin: 'bots.groupChat.server.settings.admin',
 } as const;
 
+function optionKey(option: MentionOption): string {
+  return option.kind === 'member' ? `member:${option.member.botId}` : option.kind;
+}
+
+function defaultMentionIndex(options: readonly MentionOption[], query = ''): number {
+  if (!query) return 0;
+  const normalize = (label: string) => label.normalize('NFKC').trim().toLowerCase();
+  const needle = normalize(query);
+  const exact = options.filter(option => normalize(option.label) === needle);
+  return exact.length === 1 ? options.indexOf(exact[0]!) : 0;
+}
+
 export function useBotGroupMentionPicker({
   text,
   onTextChange,
@@ -96,7 +108,7 @@ export function useBotGroupMentionPicker({
   disabledRef.current = disabled;
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
-  const [highlight, setHighlight] = useState(0);
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [dismissedStart, setDismissedStart] = useState<number | null>(null);
   const [tracked, setTracked] = useState<BotGroupTrackedMention[]>(initialTracked ?? []);
   const selectionRef = useRef({ start: 0, end: 0 });
@@ -135,7 +147,9 @@ export function useBotGroupMentionPicker({
     });
   }, [activeMembers.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
   const open = query !== null && options.length > 0 && dismissedStart !== query.start;
-  const activeIndex = Math.min(highlight, Math.max(0, options.length - 1));
+  const defaultIndex = useMemo(() => defaultMentionIndex(options, queryText), [options, queryText]);
+  const selectedIndex = highlightKey === null ? -1 : options.findIndex(option => optionKey(option) === highlightKey);
+  const activeIndex = selectedIndex < 0 ? defaultIndex : selectedIndex;
 
   // Put the caret after a picked name once React has written the new value.
   useLayoutEffect(() => {
@@ -174,7 +188,7 @@ export function useBotGroupMentionPicker({
     onTextChange(next.text);
     selectionRef.current = { start: next.caret, end: next.caret };
     setCaret(next.caret);
-    setHighlight(0);
+    setHighlightKey(null);
     return true;
   };
 
@@ -238,7 +252,7 @@ export function useBotGroupMentionPicker({
     );
     selectionRef.current = { start: nextCaret, end: nextCaret };
     setCaret(nextCaret);
-    setHighlight(0);
+    setHighlightKey(null);
     // A dismissed picker stays closed only for the `@` it was closed on.
     if (findBotGroupMentionQuery(value, nextCaret, activeMembers)?.start !== dismissedStart) setDismissedStart(null);
   };
@@ -249,7 +263,8 @@ export function useBotGroupMentionPicker({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      setHighlight((activeIndex + step + options.length) % options.length);
+      const next = (activeIndex + step + options.length) % options.length;
+      setHighlightKey(optionKey(options[next]!));
       return true;
     }
     if ((event.key === 'Enter' || event.key === 'Tab') &&
@@ -289,6 +304,7 @@ export function useBotGroupMentionPicker({
     selectionRef.current = { start: 0, end: 0 };
     setCaret(0);
     setTracked([]);
+    setHighlightKey(null);
     setDismissedStart(null);
   };
 
@@ -307,7 +323,8 @@ export function useBotGroupMentionPicker({
       <MenuHighlightLayer />
       {options.map((option, index) => {
         const hint = option.kind === 'member' ? option.badge : option.kind;
-        return <Fragment key={option.kind !== 'member' ? option.kind : option.member.botId}>
+        const key = optionKey(option);
+        return <Fragment key={key}>
           {option.dividerBefore && (
             <hr aria-hidden="true" className="mx-1 my-1.5 shrink-0 border-0 border-t border-[var(--cmd-palette-border)]" />
           )}
@@ -317,7 +334,7 @@ export function useBotGroupMentionPicker({
             aria-selected={index === activeIndex}
             // Keep focus (and the caret) in the textarea while picking.
             onMouseDown={(event) => event.preventDefault()}
-            onMouseEnter={() => setHighlight(index)}
+            onMouseEnter={() => setHighlightKey(key)}
             onClick={() => choose(option)}
             {...menuRowAttrs()}
             className={cn(COMPOSER_MENU_ROW, 'flex shrink-0 cursor-pointer items-center gap-2.5 px-2.5 py-1.5')}

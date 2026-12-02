@@ -1863,11 +1863,11 @@ describe('group composer', () => {
     expect(node.textContent).toContain('好的，我看看');
   });
 
-  it('offers 所有人 first, inserts a picked teammate and sends the resolved mentions', async () => {
-    await render(group({ openPlan: null }));
+  it('lists legacy local buddies before 所有人 and sends the picked buddy', async () => {
+    await render(parseBotGroupChatData(group({ openPlan: null }))!);
     await type('请 @');
     const options = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map((entry) => entry.getAttribute('data-testid'));
-    expect(options).toEqual(['botGroup.mention.all', 'botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman']);
+    expect(options).toEqual(['botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
     await click('botGroup.mention.abu');
     expect(h.row.value).toBe('请 @阿布 ');
     await type('请 @阿布 写代码');
@@ -2239,6 +2239,7 @@ describe('group composer', () => {
     expect(optionIds()).toEqual(expectedOrder);
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
+    expect(byId('botGroup.mention.cindy')?.getAttribute('aria-label')).toBe('Cindy, groupChat.mention.groupBuddyTag');
     expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.mention.groupBuddyTag');
     expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));

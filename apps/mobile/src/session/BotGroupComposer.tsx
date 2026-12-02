@@ -14,11 +14,11 @@ import type { TextInputInstance } from 'react-native';
 /**
  * 群聊输入框（对照桌面 BotGroupComposer.tsx，docs/product-rules/bot-group-chat.md §4.1 / §7.2 / §8）。
  *
- * 输入 `@` 在输入框上方弹出点名候选，第一项固定是「所有人」。发送时以正文重新解析点名
+ * 输入 `@` 在输入框上方弹出伙伴和成员两组点名候选。发送时以正文重新解析点名
  * （与桌面同一套规则，见 @cindy/maker-shared/botGroupMentions），clientId 作为幂等键：同一段
  * 文字、点名目标和附件未变时重试沿用同一个 clientId。支持附件时，「+」打开附件面板。
  */
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users } from 'lucide-react-native';
@@ -67,7 +67,7 @@ import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachmen
 const CONTROL_SIZE = 34;
 const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
 /** Five candidate rows stay visible above the keyboard; the rest scroll. */
-const PICKER_MAX_HEIGHT = 5 * 44;
+const PICKER_VISIBLE_ROWS = 5;
 
 export interface BotGroupSendInput {
   text: string;
@@ -415,16 +415,17 @@ export function BotGroupComposer({
   return <View style={styles.wrap} testID="botGroup.composer">
     {pickerOpen && query ? <View style={styles.picker} accessibilityLabel={t('groupChat.mention.label')} testID="botGroup.mentionPicker">
       <ScrollView keyboardShouldPersistTaps="always" style={styles.pickerScroll}>
-        {/* M9: candidates ease in one after another, 30ms apart, fast 150ms from 4pt below. */}
+        {/* Stagger only the opening viewport so lower rows are ready when scrolled into view. */}
         {options.map((option, index) => {
           const hint = option.kind === 'member' ? option.badge : option.kind;
           const hintText = hint ? t(mentionHintKeys[hint]) : undefined;
-          return <CompanionFadeIn key={option.kind !== 'member' ? option.kind : option.member.botId} play distance={4}
-            duration={motionDuration.fast} delay={index * 30}>
+          const key = option.kind === 'member' ? option.member.botId : option.kind;
+          const row = <Fragment key={key}>
             {option.dividerBefore &&
               <View testID="botGroup.mentionDivider" style={styles.pickerDivider} />}
             <Pressable accessibilityRole="button"
-              accessibilityLabel={option.label} accessibilityHint={hintText} onPress={() => choose(option)}
+              accessibilityLabel={option.kind === 'member' && hintText ? `${option.label}, ${hintText}` : option.label}
+              accessibilityHint={option.kind === 'member' ? undefined : hintText} onPress={() => choose(option)}
               style={({ pressed }) => [styles.pickerRow, pressed && mobileInteractionStyles.pressed]}
               testID={`botGroup.mention.${option.kind !== 'member' ? option.kind : option.member.botId}`}>
               {option.kind !== 'member'
@@ -433,7 +434,10 @@ export function BotGroupComposer({
               <Text numberOfLines={1} style={styles.pickerName}>{option.label}</Text>
               {hintText && <Text numberOfLines={1} style={styles.pickerHint}>{hintText}</Text>}
             </Pressable>
-          </CompanionFadeIn>;
+          </Fragment>;
+          return index < PICKER_VISIBLE_ROWS
+            ? <CompanionFadeIn key={key} play distance={4} duration={motionDuration.fast} delay={index * 30}>{row}</CompanionFadeIn>
+            : row;
         })}
       </ScrollView>
     </View> : null}
@@ -558,7 +562,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   picker: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, paddingVertical: spacing.xs, overflow: 'hidden' },
   pickerDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginHorizontal: spacing.md, marginVertical: spacing.sm },
-  pickerScroll: { maxHeight: PICKER_MAX_HEIGHT },
+  pickerScroll: { maxHeight: PICKER_VISIBLE_ROWS * 44 },
   pickerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingHorizontal: spacing.md },
   everyone: { width: BOT_GROUP_STEP_AVATAR_SIZE, height: BOT_GROUP_STEP_AVATAR_SIZE, borderRadius: radius.pill,
     alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceChip },
