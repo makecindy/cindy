@@ -275,3 +275,18 @@ describe('remote deletion through Renderer IPC', () => {
     expect(invoke).toHaveBeenCalledOnce();
   });
 });
+
+// Unit / plugin Host attribution: the generic Renderer bridge can already send
+// the GitHub channel. A spoofed pluginId must never reach the target, while
+// ordinary association requests keep their existing path.
+it('reserves attributed GitHub writes for the Host before remote dispatch', async () => {
+  const channel = 'git-context:github-read';
+  const args = { action: 'detach', session_id: 'task-a', pr: { repo: 'o/r', number: 1 } };
+  const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({ ok: true, result: { accepted: true } });
+  const deps = depsForInvoke(invoke);
+  await expect(handleInvoke(deps, 'computer', channel, [{ method: 'manage_plugin_session_prs', args, pluginId: 'forged' }]))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(invoke).not.toHaveBeenCalled();
+  await expect(handleInvoke(deps, 'computer', channel, [{ method: 'manage_session_prs', args }]))
+    .resolves.toEqual({ accepted: true });
+});
