@@ -62,7 +62,7 @@ export function resolveRunningIndicatorPhase({
   if (normalized.startsWith('compact')) return 'compacting';
   const known = STATIC_PHASES.get(normalized);
   if (known) return known;
-  // 工具进度文案形如 `<tool> running…`。
-  if (/ running$/.test(normalized)) return 'tool';
+  // 工具进度文案：Claude 系为 `<tool> running…`，Pi 为 `Running <tool>…`。
+  if (/ running$/.test(normalized) || normalized.startsWith('running ')) return 'tool';
   return 'thinking';
 }
