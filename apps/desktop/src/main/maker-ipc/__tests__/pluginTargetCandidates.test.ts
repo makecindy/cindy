@@ -107,30 +107,6 @@ it.each([
   await expect(resolve('ordinary')).rejects.toThrow('TARGET_UNAVAILABLE');
 });
 
-// The sidebar names a project with the user's alias; a plugin must show the same name.
-it('names a project the way the sidebar does and keeps the alias for plugins', async () => {
-  fixtures.workdirs = [{ path: '/work/repo', exists: true }, { path: '/work/plain', exists: true }];
-  fixtures.aliases = [
-    { projectKey: 'local:/work/repo', alias: 'My Project' },
-    { projectKey: 'local:/work/other', alias: 'Other Project' },
-  ];
-  const result = await slot.handle('plugin', { kind: 'list', targetKind: 'project' }, () => {});
-  expect(result).toEqual({ targets: [
-    { kind: 'project', id: '/work/repo', label: 'My Project', detail: '/work/repo', alias: 'My Project' },
-    { kind: 'project', id: '/work/plain', label: 'plain', detail: '/work/plain' },
-  ] });
-});
-
-// Losing the names must never lose the projects: an unreadable alias table degrades
-// to directory names instead of failing the whole candidate list.
-it('falls back to the directory name when project aliases cannot be read', async () => {
-  fixtures.workdirs = [{ path: '/work/repo', exists: true }];
-  fixtures.aliasError = new Error('project aliases unavailable');
-  expect(await listPluginTargetCandidates('project')).toEqual([
-    { id: '/work/repo', label: 'repo', detail: '/work/repo' },
-  ]);
-});
-
 // Unit, through PluginTargetSlot and the real candidate SQL. A task whose Agent runs on a shared
 // provider or another computer (sessions.agent_device_id) keeps its record, files and permissions here,
 // so it is a local task (plugin-task-api-implementation.md 通用投递目标). Before 2026-11-27, resolve,
@@ -160,4 +136,28 @@ it.each(['share:s1', 'other-device'])('keeps a companion whose model runs elsewh
   expect(await slot.handle('plugin', { kind: 'resolve', target: { kind: 'bot', id: 'bot' } }, () => {})).toEqual(view);
   expect(await slot.handle('plugin', { kind: 'list', targetKind: 'bot' }, () => {})).toEqual({ targets: [view] });
   expect(await resolvePluginTargetSession('bot', 'bot')).toBe('main');
+});
+
+// The sidebar names a project with the user's alias; a plugin must show the same name.
+it('names a project the way the sidebar does and keeps the alias for plugins', async () => {
+  fixtures.workdirs = [{ path: '/work/repo', exists: true }, { path: '/work/plain', exists: true }];
+  fixtures.aliases = [
+    { projectKey: 'local:/work/repo', alias: 'My Project' },
+    { projectKey: 'local:/work/other', alias: 'Other Project' },
+  ];
+  const result = await slot.handle('plugin', { kind: 'list', targetKind: 'project' }, () => {});
+  expect(result).toEqual({ targets: [
+    { kind: 'project', id: '/work/repo', label: 'My Project', detail: '/work/repo', alias: 'My Project' },
+    { kind: 'project', id: '/work/plain', label: 'plain', detail: '/work/plain' },
+  ] });
+});
+
+// Losing the names must never lose the projects: an unreadable alias table degrades
+// to directory names instead of failing the whole candidate list.
+it('falls back to the directory name when project aliases cannot be read', async () => {
+  fixtures.workdirs = [{ path: '/work/repo', exists: true }];
+  fixtures.aliasError = new Error('project aliases unavailable');
+  expect(await listPluginTargetCandidates('project')).toEqual([
+    { id: '/work/repo', label: 'repo', detail: '/work/repo' },
+  ]);
 });

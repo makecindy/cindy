@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
+import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
 import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation,
@@ -16,7 +17,7 @@ import { getCurrentUserId, getDeviceId, getAuthState, getActiveAuthRealm } from 
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
+import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
@@ -481,6 +482,76 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
     ownerDeviceId: proof.hostDeviceId, active: true as const };
 }
 
+const AGENT_NET_EXECUTOR_PROOF_WAIT_MS = 1_500;
+
+/**
+ * When O sends `delegate: grant` over LAN right after POST /grants, the LAN RPC
+ * can arrive ahead of the cloud relay's directory push. Wait briefly for shares
+ * already known to use Agent-Net before falling back to an HTTP check; return
+ * null synchronously when no relay wait applies (e.g. pure V1 legacy shares).
+ */
+export function waitAgentNetProviderExecutorProof(
+  input: SharingExecutorInput,
+  generation: string | undefined,
+  signal?: AbortSignal,
+): Promise<ReturnType<typeof agentNetProviderExecutorProof>> | null {
+  if (signal?.aborted || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
+    || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
+  const route = agentNetSharingRoute('provider-share', input.shareId);
+  if (route?.retired || route?.memberId) return null;
+  const capturedOwner = owner(), selection = agentNetSelectionKey();
+  const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const assertCurrent = () => {
+    capturedOwner.guard();
+    if (session !== capturedOwner || agentNetSelectionKey() !== selection
+      || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new Error('AGENT_NET_OWNER_CHANGED');
+  };
+  const hasLiveRelay = () => {
+    const currentRoute = agentNetSharingRoute('provider-share', input.shareId);
+    if (currentRoute?.retired || currentRoute?.memberId) return false;
+    const live = currentRoute ? owner().sockets.get(connectionKey(currentRoute)) : undefined;
+    if (live) {
+      return !live.api.delegation && live.socket.relayConnected?.() === true;
+    }
+    const active = currentAgentNetClient();
+    const primary = active && (!currentRoute || currentRoute.rootPublicKey === active.rootPublicKey
+      && currentRoute.networkId === active.certificate.networkId) ? active : null;
+    return !!primary && !primary.delegation && agentNetRelayConnected() === true;
+  };
+  if (!hasLiveRelay()) return null;
+  const immediate = agentNetProviderExecutorProof(input, generation);
+  if (immediate && (generation === undefined || immediate.generation === generation)) {
+    return Promise.resolve(immediate);
+  }
+  if (!route && !immediate && agentNetAllowsLegacy()) return null;
+  return (async () => {
+    const deadline = performance.now() + AGENT_NET_EXECUTOR_PROOF_WAIT_MS;
+    while (performance.now() < deadline && !signal?.aborted) {
+      assertCurrent();
+      if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
+        || !readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
+      await new Promise<void>((resolve) => {
+        const onAbort = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 25);
+        timer.unref?.();
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      if (signal?.aborted) break;
+      // A whole switch can finish between ticks. Never inspect or pin a proof
+      // from the replacement owner/relay, even when it is already healthy.
+      assertCurrent();
+      if (!readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
+      const found = agentNetProviderExecutorProof(input, generation);
+      if (found && (generation === undefined || found.generation === generation)) return found;
+    }
+    signal?.throwIfAborted();
+    return null;
+  })();
+}
+
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
 export function hasAgentNetProviderGuestRoute(shareId: string, memberId: string, ownerDeviceId: string): boolean {
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
@@ -785,6 +856,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
             guestSubject: route.v === 3 ? 'guest:' + business(state, route).options.signer.identity.signingKey : agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), route.region) } });
         state.leases.add(lease);
       }
+      const diagnostic = createAgentNetSharingDiagnostics({ ...route, role: route.memberId ? 'guest' : 'host' });
       scoped = new DeviceLinkClient({ ...target.options, scopedPeersOnly: true, frameAuth: undefined, directRuntime: undefined,
         getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net' + (lease ? '/guest' : '') + '/ws',
         transportAllowed: () => { try { guard(); return true; } catch { return false; } },
@@ -792,28 +864,58 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
         createWebSocket: async () => {
           guard();
           let api = member;
-          if (lease && identity) {
-            const delegation = await lease.acquire(); guard();
-            api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
-              createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+          let startedAt = Date.now();
+          let stage: 'acquire' | 'connect' = lease ? 'acquire' : 'connect';
+          diagnostic({ stage, outcome: 'started' });
+          try {
+            if (lease && identity) {
+              const delegation = await lease.acquire(); guard();
+              diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
+              api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
+                createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+            }
+            if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
+            stage = 'connect'; startedAt = Date.now();
+          } catch (error) {
+            diagnostic({ stage, outcome: 'failed', error, startedAt }); throw error;
           }
-          if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
-          const socket = await openScopedAgentNetAppSocket(api, guard); guard();
-          const live = { api, socket }; state.sockets.set(key, live);
+          // The callback exists before open; its lease snapshot belongs to that
+          // exact network connection, including a replacement not yet committed.
+          const live = { api };
+          let socket: Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+          try { socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, serverReason, _localReason, grant) => {
+            diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode, serverReason });
+          }); guard(); }
+          catch (error) { diagnostic({ stage, outcome: 'failed', error, grant: api.delegation, startedAt }); throw error; }
+          diagnostic({ stage, outcome: 'ok', grant: api.delegation, startedAt });
+          state.sockets.set(key, Object.assign(live, { socket }));
           let renewal: ReturnType<typeof setTimeout> | undefined, ended = false;
           const schedule = (retry = false) => {
             if (ended || !lease || !identity || !live.api.delegation) return;
             renewal = setTimeout(() => { void renew(); }, retry ? 5000 : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000)); renewal.unref();
           };
           const renew = async () => {
+            let startedAt = Date.now(), grant = live.api.delegation;
+            let stage: 'renew' | 'replace' = 'renew';
             try {
               guard(); if (ended || state.sockets.get(key) !== live || !lease || !identity) return;
+              diagnostic({ stage, outcome: 'started', grant: live.api.delegation });
               const delegation = await lease.acquire(); guard(); if (ended || state.sockets.get(key) !== live) return;
+              grant = delegation;
+              diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
+              stage = 'replace'; startedAt = Date.now();
               const next = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, live.api.transport);
-              await socket.replaceClient(next); guard(); live.api = next; schedule();
-            } catch { if (!ended && state.sockets.get(key) === live) schedule(true); }
+              await socket.replaceClient(next); guard(); live.api = next;
+              diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt }); schedule();
+            } catch (error) { if (!ended && state.sockets.get(key) === live) {
+              diagnostic({ stage, outcome: 'failed', grant, activeGrant: stage === 'replace' ? live.api.delegation : undefined,
+                error, startedAt, retryMs: 5000 }); schedule(true);
+            } }
           };
-          schedule(); socket.once('close', () => { ended = true; if (renewal) clearTimeout(renewal); });
+          schedule(); socket.once('close', (closeCode: number) => {
+            diagnostic({ stage: 'close', outcome: 'closed', grant: live.api.delegation, closeCode });
+            ended = true; if (renewal) clearTimeout(renewal);
+          });
           return socket;
         } });
       if (lease) leaseOf.set(scoped, lease);

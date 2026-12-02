@@ -293,6 +293,8 @@ interface OwnerRuntime {
   }>;
   /** Actual account failures outrank optimistic cached quota for new assignments. */
   quotaCooling: Map<string, Record<string, number>>;
+  /** Account-wide cooldowns caused by auth errors (distinguished from transient overload cooling). */
+  authCoolingUntil: Map<string, number>;
   /**
    * Recent overload holdoff for proactive `plan-exhausted` failovers, keyed by `provider:accountId`
    * and normalized model scope. Separate from the 2-minute hard cooldown (`quotaCooling`).
@@ -422,6 +424,7 @@ function currentRuntime(): OwnerRuntime {
       storedLoginReadSeq: 0,
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
+      authCoolingUntil: new Map(),
       overloadProbation: new Map(),
       codexModels: new Map(),
       codexModelFlights: new Map(),
@@ -1707,6 +1710,14 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
     ? poolDispatchOrder(found.ref.providerId, [...groupedNative, ...apiItems])
     : groupedNative;
   return all;
+}
+
+/** Synchronous check of whether a pooled subscription account is currently in failure/limit cooling for a model. */
+export function isSubscriptionPoolAccountCooling(providerId: string, accountId: string, model?: string): boolean {
+  const found = poolFor(providerId);
+  if (!found || found.off) return false;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
+  return accountCooling(currentRuntime(), found.kind, accountId, model) !== undefined;
 }
 
 /** The account this task is bound to in a provider's pool (its saved `task:` binding), if any. */
@@ -3195,7 +3206,7 @@ export interface SubscriptionAccountLease {
  * binding or advancing either cursor. Quota previews deliberately remain separate. */
 export async function readSubscriptionPoolScheduling(
   providerId: string, model: string,
-  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind } = {},
+  options: { remote?: boolean; ownComputer?: boolean; capability?: 'image.generate'; agent?: AgentKind; excludeCreditsFallback?: boolean } = {},
 ): Promise<SubscriptionPoolScheduling | null> {
   let summary: SubscriptionPoolScheduling | null = null;
   await acquireSubscriptionAccount(providerId, model, [], false, {
@@ -3222,6 +3233,7 @@ interface AccountAcquireOptions {
      * quota left may take it. Without this, credits-only accounts are a last resort for new picks.
      */
     planQuotaOnly?: boolean;
+    excludeCreditsFallback?: boolean;
     /** Only check that the policy can select an account (throws otherwise); reserve nothing, return null. */
     dryRun?: boolean;
     /** Internal read-only projection, delivered only with dryRun before admission errors. */
@@ -3409,13 +3421,15 @@ export async function acquireSubscriptionAccount(
     const freshBlockedBinding = freshBlockReason !== null;
     // Leaving an account that could still spend credits only pays off for an account with plan quota.
     const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
-    const buildMembers = (rebind: boolean, credits: boolean) => group.map((a) => {
+    const buildMembers = (rebind: boolean, credits: boolean) => {
+      const now = Date.now();
+      return group.map((a) => {
       const api = provider === 'openai' ? apiKeyPoolMember(a.id) : undefined;
       if (api) {
         const usable = !planQuotaOnly && apiAllowed(api.connectionId, !!boundFork && a.id === pinnedTarget);
-        return { ...a, key: a.id, usable, auth: { authenticated: usable } as AuthState,
-          unavailable: !usable, loggingIn: false, cooling: undefined,
-          usage: providerGroupMemberUsageState({}, undefined, Date.now(), agent),
+        return { ...a, key: a.id, isApiKey: true, usable, auth: { authenticated: usable } as AuthState,
+          unavailable: !usable, loggingIn: false, cooling: undefined, planQuotaCooling: false,
+          usage: providerGroupMemberUsageState({}, undefined, now, agent),
           running: state.running.get(keyOf(provider, a.id))?.size ?? 0, limit: effectiveConcurrencyLimit(a) };
       }
       const imported = provider === 'openai' ? readLegacyCodexProviderId(a.id) : undefined;
@@ -3425,7 +3439,7 @@ export async function acquireSubscriptionAccount(
       const usage = providerGroupMemberUsageState(
         info?.usage ?? {},
         provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model,
-        Date.now(),
+        now,
         provider === 'openai' ? 'codex' : 'claude-code',
       );
       const loggingIn = [...state.logins].some(
@@ -3433,11 +3447,28 @@ export async function acquireSubscriptionAccount(
       );
       const cooling = !control && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
         ? accountCooling(state, provider, a.id, model) : undefined;
-      const overloadHold = !control && planQuotaOnly && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
+      const baseAdmissible = !loggingIn && info?.auth.authenticated === true
+        && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
+        && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
+        && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
+        && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
+          remote: options.remote === true, ownComputer: options.ownComputer === true,
+          newRoute: (!binding || rebind) && !options.resuming,
+        }) === true);
+      const authCooled = cooling !== undefined
+        && accountProfilePeers(state, provider, a.id).some(peer => (state.authCoolingUntil.get(keyOf(provider, peer)) ?? 0) > now);
+      // An authenticated ChatGPT account with plan quota remaining that is only in brief
+      // non-limit (overload) cooling must not trigger a fallback to spend credits on an
+      // exhausted sibling account and pin tasks onto it.
+      const planQuotaCooling = provider === 'openai' && !control && !a.paused && baseAdmissible
+        && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled;
+      const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
       return {
         ...a,
         cooling,
+        planQuotaCooling,
+        isApiKey: false,
         paused: control ? false : a.paused,
         key: a.id,
         accountKey: known?.auth.authenticated && !known.unavailable ? known.accountKey : undefined,
@@ -3447,15 +3478,8 @@ export async function acquireSubscriptionAccount(
         usage,
         // A used-up ChatGPT plan window does not prove upstream rejects the request (it may spend
         // credits), so with `credits` such an account stays admissible; real failures still cool it.
-        usable: !loggingIn && info?.auth.authenticated === true && (control || ((!usage.limited
-          || (provider === 'openai' && credits)) && !cooling && !overloadHold))
-          && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
-          && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
-          && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
-          && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
-            remote: options.remote === true, ownComputer: options.ownComputer === true,
-            newRoute: (!binding || rebind) && !options.resuming,
-          }) === true),
+        usable: baseAdmissible && (control || ((!usage.limited
+          || (provider === 'openai' && credits)) && !cooling && !overloadHold)),
         running: state.running.get(keyOf(provider, a.id))?.size ?? 0,
         // Control leases reserve no slot. Pinned tasks never re-pick, so the limit only gates new assignments.
         limit: control ? Number.POSITIVE_INFINITY : effectiveConcurrencyLimit(a),
@@ -3465,6 +3489,7 @@ export async function acquireSubscriptionAccount(
         headroom: usage.headroom,
       };
     });
+    };
     // Reopening an old task without a recorded binding must keep its original default home.
     if (binding && options.accountId && binding.accountId !== options.accountId)
       throw new Error('The task subscription account changed');
@@ -3482,7 +3507,12 @@ export async function acquireSubscriptionAccount(
     const groupCandidates = (entries: typeof members) => ({ ...accountCandidates(state, provider, entries, candidateOptions),
       keepUnknownQuota: options.includeApiKeys === true && provider === 'openai' && apiKeyPoolMembers(selectionProvider).length > 0 });
     let grouped = groupCandidates(members);
+    // Do not fall back to spending credits on an exhausted account when another account still
+    // has plan quota left and is merely at its concurrency limit or in transient overload cooling.
+    const planQuotaProtected = routeMembersFull(grouped.candidates.filter(m => !m.isApiKey), grouped)
+      || members.some(m => m.planQuotaCooling);
     if (provider === 'openai' && !control && pinned === undefined
+      && !planQuotaProtected
       && routeSchedulingCandidates(grouped.candidates, strategy, grouped).length === 0) {
       const creditMembers = buildMembers(rebinding, true);
       const creditGroup = groupCandidates(creditMembers);
@@ -3499,7 +3529,7 @@ export async function acquireSubscriptionAccount(
           if (flight && state.cache.get(key)?.quotaPending) trackRead(flight.promise);
         }
       }
-      if (!planQuotaOnly && pendingReads.size === 0) {
+      if (!planQuotaOnly && !options.excludeCreditsFallback && pendingReads.size === 0) {
         members = creditMembers;
         grouped = creditGroup;
       }
@@ -3742,6 +3772,9 @@ export async function acquireSubscriptionAccount(
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
       state.quotaCooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+      if (decision.cause === 'auth') {
+        state.authCoolingUntil.set(key, Math.max(state.authCoolingUntil.get(key) ?? 0, until));
+      }
       persistCooling(state);
       if (decision.cause === 'overload') {
         recordOverloadProbation(state, provider, selected, failedModel, now);
@@ -4039,6 +4072,7 @@ export async function runSubscriptionAccountCommand(
       await writeStoredAccountUsage(provider, id, null);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, id));
+      state.authCoolingUntil.delete(keyOf(provider, id));
       state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
     }
@@ -4250,6 +4284,7 @@ export async function runSubscriptionAccountCommand(
       await clearSubscriptionAccountCooling(provider, accountId);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, accountId));
+      state.authCoolingUntil.delete(keyOf(provider, accountId));
       state.overloadProbation.delete(keyOf(provider, accountId));
       // A separate provider is named after its account once the official CLI confirms who it is.
       if (createdProviderId && verified.auth.identity?.trim()) {
@@ -4465,6 +4500,7 @@ async function changeAccountPlacement(
     await writeStoredAccountUsage(kind, id, null);
     assertOwner(state);
     state.quotaCooling.delete(keyOf(kind, id));
+    state.authCoolingUntil.delete(keyOf(kind, id));
     state.overloadProbation.delete(keyOf(kind, id));
     await clearSubscriptionAccountCooling(kind, id);
   }
