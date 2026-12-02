@@ -270,6 +270,30 @@ describe('contextSheetMediaUploadCandidates', () => {
     expect(imageManipulator.manipulate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['DNG 缺失 size 字段', 'RAW_UNKNOWN.dng', () => fileSystem.getInfoAsync.mockResolvedValue({ exists: true })],
+    ['HEIC stat 抛错', 'IMG_UNKNOWN.HEIC', () => fileSystem.getInfoAsync.mockRejectedValue(new Error('stat failed'))],
+  ] as const)('无法确认文件体积时按不安全 fail-closed 跳过 ImageManipulator(%s)', async (_label, filename, setupStat) => {
+    const localUri = `file:///photos/${filename}`;
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue({ localUri, width: 4032, height: 3024 });
+    setupStat();
+
+    const [candidate] = contextSheetMediaUploadCandidates([
+      asset({ filename, uri: `ph://${filename}`, width: 4032, height: 3024 }),
+    ]);
+    await expect(candidate.resolve!()).resolves.toEqual({
+      uri: localUri,
+      name: filename,
+      mimeType: 'application/octet-stream',
+      size: 0,
+      width: 4032,
+      height: 3024,
+      skipPreprocess: true,
+    });
+    expect(imageManipulator.manipulate).not.toHaveBeenCalled();
+    expect(fileSystem.getInfoAsync).toHaveBeenCalledTimes(1);
+  });
+
   it('cleanupLocalUris 仅清理转码生成的缓存 JPEG,绝不删除相册原图', async () => {
     mediaLibrary.getAssetInfoAsync
       .mockResolvedValueOnce({ localUri: 'file:///photos/RAW_001.dng', width: 4032, height: 3024 })

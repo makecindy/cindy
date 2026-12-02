@@ -207,19 +207,21 @@ async function getAssetInfoWithTimeout(assetId: string): Promise<MediaLibrary.As
  * 转 JPEG 的同一次 manipulate 里顺带把长边压到上传上限(见 mobileImagePreprocess),
  * 避免「先转码再降采样」两次有损编码;optimized=true 告知调用方不必再 preprocess。
  */
-async function statLocalFileSize(uri: string): Promise<number> {
+async function statLocalFileSize(uri: string): Promise<number | null> {
   try {
     const { getInfoAsync } = await import('expo-file-system/legacy');
     const info = await getInfoAsync(uri);
-    return info.exists && typeof info.size === 'number' && Number.isFinite(info.size) ? info.size : 0;
+    return info.exists && typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0
+      ? info.size
+      : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 
 export async function resolveContextSheetMediaAssetForUpload(
   asset: ContextSheetMediaAsset,
-): Promise<{ uri: string; filename: string; width?: number; height?: number; size?: number; optimized?: boolean }> {
+): Promise<{ uri: string; filename: string; width?: number; height?: number; size?: number | null; optimized?: boolean }> {
   let info: MediaLibrary.AssetInfo | undefined;
   try {
     info = await getAssetInfoWithTimeout(asset.id);
@@ -237,7 +239,7 @@ export async function resolveContextSheetMediaAssetForUpload(
     return { filename: asset.filename, uri, width, height };
   }
   const size = await statLocalFileSize(uri);
-  if (size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
+  if (size == null || size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
     return { filename: asset.filename, uri, width, height, size };
   }
   const context = ImageManipulator.manipulate(uri);

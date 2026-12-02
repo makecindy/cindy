@@ -12,13 +12,15 @@ import { resolveContextSheetMediaAssetForUpload, type ContextSheetMediaAsset } f
 
 let batchSequence = 0;
 
-async function statLocalFileSize(uri: string): Promise<number> {
+async function statLocalFileSize(uri: string): Promise<number | null> {
   try {
     const { getInfoAsync } = await import('expo-file-system/legacy');
     const info = await getInfoAsync(uri);
-    return info.exists && typeof info.size === 'number' && Number.isFinite(info.size) ? info.size : 0;
+    return info.exists && typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0
+      ? info.size
+      : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 
@@ -63,17 +65,17 @@ export function contextSheetMediaUploadCandidates(
           height: resolved.height,
         }, index);
         if (candidate.resolve) {
-          // 与 preprocess 共享 30 MiB 整图解码上限:超大 RAW/DNG/TIFF/HEIC 不进 ImageManipulator,
-          // 避免整图解码触发 OOM 强杀,按原文件直传。
-          const sourceSize = resolved.size && resolved.size > 0
+          // 与 preprocess 共享 30 MiB 整图解码上限(体积未知时同样 fail-closed):
+          // 超大或无法确认体积的 RAW/DNG/TIFF/HEIC 不进 ImageManipulator,避免整图解码 OOM。
+          const sourceSize = resolved.size !== undefined
             ? resolved.size
             : await statLocalFileSize(resolved.uri);
-          if (sourceSize > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
+          if (sourceSize == null || sourceSize > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
             return {
               uri: candidate.uri,
               name: candidate.name,
               mimeType: 'application/octet-stream',
-              size: sourceSize,
+              size: sourceSize ?? 0,
               width: resolved.width,
               height: resolved.height,
               skipPreprocess: true,

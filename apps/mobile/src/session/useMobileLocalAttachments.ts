@@ -184,11 +184,11 @@ export function useMobileLocalAttachments(
   const disposedRef = useRef(false);
   /** 本 hook 拥有的 WebView 粘贴缓存；注册持久缩略图后或卸载时统一回收。 */
   const pastedImageLocalUrisRef = useRef(new Set<string>());
-  /** 预览仍引用原 URI 的已上传候选:卸载时按各自 cleanupLocalUris 回收,避免误删非自有原图。 */
-  const deferredCleanupEntriesRef = useRef<Array<{
+  /** 预览仍引用原 URI 的已上传候选(按 attachmentId 索引):预览移除/发出或卸载时经各自 cleanupLocalUris 回收。 */
+  const deferredCleanupEntriesRef = useRef(new Map<string, {
     uris: readonly string[];
     cleanup: (uris: readonly string[]) => Promise<void>;
-  }>>([]);
+  }>());
   const cleanupPastedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
     await deleteLocalUris(uris);
     for (const uri of uris) pastedImageLocalUrisRef.current.delete(uri);
@@ -354,7 +354,7 @@ export function useMobileLocalAttachments(
           // preview before deleting their source; ordinary files have no URI preview.
           void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         } else {
-          deferredCleanupEntriesRef.current.push({ uris: localUris, cleanup: candidate.cleanupLocalUris });
+          deferredCleanupEntriesRef.current.set(attachment.id, { uris: localUris, cleanup: candidate.cleanupLocalUris });
         }
       }
     },
@@ -432,7 +432,8 @@ export function useMobileLocalAttachments(
   useEffect(() => () => {
     disposedRef.current = true;
     controller.dispose();
-    const deferredCleanups = deferredCleanupEntriesRef.current.splice(0);
+    const deferredCleanups = [...deferredCleanupEntriesRef.current.values()];
+    deferredCleanupEntriesRef.current.clear();
     for (const entry of deferredCleanups) {
       const releasable = entry.uris.filter((uri) => !controller.isRetainingUri(uri));
       if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
@@ -676,6 +677,12 @@ export function useMobileLocalAttachments(
     getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.localId === localId)?.[0],
     releaseUploadedSources: (ids) => {
       for (const id of ids) {
+        const deferred = deferredCleanupEntriesRef.current.get(id);
+        if (deferred) {
+          deferredCleanupEntriesRef.current.delete(id);
+          const releasable = deferred.uris.filter((uri) => !controller.isRetainingUri(uri));
+          if (releasable.length > 0) void deferred.cleanup(releasable).catch(() => undefined);
+        }
         const source = uploadedSourcesRef.current.get(id);
         if (!source) continue;
         uploadedSourcesRef.current.delete(id);
