@@ -326,6 +326,7 @@
     "nextAgentSwitch": "Berikutnya beralih ke {{agent}} · {{model}}",
     "nextModelSelection": "Berikutnya · {{model}}",
     "createFailedTitle": "Gagal membuat sesi",
+    "fileUploadFailed": "Tidak dapat mengunggah “{{name}}”. {{reason}}",
     "createFailedDefault": "Gagal membuat sesi.",
     "createFailedNotice": "Gagal membuat sesi: {{message}}",
     "backToEdit": "Kembali ke mode ubah",
