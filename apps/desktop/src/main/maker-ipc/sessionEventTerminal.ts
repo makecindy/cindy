@@ -181,6 +181,12 @@ export function finishSessionTerminalEvent(
     groupLaneInputClientId,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
+  // 被压住 / 暂存的终态不是产品终态：这一轮还没结束，刚登记的回合外补发资格要作废，否则退避
+  // 或换电脑期间的迟到文字会被当成这次派活的结果补发。被压住的终态最终 surface 时由
+  // settleDeferredOrcaWorkerTerminal 用同一份 capture 放回来；换成成功、旧终态 discard 则不再恢复。
+  // capture 与这几处判断之间没有 await，都在同一次事件投递里同步完成。
+  const revokeHeldWorkerTerminal = () =>
+    deps.orcaTeamServiceForEvents?.revokeOutOfTurnWorkerTarget(session.id, workerTerminalCapture);
   const terminalOwner =
     event.type === 'done' || isTerminalTurnErrorEvent(event)
       ? captureProductTurnFailureOwner(session, event, eventAgentMeta, prepared.pluginTargetInputIds)
@@ -406,6 +412,7 @@ export function finishSessionTerminalEvent(
             capture: workerTerminalCapture,
           }, groupTerminal);
           providerGroupHeldWorkerTerminal = true;
+          revokeHeldWorkerTerminal();
         }
       } else {
         onTurnErrorEvent(
@@ -634,11 +641,7 @@ export function finishSessionTerminalEvent(
         deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true,
     });
     if (skipWorkerTerminal) {
-      // 被抑制的终态不是产品终态：这一轮还没结束（auto-resume 仍拥有这次失败），
-      // 刚登记的回合外补发资格要作废，否则退避期间的迟到文字会被当成这次派活的结果补发。
-      // capture 与这个判断之间没有 await，两者都在同一次事件投递里同步完成，
-      // 不会有片段插在中间被误丢。
-      deps.orcaTeamServiceForEvents?.revokeOutOfTurnWorkerTarget(session.id, workerTerminalCapture);
+      revokeHeldWorkerTerminal();
     }
     if (!skipWorkerTerminal && providerGroupDoneHoldId !== null && deps.stashProviderGroupHeldWorkerTerminal) {
       // A missed error callback can be reconstructed by the coordinator from
@@ -654,6 +657,7 @@ export function finishSessionTerminalEvent(
           diagnostic: workerTerminalDiagnostic, capture: workerTerminalCapture,
         }, groupTerminal);
         providerGroupHeldWorkerTerminal = true;
+        revokeHeldWorkerTerminal();
         recoveryOwnsUnsuccessfulBoundary = true;
         deferUnsuccessfulProductTurn();
       }
