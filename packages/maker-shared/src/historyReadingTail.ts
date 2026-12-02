@@ -4,7 +4,6 @@ import type { HistoryMessageSource, HistoryViewItem } from './historyView.js';
 export interface HistoryReadingTail {
   clientId?: string;
   storedId?: string;
-  time?: number;
   /** Last known client identity before the chosen endpoint. */
   precedingClientId?: string;
   /** Last known stored identity before the chosen endpoint. */
@@ -13,11 +12,13 @@ export interface HistoryReadingTail {
   range?: { key: string; firstId: string; count: number };
 }
 
-type TailRow = Pick<HistoryMessageSource, 'clientId'> & Partial<Pick<HistoryMessageSource, 'id' | 'createdAt'>>;
+type TailRow = Pick<HistoryMessageSource, 'clientId'> & Partial<Pick<HistoryMessageSource, 'id'>>;
 
 function sameIdentity(a: HistoryReadingTail, b: HistoryReadingTail): boolean | undefined {
-  if (a.clientId && b.clientId) return a.clientId === b.clientId;
-  if (a.storedId && b.storedId) return a.storedId === b.storedId;
+  const client = a.clientId && b.clientId;
+  const stored = a.storedId && b.storedId;
+  if ((client && a.clientId === b.clientId) || (stored && a.storedId === b.storedId)) return true;
+  if (client || stored) return false;
 }
 
 function hasPredecessor(tail: HistoryReadingTail, earlier: HistoryReadingTail): boolean {
@@ -33,17 +34,15 @@ function carryOrder(tail: HistoryReadingTail, earlier: HistoryReadingTail): Hist
   };
   return {
     ...tail,
-    precedingClientId: earlier.clientId ?? earlier.precedingClientId ?? tail.precedingClientId,
-    precedingStoredId: earlier.storedId ?? earlier.precedingStoredId ?? tail.precedingStoredId,
+    precedingClientId: tail.precedingClientId ?? earlier.clientId ?? earlier.precedingClientId,
+    precedingStoredId: tail.precedingStoredId ?? earlier.storedId ?? earlier.precedingStoredId,
   };
 }
 
 function rowTail(row: TailRow): HistoryReadingTail {
-  const time = Date.parse(row.createdAt ?? '');
   return {
     clientId: row.clientId,
     ...(row.id && row.id !== row.clientId && !row.id.startsWith('history-live:') ? { storedId: row.id } : {}),
-    ...(Number.isFinite(time) ? { time } : {}),
   };
 }
 
@@ -57,7 +56,25 @@ function* outlineFromEnd<T extends HistoryMessageSource>(
   }
 }
 
-/** A collapsed range supplies the same endpoint before and after reading any of its details. */
+function outlineEndpoint<T extends HistoryMessageSource>(
+  leaf: HistoryViewItem<T> | undefined,
+  index = -1,
+): HistoryReadingTail | undefined {
+  if (!leaf) return;
+  const visible = leaf.type === 'messages' ? leaf.messages.at(index) : undefined;
+  const summary = leaf.type === 'work' ? leaf.summary
+    : visible && visible.clientId === leaf.deferred?.anchorClientId ? leaf.deferred : undefined;
+  if (!summary?.lastMessageId) return visible ? rowTail(visible) : undefined;
+  const end = summary.lastMessageId;
+  return {
+    ...(end.startsWith('history-live:')
+      ? { clientId: end.slice('history-live:'.length), precedingStoredId: summary.lastStoredMessageId }
+      : { storedId: end }),
+    range: { key: summary.key, firstId: summary.firstMessageId, count: summary.messageCount },
+  };
+}
+
+/** The outline and the rendered overlay supply order, never the device clock. */
 export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   outline: readonly HistoryViewItem<T>[] | undefined,
   sourceTail: TailRow | undefined,
@@ -67,63 +84,33 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   const raw = sourceTail ? rowTail(sourceTail) : undefined;
   const source = raw && sourcePredecessor ? carryOrder(raw, rowTail(sourcePredecessor)) : raw;
   const leaves = outline && outlineFromEnd(outline);
-  const leaf = leaves?.next().value;
-  if (!leaf) return source;
-
-  const visible = leaf.type === 'messages' ? leaf.messages.at(-1) : undefined;
-  const summary = leaf.type === 'work' ? leaf.summary
-    : visible?.clientId === leaf.deferred?.anchorClientId ? leaf.deferred : undefined;
-  const summaryEnd = summary?.lastMessageId;
-  let precedingClientId: string | undefined;
-  if (summaryEnd && leaf.type === 'work' && leaves) {
-    for (const earlier of leaves) {
-      if (earlier.type !== 'messages') continue;
-      precedingClientId = earlier.messages.at(-1)?.clientId;
-      break;
-    }
-  }
-  const ending = summary && summaryEnd
-    ? {
-        ...(summaryEnd.startsWith('history-live:')
-          ? { clientId: summaryEnd.slice('history-live:'.length), precedingStoredId: summary?.lastStoredMessageId }
-          : { storedId: summaryEnd }),
-        time: summary.endedAtMs,
-        range: { key: summary.key, firstId: summary.firstMessageId, count: summary.messageCount },
-        ...(precedingClientId ? { precedingClientId } : {}),
-      }
-    : visible ? rowTail(visible) : undefined;
+  const leaf = leaves?.next().value || undefined;
+  const endpoint = outlineEndpoint(leaf);
+  const prior = (leaf?.type === 'messages' ? outlineEndpoint(leaf, -2) : undefined)
+    ?? outlineEndpoint(leaves?.next().value || undefined);
+  const ending = endpoint && prior ? carryOrder(endpoint, prior) : endpoint;
   if (orderedOverlayTail) {
     const overlay = rowTail(orderedOverlayTail);
     return ending ? carryOrder(overlay, ending) : overlay;
   }
   if (!ending || !source) return ending ?? source;
 
-  // The raw row can add an identity and a closer predecessor to the same
-  // folded endpoint. Keep the range's time so hydration cannot advance it.
-  if (sameIdentity(source, ending) === true) {
-    return { ...carryOrder(source, ending), time: ending.time ?? source.time };
-  }
-  // The mirror may only contain part of the outline. Prefer known row order
-  // over time (live clocks can be clamped to the previous row's timestamp).
+  // A mirror row is useful only if it aliases the endpoint or its raw
+  // predecessor proves an append. Unordered mirror rows cannot displace it.
+  if (sameIdentity(source, ending) === true) return carryOrder(source, ending);
   if (hasPredecessor(ending, source)) return ending;
-  if (hasPredecessor(source, ending)
-    || (source.time !== undefined && ending.time !== undefined && source.time > ending.time)) {
-    return carryOrder(source, ending);
-  }
-  return ending;
+  return hasPredecessor(source, ending) ? carryOrder(source, ending) : ending;
 }
 
-/** Compare identities or an explicit outline predecessor, never a range's end time alone. */
+/** Only compare endpoints of freshly confirmed windows, never their display times. */
 export function historyReadingTailChanged(previous?: HistoryReadingTail, current?: HistoryReadingTail): boolean {
   if (!previous || !current) return false;
   const same = sameIdentity(previous, current);
-  if (same === true) return false;
-  // Outline order proves advancement even if live and stored timestamps differ.
+  if (same === true || hasPredecessor(previous, current)) return false;
   if (hasPredecessor(current, previous)) return true;
   const before = previous.range;
   const after = current.range;
   if (before && after && before.key === after.key && before.firstId === after.firstId
-    && after.count > before.count) return true;
-  if (previous.time !== undefined && current.time !== undefined && current.time < previous.time) return false;
+    && after.count !== before.count) return after.count > before.count;
   return same === false;
 }

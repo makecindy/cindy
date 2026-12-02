@@ -410,7 +410,7 @@ describe('MessageStream follow-latest lifecycle', () => {
     saveSessionScroll(sessionId, {
       windowAnchorKey: null, viewportTopKey: 'msg-older', restoreClientId: older.clientId,
       offset: 20, isNearBottom: false,
-      readingTail: { storedId: thought.id, time: Date.parse(thought.createdAt) },
+      readingTail: { storedId: thought.id },
     });
     const mounted = mountStream(sessionId);
     try {

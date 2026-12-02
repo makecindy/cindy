@@ -38,6 +38,42 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
 }
 
 describe('remote history preserves original folding', () => {
+  // #14561: stored replies can start before a preceding thinking range
+  // finishes. Only the source order is evidence of reading-tail movement.
+  it('uses folded source order rather than display times for reading bookmarks', async () => {
+    const question = row(0, 'user', 'Work');
+    const finishedAt = Date.parse(question.createdAt) + 10_000;
+    const thinking = { ...thought(1), content: { text: 'reasoning', finishedAt } };
+    const answer = row(2, 'assistant', 'Finished');
+    const rows = [question, thinking];
+    const { view, details } = harness(rows, false, true);
+    const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+    });
+    try {
+      await view.refresh();
+      expect(historyWorkSummaries(view.getSnapshot().items).at(-1)?.endedAtMs).toBe(finishedAt);
+      const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: window([question]).readingTail };
+      rows.push(answer);
+      await view.refresh();
+      const advanced = window([question]).readingTail;
+      expect(shouldRestoreMobileReadingPosition(saved, advanced)).toBe(false);
+      rows.pop();
+      await view.refresh();
+      // A future-dated raw row not in the history order must not win, and
+      // removing the reply returns to a known predecessor, not a new tail.
+      const stray = { ...row(3, 'assistant', 'Unordered'), createdAt: new Date(finishedAt + 1000).toISOString() };
+      const earlier = window([question, stray]).readingTail;
+      expect(earlier?.storedId).toBe(thinking.id);
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: advanced }, earlier)).toBe(true);
+      expect(details).not.toHaveBeenCalled();
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   // Unit regression for #14561: the same host history must restore a bookmark
   // after its lazy details are dropped, while a new source row in that same
   // group must still take the reader to the latest message.
@@ -196,7 +232,7 @@ describe('remote history preserves original folding', () => {
       await view.refresh();
       const current = window([question, stored]).readingTail;
       expect(current?.storedId).toBe(stored.id);
-      expect(current?.time).toBeGreaterThan(saved.readingTail!.time!);
+      expect(current?.clientId).toBe(saved.readingTail?.clientId);
       expect(shouldRestoreMobileReadingPosition(saved, current)).toBe(true);
     } finally {
       view.setActive(false);
