@@ -174,16 +174,22 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
       cache.refreshRequested = true;
       void read(cache, 'refresh');
     };
+    const refreshAfterReconnect = () => {
+      if (cache.refreshRequested && isWindowShown()) void read(cache, 'refresh');
+    };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.(hidden => {
       if (hidden || !isWindowShown()) return;
-      if (cache.refreshRequested) void read(cache, 'refresh');
+      if (cache.refreshRequested) refreshAfterReconnect();
       // The shared focus hook can claim its throttle while Main still reports
       // hidden. Gate native restore on real reads so that claim cannot suppress recovery.
       else if (cache.lastReadAt === null || Date.now() - cache.lastReadAt >= 30_000) void read(cache, 'open');
     });
+    // Either the native window or the document can become visible last.
+    document.addEventListener('visibilitychange', refreshAfterReconnect);
     window.addEventListener('online', online);
     return () => {
       window.removeEventListener('online', online);
+      document.removeEventListener('visibilitychange', refreshAfterReconnect);
       offHidden?.();
       cache.users--;
       if (cache.users) return;

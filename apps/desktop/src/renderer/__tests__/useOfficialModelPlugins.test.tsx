@@ -201,6 +201,26 @@ describe('official model discovery cache', () => {
     expect(hook.result.current.items).toEqual([item('restored')]);
   });
 
+  it('runs a deferred reconnect when document visibility follows native restore', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      renderHook(() => useOfficialModelPlugins(true, 'en'));
+      await flush();
+      visibility.mockReturnValue('hidden');
+      act(() => {
+        setWindowHidden(true);
+        window.dispatchEvent(new Event('online'));
+        setWindowHidden(false);
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue('visible');
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+      expect(read.mock.calls.map(([cursor]) => cursor)).toEqual([null, null]);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it('keeps an overlapping reconnect deferred if the window hides before the old read fails', async () => {
     let fail!: (error: Error) => void;
     read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
