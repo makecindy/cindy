@@ -46,6 +46,21 @@
 后续为官方 Discord 和飞书／Lark 提取共用的 Host 显式绑定控制器，让两者共用授权、取消和
 断线后核对服务端绑定的流程。
 
+### 无图形 Linux 的插件运行
+
+2026-12-03 在 Debian 13 ARM64 来宾上，用包含 [#14452](https://github.com/makecindy/cindy/pull/14452)
+的源码 `5dc12185975` 验证了 Chromium 156 原生沙箱。普通用户通过
+[Host 的 Chromium 探针](../../apps/host/src/plugins/chromium-readiness.ts)。
+[签名控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
+覆盖插件包上传、发起控制端批准以及拒绝其他控制端代批。
+
+沿用[已安装插件夹具](../../apps/host/scripts/plugins-installed.e2e.mjs)，在同一测试资料目录中分两个
+独立进程验证。第二个进程沿用原安装，批准状态、启用状态和插件 KV 均保留，两次经 Agent MCP
+调用插件声明的宿主工具 `cindy_helper.list_projects` 都返回同一个预置项目。回环和重启验证使用合成账号。
+
+**待实机验收。** 用专用账号登录正式 Host，从真实控制端安装并批准插件，由真实模型调用。断开控制端并
+有序重启整个 `cindy-host serve` 后，在同一账号和资料目录中复调，核对结果、批准状态和 KV。
+
 ### IM 代码审查后的状态与后续项
 
 六个渠道均已完成代码级审查，仍未进行真实平台实测，待同事实测。本轮逐条状态如下：
