@@ -57,6 +57,7 @@ import { cn } from '@/lib/utils';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
 import { toast } from '@/lib/toast';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { EffortQuickMenu, EFFORT_QUICK_MENU_SURFACE_CLASS, type EffortQuickMenuSpeed } from './EffortQuickMenu';
@@ -913,6 +914,8 @@ export interface ModelSelectorBaseProps {
   switchWaitingForCompaction?: boolean;
   /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
   toggleRequest?: number;
+  /** 可选快捷键提示（来自 useAppShortcutDisplay('open-model-picker')，仅在快捷键生效的输入框传入）。 */
+  shortcut?: string;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
   'data-setting-id'?: string;
@@ -1024,6 +1027,8 @@ export interface ModelSelectorBaseProps {
    * 不得从用于模型列表过滤的 vendorKey 推断。紧凑布局仅视觉收起，aria/title 保留完整语义。
    */
   agentIdentity?: ModelSelectorAgentIdentity;
+  /** A direct model pick still awaiting its acknowledgement, not a runtime mutation or an effort edit. */
+  optimisticModelSelection?: boolean;
   /** device-link 远程会话所属被控端 id;非空 = 列被控端的模型 + 退化为纯列表(不分供应商段)。 */
   deviceId?: string;
   /**
@@ -1534,8 +1539,6 @@ function ModelSelectorContentView({
   referencePricing: ModelPricingCatalog | null;
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
-  // 用途只是声明(§1.2 入口表)，面板行为各入口一致；留在参数里让漏写在编译期报错。
-  void purpose;
   const confirmDialog = useOptionalConfirmDialog();
   // 面板打开时请插件引擎刷新模型列表(或读取同账号其他电脑开放的插件引擎)，与供应商模型在同一时机自动刷新(冷却由 main 控制)。
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
@@ -4318,6 +4321,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
+            keepWidthSizer={purpose === 'route-source' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             // 选中插件模型或自定义智能路由(含进行中任务持续托管，非合并供应商路由)时，普通模型行不再同时显示选中底色。
             // 首行「跟随…」选中时，模型行(哪怕是解析出的同一个模型)不同时显示选中底色。
@@ -4864,6 +4868,7 @@ export function ModelSelector({
   switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
+  shortcut,
   onOpenRequestConsumed,
   pluginModels,
   modelGroups,
@@ -4879,6 +4884,7 @@ export function ModelSelector({
   draftModelPending = false,
   currentSelection,
   selectionPreparation,
+  optimisticModelSelection,
   onReconnectSource,
   effort,
   onModelChange,
@@ -5412,6 +5418,9 @@ export function ModelSelector({
   // 伙伴已保存的固定来源只有显式选择路由后才交给路由托管。
   const triggerRouting = resolveModelSelectorTriggerRouting({
     modelGroups,
+    // The host projects a newly staged route even while an older runtime mutation is pending.
+    // Only a direct model pick can supersede a route whose removal has not echoed back yet.
+    pendingSelection: !!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending,
     hasUnifiedSelect: !!onUnifiedSelect,
     providersOverride: !!providersOverride,
     sshCatalog: sshCodex !== undefined,
@@ -5459,19 +5468,18 @@ export function ModelSelector({
   const managedCustomCompactModelName = managedCustomActualModelName
     ? compactModelDisplayName(managedCustomActualModelName)
     : null;
-  const managedCustomDeferredEffort = managedCustomPendingSwitch
-    ? modelGroups?.managedMeta?.deferredEffort ?? null
-    : null;
+  const deferredRouteEffort = modelGroups?.managedMeta?.pendingSwitch ? modelGroups.managedMeta.deferredEffort : null;
+  const deferredRouteEffortLabel = deferredRouteEffort
+    ? t(`effortLevels.${deferredRouteEffort}`, { defaultValue: deferredRouteEffort })
+    : undefined;
   // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的；
   // 进行中已落地任务则始终写任务此刻真实生效的思考强度，避免与路由静态配置脱节。
   const routeTaskEffort = shownModelGroupRow && !isManagedCustomRoute ? modelGroups?.taskEffort?.value ?? null : null;
   const shownModelGroupEffortLabel = managedCustomSettled
     ? (managedCustomPluginEngine ? managedCustomPluginCompactEffort : effortLabel) ?? undefined
     : managedCustomPendingSwitch
-      ? (managedCustomDeferredEffort
-          ? t(`effortLevels.${managedCustomDeferredEffort}`, { defaultValue: managedCustomDeferredEffort })
-          : shownModelGroupRow?.effortLabel)
-      : routeTaskEffort
+      ? deferredRouteEffortLabel ?? shownModelGroupRow?.effortLabel
+      : modelGroups?.managedMeta?.pendingSwitch ? deferredRouteEffortLabel : routeTaskEffort
         ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
         : shownModelGroupRow?.effortLabel;
   const shownModelGroupFullEffortLabel = managedCustomSettled
@@ -5547,7 +5555,25 @@ export function ModelSelector({
       selection.effort ? modelEffortLabel(t, model, selection.effort) : null,
       selection.fastMode ? t(selection.fastMode === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.meta.fastBadge') : null].filter(Boolean).join(' · ');
   };
-  const pendingSelectionTitle = silentSwitchAgent && currentAgentKind
+  const pendingRouteTitle = shownModelGroupRow && modelGroups?.managedMeta?.pendingSwitch
+    ? [shownModelGroupRow.name, deferredRouteEffortLabel,
+        t('modelGroups.picker.routeDecides', { name: modelGroups.managedMeta.routeName })].filter(Boolean).join(' · ')
+    : null;
+  const pluginEngineModelLabel = (knownName: string | null | undefined, pluginModelId: string): string =>
+    knownName ?? (!pluginModelId || pluginModelId === PLUGIN_ENGINE_DEFAULT_MODEL
+      ? t('newChat.pluginEngines.defaultModel')
+      // An unavailable engine or an undiscovered model must not expose an internal ID.
+      : t('newChat.modelSelector.trigger.unresolved'));
+  const currentRouteDescription = !pendingRouteTitle ? null : pluginEngineSession
+    ? [pluginEngineSession.engineName, pluginEngineModelLabel(
+        pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId), pluginEngineSession.modelId,
+      )].join(' · ')
+    : currentSelection ? describeSelection(currentSelection) : null;
+  const pendingSelectionTitle = pendingRouteTitle
+    ? currentRouteDescription
+      ? t('newChat.modelSelector.trigger.currentAndNext', { current: currentRouteDescription, next: pendingRouteTitle })
+      : pendingRouteTitle
+    : silentSwitchAgent && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
         next: `${silentSwitchAgent.label} · ${displayLabel}`,
@@ -5623,11 +5649,7 @@ export function ModelSelector({
     ? pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId) ?? null
     : null;
   const triggerEngineModelLabel = triggerEngine
-    ? triggerEngineKnownModelName
-      ?? (!triggerEngine.modelId || triggerEngine.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
-        ? t('newChat.pluginEngines.defaultModel')
-        // 引擎已不在或还没报告这个模型：不把内部 id 当名字显示。
-        : t('newChat.modelSelector.trigger.unresolved'))
+    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
     : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine
@@ -5642,7 +5664,7 @@ export function ModelSelector({
     : activePluginModel
     ? `${activePluginModel.name} · ${activePluginModel.pluginName}`
     : shownModelGroupRow
-      ? (managedCustomSettled
+      ? pendingSelectionTitle ?? (managedCustomSettled
           ? [shownModelGroupRow.name, managedCustomActualModelName, shownModelGroupFullEffortLabel].filter(Boolean).join(' · ')
           : [shownModelGroupRow.name, shownModelGroupRow.hint].filter(Boolean).join(' · '))
       : triggerTitleBase;
@@ -5799,7 +5821,7 @@ export function ModelSelector({
         label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
         title: taskHint,
         efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
-        effort: (managedCustomDeferredEffort ?? uniform ?? 'medium') as Effort,
+        effort: (deferredRouteEffort ?? uniform ?? 'medium') as Effort,
         recommended: (uniform ?? null) as Effort | null,
         recommendedLabel: routeDefaultLabel,
         labelOf: routeLabelOf,
@@ -5991,7 +6013,18 @@ export function ModelSelector({
     warmRemoteModelCatalogs(triggerWarmKeys);
   }, [disabled, switching, triggerWarmKeys]);
 
-  const trigger = (
+  const triggerSummaryLine = draftModelWarning
+    ? draftModelWarning
+    : followResolved
+      ? `${triggerTitle} · ${fallbackOption?.badge}`
+      : triggerTitle;
+  const triggerNativeTitle = draftModelWarning ?? [
+    followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
+    modelDescription,
+  ].filter(Boolean).join('\n');
+  const useShortcutTip = Boolean(shortcut && morphEnabled);
+
+  const triggerButton = (
     <button
       data-setting-id={settingId}
       // 界面检查(scripts/ui-page/audit.mjs)按它核对字段最窄宽度(MODEL_FIELD_MIN_WIDTH_PX)。
@@ -6006,10 +6039,7 @@ export function ModelSelector({
       onClick={morphEnabled ? () => handleOpenChange(!openRef.current) : undefined}
       aria-expanded={open && !disabled}
       aria-haspopup="listbox"
-      title={draftModelWarning ?? [
-        followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
-        modelDescription,
-      ].filter(Boolean).join('\n')}
+      title={useShortcutTip ? undefined : triggerNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
         isFieldTrigger
@@ -6432,6 +6462,34 @@ export function ModelSelector({
         )}
       />
     </button>
+  );
+
+  const trigger = useShortcutTip ? (
+    <Tip
+      text={
+        !draftModelWarning && modelDescription ? (
+          <span className="flex flex-col gap-0.5">
+            <span className="inline-flex items-center justify-between gap-2 font-medium">
+              <span>{triggerSummaryLine}</span>
+              <TooltipShortcutKbd shortcut={shortcut} />
+            </span>
+            <span className="text-[color-mix(in_srgb,var(--tooltip-text)_82%,transparent)]">
+              {modelDescription}
+            </span>
+          </span>
+        ) : (
+          triggerSummaryLine
+        )
+      }
+      shortcut={!draftModelWarning && modelDescription ? undefined : shortcut}
+      side="top"
+      controlledOpen={open || keepOpenForAgentSwitch ? false : undefined}
+      contentClassName="max-w-[320px] whitespace-normal break-words text-left"
+    >
+      {triggerButton}
+    </Tip>
+  ) : (
+    triggerButton
   );
 
   const content = pluginEngineSession && pluginEngineSessionActive ? (
