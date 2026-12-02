@@ -4752,6 +4752,60 @@ describe('AgentIslandService native publishing', () => {
     ]);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：AgentIslandService.handleAgentEvent / setSessionBackgroundWork /
+  //   notifyQueueEmptied；getSessionActivitySnapshots 是转给其他电脑与手机任务列表的活动(phase)。
+  // - Bug 依据：2026-12-03 远程控制一台电脑上的插件引擎任务，任务里显示「正在后台继续工作…」，
+  //   侧栏那一行却不显示运行中。后台工作信号只在变化时发一次，到达时这一轮还没收尾就被丢掉，
+  //   随后的收尾把任务定成完成，直到后台工作结束都不再改回来。
+  // - 现有覆盖缺口：state.test 的插件引擎用例只覆盖「先收尾、后来信号」的顺序。
+  // - 最小失败输入：收尾被推迟时到来的后台工作信号，再补发收尾；tier=unit。
+  it.each([
+    ['still working', true, 'running'],
+    ['stopped before the turn ended', false, 'completed'],
+  ] as const)(
+    'lets plugin engine work signalled before a deferred turn end show once the turn ends (%s)',
+    async (_label, workingAfterTurnEnd, phase) => {
+      const { AgentIslandService } = await import('../service.js');
+      let deferCompletion = true;
+      const publish = vi.fn((state: AgentIslandDisplayState) => state.visible);
+      const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish, playSound },
+      });
+      service.setCompletionDeferResolver(() => deferCompletion);
+      syncEnabledForTest(service, publish);
+      service.setSoundSettings({
+        enabled: true,
+        sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
+      });
+      const meta = { sessionId: 'agy', agentKind: 'acp' };
+
+      service.handleUserPrompt(meta, 'Play chapter one');
+      service.handleAgentEvent(meta, doneEvent());
+      // The engine answered and keeps working while the turn end is still held back.
+      service.setSessionBackgroundWork(meta, true);
+      if (!workingAfterTurnEnd) service.setSessionBackgroundWork(meta, false);
+      playSound.mockClear();
+
+      deferCompletion = false;
+      service.notifyQueueEmptied('agy');
+
+      // The turn's own reminder still goes out.
+      expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(service.getSessionActivitySnapshots()).toEqual([
+        expect.objectContaining({ sessionId: 'agy', phase }),
+      ]);
+      if (!workingAfterTurnEnd) return;
+
+      service.setSessionBackgroundWork(meta, false);
+      expect(service.getSessionActivitySnapshots()).toEqual([
+        expect.objectContaining({ sessionId: 'agy', phase: 'completed' }),
+      ]);
+    },
+  );
+
   // Codex Micro lit only local tasks: other-device tasks the island shows never reached it.
   it('gives activity consumers the other-device tasks the island shows, without relaying them', async () => {
     const { AgentIslandService } = await import('../service.js');

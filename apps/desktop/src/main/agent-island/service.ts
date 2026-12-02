@@ -162,6 +162,7 @@ import {
   patchAgentIslandMetadata,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
   rollbackAgentIslandUserPrompt,
   requestAgentIslandSessionFocus,
   setAgentIslandAppFocused,
@@ -2638,6 +2639,13 @@ export class AgentIslandService {
   }
 
   private publish(): void {
+    this.publishState();
+    // A plugin engine's background work held back by a turn or an interaction takes over
+    // once they end. Published as a second frame: the turn's completion has gone out first.
+    if (resumeAgentIslandBackgroundWork(this.state, Date.now())) this.publishState();
+  }
+
+  private publishState(): void {
     this.syncDisplaySuppression();
     const now = Date.now();
     if (!this.enabledSynced) {

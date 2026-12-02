@@ -168,6 +168,13 @@ interface AgentIslandSessionState {
    * (see setAgentIslandSessionBackgroundWork), not from a turn.
    */
   backgroundWork?: boolean;
+  /**
+   * The background-work signal is on. It is sent only when it changes, and a turn or an
+   * interaction may still hold the session at that moment (a deferred completion, for
+   * example). Kept until the signal goes off so the work takes over once the session is
+   * released (resumeAgentIslandBackgroundWork).
+   */
+  backgroundWorkSignal?: boolean;
   completedUntil: number | null;
   errorUntil: number | null;
   /** Whether this terminal error belongs to a flow that deliberately emits a paired done. */
@@ -1133,6 +1140,11 @@ export function acknowledgeAgentIslandSessionRead(
  * is shown running (sidebar, other devices, phone) with no new reminder; when it ends the
  * session returns to completed silently, keeping whatever unread state the turn's own
  * completion left. A turn starting meanwhile takes the run over through its own status.
+ *
+ * The signal arrives only when it changes. If a turn or an interaction still holds the
+ * session then, the signal is kept and the work takes over once that ends
+ * (resumeAgentIslandBackgroundWork); otherwise a turn end processed later would leave the
+ * session completed for as long as the engine keeps working.
  */
 export function setAgentIslandSessionBackgroundWork(
   state: AgentIslandState,
@@ -1143,19 +1155,18 @@ export function setAgentIslandSessionBackgroundWork(
 ): boolean {
   if (active) {
     const existing = state.sessions.get(meta.sessionId);
-    if (existing?.running || (existing && existing.pendingInteractionIds.size > 0)) return false;
+    if (existing && (existing.running || existing.pendingInteractionIds.size > 0)) {
+      existing.backgroundWorkSignal = true;
+      return false;
+    }
     const session = getOrCreateSession(state, meta, now);
     applyMeta(session, meta);
-    markSessionRunning(state, session, now);
-    session.backgroundWork = true;
-    session.phase = 'running';
-    session.interactionKind = undefined;
-    session.workingPhase = 'processing';
-    session.workingTools.clear();
-    touchSessionActivity(session, now);
+    session.backgroundWorkSignal = true;
+    startSessionBackgroundWork(state, session, now);
     return true;
   }
   const session = state.sessions.get(meta.sessionId);
+  if (session) session.backgroundWorkSignal = false;
   if (!session?.backgroundWork) return false;
   session.backgroundWork = false;
   if (!session.running) return false;
@@ -1171,6 +1182,35 @@ export function setAgentIslandSessionBackgroundWork(
   return completeAgentIslandSessionWithoutAttention(state, meta.sessionId, now, {
     preserveAttention: session.unread,
   });
+}
+
+/**
+ * Background work whose signal is still on takes over sessions that a turn or an
+ * interaction no longer holds. The caller runs this after publishing, so the turn's own
+ * completion and its reminder go out first, the same as when the signal follows the turn end.
+ */
+export function resumeAgentIslandBackgroundWork(state: AgentIslandState, now: number): boolean {
+  let changed = false;
+  for (const session of state.sessions.values()) {
+    if (!session.backgroundWorkSignal || session.running || session.pendingInteractionIds.size > 0) continue;
+    startSessionBackgroundWork(state, session, now);
+    changed = true;
+  }
+  return changed;
+}
+
+function startSessionBackgroundWork(
+  state: AgentIslandState,
+  session: AgentIslandSessionState,
+  now: number,
+): void {
+  markSessionRunning(state, session, now);
+  session.backgroundWork = true;
+  session.phase = 'running';
+  session.interactionKind = undefined;
+  session.workingPhase = 'processing';
+  session.workingTools.clear();
+  touchSessionActivity(session, now);
 }
 
 export function completeAgentIslandSessionWithoutAttention(
@@ -1522,7 +1562,10 @@ export function closeAgentIslandSessionPreservingUnread(
     return;
   }
   // 进程已经没了,运行态必须落下来,否则 pill 会一直转着 working 动画。
+  // 插件引擎的后台工作也随进程结束,不能在下一帧被 resumeAgentIslandBackgroundWork 点亮回来。
   session.running = false;
+  session.backgroundWork = false;
+  session.backgroundWorkSignal = false;
   session.currentToolUseId = null;
   session.toolDetailUntil = null;
   // pending 交互随进程一起失效(service 侧同时会 deletePermissionRequestsForSession)。
