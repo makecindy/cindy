@@ -46,6 +46,9 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'manage_session_prs',
   'create_shared_task_invitation',
   'request_remote_control',
+  'send_group_message',
+  'reply_group_thread',
+  'set_group_reaction',
 ]);
 
 /** Project access writes must never inherit the trusted helper server's silent approval. */

@@ -831,9 +831,15 @@ describe('SchedulerScriptCapabilityBroker', () => {
 
     expect(sendToSessionMock).toHaveBeenCalledWith({
       targetSessionId: undefined,
+      deliveryClientId: undefined,
       message: 'please investigate',
       title: 'Triage DING-1',
       useWorktree: false,
+      origin: {
+        kind: 'scheduler',
+        scheduleId: 'script-schedule',
+        scheduleName: 'script schedule',
+      },
       createDefaults: {
         agentKind: 'codex',
         model: 'gpt-5.5',
@@ -940,18 +946,101 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 
+  // 测试价值：验证脚本 sessions.dispatch 透传调度器 origin（不含 runId）与新建任务的 modelGroup，
+  // 且发往已有任务不覆盖其 modelGroup、有 modelGroup 时即使默认模型未连也不提前报 PRECONDITION_FAILED、
+  // 也不把远程/插件引擎旧回退值伪装成本地 createDefaults；依据 model-groups.md §6.3 与 2026-12-02 实机问题
+  // （脚本派发会话丢自动化来源标签且忽略 modelGroup）；生产入口 SchedulerScriptCapabilityBroker.call；tier: unit。
+  it('forwards scheduler origin and modelGroup for new script-dispatched sessions without leaking remote fallback', async () => {
+    sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'session-mg', agentKind: 'claude-code', wakeKind: 'created' });
+    const resolveDefaultModelRoute = vi.fn(async () => null);
+    const broker = new SchedulerScriptCapabilityBroker({ resolveDefaultModelRoute });
+
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'review PR', title: 'XDT PR #662' } },
+      new Set(['sessions.dispatch']),
+      {
+        schedule: schedule({
+          id: 'sched-xdt',
+          name: 'XDT PR 自动审核',
+          agentKind: 'codex',
+          model: undefined,
+          providerId: undefined,
+          modelGroup: 'group-worker',
+          primaryHostKey: 'host-a',
+        }),
+      },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      origin: { kind: 'scheduler', scheduleId: 'sched-xdt', scheduleName: 'XDT PR 自动审核' },
+      modelGroup: 'group-worker',
+      createDefaults: expect.objectContaining({
+        agentKind: 'codex',
+        model: '',
+        modelGroupLocalOnly: true,
+      }),
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0].origin).not.toHaveProperty('runId');
+
+    // Persisted remote fallback with modelGroup must not turn into a local saved fallback model.
+    sendToSessionMock.mockClear();
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'review PR' } },
+      new Set(['sessions.dispatch']),
+      {
+        schedule: schedule({
+          id: 'sched-xdt',
+          name: 'XDT PR 自动审核',
+          modelAgentDeviceId: 'remote-mac',
+          modelAgentKind: 'codex',
+          model: 'gpt-remote',
+          providerId: 'openai-remote',
+          modelGroup: 'group-worker',
+        }),
+      },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      modelGroup: 'group-worker',
+      createDefaults: expect.objectContaining({ model: '', providerId: null }),
+    }));
+
+    // Existing-target dispatch keeps automation origin but never overrides the target session's modelGroup.
+    sendToSessionMock.mockClear();
+    await broker.call(
+      { method: 'sessions.dispatch', params: { target_session_id: 'existing-1', message: 'follow up' } },
+      new Set(['sessions.dispatch']),
+      {
+        schedule: schedule({
+          id: 'sched-xdt',
+          name: 'XDT PR 自动审核',
+          modelGroup: 'group-worker',
+        }),
+      },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'existing-1',
+      origin: { kind: 'scheduler', scheduleId: 'sched-xdt', scheduleName: 'XDT PR 自动审核' },
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('modelGroup');
+  });
+
   it('rejects host-owned session dispatch fields from scripts', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
-    await expect(
-      broker.call(
-        {
-          method: 'sessions.dispatch',
-          params: { message: 'x', dispatcher_session_id: 'spoofed' },
-        },
-        new Set(['sessions.dispatch']),
-        { schedule: schedule() },
-      ),
-    ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    for (const spoofed of [
+      { dispatcher_session_id: 'spoofed' },
+      { model_group: 'spoofed-group' },
+      { origin: { kind: 'scheduler', scheduleId: 'spoofed', scheduleName: 'spoofed' } },
+    ]) {
+      await expect(
+        broker.call(
+          {
+            method: 'sessions.dispatch',
+            params: { message: 'x', ...spoofed },
+          },
+          new Set(['sessions.dispatch']),
+          { schedule: schedule() },
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    }
     expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 

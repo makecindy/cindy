@@ -440,20 +440,17 @@
         "claude-code": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "codex": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "pi": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         }
       }
     },

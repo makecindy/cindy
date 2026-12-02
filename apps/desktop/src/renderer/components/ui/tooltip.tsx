@@ -168,6 +168,8 @@ function trackInputModality() {
 export interface TipProps {
   /** 提示文案;为 null/undefined/空字符串时直接渲染 children,不挂 tooltip */
   text: React.ReactNode | null | undefined;
+  /** 可选快捷键提示（通常来自 useAppShortcutDisplay，自动跟随平台与用户改绑，空串时不显示）。 */
+  shortcut?: string;
   children: React.ReactElement;
   /** 字体:mono 用于路径/命令展示;sans 默认 */
   mono?: boolean;
@@ -191,12 +193,26 @@ export interface TipProps {
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }
 
+/** Tooltip 内部统一快捷键键帽：沿用 DESIGN.md §14.6（4px 键帽 + --tooltip-text 混色，无新增 token）。 */
+export function TooltipShortcutKbd({ shortcut }: { shortcut?: string }) {
+  if (!shortcut) return null;
+  return (
+    <kbd
+      aria-hidden="true"
+      className="shrink-0 rounded-[4px] bg-[color-mix(in_srgb,var(--tooltip-text)_14%,transparent)] px-1 py-px font-mono text-11 font-normal leading-none text-[color-mix(in_srgb,var(--tooltip-text)_78%,transparent)]"
+    >
+      {shortcut}
+    </kbd>
+  );
+}
+
 // 注意:不写出 React.HTMLAttributes 的具体类型,因为外层 Trigger(Popover/Dropdown 等)
 // 注入的 props 形态各异——用 ...rest 直接转发即可,Radix 的 Slot 会正确合并。
 // ref 类型用 unknown:外层 Trigger 可能是任何元素(button/span/img 等),Tip 不该限定。
 export const Tip = React.forwardRef<unknown, TipProps>(function Tip(props, forwardedRef) {
   const {
     text,
+    shortcut,
     children,
     mono,
     side = 'top',
@@ -272,7 +288,14 @@ export const Tip = React.forwardRef<unknown, TipProps>(function Tip(props, forwa
           className={contentClassName}
           onEscapeKeyDown={onEscapeKeyDown}
         >
-          {text}
+          {shortcut ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span>{text}</span>
+              <TooltipShortcutKbd shortcut={shortcut} />
+            </span>
+          ) : (
+            text
+          )}
         </TooltipContent>
       </TooltipRoot>
     </TooltipProvider>

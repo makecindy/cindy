@@ -1282,12 +1282,97 @@ body.resizing-pane [data-ghost-webview] {
    在每次真实动静(状态文案 / token 计数变化)时通过重挂载触发一次呼吸,静默期
    保持常亮。呼吸节奏跟随实际产出而非固定心跳,「运行指示」不再需要在循环装饰
    红线上开洞;一次性动画也天然不进 hiddenAnimationGate 冻结清单。
-   steps(18, end):每半程 18 步 → 全程 36 步 / 1.5s = 24fps。常驻期合成帧减半以上,
-   低帧率的轻微颗粒感与纸面质感相合,肉眼近似无损(§14.4 低帧率原则)。 */
+   柔和化(2026-11-18):原 steps(18) 的 24fps 阶梯在 0.45 深幅下读作一闪一闪的颗粒,
+   改为与侧栏 session-breathing 同款 ease-in-out 平滑曲线;每次只播一次、仅动 opacity,
+   帧数开销可忽略。 */
 .status-bar-shimmer {
   color: var(--status-bar-accent);
-  animation: status-shimmer 1.5s steps(18, end) 1;
+  animation: status-shimmer 1.5s ease-in-out 1;
   will-change: opacity;
+}
+
+/* 选了「光球」状态动画时的状态文字(DESIGN.md §2 Orb status palette / §14.4,2026-12-01):
+   字本身是 65% 的主文字色(浅色在 #F2F2ED 上 4.6:1),一道 100% 主文字色的高光从左往右扫过
+   (深色是白光、浅色是黑光;带色高光试过,负责人认为不好看)。
+   背景 250% 宽:起止两端都只露出底色,循环无跳变。background-position 不是 compositor 属性,
+   这是光球 canvas 例外的一部分:只在状态栏运行期挂载,减少动效时静止,窗口隐藏时冻结。 */
+.status-text-sweep {
+  --sweep-base: color-mix(in srgb, var(--text-primary) 65%, transparent);
+  background-image: linear-gradient(
+    100deg,
+    var(--sweep-base) 0%,
+    var(--sweep-base) 42%,
+    var(--text-primary) 48.5%,
+    var(--text-primary) 51.5%,
+    var(--sweep-base) 58%,
+    var(--sweep-base) 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: status-text-sweep 2.4s ease-in-out infinite;
+}
+@keyframes status-text-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+/* 状态动画自定义颜色的取色浮层(设置 → 外观 → 状态动画,2026-12-01):色相滑条的轨道画成
+   展开的色相环,不画「已选」段——这条滑条选的是颜色,不是数量。 */
+.running-hue-slider .cindy-slider-track {
+  background: linear-gradient(
+    90deg,
+    hsl(0 80% 55%),
+    hsl(60 80% 55%),
+    hsl(120 80% 55%),
+    hsl(180 80% 55%),
+    hsl(240 80% 55%),
+    hsl(300 80% 55%),
+    hsl(359 80% 55%)
+  );
+}
+.running-hue-slider .cindy-slider-fill {
+  background: transparent;
+}
+
+/* 选了「像素猫」时的状态文字:奶油琥珀(接近猫眼与项圈的暖色;浅色在 #F2F2ED 上 6.3:1,深色在
+   #1F1F1F 上 10.1:1,DESIGN.md §2 Orb / Pixel Cat status palette)。 */
+.status-text-cat {
+  color: #92400e;
+}
+.dark .status-text-cat {
+  color: #f5c27a;
+}
+
+/* 选了「像素猫」时状态文字末尾的省略号:三个点像素风依次小跳 2px(steps,无补间),
+   只动 transform。 */
+.status-dots-hop > i {
+  display: inline-block;
+  font-style: normal;
+  animation: status-dot-hop 1.2s steps(1, end) infinite;
+}
+.status-dots-hop > i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.status-dots-hop > i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes status-dot-hop {
+  0% {
+    transform: translateY(0);
+  }
+  10% {
+    transform: translateY(-2px);
+  }
+  25% {
+    transform: translateY(0);
+  }
 }
 
 /* F-SB-7: Session status indicator — breathing pulse.
@@ -1423,10 +1508,16 @@ body.resizing-pane [data-ghost-webview] {
   .composer-send-beam-bloom,
   .composer-send-beam-counter,
   .status-bar-shimmer,
-  .status-bar-done,
+  .status-done-check,
   .session-status-breathing,
   .session-card--settle,
   .thinking-dot,
+  .star-main,
+  .star-spark-a,
+  .star-spark-b,
+  .star-inner,
+  .status-text-sweep,
+  .status-dots-hop > i,
   .stream-word,
   [data-stream-marker]::marker,
   .card-col-fade,
@@ -1481,6 +1572,12 @@ body.resizing-pane [data-ghost-webview] {
    不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .thinking-dot,
+[data-app-hidden='true'] .star-main,
+[data-app-hidden='true'] .star-spark-a,
+[data-app-hidden='true'] .star-spark-b,
+[data-app-hidden='true'] .star-inner,
+[data-app-hidden='true'] .status-text-sweep,
+[data-app-hidden='true'] .status-dots-hop > i,
 [data-app-hidden='true'] .ghost-card-sweep,
 [data-app-hidden='true'] .summon-seal-spin,
 [data-app-hidden='true'] .brand-loading-mark-sheen::before,
@@ -1503,15 +1600,16 @@ body.resizing-pane [data-ghost-webview] {
 }
 
 /* Cadenced 后的一次呼吸:静止态是全亮(无动画时 opacity 继承 fadeStyle 的 1),
-   每次触发从 1 下潜到 0.45 再回满 —— 幅度与旧 infinite 版一致,只是方向反转
-   (旧版 0% 起点是 0.45,一次性播放会让常亮态在触发瞬间硬跳暗)。 */
+   每次触发从 1 下潜到 0.7 再回满(2026-11-18 由 0.45 收浅:深幅在产出密集时连播
+   读作闪烁,0.7 仍可辨「正在产出」且文字始终清晰)。方向保持从满亮起步
+   (若 0% 起点是暗值,一次性播放会让常亮态在触发瞬间硬跳暗)。 */
 @keyframes status-shimmer {
   0%,
   100% {
     opacity: 1;
   }
   50% {
-    opacity: 0.45;
+    opacity: 0.7;
   }
 }
 
@@ -1651,7 +1749,7 @@ body.resizing-pane [data-ghost-webview] {
 /* 召唤法阵终态编舞(GhostSummonCard/SummonSeal,DESIGN.md §14.4 登记):
    running 结束时两道弧在旋转中把缺口收拢至满圆(600ms 一次性 dasharray
    过渡,一次性瞬态允许非合成器属性)→ 光晕从法阵荡开一圈 + ✓ 弹出
-   (✓ 复用 Done 语义的唯一批准 overshoot 曲线,同 status-done-pop)。
+   (✓ 复用 Done 语义的唯一批准 overshoot 曲线 cubic-bezier(0.34, 1.56, 0.64, 1))。
    motion-reduce 下全部禁用,直接落终态帧。 */
 @keyframes summon-seal-spin {
   to {
@@ -1707,23 +1805,27 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* Done: pop bounce, stays orange */
+/* 完成(2026-12-01 负责人反馈):原来整段(图标 + 文字)缩放弹一下,段落很宽,
+   以中心缩放时图标明显往左一跳、回弹也不顺。改为整段只上色,动作只给闪光的对勾:
+   淡入并从 0.6 放大到 1,不过冲,在图标自己的中心缩放。 */
 .status-bar-done {
   color: var(--status-bar-accent);
-  animation: status-done-pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
-
-@keyframes status-done-pop {
-  0% {
-    transform: scale(0.85);
+.status-done-check {
+  transform-origin: 50% 50%;
+  animation: status-done-check 0.24s var(--motion-ease-out) both;
+}
+@keyframes status-done-check {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
   }
-  50% {
-    transform: scale(1.08);
-  }
-  100% {
+  to {
+    opacity: 1;
     transform: scale(1);
   }
 }
+
 
 /* F-MSG-2: Code highlight theme imports — moved to top of file (CSS @import must precede all other statements) */
 
@@ -2116,6 +2218,458 @@ body.resizing-pane [data-ghost-webview] {
 }
 .thinking-dot-3 {
   animation-delay: 0.4s;
+}
+
+/* 运行状态栏「闪光」四式(DESIGN.md §14.4 Running indicator styles,2026-11-18;外形 2026-12-01 改为
+   RunningSparkle:lucide 线条大星 + 实心小四角星)。大星 + 两颗小星各两层 HTML span:外层 .star-part 管主运动,内层
+   .star-inner 管叠加的次级运动(旋转时的收弹、环绕时的自身反转),只动 transform / opacity;SVG 本身不动。
+   同一式里所有部件共用一个周期,0% / 100% 都回到原位(四角星转 90° 与原形重合,也算原位):
+   RunningIndicator 等大星外层 animationiteration 再换式,换式那一帧三者都在原位,衔接无跳帧。
+   一闪一闪(思考 / 等待)2.4s · 旋转(写回复)1.6s · 迸火花(工具)1.4s · 环绕(压缩 / 后台)3.2s。 */
+.star-part,
+.star-inner {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.star-inner > svg {
+  display: block;
+}
+/* 小星以自身中心缩放(A 在 (19.5,4.5)、B 在 (4.5,19.5),24 栅格);环绕式外层改绕大星中心转。 */
+.star-spark-a,
+.star-spark-a > .star-inner {
+  transform-origin: 81.25% 18.75%;
+}
+.star-spark-b,
+.star-spark-b > .star-inner {
+  transform-origin: 18.75% 81.25%;
+}
+
+/* 一闪一闪:大星只轻轻缩放、不转(2026-12-01 负责人要求);小星闪时顺势转 90° 再停,像星光一闪。 */
+.star-twinkle .star-main {
+  animation: star-twinkle-main 2.4s ease-in-out infinite;
+}
+.star-twinkle .star-spark-a {
+  animation: star-twinkle-a 2.4s ease-in-out infinite;
+}
+.star-twinkle .star-spark-b {
+  animation: star-twinkle-b 2.4s ease-in-out infinite;
+}
+@keyframes star-twinkle-main {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(0.86);
+  }
+}
+@keyframes star-twinkle-a {
+  0% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  22% {
+    opacity: 0.25;
+    transform: scale(0.3) rotate(45deg);
+  }
+  36% {
+    opacity: 1;
+    transform: scale(1.3) rotate(80deg);
+  }
+  46%,
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(90deg);
+  }
+}
+@keyframes star-twinkle-b {
+  0%,
+  50% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  72% {
+    opacity: 0.25;
+    transform: scale(0.3) rotate(45deg);
+  }
+  86% {
+    opacity: 1;
+    transform: scale(1.3) rotate(80deg);
+  }
+  96%,
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(90deg);
+  }
+}
+
+/* 旋转:四角星转 90° 与原形重合,一圈即一格;拨动时身子微微一收、落定时轻弹一下。 */
+.star-spin .star-main {
+  animation: star-spin-main 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+.star-spin .star-main > .star-inner {
+  animation: star-spin-squash 1.6s ease-in-out infinite;
+}
+.star-spin .star-spark-a {
+  animation: star-spin-a 1.6s ease-in-out infinite;
+}
+.star-spin .star-spark-b {
+  animation: star-spin-b 1.6s ease-in-out infinite;
+}
+@keyframes star-spin-main {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(90deg);
+  }
+}
+@keyframes star-spin-squash {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(0.84);
+  }
+  75% {
+    transform: scale(1.06);
+  }
+}
+@keyframes star-spin-a {
+  0%,
+  40%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  20% {
+    opacity: 0.2;
+    transform: scale(0.3);
+  }
+}
+@keyframes star-spin-b {
+  0%,
+  50%,
+  90%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 0.2;
+    transform: scale(0.3);
+  }
+}
+
+/* 迸火花:大星每 1.4s 一缩一弹;每次弹起时小星先在原处缩没,从大星中心朝某个方向带自转迸出、
+   飞远淡出,再回到原位亮起。方向按伪随机序列轮换(2026-12-01 负责人要求不只右上 / 左下):
+   小星 A 依次朝上 / 右 / 左上(4.2s),B 依次朝左下 / 左 / 右下 / 右上(5.6s)且晚 8% 起跳,组合 16.8s 才重复。两者周期都是
+   1.4s 的整数倍,大星每圈结束时两颗小星都在原位,换式仍无跳帧。关键帧由脚本按方向算出
+   (14px 图标、大星中心 (7,7)、迸出半径 2.5 → 6 → 7.5px)。 */
+.star-burst .star-main {
+  animation: star-burst-main 1.4s ease-in-out infinite;
+}
+.star-burst .star-spark-a {
+  animation: star-burst-a 4.2s ease-out infinite;
+}
+.star-burst .star-spark-b {
+  animation: star-burst-b 5.6s ease-out infinite;
+}
+@keyframes star-burst-main {
+  0%,
+  60%,
+  100% {
+    transform: scale(1);
+  }
+  18% {
+    transform: scale(0.8);
+  }
+  38% {
+    transform: scale(1.12);
+  }
+}
+@keyframes star-burst-a {
+  0% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  3.3% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  4.3% {
+    opacity: 0;
+    transform: translate(-4.4px, 4.4px) scale(0.3) rotate(0deg);
+  }
+  7.3% {
+    opacity: 1;
+    transform: translate(-3.7px, 2px) scale(1.15) rotate(20deg);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-2.8px, -1.4px) scale(0.95) rotate(70deg);
+  }
+  20.7% {
+    opacity: 0;
+    transform: translate(-2.4px, -2.9px) scale(0.5) rotate(90deg);
+  }
+  21% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  27.3% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  30.7% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  33.3% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  36.7% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  37.7% {
+    opacity: 0;
+    transform: translate(-4.4px, 4.4px) scale(0.3) rotate(0deg);
+  }
+  40.7% {
+    opacity: 1;
+    transform: translate(-2px, 5px) scale(1.15) rotate(-20deg);
+  }
+  49.3% {
+    opacity: 1;
+    transform: translate(1.4px, 5.9px) scale(0.95) rotate(-70deg);
+  }
+  54% {
+    opacity: 0;
+    transform: translate(2.9px, 6.3px) scale(0.5) rotate(-90deg);
+  }
+  54.3% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  60.7% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  64% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  66.7% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  70% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  71% {
+    opacity: 0;
+    transform: translate(-4.4px, 4.4px) scale(0.3) rotate(0deg);
+  }
+  74% {
+    opacity: 1;
+    transform: translate(-6.5px, 3.1px) scale(1.15) rotate(20deg);
+  }
+  82.7% {
+    opacity: 1;
+    transform: translate(-9.6px, 1.4px) scale(0.95) rotate(70deg);
+  }
+  87.3% {
+    opacity: 0;
+    transform: translate(-10.9px, 0.6px) scale(0.5) rotate(90deg);
+  }
+  87.7% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  94% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  97.3% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+}
+@keyframes star-burst-b {
+  0% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  3.5% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  5.3% {
+    opacity: 0;
+    transform: translate(4.4px, -4.4px) scale(0.3) rotate(0deg);
+  }
+  7.5% {
+    opacity: 1;
+    transform: translate(3.1px, -2.2px) scale(1.15) rotate(20deg);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(1.4px, 0.8px) scale(0.95) rotate(70deg);
+  }
+  17.5% {
+    opacity: 0;
+    transform: translate(0.6px, 2.1px) scale(0.5) rotate(90deg);
+  }
+  17.8% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  22.5% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  28.5% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  30.3% {
+    opacity: 0;
+    transform: translate(4.4px, -4.4px) scale(0.3) rotate(0deg);
+  }
+  32.5% {
+    opacity: 1;
+    transform: translate(2.1px, -5.4px) scale(1.15) rotate(-20deg);
+  }
+  39% {
+    opacity: 1;
+    transform: translate(-1.1px, -6.9px) scale(0.95) rotate(-70deg);
+  }
+  42.5% {
+    opacity: 0;
+    transform: translate(-2.4px, -7.5px) scale(0.5) rotate(-90deg);
+  }
+  42.8% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  47.5% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  53.5% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  55.3% {
+    opacity: 0;
+    transform: translate(4.4px, -4.4px) scale(0.3) rotate(0deg);
+  }
+  57.5% {
+    opacity: 1;
+    transform: translate(5.6px, -2.2px) scale(1.15) rotate(20deg);
+  }
+  64% {
+    opacity: 1;
+    transform: translate(7.4px, 0.8px) scale(0.95) rotate(70deg);
+  }
+  67.5% {
+    opacity: 0;
+    transform: translate(8.1px, 2.1px) scale(0.5) rotate(90deg);
+  }
+  67.8% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  72.5% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+  78.5% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.3) rotate(0deg);
+  }
+  80.3% {
+    opacity: 0;
+    transform: translate(4.4px, -4.4px) scale(0.3) rotate(0deg);
+  }
+  82.5% {
+    opacity: 1;
+    transform: translate(6.7px, -5.2px) scale(1.15) rotate(-20deg);
+  }
+  89% {
+    opacity: 1;
+    transform: translate(10px, -6.4px) scale(0.95) rotate(-70deg);
+  }
+  92.5% {
+    opacity: 0;
+    transform: translate(11.4px, -6.9px) scale(0.5) rotate(-90deg);
+  }
+  92.8% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.2) rotate(0deg);
+  }
+  97.5% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1.15) rotate(0deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(0deg);
+  }
+}
+
+/* 环绕:两颗小星绕大星中心匀速公转一圈,内层同速反转,小星始终保持正立;大星缓缓呼吸两次。 */
+.star-orbit .star-main {
+  animation: star-orbit-main 3.2s ease-in-out infinite;
+}
+.star-orbit .star-spark-a,
+.star-orbit .star-spark-b {
+  transform-origin: 50% 50%;
+  animation: star-orbit-spark 3.2s linear infinite;
+}
+.star-orbit .star-spark-a > .star-inner,
+.star-orbit .star-spark-b > .star-inner {
+  animation: star-orbit-spark 3.2s linear infinite reverse;
+}
+@keyframes star-orbit-main {
+  0%,
+  50%,
+  100% {
+    transform: scale(1);
+  }
+  25%,
+  75% {
+    transform: scale(0.88);
+  }
+}
+@keyframes star-orbit-spark {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes thinking-dot-wave {
@@ -2760,6 +3314,9 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) aside.
 html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
   position: relative;
   isolation: isolate;
+}
+html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade),
+html[data-wallpaper-active='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-detail-top-bar {
   background-color: var(--surface);
   background-image: linear-gradient(
     color-mix(in srgb, var(--surface) var(--app-wallpaper-veil), transparent),
@@ -2769,6 +3326,18 @@ html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-comp
   background-position: center;
   background-repeat: no-repeat;
   background-attachment: fixed;
+}
+/* Paint the static crop even at scrollTop 0 so the compositor never has to
+   wait for the scroll event before it can cover content moving under the bar. */
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugin-detail-top-bar {
+  transition-property: none;
+}
+/* Moving media and the desktop cannot use a static viewport crop. */
+html[data-wallpaper-active='true']:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .plugin-detail-scroll-mask,
+html[data-desktop-background='true'] .plugin-detail-scroll-mask {
+  background-image: none;
+  background-color: color-mix(in srgb, var(--surface) var(--wallpaper-glass-opacity), transparent);
+  backdrop-filter: blur(16px);
 }
 html[data-wallpaper-active='true'] .wallpaper-composer-fade {
   mask-image: linear-gradient(transparent, currentColor);
@@ -2861,11 +3430,12 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 }
 
 /* Keep the decoded old canvas above the new one and fade only its opacity.
-   Fixed composer copies follow the same transition, preserving the crop and
+   Fixed composer and plugin header copies follow the same transition, preserving the crop and
    theme veil across the entire window without fading text or controls.
    Zero-specificity mode guards let local positioning and reduced motion win. */
 html[data-wallpaper-transition='true'] body::after,
-html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before,
+html[data-wallpaper-transition='true']:where([data-wallpaper-active='true']:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-detail-top-bar::before {
   content: '';
   position: fixed;
   inset: 0;
@@ -2881,7 +3451,7 @@ html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynami
   background-repeat: no-repeat;
   animation: app-wallpaper-image-out var(--motion-fast) var(--motion-ease-move) both;
 }
-html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .plugin-detail-top-bar)::before {
   position: absolute;
   z-index: -1;
   background-attachment: fixed;
@@ -2892,7 +3462,7 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-wallpaper-transition='true'] body::after,
-  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before {
+  html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade, .plugin-detail-top-bar)::before {
     animation: none;
     opacity: 0;
   }

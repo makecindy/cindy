@@ -47,6 +47,8 @@ export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
   /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
+  /** Plugin-provided display text kept verbatim after period classification (#14509). */
+  displayLabel?: string | null;
   /** Plugin model IDs: omitted for a shared window, empty when it applies to no model. */
   models?: readonly string[];
   /** 0...100 used. */
@@ -516,6 +518,8 @@ class Builder {
   }
 
   private windowLabel(window: MenubarWindowInput): string {
+    const pluginLabel = window.displayLabel?.trim();
+    if (pluginLabel) return pluginLabel;
     if (window.kind === 'custom') return window.label?.trim() || this.t('window.week');
     if (window.kind === 'period') return this.t(window.label === 'limit_month_code' ? 'window.kimiMonthCode' : 'window.kimiMonthTotal');
     if (window.kind === 'session') return this.t('window.session', { hours: Math.round(window.windowMinutes / 60) });
