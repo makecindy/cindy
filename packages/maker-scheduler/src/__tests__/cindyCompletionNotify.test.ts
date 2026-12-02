@@ -430,4 +430,73 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     await offScheduler.stop();
     await scheduler.stop();
   });
+
+  it('treats legacy desktop=false without notify.cindy as off on Desktop hosts and clears notify.cindy when passed null', async () => {
+    const storage = new InMemoryStorage();
+    const updatePatches: Partial<Schedule>[] = [];
+    const origUpdate = storage.update.bind(storage);
+    storage.update = async (id, patch) => {
+      updatePatches.push(patch);
+      return origUpdate(id, patch);
+    };
+    const now = Date.UTC(2026, 0, 1, 9, 0, 0);
+    const events: SchedulerEvent[] = [];
+    let globalEnabled = false;
+    let releaseRun!: () => void;
+    let boundRun!: () => void;
+    const waitBound = new Promise<void>((resolve) => { boundRun = resolve; });
+    const waitRelease = new Promise<void>((resolve) => { releaseRun = resolve; });
+
+    const desktopScheduler = new Scheduler({
+      storage,
+      clock: { now: () => now },
+      isCindyCompletionNotifyEnabled: () => globalEnabled,
+      treatLegacyDesktopFalseAsOff: true,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          await ctx.onSessionBound?.('sess-legacy');
+          boundRun();
+          await waitRelease;
+          return { sessionId: 'sess-legacy', resultText: 'quiet legacy' };
+        },
+      },
+    });
+    desktopScheduler.on('silenced', (ev) => events.push(ev));
+    desktopScheduler.on('notified', (ev) => events.push(ev));
+    desktopScheduler.on('completed', (ev) => events.push(ev));
+    await desktopScheduler.start();
+
+    const legacy = await desktopScheduler.create(baseInput({ notify: { desktop: false, feishu: false } }));
+    const runPromise = desktopScheduler.runNow(legacy.id);
+    await waitBound;
+    // Flipping global ON mid-run must NOT emit 'notified' for a Desktop legacy desktop=false schedule.
+    globalEnabled = true;
+    desktopScheduler.syncInflightCindyCompletionPolicy();
+    releaseRun();
+    const res = await runPromise;
+    expect(storage.runs.get(res.runId)?.readAt).toBe(now);
+    expect(events.some((e) => e.type === 'silenced' && e.runId === res.runId)).toBe(true);
+    expect(events.some((e) => e.type === 'notified' && e.runId === res.runId)).toBe(false);
+    expect(events.some((e) => e.type === 'completed' && e.runId === res.runId && e.silenced === true)).toBe(true);
+
+    // Explicit cindy='on' overrides legacy desktop=false, and passing null clears it with an own undefined key
+    // so DB patch mappers (`hasKey(n, 'cindy')`) write SQL NULL instead of skipping the column.
+    await desktopScheduler.update(legacy.id, { notify: { desktop: false, feishu: false, cindy: 'on' } });
+    updatePatches.length = 0;
+    const cleared = await desktopScheduler.update(legacy.id, {
+      notify: { desktop: true, feishu: false, cindy: null as unknown as undefined },
+    });
+    expect(cleared.notify.cindy).toBeUndefined();
+    const lastPatch = updatePatches.at(-1);
+    expect(lastPatch?.notify).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(lastPatch?.notify, 'cindy')).toBe(true);
+    expect(lastPatch?.notify?.cindy).toBeUndefined();
+
+    // After clearing notify.cindy and enabling desktop, helper reflects inherit on Desktop again.
+    expect(effectiveScheduleCindyNotifyMode(cleared.notify, { legacyDesktopFalseAsOff: true })).toBe('inherit');
+    expect(isScheduleCindyNotifyOverridden({ desktop: false, feishu: false }, { legacyDesktopFalseAsOff: true })).toBe(true);
+    expect(isScheduleCindyNotifyOverridden({ desktop: false, feishu: false }, { legacyDesktopFalseAsOff: false })).toBe(false);
+
+    await desktopScheduler.stop();
+  });
 });

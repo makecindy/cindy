@@ -1221,7 +1221,7 @@ describe('AutomationsScreen', () => {
     h.presence.set('host-1', true);
     h.presence.set('mac-1', true);
 
-    const makeSchedule = (id: string, name: string): RemoteSchedule => ({
+    const makeSchedule = (id: string, name: string, agentKind?: RemoteSchedule['agentKind']): RemoteSchedule => ({
       id,
       name,
       prompt: 'Check status',
@@ -1230,17 +1230,20 @@ describe('AutomationsScreen', () => {
       timezone: 'Asia/Shanghai',
       recurring: true,
       status: 'active',
+      agentKind,
       notify: { desktop: false, feishu: false },
     });
 
-    h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+    const capabilityAgentKinds: Array<[string, unknown]> = [];
+    h.invoke.mockImplementation(async (deviceId: string, channel: string, args?: unknown[]) => {
       if (channel === 'maker:schedule:list') {
         return deviceId === 'host-1'
-          ? [makeSchedule('sched-host', 'Host Check')]
-          : [makeSchedule('sched-mac', 'Desktop Quiet')];
+          ? [makeSchedule('sched-host', 'Host Check', 'codex')]
+          : [makeSchedule('sched-mac', 'Desktop Quiet', 'claude-code')];
       }
       if (channel === 'maker:schedule:list-runs') return [];
       if (channel === 'maker:get-capabilities') {
+        capabilityAgentKinds.push([deviceId, args?.[0]]);
         return { supportsScheduleDesktopNotification: deviceId !== 'host-1' };
       }
       return null;
@@ -1249,13 +1252,14 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Edit Headless Host schedule -> queries capabilities and shows Follow Global (inherit).
+    // Edit Headless Host schedule -> queries capabilities with the schedule's own agentKind and shows Follow Global.
     const hostRow = container.querySelector('[data-testid="automations.row.sched-host"]') as HTMLDivElement;
     await act(async () => hostRow.click());
     await flush();
     const editHostBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
     await act(async () => editHostBtn.click());
     await flush();
+    expect(capabilityAgentKinds).toContainEqual(['host-1', 'codex']);
     expect(container.querySelector('[data-testid="automations.form.cindyNotify"]')?.textContent).toContain(
       'automations.form.cindyNotifyInherit',
     );

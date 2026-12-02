@@ -128,7 +128,11 @@ export function formToProjectConfig(
       desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,
       wecomGroup: form.notifyWecomGroup === true,
-      ...(form.notifyCindy === 'on' || form.notifyCindy === 'off'
+      // Explicitly persist 'inherit' when desktop is false so project-automation-loader's
+      // legacy { desktop: false } fallback does not silently revert it back to 'off'.
+      ...(form.notifyCindy === 'on' ||
+      form.notifyCindy === 'off' ||
+      (form.notifyCindy === 'inherit' && !form.notifyDesktop)
         ? { cindy: form.notifyCindy }
         : {}),
     },

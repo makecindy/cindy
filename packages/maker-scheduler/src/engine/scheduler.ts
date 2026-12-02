@@ -347,6 +347,13 @@ export interface SchedulerOptions {
    */
   isCindyCompletionNotifyEnabled?: () => boolean;
   /**
+   * When true (Desktop hosts supporting desktop notifications), legacy schedules with
+   * `notify.desktop === false` and omitted `notify.cindy` are treated as `'off'` across
+   * unread dots, Agent Island, and completion events, matching `ScheduleNotifier`.
+   * Headless Host leaves this false because `desktop: false` is its host default.
+   */
+  treatLegacyDesktopFalseAsOff?: boolean;
+  /**
    * 被动模式:本实例不参与自动触发 —— start() 不装 tick 时钟、不做僵尸 run 清理
    * (那是活跃实例的 in-flight,不能被本实例误标 interrupted)。CRUD / runNow /
    * 事件广播全部照常。用途:同一台机器 dev / release 双开共用同一 DB 时,给其中
@@ -694,9 +701,11 @@ function normalizeScheduleNotify(
 ): ScheduleNotifyConfig {
   const hasCindy = Object.prototype.hasOwnProperty.call(notify, 'cindy');
   const rawCindy = (notify as { cindy?: unknown }).cindy;
+  let clearCindy = false;
   let cindy: ScheduleNotifyConfig['cindy'];
   if (hasCindy && rawCindy !== undefined) {
     if (rawCindy === null) {
+      clearCindy = true;
       cindy = undefined;
     } else {
       const normalized = normalizeScheduleCindyNotifyMode(rawCindy);
@@ -712,7 +721,9 @@ function normalizeScheduleNotify(
     desktop: notify.desktop,
     feishu: notify.feishu,
     ...(notify.wecomGroup !== undefined ? { wecomGroup: notify.wecomGroup } : {}),
-    ...(cindy !== undefined ? { cindy } : {}),
+    // Keep an explicit `cindy: undefined` key when caller cleared with `null` so
+    // DB patch mappers (`hasKey(n, 'cindy')`) write SQL NULL instead of skipping it.
+    ...(clearCindy ? { cindy: undefined } : cindy !== undefined ? { cindy } : {}),
   };
 }
 
@@ -865,6 +876,7 @@ export class Scheduler extends EventEmitter {
 
   private readonly notifyForcedFailureHook?: SchedulerOptions['notifyForcedFailure'];
   private readonly isCindyCompletionNotifyEnabled: () => boolean;
+  private readonly treatLegacyDesktopFalseAsOff: boolean;
   private readonly isManagedWorkspaceDir?: (dir: string) => boolean;
   private readonly resolvePreRunPlugin?: (pluginId: string) => string;
   private readonly validateTargetSession?: SchedulerOptions['validateTargetSession'];
@@ -1027,6 +1039,7 @@ export class Scheduler extends EventEmitter {
     this.validateModelSelection = opts.validateModelSelection;
     this.notifyForcedFailureHook = opts.notifyForcedFailure;
     this.isCindyCompletionNotifyEnabled = opts.isCindyCompletionNotifyEnabled ?? (() => true);
+    this.treatLegacyDesktopFalseAsOff = opts.treatLegacyDesktopFalseAsOff ?? false;
     this.passive = opts.passive ?? false;
     this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS);
     // 0 / 负值 = 关闭卡死守卫(逃生阀:守卫误伤时宿主可一键停掉,不必回滚版本)。
@@ -3713,6 +3726,7 @@ export class Scheduler extends EventEmitter {
     if (!notify) return false;
     return !shouldNotifyCindyOnSuccess(notify, this.isCindyCompletionNotifyEnabled(), {
       explicitlyReported: this.explicitlyReportedRuns.has(runId),
+      legacyDesktopFalseAsOff: this.treatLegacyDesktopFalseAsOff,
     });
   }
 
@@ -3732,7 +3746,11 @@ export class Scheduler extends EventEmitter {
       if (!attempt || attempt.phase === 'finalizing') continue;
       if (this.silencedRuns.has(runId) || this.explicitlyReportedRuns.has(runId)) continue;
       const notify = this.inflightNotifyConfig.get(runId);
-      if (effectiveScheduleCindyNotifyMode(notify) !== 'inherit') continue;
+      if (
+        effectiveScheduleCindyNotifyMode(notify, {
+          legacyDesktopFalseAsOff: this.treatLegacyDesktopFalseAsOff,
+        }) !== 'inherit'
+      ) continue;
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (!sessionId) continue;
       if (this.isRunCindyCompletionSilenced(runId)) {

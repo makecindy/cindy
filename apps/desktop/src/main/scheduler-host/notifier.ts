@@ -69,13 +69,14 @@ export class ScheduleNotifier implements Notifier {
     const isSuccess = run.status === 'success';
     // 仅对旧版无 notify.cindy 且显式 desktop=false 的任务（如纯企微群/无桌面通知配置）保留原有静默口径。
     const legacyExplicitDesktopOptOut = schedule.notify.desktop === false && !schedule.notify.cindy;
-    const allowCindyOnSuccess =
-      !legacyExplicitDesktopOptOut &&
-      shouldNotifyCindyOnSuccess(
-        schedule.notify,
-        this.deps.shouldNotifyCindyOnCompletion?.() ?? true,
-        { explicitlyReported: this.deps.isRunExplicitlyReported?.(run.id) === true },
-      );
+    const allowCindyOnSuccess = shouldNotifyCindyOnSuccess(
+      schedule.notify,
+      this.deps.shouldNotifyCindyOnCompletion?.() ?? true,
+      {
+        explicitlyReported: this.deps.isRunExplicitlyReported?.(run.id) === true,
+        legacyDesktopFalseAsOff: true,
+      },
+    );
     // 失败类运行遵循 fail-safe：即便关闭全局或单任务 Cindy 完成提醒，异常仍须触达用户。
     const allowDesktop = isSuccess ? allowCindyOnSuccess : !legacyExplicitDesktopOptOut;
     const allowMobile = isSuccess

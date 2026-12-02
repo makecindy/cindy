@@ -9,6 +9,13 @@ import { NotificationSection } from '../NotificationSection';
 import { __resetAutomationNotificationSettingsCacheForTest } from '@/hooks/useAutomationNotificationSettings';
 
 const navigateMock = vi.fn();
+const toastErrorMock = vi.fn();
+
+vi.mock('@/lib/toast', () => ({
+  toast: {
+    error: (...args: unknown[]) => toastErrorMock(...args),
+  },
+}));
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
@@ -53,6 +60,7 @@ describe('NotificationSection', () => {
   beforeEach(() => {
     localStorage.clear();
     navigateMock.mockReset();
+    toastErrorMock.mockReset();
     __resetAutomationNotificationSettingsCacheForTest();
     getAutomationEnabled = vi.fn().mockResolvedValue({ enabled: true });
     setAutomationEnabled = vi.fn().mockResolvedValue({ ok: true, enabled: false });
@@ -153,5 +161,48 @@ describe('NotificationSection', () => {
         screen.getByRole('button', { name: 'settings.notifications.automationOverridesSummary:1' }),
       ).toBeTruthy(),
     );
+  });
+
+  it('includes legacy Desktop desktop=false schedules in overrides, excludes them on Host browser, and toasts on reset failure', async () => {
+    const legacySchedule = makeSchedule({
+      id: 's-legacy',
+      name: 'Legacy Quiet',
+      notify: { desktop: false, feishu: false },
+    });
+    listSchedules.mockResolvedValue([legacySchedule]);
+    updateSchedule.mockRejectedValueOnce(new Error('schedule missing'));
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <NotificationSection />
+      </MemoryRouter>,
+    );
+
+    const toggleBtn = await screen.findByRole('button', {
+      name: 'settings.notifications.automationOverridesSummary:1',
+    });
+    fireEvent.click(toggleBtn);
+    expect(screen.getByText('Legacy Quiet')).toBeTruthy();
+
+    const resetBtn = await screen.findByRole('button', {
+      name: 'settings.notifications.automationOverrideReset',
+    });
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('schedule missing'));
+    await waitFor(() => expect((resetBtn as HTMLButtonElement).disabled).toBe(false));
+    unmount();
+
+    // On Headless Host (browser client), desktop=false without notify.cindy is the host default ('inherit').
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.hostConnection = {
+      client: 'browser',
+    };
+    listSchedules.mockClear();
+    render(
+      <MemoryRouter>
+        <NotificationSection />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(listSchedules).toHaveBeenCalled());
+    expect(screen.queryByText(/automationOverridesSummary/)).toBeNull();
   });
 });

@@ -208,6 +208,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       logger: deps.logger,
       passive,
       isCindyCompletionNotifyEnabled: isAutomationCompletionNotificationsEnabled,
+      treatLegacyDesktopFalseAsOff: runtime.supportsProjectDesktopNotification !== false,
       instanceId: `${process.pid}:${randomUUID()}`,
       processId: process.pid,
       // 对话工作区根目录(userData/dialogues)下的路径都是 app 内部分配的会话 cwd。

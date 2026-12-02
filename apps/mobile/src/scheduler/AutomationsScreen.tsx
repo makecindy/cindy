@@ -420,7 +420,13 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         resolved.schedule.notify?.cindy === undefined &&
         resolved.schedule.notify?.desktop === false
       ) {
-        await loadDesktopNotifySupport(resolved.deviceId);
+        const preferredAgentKind =
+          resolved.schedule.agentKind === 'claude-code' ||
+          resolved.schedule.agentKind === 'codex' ||
+          resolved.schedule.agentKind === 'pi'
+            ? resolved.schedule.agentKind
+            : undefined;
+        await loadDesktopNotifySupport(resolved.deviceId, preferredAgentKind);
         if (isStale()) return;
       }
       if (closeDetailFirst && defersFollowupModalUntilDetailClosed) {

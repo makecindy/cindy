@@ -942,6 +942,40 @@ it('displays headless Host desktop=false schedules without notify.cindy as follo
   expect(preservedInput.notify.cindy).toBeUndefined();
 });
 
+it('preserves template desktop=false opt-out without forcing notify.cindy=inherit on Desktop', async () => {
+  const onSubmit = vi.fn<(input: unknown, isEdit: boolean) => Promise<void>>(async () => {});
+  render(
+    <ScheduleFormDialog
+      open
+      initial={null}
+      initialTemplate={{
+        id: 'tpl-quiet',
+        name: 'Quiet Template',
+        description: 'Silent desktop template',
+        category: 'general',
+        source: 'builtin',
+        prompt: 'Check silently',
+        cronExpr: '0 9 * * *',
+        recurring: true,
+        agentKind: 'claude-code',
+        notify: { desktop: false, feishu: false },
+      }}
+      onOpenChange={() => {}}
+      onSubmit={onSubmit}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOff', checked: true }),
+    ).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  const submitted = onSubmit.mock.calls[0]![0] as { notify: Record<string, unknown> };
+  expect(submitted.notify).toMatchObject({ desktop: false, feishu: false });
+  expect(submitted.notify.cindy).toBeUndefined();
+});
+
 it.each([true, false])('tries another Agent when all preferred models lack capabilities (alternative=%s)', async (alternative) => {
   state.localCapabilities.codex = [];
   state.localCapabilities['claude-code'] = [{ id: 'claude-supported', efforts: ['low'] }];

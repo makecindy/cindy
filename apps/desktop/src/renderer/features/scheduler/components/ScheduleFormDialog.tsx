@@ -757,7 +757,7 @@ export function ScheduleFormDialog({
       setField('notifyDesktop', template.notify.desktop);
       setField('notifyFeishu', template.notify.feishu);
       setField('notifyWecomGroup', template.notify.wecomGroup === true);
-      setField('notifyCindy', effectiveScheduleCindyNotifyMode(template.notify));
+      setField('notifyCindy', template.notify.cindy);
     }
     const initParams: Record<string, string> = {};
     for (const parameter of template.parameters ?? []) {
@@ -2186,8 +2186,10 @@ export function ScheduleFormDialog({
                             const hostSupportsDesktopNotification =
                               window.electronAPI?.hostConnection?.client !== 'browser';
                             const activeCindyNotify: ScheduleCindyNotifyMode =
-                              form.notifyCindy ??
-                              (hostSupportsDesktopNotification && !form.notifyDesktop ? 'off' : 'inherit');
+                              effectiveScheduleCindyNotifyMode(
+                                { desktop: form.notifyDesktop, cindy: form.notifyCindy },
+                                { legacyDesktopFalseAsOff: hostSupportsDesktopNotification },
+                              );
                             return (
                               <>
                                 <SegmentedControl<ScheduleCindyNotifyMode>

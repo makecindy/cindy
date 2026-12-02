@@ -119,7 +119,10 @@ export function TaskListCell({
   const canCloneToUser = !!onCloneToUser && isProjectSchedule;
   const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule;
   const hasUnreadRuns = unreadCount > 0;
-  const cindyNotifyMode = effectiveScheduleCindyNotifyMode(s.notify);
+  const legacyDesktopFalseAsOff = window.electronAPI?.hostConnection?.client !== 'browser';
+  const cindyNotifyMode = effectiveScheduleCindyNotifyMode(s.notify, {
+    legacyDesktopFalseAsOff,
+  });
   const notifyDeviationPill: 'on' | 'off' | null =
     globalAutomationNotifyEnabled === undefined
       ? null

@@ -306,7 +306,10 @@ export function useAutomationsData(focused: boolean) {
   );
 
   const loadDesktopNotifySupport = useCallback(
-    async (deviceId: string): Promise<boolean | undefined> => {
+    async (
+      deviceId: string,
+      preferredAgentKind?: 'claude-code' | 'codex' | 'pi',
+    ): Promise<boolean | undefined> => {
       const existing = desktopNotifySupportRef.current[deviceId];
       if (existing !== undefined) return existing;
       const cached = readCachedDesktopNotifySupport(deviceId);
@@ -318,8 +321,11 @@ export function useAutomationsData(focused: boolean) {
         }
         return cached;
       }
+      const agentKind = preferredAgentKind ?? 'claude-code';
       try {
-        const raw = await makeTransport(deviceId).getCapabilities('claude-code');
+        await openLink(deviceId);
+        if (!isCurrent()) return undefined;
+        const raw = await makeTransport(deviceId).getCapabilities(agentKind);
         if (!isCurrent()) return undefined;
         const caps = normalizeMobileAgentCapabilities(raw);
         if (!caps) return undefined;
@@ -332,7 +338,7 @@ export function useAutomationsData(focused: boolean) {
         return undefined;
       }
     },
-    [isCurrent, makeTransport],
+    [isCurrent, makeTransport, openLink],
   );
 
   const setKeyBusy = useCallback((key: string, busy: boolean) => {

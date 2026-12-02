@@ -210,5 +210,32 @@ describe('TaskListCell 通知覆盖轻角标', () => {
       }),
     );
     expect(screen.getByText('scheduler.cell.tagNotifyOn')).toBeTruthy();
+
+    // Legacy Desktop { desktop: false } without notify.cindy renders tagNotifyOff when global is ON,
+    // while Headless Host (browser client) treats desktop=false as host default ('inherit').
+    (window as unknown as { electronAPI?: unknown }).electronAPI = undefined;
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: false, feishu: false } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: true,
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.tagNotifyOff')).toBeTruthy();
+
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      hostConnection: { client: 'browser' },
+    };
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: false, feishu: false } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: true,
+      }),
+    );
+    expect(screen.queryByText('scheduler.cell.tagNotifyOff')).toBeNull();
+    (window as unknown as { electronAPI?: unknown }).electronAPI = undefined;
   });
 });

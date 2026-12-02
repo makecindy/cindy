@@ -183,12 +183,18 @@ export function normalizeScheduleCindyNotifyMode(
 
 /**
  * Effective per-schedule Cindy completion alert mode.
- * Schedules without an explicit `notify.cindy` value follow the execution host's global setting (`'inherit'`).
+ * Schedules without an explicit `notify.cindy` value follow the execution host's global setting (`'inherit'`),
+ * except when `legacyDesktopFalseAsOff` is enabled (Desktop hosts) and `notify.desktop === false`,
+ * preserving pre-upgrade explicit desktop opt-outs.
  */
 export function effectiveScheduleCindyNotifyMode(
   notify: Partial<ScheduleNotifyConfig> | undefined,
+  options?: { legacyDesktopFalseAsOff?: boolean },
 ): ScheduleCindyNotifyMode {
-  return normalizeScheduleCindyNotifyMode(notify?.cindy) ?? 'inherit';
+  const explicit = normalizeScheduleCindyNotifyMode(notify?.cindy);
+  if (explicit) return explicit;
+  if (options?.legacyDesktopFalseAsOff && notify?.desktop === false) return 'off';
+  return 'inherit';
 }
 
 /**
@@ -206,9 +212,9 @@ export function effectiveScheduleCindyNotifyMode(
 export function shouldNotifyCindyOnSuccess(
   notify: Partial<ScheduleNotifyConfig> | undefined,
   globalEnabled: boolean,
-  options?: { explicitlyReported?: boolean },
+  options?: { explicitlyReported?: boolean; legacyDesktopFalseAsOff?: boolean },
 ): boolean {
-  const mode = effectiveScheduleCindyNotifyMode(notify);
+  const mode = effectiveScheduleCindyNotifyMode(notify, options);
   if (mode === 'off') return false;
   if (mode === 'on') return true;
   if (options?.explicitlyReported) return true;
@@ -221,8 +227,9 @@ export function shouldNotifyCindyOnSuccess(
  */
 export function isScheduleCindyNotifyOverridden(
   notify: Partial<ScheduleNotifyConfig> | undefined,
+  options?: { legacyDesktopFalseAsOff?: boolean },
 ): boolean {
-  const mode = effectiveScheduleCindyNotifyMode(notify);
+  const mode = effectiveScheduleCindyNotifyMode(notify, options);
   return mode === 'on' || mode === 'off';
 }
 

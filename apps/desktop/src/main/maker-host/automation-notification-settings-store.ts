@@ -15,7 +15,6 @@ import { getUserDataDir } from '../userDataPath.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   createOverrideSettingsFile,
-  portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
@@ -98,10 +97,3 @@ export function onAutomationNotificationSettingsChanged(
 }
 
 export const __testing = { normalize, DEFAULTS };
-
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
-export const automationNotificationPortableSettings = portableOverrideSettings(store);
-/** Internal Host settings adapter; no new IPC or persistence location. */
-export function getAutomationNotificationSettingsStore() {
-  return store;
-}

@@ -163,4 +163,25 @@ describe('project automation explicit Harness serialization', () => {
     expect(config.notify).toEqual({ desktop: false, feishu: false, wecomGroup: false });
     expect(config.notify).not.toHaveProperty('cindy');
   });
+
+  it('persists explicit cindy=inherit when desktop=false so project-automation-loader does not revert it to off', () => {
+    const config = formToProjectConfig(
+      makeForm({ notifyDesktop: false, notifyFeishu: false, notifyCindy: 'inherit' }),
+      'legacy-switched-to-inherit',
+    );
+    expect(config.notify).toEqual({
+      desktop: false,
+      feishu: false,
+      wecomGroup: false,
+      cindy: 'inherit',
+    });
+
+    // When desktop=true and notifyCindy='inherit', omit redundant cindy for clean project JSON.
+    const defaultConfig = formToProjectConfig(
+      makeForm({ notifyDesktop: true, notifyFeishu: false, notifyCindy: 'inherit' }),
+      'standard-inherit',
+    );
+    expect(defaultConfig.notify).toEqual({ desktop: true, feishu: false, wecomGroup: false });
+    expect(defaultConfig.notify).not.toHaveProperty('cindy');
+  });
 });

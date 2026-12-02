@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useAutomationNotificationSettings } from '@/hooks/useAutomationNotificationSettings';
 import { useNotificationSettings } from '@/hooks/useNotificationSettings';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { notificationSettings } from './NotificationSection.settings-search';
 
@@ -41,12 +42,19 @@ export function NotificationSection() {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [overridesExpanded, setOverridesExpanded] = useState(false);
   const [resettingIds, setResettingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  // Desktop hosts treat legacy schedules with omitted notify.cindy + desktop=false as opted out;
+  // Headless Host defaults notify.desktop to false and inherits the global setting instead.
+  const legacyDesktopFalseAsOff = window.electronAPI?.hostConnection?.client !== 'browser';
 
   const refreshSchedules = useCallback(async () => {
     const listSchedules = window.electronAPI?.maker?.schedule?.list;
     if (!listSchedules) return;
+    const seq = ++refreshSeqRef.current;
     try {
       const items = await listSchedules();
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return;
       setSchedules(Array.isArray(items) ? (items as Schedule[]) : []);
     } catch {
       // Non-fatal: settings remain usable if scheduler is still starting up.
@@ -54,6 +62,7 @@ export function NotificationSection() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void refreshSchedules();
     const off = window.electronAPI?.maker?.schedule?.onEvent?.((raw, ownerStamp) => {
       if (ownerStamp && !isDataOwnerPushCurrent(ownerStamp)) return;
@@ -62,15 +71,22 @@ export function NotificationSection() {
         void refreshSchedules();
       }
     });
-    return () => off?.();
+    return () => {
+      mountedRef.current = false;
+      off?.();
+    };
   }, [refreshSchedules]);
 
   const overriddenSchedules = useMemo(
     () =>
       schedules
-        .filter((s) => s.source !== 'bot' && isScheduleCindyNotifyOverridden(s.notify))
+        .filter(
+          (s) =>
+            s.source !== 'bot' &&
+            isScheduleCindyNotifyOverridden(s.notify, { legacyDesktopFalseAsOff }),
+        )
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [schedules],
+    [legacyDesktopFalseAsOff, schedules],
   );
 
   const handleEditSchedule = useCallback(
@@ -99,15 +115,22 @@ export function NotificationSection() {
           },
         });
         await refreshSchedules();
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(err instanceof Error ? err.message : t('settings.defaults.restoreFailed'));
+        }
+        await refreshSchedules();
       } finally {
-        setResettingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(schedule.id);
-          return next;
-        });
+        if (mountedRef.current) {
+          setResettingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(schedule.id);
+            return next;
+          });
+        }
       }
     },
-    [refreshSchedules],
+    [refreshSchedules, t],
   );
 
   return (
@@ -176,7 +199,9 @@ export function NotificationSection() {
             <Collapse open={overridesExpanded}>
               <div className="border-t border-[var(--border-default)] divide-y divide-[var(--border-default)]">
                 {overriddenSchedules.map((schedule) => {
-                  const mode = effectiveScheduleCindyNotifyMode(schedule.notify);
+                  const mode = effectiveScheduleCindyNotifyMode(schedule.notify, {
+                    legacyDesktopFalseAsOff,
+                  });
                   const isResetting = resettingIds.has(schedule.id);
                   return (
                     <div
