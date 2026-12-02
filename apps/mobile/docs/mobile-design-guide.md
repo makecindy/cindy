@@ -85,6 +85,8 @@
 
 ---
 
+「设置 → 外观」中的「色盲友好状态色」为在线与成功提供蓝色，连接与告警使用琥珀色，错误使用紫红色。状态点保留文字说明，工具行保留运行、完成和失败图标。组件从当前色板取语义 token，明暗模式各有对应的辅助色。
+
 ## 3. 字体与排版
 
 排版是过去最乱的一块(各屏自造了 ~19 个字号 + ~13 个行高)。现在收敛到一套阶梯,**优先用 token 不写裸数字**。
@@ -162,6 +164,8 @@ PR 卡片的「已合并」状态文字（`PluginCardActions.statusMergedText`�
 另有一类**对齐例外**:文字要与相邻图标、按钮或行内正文对齐时,行高跟随被对齐对象(如行内引用 chip、任务标签、消息操作行的时间、伙伴记忆日期)。
 
 **单行输入框(TextInput)不设行高**:iOS 上会让占位字与光标偏位。多行编辑区可以配标准行高。登录品牌画布按其登记例外处理。
+
+「阅读字号」提供 88%、94%、100%、112%、125% 五档，默认 100%。对话正文、Markdown 和代码在各自原有字号与行高上等比缩放。通过 `createReadingStyles` 指定消息样式；操作行、输入框和导航继续使用各自的排版 token。Android 表格文档使用与原生正文相同的应用倍率和系统字号上限。
 
 ### 字重 `fontWeight`
 
@@ -243,7 +247,7 @@ const makeStyles = (c: ThemeColors) =>
   });
 
 function Foo() {
-  const styles = useThemedStyles(makeStyles);       // 按 scheme 缓存,热路径零分配
+  const styles = useThemedStyles(makeStyles);       // 按当前色板缓存,热路径零分配
   const { colors } = useTheme();                    // ② JSX 内联色
   return (
     <View style={styles.row}>
