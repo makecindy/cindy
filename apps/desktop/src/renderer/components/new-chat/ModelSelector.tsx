@@ -5681,7 +5681,16 @@ export function ModelSelector({
       ? triggerTitle
       : withAgentDeviceLabel(baseAriaLabel);
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
-  const isBudget = isCodexGatewayWireModel(modelId);
+  // 七色彩虹渐变(--model-budget-gradient)仅属于 XD / Cindy AI 网关的 Codex 折扣路由(DESIGN.md §Model-budget spectrum)。
+  // 自定义(user)与组织供应商目录里带 codex/ 或 openai-codex/ 前缀的模型按普通文本色展示。
+  const budgetSourceId = markSourceId ?? currentProviderId ?? null;
+  const budgetProvider = markProvider ?? routeProvider;
+  const isBudget =
+    !followLabelShown &&
+    !showingPlaceholder &&
+    isCodexGatewayWireModel(modelId) &&
+    !isCustomRoutedProvider(budgetProvider) &&
+    (budgetSourceId === null || budgetSourceId === 'xd');
   const isFieldTrigger = triggerVariant === 'field';
   // 存过但当前不可用的模型:说明放进悬停提示,按钮保持单行。
   const modelDescription = unknownLabel && !localizedName &&

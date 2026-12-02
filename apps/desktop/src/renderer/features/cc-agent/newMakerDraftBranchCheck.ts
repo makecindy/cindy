@@ -11,7 +11,7 @@ export async function checkDraftBranchBeforeStart({
   workingDir: string | undefined;
   deviceId?: string | null;
   ssh: boolean;
-  displayedBranch: string | undefined;
+  displayedBranch: string | null | undefined;
   worktree: {
     enabled: boolean;
     confirmedIneligible: boolean | null;
@@ -30,6 +30,9 @@ export async function checkDraftBranchBeforeStart({
   if (worktree.baseRepo && !worktree.branchPreferenceReady)
     return 'ccAgent.draft.deviceStillLoading';
   if (displayedBranch === undefined) return 'ccAgent.draft.deviceStillLoading';
+  // Initial probe settled without confirming an eligible Git repo (e.g. probe failed or
+  // older host lacks worktree:detect-cwd), so no branch chip is displayed; allow ordinary start.
+  if (displayedBranch === null) return null;
 
   // The page's initial probe can be stale after a checkout elsewhere. Reuse the
   // existing target-computer probe once per explicit start, under the route's
@@ -44,8 +47,9 @@ export async function checkDraftBranchBeforeStart({
   } catch {
     return 'ccAgent.draft.branchCheckFailed';
   }
-  // Hidden branch controls do not apply to non-Git directories or existing worktrees.
-  if (!current.gitInstalled) return 'ccAgent.draft.branchCheckFailed';
+  // Hidden branch controls do not apply to non-Git directories, machines without Git
+  // (unless a Git repo was previously confirmed on this page), or existing worktrees.
+  if (!current.gitInstalled) return worktree.baseRepo ? 'ccAgent.draft.branchCheckFailed' : null;
   if (!current.isGitRepo || current.isInsideWorktree) return null;
   const normalize = (branch?: string) =>
     !branch?.trim() || branch.trim() === 'HEAD' ? 'HEAD' : branch.trim();

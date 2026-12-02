@@ -1967,3 +1967,32 @@ it('keeps the origin/main capsule label stable while opening the popover refresh
   expect(branchName()).toBe('origin/main');
   expect(screen.getByRole('option', { name: 'next' })).toBeTruthy();
 });
+
+// 回归: worktreeDetectCwd 探测中或探测失败时，WorktreeChipsRow 不得上报伪造的 'HEAD'
+// 作为 displayedBranch（否则切分支检测会在加载期误报 branchChanged 或在探测失败时把非
+// worktree 新建任务堵死在 branchCheckFailed）。
+// 生产入口: WorktreeChipsRow -> onCheckoutBranchViewChange; tier: unit (jsdom)。
+it('reports null branch view while detectCwd is pending and null displayedBranch when detectCwd fails', async () => {
+  setupCheckout();
+  let rejectDetect!: (err: Error) => void;
+  vi.mocked(window.electronAPI.worktreeDetectCwd).mockImplementationOnce(
+    () => new Promise((_resolve, reject) => { rejectDetect = reject; }),
+  );
+  const branchView = vi.fn();
+  render(<CheckoutRow branchView={branchView} />);
+
+  // While initial detectCwd is still loading, no fake 'HEAD' branch may be published.
+  expect(branchView.mock.lastCall?.[0]).toBeNull();
+
+  // After detectCwd fails, publish settled view with displayedBranch: null (no branch chip shown).
+  await act(async () => {
+    rejectDetect(new Error('[INTERNAL] Worktree directory probe failed'));
+  });
+  await waitFor(() => {
+    expect(branchView.mock.lastCall?.[0]).toMatchObject({
+      cwd: '/repo',
+      deviceId: null,
+      displayedBranch: null,
+    });
+  });
+});
