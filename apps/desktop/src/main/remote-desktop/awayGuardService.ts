@@ -393,8 +393,19 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     ownerPromptStart = start;
     // The helper this start spawned, by its `close`; its panel id is tracked against it.
     let closedHelper: Promise<void> | null = null;
+    // Each attempt gets its own ticket: a retry after `fallback` must be able to replace the
+    // state the first attempt left behind, and the first attempt's handlers must not clear
+    // the retry's.
+    let spawnTicket = 0;
     const spawn = (embedded: boolean) => {
       let abandoned = false;
+      const ticket = ++spawnTicket;
+      // A retry is a new in-flight start. The first attempt's `.then` already cleared both
+      // flags once its helper reached `ready`, so without this the caller can no longer
+      // cancel the sheet while it resolves its helper, and `ownerPromptTeardownSettled()`
+      // hands Computer Use an empty snapshot before the sheet is on screen.
+      ownerPromptStart = start;
+      ownerPromptBusy = true;
       const watch = embedded ? watchEmbeddedOwnerPrompt : watchOwnerPrompt;
       void watch(
         (answer) => {
@@ -447,7 +458,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
             void prompt.stop().catch(() => undefined);
             return;
           }
-          if (ownerPromptStart === start) ownerPromptStart = null;
+          if (ticket === spawnTicket) ownerPromptStart = null;
           if (generation === ownerPromptGeneration) {
             ownerPrompt = prompt;
             return;
@@ -458,7 +469,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
           disarmOwnerPrompt();
         })
         .catch(() => {
-          if (ownerPromptStart === start) ownerPromptStart = null;
+          if (ticket === spawnTicket) ownerPromptStart = null;
           if (generation !== ownerPromptGeneration) return;
           // The bundled helper could not even start: the system's own sheet still works.
           if (embedded) {
@@ -472,7 +483,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
           ownerPromptAnswered = true;
         })
         .finally(() => {
-          if (!abandoned) ownerPromptBusy = false;
+          if (!abandoned && ticket === spawnTicket) ownerPromptBusy = false;
         });
     };
     spawn(true);
