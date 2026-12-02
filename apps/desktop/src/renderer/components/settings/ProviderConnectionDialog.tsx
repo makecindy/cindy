@@ -119,6 +119,7 @@ import type {
   ProviderWireProtocol,
 } from '@cindy/model-providers';
 import { SettingsTextInput } from './SettingsTextInput';
+import { ProviderKeySyncCheckbox } from './ProviderKeySyncCheckbox';
 import { CURRENT_CINDY_REGION } from '@/../shared/brandRegion';
 import {
   configuredPresetAgents,
@@ -2877,8 +2878,7 @@ export function ProviderConnectionDialog({
                     </div>
                     {keySyncTargets.map(agent => (
                       <label key={agent} className="flex min-h-9 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--settings-section-title)]">
-                        <Checkbox data-settings-search-action="Choose which configured engines receive the replacement API key when this connection draft is saved"
-                          checked={keySync[activeTab]?.[agent] === true} disabled={saving}
+                        <ProviderKeySyncCheckbox checked={keySync[activeTab]?.[agent] === true} disabled={saving}
                           onChange={event => {
                             const checked = event.currentTarget.checked;
                             setKeySync(previous => {
