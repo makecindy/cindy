@@ -225,6 +225,69 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["webhook", "direct", "group"] as const)(
+    "sends formatted final replies through the %s route",
+    async (route) => {
+      const { host, secrets } = makeHost();
+      secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+      const client = new FakeClient();
+      const webhook = "https://oapi.dingtalk.com/robot/sendBySession";
+      const direct = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
+      const group = "https://api.dingtalk.com/v1.0/robot/groupMessages/send";
+      const fetcher = validCredentialFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+      const received = new Promise<IMMessageEvent>((resolve) => im.onMessage(resolve));
+
+      try {
+        await im.init();
+        client.emit(directMessage({
+          ...(route === "group" ? {
+            conversationType: "2",
+            conversationId: "group/a",
+            isInAtList: true,
+          } : {}),
+          ...(route === "direct" ? {} : {
+            sessionWebhook: webhook,
+            sessionWebhookExpiredTime: Date.now() + 60_000,
+          }),
+        }));
+        const { senderId: userId } = await received;
+        fetcher.mockClear().mockImplementation(async (input) => {
+          if (input === webhook && route === "group") {
+            return Response.json({ errcode: 1 });
+          }
+          return Response.json({});
+        });
+
+        const text = "## Summary\n\n- **First**\n- Second";
+        await im.commitFinal({ userId, text, terminal: "done" });
+        const markdown = { title: "Cindy", text };
+        const sent = fetcher.mock.calls.map(([url, init]) => [
+          url, JSON.parse(String(init?.body)),
+        ]);
+        const webhookRequest = [webhook, { msgtype: "markdown", markdown }];
+        const proactive = {
+          robotCode: "app-key",
+          msgKey: "sampleMarkdown",
+          msgParam: JSON.stringify(markdown),
+        };
+        const expected = {
+          webhook: [webhookRequest],
+          direct: [[direct, { ...proactive, userIds: ["owner-1"] }]],
+          group: [webhookRequest, [group, { ...proactive, openConversationId: "group/a" }]],
+        };
+        expect(sent).toEqual(expected[route]);
+        if (route !== "webhook") {
+          expect(new Headers(fetcher.mock.calls.at(-1)?.[1]?.headers).get(
+            "x-acs-dingtalk-access-token",
+          )).toBe("test-token");
+        }
+      } finally {
+        await im.dispose();
+      }
+    },
+  );
+
   it.each(['', ' \n '])('does not send an empty final %j', async (text) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -238,9 +301,10 @@ describe("DingTalkIM", () => {
   it("clears the text waiter after a Desktop decision so the next message is ordinary input", async () => {
     const { host } = makeHost();
     const client = new FakeClient();
+    const fetcher = validCredentialFetcher();
     const im = new DingTalkIM(host, {
       clientFactory: () => client,
-      fetcher: validCredentialFetcher(),
+      fetcher,
     });
     const received: IMMessageEvent[] = [];
     im.onMessage((event) => received.push(event));
@@ -252,9 +316,14 @@ describe("DingTalkIM", () => {
       result: new Promise<string>((resolve) => { decide = resolve; }),
       decide: vi.fn(() => true),
     };
-    const reply = im.requestTextReply("owner-1", "confirm", (text) => text, 1000, shared);
+    const prompt = "**Confirm**";
+    const reply = im.requestTextReply("owner-1", prompt, (text) => text, 1000, shared);
     decide("accepted on Desktop");
     await expect(reply).resolves.toBe("accepted on Desktop");
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+      msgKey: "sampleText",
+      msgParam: JSON.stringify({ content: prompt }),
+    });
     client.emit(directMessage({ msgId: "next", text: { content: "拒绝" } }), "next-callback");
     await vi.waitFor(() => expect(received).toHaveLength(2));
     expect(received[1].text).toBe("拒绝");

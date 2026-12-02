@@ -375,7 +375,16 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       output.text,
       uploadedRemoteUrls,
     );
-    await this.sendText(output.userId, normalizeFinalText(finalText));
+    const text = finalText.trim();
+    if (output.terminal === "done" && hasSupportedMarkdown(text)) {
+      // Keep unsent image references visible without embedding them. Native
+      // images use the guarded upload path above.
+      for (const chunk of chunkText(text.replace(/!\[/g, "!\\["))) {
+        await api.sendMarkdown(target, chunk);
+      }
+    } else {
+      await this.sendText(output.userId, text);
+    }
     const failedRemoteUrls: string[] = [];
     for (const media of uploadedMedia) {
       try {
@@ -955,8 +964,13 @@ function chunkText(text: string): string[] {
   return chunks;
 }
 
-function normalizeFinalText(text: string): string {
-  return text.trim();
+function hasSupportedMarkdown(text: string): boolean {
+  return (
+    /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
+    /(\*\*|__)(?=\S).+?\1/.test(text) ||
+    /(?:^|\s)(?:\*[^*\s][^*\n]*\*|_[^_\s][^_\n]*_)/.test(text) ||
+    /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/.test(text)
+  );
 }
 
 function safeConnectionError(error: unknown): string {
