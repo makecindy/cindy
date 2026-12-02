@@ -76,9 +76,6 @@ import {
 import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSettings';
 import {
   getDraft,
-  getDraftForOwnerPreferenceSync,
-  readAppDefaultModelRoute,
-  applyAppDefaultModelSelection,
   applyPluginEngineDraftRoute,
   subscribeDraft,
   setEffortForModel,
@@ -88,6 +85,10 @@ import {
   patchVendorPrefsFromTaskModelSwitch,
   patchVendorPrefsPreservingModelChoice,
 } from '@/state/newMakerDraft';
+import {
+  applyAppDefaultModelSelectionAndSyncMemory,
+  buildNewMakerDraftMirrorPayload,
+} from '@/state/appDefaultModelMirror';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -100,9 +101,6 @@ import {
   subscribeProviderModelMemory,
 } from '@/state/providerModelMemory';
 import {
-  setAgentDeviceModelEffort,
-  setAgentDeviceModelFast,
-  snapshotAllAgentDeviceModelMemoryForOwner,
   subscribeAgentDeviceModelMemory,
 } from '@/state/agentDeviceModelMemory';
 import {
@@ -169,10 +167,12 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // 多 renderer 的模块内存彼此独立；跨窗口通知必须从共享持久快照同步，避免旧窗口把
   // 自己的 model / workingDir 等完整旧草稿覆盖进 main 缓存。
   const owner = getDataOwnerGeneration();
-  const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
-  if (!draft) return;
-  const providerModelMemory = snapshotForSeed(owner.dataOwnerId);
-  if (!providerModelMemory) return;
+  const built = buildNewMakerDraftMirrorPayload({
+    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+    appDefaultModelRequestId,
+  });
+  if (!built) return;
+  const { draft, payload } = built;
   const cc = draft.lastByVendor.cc;
   window.electronAPI.syncDesktopCcPrefs({
     model: cc.model,
@@ -184,65 +184,8 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     providerId: cc.providerId ?? null,
   });
   // main 缓存两用途:① collab worker spawn 读 model/effort/fastMode;② device-link 远程
-  // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。故
-  // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
-  // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
-  const selected = draft.lastByVendor[draft.vendor];
-  const localSelectedRoute = {
-    harness: (draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor) as 'claude' | 'codex' | 'pi',
-    providerId: selected.providerId ?? null,
-    model: selected.model,
-    effort: selected.effort ?? '',
-    fastMode: (draft.fastModeByModel[selected.model] ?? false),
-  };
-  const effectiveAppDefaultRoute = readAppDefaultModelRoute(draft) ?? localSelectedRoute;
-  const selectedOverlay = {
-    modelGroupId: draft.modelGroup?.id ?? null,
-    pluginModel: draft.pluginModel
-      ? { pluginId: draft.pluginModel.pluginId, modelId: draft.pluginModel.modelId }
-      : null,
-  };
-  const agentDeviceModelMemory = snapshotAllAgentDeviceModelMemoryForOwner(owner.dataOwnerId);
-  if (!agentDeviceModelMemory) return;
-  window.electronAPI.syncNewMakerDraft({
-    ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
-    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-    selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedRoute: localSelectedRoute,
-    selectedAppDefaultRoute: effectiveAppDefaultRoute,
-    selectedOverlay,
-    lastByVendor: {
-      cc: {
-        model: draft.lastByVendor.cc.model,
-        effort: draft.lastByVendor.cc.effort,
-        permissionMode: draft.lastByVendor.cc.permissionMode,
-        providerId: draft.lastByVendor.cc.providerId ?? null,
-      },
-      codex: {
-        model: draft.lastByVendor.codex.model,
-        effort: draft.lastByVendor.codex.effort,
-        permissionMode: draft.lastByVendor.codex.permissionMode,
-        providerId: draft.lastByVendor.codex.providerId ?? null,
-      },
-      pi: {
-        model: draft.lastByVendor.pi.model,
-        effort: draft.lastByVendor.pi.effort,
-        permissionMode: draft.lastByVendor.pi.permissionMode,
-        providerId: draft.lastByVendor.pi.providerId ?? null,
-      },
-    },
-    modelChosenByVendor: {
-      cc: draft.modelChosenByVendor.cc === true,
-      codex: draft.modelChosenByVendor.codex === true,
-      pi: draft.modelChosenByVendor.pi === true,
-    },
-    fastModeByModel: draft.fastModeByModel,
-    effortByModel: draft.effortByModel,
-    providerModelMemory,
-    agentDeviceModelMemory,
-    // worktree 勾选记忆(vendor 无关根字段):远程草稿(手机 / 桌面控制端)播种用。
-    worktreeEnabled: draft.worktreeEnabled,
-  });
+  // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。fire-and-forget。
+  window.electronAPI.syncNewMakerDraft(payload);
 }
 
 function MakerBootstrap() {
@@ -424,37 +367,7 @@ export function App() {
         appDefaultSelection,
       }) => {
         if (appDefaultSelection) {
-          if (applyAppDefaultModelSelection(appDefaultSelection)) {
-            const route = appDefaultSelection.route;
-            if (route.harness !== 'acp') {
-              const routeAgent = route.harness === 'claude' ? 'claude-code' : route.harness;
-              if (route.agentDeviceId) {
-                if (route.effort) {
-                  setAgentDeviceModelEffort(
-                    route.agentDeviceId,
-                    routeAgent,
-                    route.providerId ?? '',
-                    route.model,
-                    route.effort as Effort,
-                  );
-                }
-                setAgentDeviceModelFast(
-                  route.agentDeviceId,
-                  routeAgent,
-                  route.providerId ?? '',
-                  route.model,
-                  route.fastMode,
-                );
-              } else {
-                setProviderModelChoice(
-                  routeAgent,
-                  route.providerId ?? '',
-                  route.model,
-                  route.effort as Effort,
-                );
-                setProviderModelFast(routeAgent, route.providerId ?? '', route.model, route.fastMode);
-              }
-            }
+          if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
             syncNewMakerPrefs(appDefaultSelection.requestId);
           }
           return;

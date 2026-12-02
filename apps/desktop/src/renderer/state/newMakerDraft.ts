@@ -36,9 +36,10 @@ import {
   type AppDefaultModelSelection,
 } from '../../shared/appDefaultModelSelection';
 import type { BotModelRoute } from '../../shared/botModelChain';
+import type { ModelRoute } from '@cindy/maker-shared/model-route';
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
-import { isSelectableVendor } from '@/lib/agentVendors';
+import { isSelectableVendor, type SelectableVendor } from '@/lib/agentVendors';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { isKnownProductDefaultTupleIdentity } from '@/lib/newMakerDefaultTuple';
@@ -156,6 +157,12 @@ export interface NewMakerDraft {
     effort: Effort;
     fastMode: boolean | 'ultrafast';
   };
+  /**
+   * 本机最后选中的内置 Harness，独立于 `vendor` 保存。
+   * 设为远程内置模型时 `vendor` 会切到远端引擎以驱动草稿 UI，但本机创建、会话导入和
+   * 后台记忆整理仍必须回退到本机最后选中的内置路由，不能被远端引擎覆盖。
+   */
+  localBuiltinVendor?: SelectableVendor;
   /** 协同模式开关 + Worker 类型(草稿期持久化,Send 时由 enableOrca 消费)。 */
   collab: CollabDraft;
   /**
@@ -623,8 +630,12 @@ function sanitize(raw: unknown): NewMakerDraft {
     permissionMode != null
       ? syncPluginEnginePermission(sanitizedPluginEngine, permissionMode)
       : sanitizedPluginEngine;
+  const localBuiltinVendor = isSelectableVendor(r.localBuiltinVendor)
+    ? r.localBuiltinVendor
+    : undefined;
   return {
     vendor,
+    ...(localBuiltinVendor ? { localBuiltinVendor } : {}),
     workingDir,
     explicitNoProject: workingDir == null && r.explicitNoProject === true,
     remoteHostId: workingDir == null ? null : remoteHostId,
@@ -728,6 +739,7 @@ interface StoredWorktreePreference {
 type StoredDefaultTuplePreference = Pick<
   NewMakerDraft,
   | 'vendor'
+  | 'localBuiltinVendor'
   | 'fastModeByModel'
   | 'effortByModel'
   | 'lastByVendor'
@@ -742,9 +754,14 @@ type StoredDefaultTuplePreference = Pick<
   | 'defaultTupleSelectionCustomized'
 >;
 
+function normalizeLocalBuiltinVendor(vendor: MakerVendor): SelectableVendor {
+  return vendor === 'orca' ? 'cc' : vendor;
+}
+
 function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePreference {
   return {
     vendor: draft.vendor,
+    ...(draft.localBuiltinVendor ? { localBuiltinVendor: draft.localBuiltinVendor } : {}),
     fastModeByModel: draft.fastModeByModel,
     effortByModel: draft.effortByModel,
     lastByVendor: draft.lastByVendor,
@@ -1181,6 +1198,15 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
       'agentDeviceId' in normalizedPatch && next.remoteModelChoice?.deviceId !== next.agentDeviceId) {
     delete next.remoteModelChoice;
   }
+  if ('remoteModelChoice' in normalizedPatch && next.remoteModelChoice && !next.localBuiltinVendor) {
+    next.localBuiltinVendor = normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, currentDraft.vendor));
+  }
+  if ('vendor' in normalizedPatch && !next.remoteModelChoice && !next.agentDeviceId && !next.deviceLinkDeviceId) {
+    next.localBuiltinVendor = normalizeLocalBuiltinVendor(next.vendor);
+  }
+  if (currentDraft.remoteModelChoice && !next.remoteModelChoice && !('vendor' in normalizedPatch) && next.localBuiltinVendor) {
+    next.vendor = next.localBuiltinVendor;
+  }
   // 换目标设备(含本机 ↔ 被控设备、被控设备 A ↔ B)→ 丢掉 Worker 富配置,只留
   // enabled + worker。model / providerId / effort / fast 都是**设备作用域**的:被控端
   // 装的模型目录、连的供应商都是它自己那一套,原样透传过去会撞被控端 main 的精确
@@ -1246,13 +1272,38 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
   if (!options?.remoteFollow) {
     rebaseStoredDefaultTuplePreference();
   }
-  if (currentDraft.vendor === next) return;
+  const isLocalSwitch =
+    !options?.remoteFollow &&
+    !currentDraft.remoteModelChoice &&
+    !currentDraft.agentDeviceId &&
+    !currentDraft.deviceLinkDeviceId;
+  const nextLocalBuiltinVendor = isLocalSwitch
+    ? normalizeLocalBuiltinVendor(next)
+    : (currentDraft.localBuiltinVendor ?? normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, currentDraft.vendor)));
+  if (currentDraft.vendor === next && currentDraft.localBuiltinVendor === nextLocalBuiltinVendor) return;
   currentDraft = {
     ...currentDraft,
     vendor: next,
+    localBuiltinVendor: nextLocalBuiltinVendor,
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+}
+
+/**
+ * Project the draft's last selected local built-in route (for local session creation,
+ * session import, and background global memory tidy), independent of remote engine switches.
+ */
+export function readLocalBuiltinFallbackRoute(draft: NewMakerDraft): ModelRoute {
+  const localVendor = draft.localBuiltinVendor ?? draft.vendor;
+  const prefs = draft.lastByVendor[localVendor];
+  return {
+    harness: localVendor === 'cc' || localVendor === 'orca' ? 'claude' : localVendor,
+    model: prefs.model,
+    providerId: prefs.providerId ?? null,
+    effort: prefs.effort ?? '',
+    fastMode: (draft.fastModeByModel[prefs.model] ?? false),
+  };
 }
 
 /** Project the draft's active application default route (plugin engine > remote built-in > local built-in). */
@@ -1278,14 +1329,8 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       agentDeviceId: choice.deviceId,
     };
   }
-  const prefs = draft.lastByVendor[draft.vendor];
-  return prefs.model ? {
-    harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-    model: prefs.model,
-    providerId: prefs.providerId ?? null,
-    effort: prefs.effort ?? '',
-    fastMode: (draft.fastModeByModel[prefs.model] ?? false),
-  } : null;
+  const local = readLocalBuiltinFallbackRoute(draft);
+  return local.model ? local : null;
 }
 
 /** Explicit Bot/Agent-requested default uses the same persisted draft store, with owner/CAS and no partial writes. */
@@ -1309,6 +1354,8 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     && sameAppDefaultModelOverlay(currentOverlay, EMPTY_APP_DEFAULT_MODEL_OVERLAY);
   if (!matchesExpected && !alreadyTarget) return false;
   const route = selection.route;
+  const preservedLocalVendor = base.localBuiltinVendor
+    ?? normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, base.vendor));
   let next: NewMakerDraft;
   if (route.harness === 'acp') {
     if (route.fastMode) return false;
@@ -1325,6 +1372,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     next = {
       ...base,
       ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
+      localBuiltinVendor: preservedLocalVendor,
       pluginEngine,
       pluginModel: null,
       modelGroup: null,
@@ -1345,6 +1393,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     next = {
       ...base,
       vendor,
+      localBuiltinVendor: preservedLocalVendor,
       pluginEngine: null,
       pluginModel: null,
       modelGroup: null,
@@ -1368,6 +1417,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     next = {
       ...base,
       vendor,
+      localBuiltinVendor: normalizeLocalBuiltinVendor(vendor),
       pluginEngine: null,
       pluginModel: null,
       modelGroup: null,
@@ -1504,6 +1554,7 @@ export function applySuggestedDefaultTuple(tuple: SuggestedDefaultTuple): boolea
   currentDraft = {
     ...currentDraft,
     vendor: tuple.vendor,
+    ...(!currentDraft.remoteModelChoice ? { localBuiltinVendor: tuple.vendor } : {}),
     lastByVendor: { ...currentDraft.lastByVendor, [tuple.vendor]: nextPrefs },
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
@@ -1526,6 +1577,7 @@ export function applySilentSwitchDraftTuple(from: MakerVendor, tuple: SuggestedD
   currentDraft = {
     ...currentDraft,
     vendor: tuple.vendor,
+    ...(!currentDraft.remoteModelChoice ? { localBuiltinVendor: tuple.vendor } : {}),
     lastByVendor: {
       ...currentDraft.lastByVendor,
       [tuple.vendor]: {
@@ -1665,9 +1717,17 @@ function patchVendorPrefsInternal(
   const nextPluginEngine = explicitPermissionMode
     ? syncPluginEnginePermission(currentDraft.pluginEngine, explicitPermissionMode)
     : currentDraft.pluginEngine;
+  const updatesLocalBuiltinVendor =
+    opts.selectVendor === true ||
+    (opts.markModelChoice &&
+      !currentDraft.remoteModelChoice &&
+      !currentDraft.agentDeviceId &&
+      !currentDraft.deviceLinkDeviceId &&
+      vendor === currentDraft.vendor);
   currentDraft = {
     ...currentDraft,
     vendor: opts.selectVendor ? vendorAfterRemotePreferenceWrite(activeDataOwnerId, vendor, currentDraft.vendor) : currentDraft.vendor,
+    ...(updatesLocalBuiltinVendor ? { localBuiltinVendor: normalizeLocalBuiltinVendor(vendor) } : {}),
     defaultTupleCustomized: currentDraft.defaultTupleCustomized || marksDefaultTuple,
     defaultTupleSelectionCustomized:
       currentDraft.defaultTupleSelectionCustomized || marksSelection,

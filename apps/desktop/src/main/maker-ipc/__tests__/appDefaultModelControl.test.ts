@@ -665,4 +665,107 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     await expect(changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']))).rejects.toThrow('账号');
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  // 依据：PR #14634 复审 P2 回归（1. 单窗口改远程思考档后立即 set_app_default_model 省略档位应保留新档位；2. 显式清空 effort="" 后第二次仅改 Fast 不得从设备记忆恢复旧高档位）。
+  // 覆盖缺口：此前单测手填 agentDeviceModelMemory 缓存且未经过真实订阅回调与 renderer 显式清空分支。
+  // 最小失败输入（unit）：真实串联 agentDeviceModelMemory 订阅 + appDefaultModelMirror + syncNewMakerDraftCache + changeAppDefaultModel。
+  it('mirrors single-window remote effort updates immediately and clears remembered effort when explicitly set to empty', async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+
+    const ownerGen = await import('../../../renderer/contexts/dataOwnerGeneration');
+    const draftStore = await import('../../../renderer/state/newMakerDraft');
+    const providerMemory = await import('../../../renderer/state/providerModelMemory');
+    const deviceMemory = await import('../../../renderer/state/agentDeviceModelMemory');
+    const rendererMirror = await import('../../../renderer/state/appDefaultModelMirror');
+    const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
+
+    let offDeviceMemory: (() => void) | undefined;
+    try {
+      deviceMemory.__resetForTest();
+      ownerGen.setDataOwnerGeneration('owner', 1);
+      draftStore.setNewMakerDraftOwner('owner');
+      providerMemory.setProviderModelMemoryOwner('owner');
+      deviceMemory.setAgentDeviceModelMemoryOwner('owner');
+      draftStore.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'medium' });
+      draftStore.switchVendor('codex');
+
+      const syncRendererToMain = (requestId?: string) => {
+        const built = rendererMirror.buildNewMakerDraftMirrorPayload({
+          ownerStamp,
+          appDefaultModelRequestId: requestId,
+        });
+        if (built) syncNewMakerDraftCache(built.payload, ownerStamp, host.owner, false);
+      };
+      offDeviceMemory = deviceMemory.subscribeAgentDeviceModelMemory(() => syncRendererToMain());
+      configureAppDefaultModelSelection((selection) => {
+        if (rendererMirror.applyAppDefaultModelSelectionAndSyncMemory(selection)) {
+          syncRendererToMain(selection.requestId);
+        }
+      });
+
+      const remoteClaudeFastProvider: ProviderView = {
+        ...remoteBuiltinProvider,
+        models: {
+          ...remoteBuiltinProvider.models,
+          'claude-code': [{
+            ...remoteBuiltinProvider.models['claude-code']![0]!,
+            id: 'claude-sonnet-4-6',
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsFastMode: true,
+          }],
+        },
+      };
+      const remoteClaudeId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']);
+      host.remoteProviders.mockResolvedValue({ views: [remoteClaudeFastProvider], stale: false });
+      host.remotePlugin.mockResolvedValue([]);
+      syncRendererToMain();
+
+      // 1) Set remote Claude with medium, then update single-window device memory medium -> high and call without effort.
+      expect((await changeAppDefaultModel(remoteClaudeId, 'medium', undefined, false)).current).toMatchObject({
+        effort: 'medium',
+        fastMode: false,
+      });
+      deviceMemory.setAgentDeviceModelEffort('imac-1', 'claude-code', 'anthropic', 'claude-sonnet-4-6', 'high');
+      expect((await changeAppDefaultModel(remoteClaudeId, undefined, undefined, true)).current).toEqual({
+        harness: 'claude',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        effort: 'high',
+        fastMode: true,
+        agentDeviceId: 'imac-1',
+      });
+
+      // 2) Explicitly clear effort to "" -> clears per-device effort memory; next Fast-only change stays "".
+      expect((await changeAppDefaultModel(remoteClaudeId, '')).current).toEqual({
+        harness: 'claude',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        effort: '',
+        fastMode: true,
+        agentDeviceId: 'imac-1',
+      });
+      expect(deviceMemory.getAgentDeviceModelEffort('imac-1', 'claude-code', 'anthropic', 'claude-sonnet-4-6')).toBeUndefined();
+
+      expect((await changeAppDefaultModel(remoteClaudeId, undefined, undefined, false)).current).toEqual({
+        harness: 'claude',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        effort: '',
+        fastMode: false,
+        agentDeviceId: 'imac-1',
+      });
+    } finally {
+      offDeviceMemory?.();
+      deviceMemory.__resetForTest();
+      vi.unstubAllGlobals();
+    }
+  });
 });

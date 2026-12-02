@@ -2352,6 +2352,101 @@ describe('Bot default model write-through', () => {
       }
     },
   );
+
+  // 依据：PR #14634 复审 P1 回归（本机默认为 Codex 时设为远程 Claude，草稿 vendor 切为 cc 后不得把本机回退从 Codex 换成 Claude）。
+  // 覆盖缺口：此前 syncNewMakerPrefs 按 lastByVendor[draft.vendor] 构造本机回退，且缓存单测直接传入了准备好的本机路由。
+  // 最小失败输入（unit）：本机默认 Codex，通过草稿 setter 设为远程 Claude，走真实镜像写入 newMakerDefaultsCache 并模拟重开后读回。
+  it('keeps local Codex fallback across remote Claude selection, main mirror, tidy selection, and restart', async () => {
+    const { store, selection } = await setup();
+    const providerMemory = await import('@/state/providerModelMemory');
+    const deviceMemory = await import('@/state/agentDeviceModelMemory');
+    const mirror = await import('@/state/appDefaultModelMirror');
+    const cache = await import('../../main/maker-host/newMakerDefaultsCache');
+    const { selectLocalTidyRoute } = await import('../../main/maker-ipc/globalMemoryTidy');
+
+    providerMemory.setProviderModelMemoryOwner('bot-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+    store.patchVendorPrefs('cc', { model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'medium' });
+    store.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'high' });
+    store.switchVendor('codex');
+    const expectedLocalCodex = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      fastMode: false,
+    };
+    const remoteClaude = {
+      harness: 'claude' as const,
+      providerId: 'anthropic',
+      model: 'claude-opus-4-7',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'imac-1',
+    };
+    const ownerStamp = { dataOwnerId: 'bot-owner', ownerGeneration: 8 };
+    const ownerScope = 'owner:bot-owner';
+
+    expect(mirror.applyAppDefaultModelSelectionAndSyncMemory({
+      ...selection,
+      expectedRoute: expectedLocalCodex,
+      route: remoteClaude,
+      deviceName: 'Studio Mac',
+    })).toBe(true);
+    expect(store.getDraft().vendor).toBe('cc');
+    expect(store.getDraft().localBuiltinVendor).toBe('codex');
+
+    const mirrored = mirror.buildNewMakerDraftMirrorPayload({
+      ownerStamp,
+      appDefaultModelRequestId: selection.requestId,
+    });
+    expect(mirrored).not.toBeNull();
+    cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, ownerScope, false);
+    expect(cache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
+    expect(cache.getSelectedAppDefaultRoute(ownerScope)).toEqual(remoteClaude);
+
+    // Background global memory tidy still prefers the saved local Codex fallback even when Claude is first in catalog.
+    const tidyRoute = selectLocalTidyRoute(
+      {
+        current: remoteClaude,
+        available: [
+          {
+            route: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+          },
+          {
+            route: expectedLocalCodex,
+          },
+        ],
+      },
+      cache.getSelectedNewMakerRoute(ownerScope),
+    );
+    expect(tidyRoute).toEqual({
+      agentKind: 'codex',
+      model: 'luna',
+      providerId: 'openai',
+    });
+
+    // Simulate desktop restart: reload renderer modules from localStorage and mirror again to main cache.
+    const reloadedDraft = await reloadModule();
+    const reloadedProviderMemory = await import('@/state/providerModelMemory');
+    const reloadedDeviceMemory = await import('@/state/agentDeviceModelMemory');
+    const reloadedMirror = await import('@/state/appDefaultModelMirror');
+    const reloadedCache = await import('../../main/maker-host/newMakerDefaultsCache');
+    reloadedDraft.setNewMakerDraftOwner('bot-owner');
+    reloadedProviderMemory.setProviderModelMemoryOwner('bot-owner');
+    reloadedDeviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+
+    const mirroredAfterRestart = reloadedMirror.buildNewMakerDraftMirrorPayload({ ownerStamp });
+    expect(mirroredAfterRestart).not.toBeNull();
+    reloadedCache.syncNewMakerDraftCache(mirroredAfterRestart!.payload, ownerStamp, ownerScope, false);
+    expect(reloadedCache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
+    expect(reloadedCache.getSelectedAppDefaultRoute(ownerScope)).toEqual(remoteClaude);
+
+    // Clearing agentDeviceId on remote disconnect restores the saved local Codex vendor on the draft.
+    reloadedDraft.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    expect(reloadedDraft.getDraft().vendor).toBe('codex');
+    expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
+  });
 });
 
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。

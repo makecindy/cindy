@@ -200,7 +200,7 @@ function availableRemoteBuiltinModels(input: {
       };
       if (current && current.harness === route.harness && current.providerId === route.providerId
         && current.model === route.model) {
-        if (model.efforts.some(effort => effort === current.effort)) route.effort = current.effort;
+        if (current.effort === '' || model.efforts.some(effort => effort === current.effort)) route.effort = current.effort;
         route.fastMode = resolveSupportedFastMode(agent, model, current.fastMode);
       }
       // Per-device picker preferences are authoritative when switching to a previously configured remote model.

@@ -150,4 +150,31 @@ describe('agentDeviceModelMemory', () => {
     m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
     expect(m.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBe('high');
   });
+
+  // 依据：PR #14634 复审 P2 回归（单窗口改档时 persist 先落盘再 emit，同步订阅回调里快照必须立即看到新档位）。
+  // 覆盖缺口：此前 persist 在 localStorage.setItem 前调用 emit，同步订阅经 freshMap 读回磁盘旧值。
+  // 最小失败输入（unit）：同一远程模型先设 medium，再订阅并改为 high，断言回调内快照为 high（含落盘抛错兜底）。
+  it('delivers the newly written effort to synchronous subscribers immediately', async () => {
+    const m = await loadModule();
+    m.setAgentDeviceModelMemoryOwner('owner-1');
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'medium');
+
+    const seenInCallback: Array<string | undefined> = [];
+    const off = m.subscribeAgentDeviceModelMemory(() => {
+      const snap = m.snapshotAllAgentDeviceModelMemoryForOwner('owner-1');
+      seenInCallback.push(snap?.['dev-a']?.['claude-code:anthropic']?.effortByModel['claude-opus-5']);
+    });
+
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
+    expect(seenInCallback).toEqual(['high']);
+
+    // Even when localStorage.setItem throws, synchronous subscribers still see the in-memory new effort.
+    const spy = vi.spyOn(memStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'max');
+    expect(seenInCallback).toEqual(['high', 'max']);
+    spy.mockRestore();
+    off();
+  });
 });

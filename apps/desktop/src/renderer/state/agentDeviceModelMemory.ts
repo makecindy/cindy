@@ -107,6 +107,8 @@ function sanitize(raw: unknown): MemoryMap {
 
 // 进程内缓存(惰性加载)。读多写少,避免每次读都 parse localStorage。
 let cache: MemoryMap | null = null;
+// 当 localStorage 写入抛错时置 true，让同窗口快照读回内存新值而非磁盘旧值。
+let memoryAheadOfStorage = false;
 
 function loadFromStorage(): MemoryMap {
   if (typeof window === 'undefined') return {};
@@ -169,13 +171,16 @@ export function subscribeAgentDeviceModelMemory(listener: () => void): () => voi
 
 function persist(next: MemoryMap): void {
   cache = next;
-  emit();
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(storageKey(), JSON.stringify(next));
-  } catch {
-    // 写不进去时保留本窗口内存态,本次运行内仍然记得;下一次写入会再整表尝试落盘。
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(storageKey(), JSON.stringify(next));
+      memoryAheadOfStorage = false;
+    } catch {
+      // 写不进去时保留本窗口内存态,本次运行内仍然记得;下一次写入会再整表尝试落盘。
+      memoryAheadOfStorage = true;
+    }
   }
+  emit();
 }
 
 const removeStorageListener = (() => {
@@ -185,6 +190,7 @@ const removeStorageListener = (() => {
     if (event.key !== null && event.key !== storageKey()) return;
     // storage 事件可能迟到,event.newValue 不是当前真相;始终重读当前 owner 分区。
     cache = loadFromStorage();
+    memoryAheadOfStorage = false;
     emit();
   };
   window.addEventListener('storage', onStorage);
@@ -337,7 +343,7 @@ export function snapshotAllAgentDeviceModelMemoryForOwner(
   ownerId: string | null,
 ): Record<string, AgentDeviceModelMemorySnapshot> | null {
   if (activeDataOwnerId !== ownerId) return null;
-  const map = freshMap();
+  const map = memoryAheadOfStorage ? load() : freshMap();
   const out: Record<string, AgentDeviceModelMemorySnapshot> = {};
   for (const [deviceId, device] of Object.entries(map)) {
     const slots: AgentDeviceModelMemorySnapshot = {};
@@ -395,6 +401,7 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   activeDataOwnerId = normalized;
   cache = null;
+  memoryAheadOfStorage = false;
   emit();
 }
 
@@ -402,6 +409,7 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
 export function __resetForTest(): void {
   const keyBeforeReset = storageKey();
   cache = null;
+  memoryAheadOfStorage = false;
   accessorsByDevice.clear();
   if (typeof window !== 'undefined') {
     try {
