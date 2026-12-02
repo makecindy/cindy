@@ -521,7 +521,7 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
           }
           const catalogByLocation = new Map<string | null, Awaited<ReturnType<typeof inspectTeammateModelChoices>>['available']>();
           for (const agentDeviceId of locationIds) {
-            const { available } = await inspectTeammateModelChoices({ agentDeviceId });
+            const { available } = await inspectTeammateModelChoices({ agentDeviceId, live: Boolean(agentDeviceId) });
             ctx.assertOwner();
             catalogByLocation.set(agentDeviceId, available);
           }

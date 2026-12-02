@@ -1,6 +1,7 @@
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
 import { normalizeCompanionModelRoute, type CompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
+import { EMPTY_APP_DEFAULT_MODEL_OVERLAY, type AppDefaultModelOverlay } from '../../shared/appDefaultModelSelection.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
   resolveOrcaWorkerPermissionMode,
@@ -38,7 +39,14 @@ interface VendorPrefsSnapshot {
 export interface NewMakerDraftSnapshot {
   /** Model picker preferences captured in the same owner-fenced envelope. */
   providerModelMemory?: ProviderModelMemorySnapshot;
+  /** Per-remote-device model tuning overrides (effort/fast) captured in the same owner-fenced envelope. */
+  agentDeviceModelMemory?: Record<string, ProviderModelMemorySnapshot>;
+  /** Local built-in fallback route for local task creation, session import, and background fallbacks. */
   selectedRoute?: ModelRoute;
+  /** Effective application default route (plugin engine > remote built-in > local built-in). */
+  selectedAppDefaultRoute?: CompanionModelRoute;
+  /** Mutually exclusive draft overlays (model group / plugin model) for app-default CAS protection. */
+  selectedOverlay?: AppDefaultModelOverlay;
   selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   /** 每个 vendor 是否由用户在 New Maker picker 明确选过模型；旧 renderer 缺省不提供。 */
@@ -109,6 +117,19 @@ export function syncNewMakerDraftCache(
   const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
   if (!record(p.lastByVendor) || !record(p.fastModeByModel) || !record(p.effortByModel)) return false;
   const route = normalizeCompanionModelRoute(p.selectedRoute);
+  const appDefaultRoute = normalizeCompanionModelRoute(p.selectedAppDefaultRoute);
+  const rawOverlay = record(p.selectedOverlay) ? (p.selectedOverlay as unknown as Record<string, unknown>) : null;
+  const rawPluginModel = rawOverlay && record(rawOverlay.pluginModel)
+    ? (rawOverlay.pluginModel as Record<string, unknown>)
+    : null;
+  const selectedOverlay: AppDefaultModelOverlay | undefined = rawOverlay ? {
+    modelGroupId: typeof rawOverlay.modelGroupId === 'string' && rawOverlay.modelGroupId.trim()
+      && rawOverlay.modelGroupId.trim().length <= 64
+      ? rawOverlay.modelGroupId.trim() : null,
+    pluginModel: rawPluginModel && typeof rawPluginModel.pluginId === 'string' && rawPluginModel.pluginId.trim()
+      && typeof rawPluginModel.modelId === 'string' && rawPluginModel.modelId.trim()
+      ? { pluginId: rawPluginModel.pluginId.trim(), modelId: rawPluginModel.modelId.trim() } : null,
+  } : undefined;
   setNewMakerDraftCache({
     selectedPluginEngine: p.selectedPluginEngine ?? (route?.harness === 'acp' && route.providerId ? {
       providerId: route.providerId,
@@ -116,8 +137,13 @@ export function syncNewMakerDraftCache(
       ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
       ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
     } : undefined),
-    selectedRoute: route && route.harness !== 'acp' ? route : undefined,
+    // When the renderer separates effective app default from local built-in fallback, never let
+    // a remote route enter selectedRoute (local session creation & session import read selectedRoute).
+    selectedRoute: route && route.harness !== 'acp' && (!appDefaultRoute || !route.agentDeviceId) ? route : undefined,
+    ...(appDefaultRoute ? { selectedAppDefaultRoute: appDefaultRoute } : {}),
+    ...(selectedOverlay ? { selectedOverlay } : {}),
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
+    ...(record(p.agentDeviceModelMemory) ? { agentDeviceModelMemory: p.agentDeviceModelMemory } : {}),
     lastByVendor: p.lastByVendor!,
     ...(record(p.modelChosenByVendor) ? { modelChosenByVendor: p.modelChosenByVendor } : {}),
     fastModeByModel: p.fastModeByModel!,
@@ -386,11 +412,12 @@ export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undef
 }
 
 /**
- * Read the active owner's effective new-task default route, projecting plugin engines (local or remote)
- * ahead of the underlying built-in fallback route without altering built-in-only callers.
+ * Read the active owner's effective new-task default route, projecting explicit app-default mirrors
+ * (plugin engine > remote built-in > local built-in) without altering built-in-only callers.
  */
 export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRoute | undefined {
   if (selectedRouteOwner !== ownerScope || !cache) return undefined;
+  if (cache.selectedAppDefaultRoute) return cache.selectedAppDefaultRoute;
   const plugin = cache.selectedPluginEngine;
   if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
     && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
@@ -405,6 +432,31 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
     };
   }
   return cache.selectedRoute;
+}
+
+/** Read mutually exclusive draft overlays (model group / plugin model) for app-default CAS checks. */
+export function getSelectedAppDefaultOverlay(ownerScope: string): AppDefaultModelOverlay {
+  if (selectedRouteOwner !== ownerScope || !cache?.selectedOverlay) return EMPTY_APP_DEFAULT_MODEL_OVERLAY;
+  return cache.selectedOverlay;
+}
+
+/** Read per-remote-device remembered model tuning (effort/Fast) from the same owner-fenced mirror. */
+export function getNewMakerRemoteModelTuning(
+  ownerScope: string,
+  deviceId: string,
+  agent: 'claude-code' | 'codex' | 'pi',
+  providerId: string,
+  model: string,
+): { effort?: string; fastMode?: boolean | 'ultrafast' } {
+  if (selectedRouteOwner !== ownerScope || !cache) return {};
+  const slot = cache.agentDeviceModelMemory?.[deviceId]?.[`${agent}:${providerId}`];
+  if (!slot) return {};
+  const effort = slot.effortByModel?.[model];
+  const fastMode = slot.fastByModel?.[model];
+  return {
+    ...(typeof effort === 'string' ? { effort } : {}),
+    ...((typeof fastMode === 'boolean' || fastMode === 'ultrafast') ? { fastMode } : {}),
+  };
 }
 
 /** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */

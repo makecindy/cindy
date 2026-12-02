@@ -413,6 +413,25 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       }],
     },
   } as unknown as ProviderView;
+  const remoteCodexProvider = {
+    id: 'openai',
+    source: 'builtin',
+    connected: true,
+    agents: ['codex'],
+    routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+    models: {
+      codex: [{
+        id: 'gpt-5.4',
+        status: 'active',
+        mode: 'chat',
+        defaultEnabled: true,
+        efforts: ['medium', 'high'],
+        defaultEffort: 'medium',
+        supportsFastMode: true,
+        supportsUltrafastMode: true,
+      }],
+    },
+  } as unknown as ProviderView;
   const remoteAcpEngine = {
     key: '_root__cindy-antigravity-acp:agy',
     providerId: remoteAcpProviderId,
@@ -447,7 +466,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
   });
 
   it('queries a remote computer for built-in and ACP choices and confirms setting remote ACP + effort', async () => {
-    host.remoteProviders.mockResolvedValue([remoteBuiltinProvider]);
+    host.remoteProviders.mockResolvedValue({ views: [remoteBuiltinProvider], stale: false });
     host.remotePlugin.mockResolvedValue([remoteAcpEngine]);
 
     const inspected = await inspectAppDefaultModel({ agentDeviceId: 'imac-1', includeLocations: true });
@@ -483,6 +502,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       },
     });
     expect(host.providers).not.toHaveBeenCalled();
+    expect(host.remotePlugin).toHaveBeenLastCalledWith('imac-1', { live: true });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ expectedRoute: route }));
     // Subsequent local inspect reports the confirmed remote ACP default in current.
     expect((await inspectAppDefaultModel()).current).toEqual(savedAcp.current);
@@ -493,7 +513,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     await expect(changeAppDefaultModel(remoteAcpId, 'ultra')).rejects.toThrow('不可用');
     expect(dispatch).not.toHaveBeenCalled();
 
-    // Setting remote built-in passes deviceName for UI display and confirms.
+    // Setting remote built-in passes deviceName for UI display and confirms via a live read.
     const savedBuiltin = await changeAppDefaultModel(remoteBuiltinId, 'high', () => {}, true);
     expect(savedBuiltin).toEqual({
       current: {
@@ -505,6 +525,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
         agentDeviceId: 'imac-1',
       },
     });
+    expect(host.remoteProviders).toHaveBeenLastCalledWith('imac-1', { live: true });
     expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
       expectedRoute: savedAcp.current,
       deviceName: "Studio Mac",
@@ -512,7 +533,7 @@ describe('remote providers and ACP plugin engines for app default model', () => 
   });
 
   it('keeps remote built-in models when an older remote host has no plugin engine catalog, and respects share types', async () => {
-    host.remoteProviders.mockResolvedValue([remoteBuiltinProvider]);
+    host.remoteProviders.mockResolvedValue({ views: [remoteBuiltinProvider], stale: false });
     host.remotePlugin.mockRejectedValue(new Error('unsupported'));
     const legacy = await inspectAppDefaultModel({ agentDeviceId: 'imac-1' });
     expect(legacy.pluginEngineCatalogUnavailable).toBe(true);
@@ -527,10 +548,103 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(acpShare.available.some(item => item.route.harness === 'acp' && item.route.agentDeviceId === 'share:acp')).toBe(true);
 
     host.remotePlugin.mockClear();
-    host.remoteProviders.mockResolvedValue([remoteBuiltinProvider]);
+    host.remoteProviders.mockResolvedValue({ views: [remoteBuiltinProvider], stale: false });
     const builtinShare = await inspectAppDefaultModel({ agentDeviceId: 'share:builtin' });
     expect(host.remotePlugin).not.toHaveBeenCalled();
     expect(builtinShare.available.map(item => item.route.agentDeviceId)).toEqual(['share:builtin']);
+  });
+
+  // 依据：PR #14634 P1 评审回归（先读成功、对端随后断线返回 stale 旧目录时，查询可回退但设置必须拒绝）。
+  // 覆盖缺口：此前仅测目录直接报错，且 readRemoteVisibleProviders 丢弃 stale 标记未传 live: true。
+  // 最小失败输入（unit）：首次 inspect 返回 stale=false，断线后返回 stale=true，changeAppDefaultModel 拒绝且不派发。
+  it('allows reading a stale remote catalog after disconnect but refuses saving a default from it', async () => {
+    const remoteBuiltinId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']);
+    host.remotePlugin.mockResolvedValue([]);
+    host.remoteProviders.mockResolvedValueOnce({ views: [remoteBuiltinProvider], stale: false });
+    expect((await inspectAppDefaultModel({ agentDeviceId: 'imac-1' })).available.map(item => item.id)).toContain(remoteBuiltinId);
+
+    // Peer disconnects and continuity cache serves a stale snapshot.
+    host.remoteProviders.mockResolvedValue({ views: [remoteBuiltinProvider], stale: true });
+    expect((await inspectAppDefaultModel({ agentDeviceId: 'imac-1' })).available.map(item => item.id)).toContain(remoteBuiltinId);
+
+    const dispatch = vi.fn();
+    configureAppDefaultModelSelection(dispatch);
+    await expect(changeAppDefaultModel(remoteBuiltinId)).rejects.toThrow('离线或目录已过期');
+    expect(host.remoteProviders).toHaveBeenLastCalledWith('imac-1', { live: true });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  // 依据：PR #14634 P2 评审回归（远程 Codex 为 ultrafast 时仅改思考档位不得降级为 boolean true；切到曾配置过的远程模型保留按设备保存的偏好）。
+  // 覆盖缺口：此前远程 fastMode 三元表达式将 ultrafast 转成 true，且 availableRemoteBuiltinModels 未读取 agentDeviceModelMemory。
+  // 最小失败输入（unit）：current 为远程 Codex ultrafast 仅改 effort；另切到未选中但有按设备记忆的远程模型且省略 effort/fastMode。
+  it('preserves remote Codex ultrafast on effort-only changes and restores per-device remembered remote tuning', async () => {
+    const remoteCodexId = JSON.stringify(['codex', 'openai', 'gpt-5.4', 'imac-1']);
+    const remoteClaudeId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']);
+    host.remoteProviders.mockResolvedValue({ views: [remoteCodexProvider, remoteBuiltinProvider], stale: false });
+    host.remotePlugin.mockResolvedValue([]);
+
+    const currentUltrafast = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: 'ultrafast' as const,
+      agentDeviceId: 'imac-1',
+    };
+    setNewMakerDraftCache({
+      selectedRoute: route,
+      selectedAppDefaultRoute: currentUltrafast,
+      agentDeviceModelMemory: {
+        'imac-1': {
+          'claude-code:anthropic': {
+            effortByModel: { 'claude-sonnet-4-6': 'high' },
+            fastByModel: { 'claude-sonnet-4-6': true },
+          },
+        },
+      },
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+    }, host.owner);
+
+    const inspected = await inspectAppDefaultModel({ agentDeviceId: 'imac-1' });
+    expect(inspected.available.find(item => item.id === remoteCodexId)?.route.fastMode).toBe('ultrafast');
+    expect(inspected.available.find(item => item.id === remoteClaudeId)?.route).toMatchObject({
+      effort: 'high',
+      fastMode: true,
+    });
+
+    configureAppDefaultModelSelection(selection => mirror(selection.route, selection.requestId));
+    expect((await changeAppDefaultModel(remoteCodexId, 'high')).current).toEqual({
+      ...currentUltrafast,
+      effort: 'high',
+      fastMode: 'ultrafast',
+    });
+
+    // Re-seed per-device memory after mirror and switch to previously tuned remote Claude omitting effort/fastMode.
+    setNewMakerDraftCache({
+      selectedRoute: route,
+      selectedAppDefaultRoute: { ...currentUltrafast, effort: 'high' },
+      agentDeviceModelMemory: {
+        'imac-1': {
+          'claude-code:anthropic': {
+            effortByModel: { 'claude-sonnet-4-6': 'high' },
+            fastByModel: { 'claude-sonnet-4-6': true },
+          },
+        },
+      },
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+    }, host.owner);
+    expect((await changeAppDefaultModel(remoteClaudeId)).current).toEqual({
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      fastMode: true,
+      agentDeviceId: 'imac-1',
+    });
   });
 
   it('rejects offline remote locations, self-device remote tuples, and account changes during remote reads', async () => {

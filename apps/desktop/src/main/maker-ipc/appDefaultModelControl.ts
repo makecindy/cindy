@@ -12,13 +12,15 @@ import {
 } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
-import { sameModelRoute, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection.js';
+import { sameAppDefaultModelOverlay, sameModelRoute, EMPTY_APP_DEFAULT_MODEL_OVERLAY, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getMakerIfReady } from '../maker-host/index.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import {
   getNewMakerModelTuning,
+  getNewMakerRemoteModelTuning,
+  getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
   subscribeNewMakerDefaults,
 } from '../maker-host/newMakerDefaultsCache.js';
@@ -124,6 +126,18 @@ function resolveAvailableLocalRoute(
   return providerId ? { ...preferred, providerId } : null;
 }
 
+function resolveSupportedFastMode(
+  agent: 'claude-code' | 'codex' | 'pi',
+  model: { supportsFastMode?: boolean; supportsUltrafastMode?: boolean },
+  requested: boolean | 'ultrafast' | undefined,
+): boolean | 'ultrafast' {
+  if (!requested || model.supportsFastMode !== true) return false;
+  if (requested === 'ultrafast') {
+    return agent === 'codex' && model.supportsUltrafastMode === true ? 'ultrafast' : false;
+  }
+  return true;
+}
+
 export function availableAppDefaultModels(input: {
   providers: readonly ProviderView[];
   currentRoute?: ModelRoute | null;
@@ -144,12 +158,12 @@ export function availableAppDefaultModels(input: {
       if (current && current.harness === route.harness && current.providerId === route.providerId
         && current.model === route.model) {
         if (model.efforts.some(effort => effort === current.effort)) route.effort = current.effort;
-        route.fastMode = model.supportsFastMode === true && current.fastMode;
+        route.fastMode = resolveSupportedFastMode(agent, model, current.fastMode);
       }
       // The picker preference is authoritative for a remembered target, including false Fast.
       if (remembered?.effort !== undefined) route.effort = model.efforts.some(effort => effort === remembered.effort)
         ? remembered.effort : (model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : '');
-      if (remembered?.fastMode !== undefined) route.fastMode = model.supportsFastMode === true && remembered.fastMode;
+      if (remembered?.fastMode !== undefined) route.fastMode = resolveSupportedFastMode(agent, model, remembered.fastMode);
       const valid = resolveAvailableLocalRoute({ providers: input.providers, providersLoading: false,
         availableAgents: input.availableAgents, availableAgentsLoaded: true,
         preferredRoute: route, isModelEnabled: input.enabled });
@@ -164,6 +178,7 @@ function availableRemoteBuiltinModels(input: {
   agentDeviceId: string;
   providers: readonly ProviderView[];
   currentRoute?: CompanionModelRoute | null;
+  tuning?: (agent: 'claude-code' | 'codex' | 'pi', providerId: string, model: string) => { effort?: string; fastMode?: boolean | 'ultrafast' };
 }): AppDefaultModelChoice[] {
   const current = input.currentRoute && input.currentRoute.harness !== 'acp'
     && input.currentRoute.agentDeviceId === input.agentDeviceId
@@ -174,6 +189,7 @@ function availableRemoteBuiltinModels(input: {
     const harness = agent === 'claude-code' ? 'claude' as const : agent;
     return (provider.models[agent] ?? []).flatMap(model => {
       if (!isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) return [];
+      const remembered = input.tuning?.(agent, provider.id, model.id);
       const route: ModelRoute = {
         harness,
         providerId: provider.id,
@@ -185,10 +201,16 @@ function availableRemoteBuiltinModels(input: {
       if (current && current.harness === route.harness && current.providerId === route.providerId
         && current.model === route.model) {
         if (model.efforts.some(effort => effort === current.effort)) route.effort = current.effort;
-        route.fastMode = model.supportsFastMode === true
-          && (current.fastMode === 'ultrafast'
-            ? agent === 'codex' && model.supportsUltrafastMode === true
-            : current.fastMode);
+        route.fastMode = resolveSupportedFastMode(agent, model, current.fastMode);
+      }
+      // Per-device picker preferences are authoritative when switching to a previously configured remote model.
+      if (remembered?.effort !== undefined) {
+        route.effort = model.efforts.some(effort => effort === remembered.effort)
+          ? remembered.effort
+          : (model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : '');
+      }
+      if (remembered?.fastMode !== undefined) {
+        route.fastMode = resolveSupportedFastMode(agent, model, remembered.fastMode);
       }
       return [{
         id: JSON.stringify([route.harness, route.providerId, route.model, input.agentDeviceId]),
@@ -289,6 +311,7 @@ async function readLocalSelection(options: { includeLocations?: boolean } = {}) 
   ]);
   assertOwner();
   const current = getSelectedAppDefaultRoute(owner) ?? null;
+  const currentOverlay = getSelectedAppDefaultOverlay(owner);
   const localBuiltinCurrent = current && current.harness !== 'acp' && !current.agentDeviceId ? current : null;
   const inputs = {
     providers,
@@ -300,12 +323,12 @@ async function readLocalSelection(options: { includeLocations?: boolean } = {}) 
   const builtinAvailable = availableAppDefaultModels(inputs);
   const pluginAvailable = pluginEngineModelChoices(listPluginEngineViews(), { currentRoute: current });
   const available: AppDefaultModelChoice[] = [...builtinAvailable, ...pluginAvailable];
-  return { owner, assertOwner, current, location: null as string | null, locations, available, builtinAvailable, inputs };
+  return { owner, assertOwner, current, currentOverlay, location: null as string | null, locations, available, builtinAvailable, inputs };
 }
 
 async function readRemoteSelection(
   agentDeviceId: string,
-  options: { includeLocations?: boolean; scope?: 'all' | 'builtin' | 'acp'; includeDeviceName?: boolean } = {},
+  options: { includeLocations?: boolean; scope?: 'all' | 'builtin' | 'acp'; includeDeviceName?: boolean; live?: boolean } = {},
 ) {
   if (!isValidAgentDeviceId(agentDeviceId)) throw new Error('无效的模型位置');
   const owner = activeOwnerScopeKey();
@@ -327,13 +350,13 @@ async function readRemoteSelection(
 
   const [builtinResult, pluginResult, locations] = await Promise.all([
     wantBuiltin
-      ? readRemoteVisibleProviders(agentDeviceId).then(
-        views => ({ ok: true as const, views }),
+      ? readRemoteVisibleProviders(agentDeviceId, { live: options.live }).then(
+        catalog => ({ ok: true as const, catalog }),
         error => ({ ok: false as const, error }),
       )
       : Promise.resolve(null),
     wantPlugin
-      ? readRemotePluginEngines(agentDeviceId).then(
+      ? readRemotePluginEngines(agentDeviceId, { live: options.live }).then(
         engines => ({ ok: true as const, engines }),
         error => ({ ok: false as const, error }),
       )
@@ -342,9 +365,12 @@ async function readRemoteSelection(
   ]);
   assertOwner();
 
-  const builtinOk = builtinResult?.ok === true;
+  const builtinFresh = builtinResult?.ok === true && (!options.live || !builtinResult.catalog.stale);
   const pluginOk = pluginResult?.ok === true;
-  if ((wantBuiltin && !builtinOk) && (!wantPlugin || !pluginOk)) {
+  if (wantBuiltin && builtinResult?.ok === true && options.live && builtinResult.catalog.stale) {
+    throw new Error('所选远程模型位置离线或目录已过期，请确认该电脑在线后重试');
+  }
+  if ((wantBuiltin && !builtinFresh) && (!wantPlugin || !pluginOk)) {
     throw new Error('所选远程模型位置不可用，请确认该电脑在线且已开放远程调用');
   }
   if (!wantBuiltin && wantPlugin && !pluginOk) {
@@ -352,8 +378,14 @@ async function readRemoteSelection(
   }
 
   const current = getSelectedAppDefaultRoute(owner) ?? null;
-  const builtinAvailable = builtinOk
-    ? availableRemoteBuiltinModels({ agentDeviceId, providers: builtinResult.views, currentRoute: current })
+  const currentOverlay = getSelectedAppDefaultOverlay(owner);
+  const builtinAvailable = builtinFresh && builtinResult?.ok
+    ? availableRemoteBuiltinModels({
+      agentDeviceId,
+      providers: builtinResult.catalog.views,
+      currentRoute: current,
+      tuning: (agent, providerId, model) => getNewMakerRemoteModelTuning(owner, agentDeviceId, agent, providerId, model),
+    })
     : [];
   const pluginAvailable = pluginOk
     ? pluginEngineModelChoices(pluginResult.engines, { agentDeviceId, currentRoute: current })
@@ -365,6 +397,7 @@ async function readRemoteSelection(
     owner,
     assertOwner,
     current,
+    currentOverlay,
     location: agentDeviceId,
     locations: options.includeLocations ? locations : undefined,
     deviceName,
@@ -376,10 +409,14 @@ async function readRemoteSelection(
 export async function inspectAppDefaultModel(options: {
   agentDeviceId?: string | null;
   includeLocations?: boolean;
+  live?: boolean;
 } = {}): Promise<AppDefaultModelInspection> {
   const targetDeviceId = normalizeRequestedDeviceId(options.agentDeviceId);
   if (targetDeviceId) {
-    const state = await readRemoteSelection(targetDeviceId, { includeLocations: options.includeLocations });
+    const state = await readRemoteSelection(targetDeviceId, {
+      includeLocations: options.includeLocations,
+      live: options.live,
+    });
     return {
       current: state.current,
       location: state.location,
@@ -401,6 +438,7 @@ export async function inspectAppDefaultModel(options: {
 export async function inspectTeammateModelChoices(options: {
   agentDeviceId?: string | null;
   includeLocations?: boolean;
+  live?: boolean;
 } = {}): Promise<AppDefaultModelInspection> {
   return inspectAppDefaultModel(options);
 }
@@ -529,6 +567,7 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
     ? await readRemoteSelection(parsed.agentDeviceId, {
       scope: parsed.harness === 'acp' ? 'acp' : 'builtin',
       includeDeviceName: parsed.harness !== 'acp',
+      live: true,
     })
     : await readLocalSelection();
   await assertCaller();
@@ -556,6 +595,7 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
         state.assertOwner();
         if (confirmedRequestId !== requestId) return;
         if (!sameModelRoute(getSelectedAppDefaultRoute(state.owner), route)) return;
+        if (!sameAppDefaultModelOverlay(getSelectedAppDefaultOverlay(state.owner), EMPTY_APP_DEFAULT_MODEL_OVERLAY)) return;
         clearTimeout(timer); off(); resolve();
       } catch (error) { clearTimeout(timer); off(); reject(error); }
     });
@@ -564,6 +604,7 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
         requestId,
         route,
         expectedRoute: state.current,
+        expectedOverlay: state.currentOverlay,
         ...(deviceName ? { deviceName } : {}),
         ownerStamp: getActiveDataOwnerPushStamp(),
         expiresAt,
@@ -573,6 +614,9 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
   state.assertOwner();
   await assertCaller();
   const current = getSelectedAppDefaultRoute(state.owner);
-  if (!sameModelRoute(current, route)) throw new Error('默认模型已被其他操作改变，请重新查询');
+  if (!sameModelRoute(current, route)
+    || !sameAppDefaultModelOverlay(getSelectedAppDefaultOverlay(state.owner), EMPTY_APP_DEFAULT_MODEL_OVERLAY)) {
+    throw new Error('默认模型已被其他操作改变，请重新查询');
+  }
   return { current: route };
 }

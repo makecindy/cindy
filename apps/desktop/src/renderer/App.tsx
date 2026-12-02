@@ -77,6 +77,7 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  readAppDefaultModelRoute,
   applyAppDefaultModelSelection,
   applyPluginEngineDraftRoute,
   subscribeDraft,
@@ -101,6 +102,8 @@ import {
 import {
   setAgentDeviceModelEffort,
   setAgentDeviceModelFast,
+  snapshotAllAgentDeviceModelMemoryForOwner,
+  subscribeAgentDeviceModelMemory,
 } from '@/state/agentDeviceModelMemory';
 import {
   applyWorkerRolesMutation,
@@ -185,26 +188,29 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
   // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
   const selected = draft.lastByVendor[draft.vendor];
-  const remoteChoice = draft.remoteModelChoice;
+  const localSelectedRoute = {
+    harness: (draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor) as 'claude' | 'codex' | 'pi',
+    providerId: selected.providerId ?? null,
+    model: selected.model,
+    effort: selected.effort ?? '',
+    fastMode: (draft.fastModeByModel[selected.model] ?? false),
+  };
+  const effectiveAppDefaultRoute = readAppDefaultModelRoute(draft) ?? localSelectedRoute;
+  const selectedOverlay = {
+    modelGroupId: draft.modelGroup?.id ?? null,
+    pluginModel: draft.pluginModel
+      ? { pluginId: draft.pluginModel.pluginId, modelId: draft.pluginModel.modelId }
+      : null,
+  };
+  const agentDeviceModelMemory = snapshotAllAgentDeviceModelMemoryForOwner(owner.dataOwnerId);
+  if (!agentDeviceModelMemory) return;
   window.electronAPI.syncNewMakerDraft({
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
     selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedRoute: remoteChoice ? {
-      agentDeviceId: remoteChoice.deviceId,
-      harness: remoteChoice.vendor === 'cc' || remoteChoice.vendor === 'orca' ? 'claude' : remoteChoice.vendor,
-      providerId: remoteChoice.providerId,
-      model: remoteChoice.model,
-      effort: remoteChoice.effort ?? '',
-      fastMode: remoteChoice.fastMode,
-    } : {
-      ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
-      harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-      providerId: selected.providerId ?? null,
-      model: selected.model,
-      effort: selected.effort ?? '',
-      fastMode: (draft.fastModeByModel[selected.model] ?? false),
-    },
+    selectedRoute: localSelectedRoute,
+    selectedAppDefaultRoute: effectiveAppDefaultRoute,
+    selectedOverlay,
     lastByVendor: {
       cc: {
         model: draft.lastByVendor.cc.model,
@@ -233,6 +239,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     fastModeByModel: draft.fastModeByModel,
     effortByModel: draft.effortByModel,
     providerModelMemory,
+    agentDeviceModelMemory,
     // worktree 勾选记忆(vendor 无关根字段):远程草稿(手机 / 桌面控制端)播种用。
     worktreeEnabled: draft.worktreeEnabled,
   });
@@ -390,7 +397,12 @@ export function App() {
       syncNewMakerPrefs();
     };
     sync();
-    return subscribeProviderModelMemory(sync);
+    const offLocal = subscribeProviderModelMemory(sync);
+    const offRemote = subscribeAgentDeviceModelMemory(() => syncNewMakerPrefs());
+    return () => {
+      offLocal();
+      offRemote();
+    };
   }, []);
 
   // device-link 被控端:接收控制端写穿的「模型 effort/fast」pref,写被控端自己的全局模型预设。

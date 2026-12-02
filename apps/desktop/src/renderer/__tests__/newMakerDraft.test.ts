@@ -2243,8 +2243,12 @@ describe('Bot default model write-through', () => {
       ...selection, route: { ...remoteAcp, effort: 'bogus' },
     })).toBe(false);
 
-    // Switch local built-in -> remote ACP.
-    expect(store.applyAppDefaultModelSelection({ ...selection, route: remoteAcp })).toBe(true);
+    // Switch local built-in -> remote ACP (explicitly acknowledging existing overlays).
+    expect(store.applyAppDefaultModelSelection({
+      ...selection,
+      route: remoteAcp,
+      expectedOverlay: { modelGroupId: 'grp-1', pluginModel: { pluginId: 'g1', modelId: 'm1' } },
+    })).toBe(true);
     expect(store.getDraft()).toMatchObject({
       pluginEngine: {
         providerId: remoteAcp.providerId,
@@ -2314,6 +2318,40 @@ describe('Bot default model write-through', () => {
     expect(afterRemoteReload.readAppDefaultModelRoute(afterRemoteReload.getDraft())).toEqual(remoteBuiltin);
     expect(afterRemoteReload.getDraft().agentDeviceName).toBe("Studio Mac");
   });
+
+  // 依据：PR #14634 P2 评审回归（另一窗口在 set_app_default_model 写入前选了模型组或插件模型时，过期请求不得清空它们）。
+  // 覆盖缺口：此前 CAS 只比较底层内置路由，忽略 modelGroup 与 pluginModel 变化。
+  // 最小失败输入（unit）：窗口 A 发出基于无 overlay 的 selection，窗口 B 随后选中 modelGroup 或 pluginModel，再由窗口 A 落盘。
+  it.each(['modelGroup', 'pluginModel'] as const)(
+    'rejects a stale selection when another window selects a %s concurrently',
+    async (overlayKind) => {
+      const { store: winA, selection } = await setup();
+      const winB = await openSecondWindow();
+      winB.setNewMakerDraftOwner('bot-owner');
+      if (overlayKind === 'modelGroup') {
+        winB.patchDraft({ modelGroup: { type: 'route', id: 'coding' }, pluginModel: null, pluginEngine: null });
+      } else {
+        winB.patchDraft({ pluginModel: { pluginId: 'g1', modelId: 'm1' }, modelGroup: null, pluginEngine: null });
+      }
+      expect(winA.applyAppDefaultModelSelection({
+        ...selection,
+        expectedOverlay: { modelGroupId: null, pluginModel: null },
+      })).toBe(false);
+      // Stale idempotent target write also must not wipe the newly selected overlay.
+      expect(winA.applyAppDefaultModelSelection({
+        ...selection,
+        route: selection.expectedRoute,
+        expectedOverlay: { modelGroupId: null, pluginModel: null },
+      })).toBe(false);
+      const reloaded = await reloadModule();
+      reloaded.setNewMakerDraftOwner('bot-owner');
+      if (overlayKind === 'modelGroup') {
+        expect(reloaded.getDraft().modelGroup).toEqual({ type: 'route', id: 'coding' });
+      } else {
+        expect(reloaded.getDraft().pluginModel).toEqual({ pluginId: 'g1', modelId: 'm1' });
+      }
+    },
+  );
 });
 
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。

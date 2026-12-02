@@ -157,16 +157,24 @@ export async function readRemoteProviderRoute(route: {
   };
 }
 
-/** Read visible, remote-invocation-enabled built-in providers for one execution location. */
-export async function readRemoteVisibleProviders(deviceId: string): Promise<ProviderView[]> {
+/** Read visible, remote-invocation-enabled built-in providers for one execution location, preserving stale metadata. */
+export async function readRemoteVisibleProviders(
+  deviceId: string,
+  options: { live?: boolean } = {},
+): Promise<DeviceProviderCatalogRead> {
   const { remoteBackgroundInvoke } = await import('../../device-link');
-  return readDeviceProviderViews(remoteBackgroundInvoke, deviceId, { visibleOnly: true });
+  return readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId, {
+    visibleOnly: true,
+    ...(options.live ? { live: true } : {}),
+  });
 }
 
 /** Read the authorized plugin engine catalog for one execution location. */
-export async function readRemotePluginEngines(deviceId: string) {
+export async function readRemotePluginEngines(deviceId: string, options: { live?: boolean } = {}) {
   const { remoteBackgroundInvoke } = await import('../../device-link');
-  const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+  const reply = options.live
+    ? await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], { liveProviderMetadata: true })
+    : await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
   if (!reply.ok) {
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
   }

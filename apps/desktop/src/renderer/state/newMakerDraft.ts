@@ -28,7 +28,13 @@ import { isSharedPermissionMode, resolvePermissionModeForOptions } from '@cindy/
 import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { useSyncExternalStore } from 'react';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { sameModelRoute, type AppDefaultModelSelection } from '../../shared/appDefaultModelSelection';
+import {
+  EMPTY_APP_DEFAULT_MODEL_OVERLAY,
+  sameAppDefaultModelOverlay,
+  sameModelRoute,
+  type AppDefaultModelOverlay,
+  type AppDefaultModelSelection,
+} from '../../shared/appDefaultModelSelection';
 import type { BotModelRoute } from '../../shared/botModelChain';
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
@@ -1290,7 +1296,18 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
   const current = readAppDefaultModelRoute(base);
-  if (!sameModelRoute(current, selection.expectedRoute) && !sameModelRoute(current, selection.route)) return false;
+  const currentOverlay: AppDefaultModelOverlay = {
+    modelGroupId: base.modelGroup?.id ?? null,
+    pluginModel: base.pluginModel
+      ? { pluginId: base.pluginModel.pluginId, modelId: base.pluginModel.modelId }
+      : null,
+  };
+  const expectedOverlay = selection.expectedOverlay ?? EMPTY_APP_DEFAULT_MODEL_OVERLAY;
+  const matchesExpected = sameModelRoute(current, selection.expectedRoute)
+    && sameAppDefaultModelOverlay(currentOverlay, expectedOverlay);
+  const alreadyTarget = sameModelRoute(current, selection.route)
+    && sameAppDefaultModelOverlay(currentOverlay, EMPTY_APP_DEFAULT_MODEL_OVERLAY);
+  if (!matchesExpected && !alreadyTarget) return false;
   const route = selection.route;
   let next: NewMakerDraft;
   if (route.harness === 'acp') {

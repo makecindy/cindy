@@ -18,6 +18,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
 
 import { CORE_MEMORY_INDEX_MAX_BYTES, readProjectCoreMemoryIndex } from '@cindy/maker-core';
 import { teammateProjectMemoryDir } from './botProjectMemory.js';
@@ -748,3 +749,43 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
 }
 
 export type GlobalMemoryTidyCoordinator = ReturnType<typeof createGlobalMemoryTidyCoordinator>;
+
+/**
+ * Pick a local built-in route for background memory tidy without switching providers when an ACP
+ * or remote default is active: match the user's saved local built-in fallback first, then fall back
+ * to the first available local built-in catalog entry.
+ */
+export function selectLocalTidyRoute(
+  inspected: {
+    current: CompanionModelRoute | null;
+    available: readonly { route: CompanionModelRoute }[];
+  } | null,
+  savedLocalFallback?: ModelRoute | null,
+): { agentKind: 'claude-code' | 'codex' | 'pi'; model: string; providerId?: string } | null {
+  if (!inspected) return null;
+  const localBuiltinAvailable = inspected.available.filter(
+    (option): option is { route: ModelRoute } =>
+      option.route.harness !== 'acp' && !option.route.agentDeviceId,
+  );
+  const current = inspected.current;
+  const preferredLocal = current && current.harness !== 'acp' && !current.agentDeviceId
+    ? current
+    : savedLocalFallback && !savedLocalFallback.agentDeviceId
+      ? savedLocalFallback
+      : null;
+  const matchedSavedLocal = preferredLocal
+    ? localBuiltinAvailable.find((option) =>
+      option.route.harness === preferredLocal.harness
+      && option.route.model === preferredLocal.model
+      && (preferredLocal.providerId == null || option.route.providerId === preferredLocal.providerId),
+    )?.route
+    : null;
+  const route = matchedSavedLocal ?? localBuiltinAvailable[0]?.route ?? null;
+  if (!route) return null;
+  const agentKind = route.harness === 'claude' ? 'claude-code' as const : route.harness;
+  return {
+    agentKind,
+    model: route.model,
+    ...(route.providerId ? { providerId: route.providerId } : {}),
+  };
+}

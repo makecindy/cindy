@@ -172,7 +172,8 @@ async function resolveRoute(native: NativeHarness | undefined): Promise<{
   agentKind: NativeHarness; model: string; providerId: string | null; effort: string; permissionMode: string;
 }> {
   const owner = activeOwnerScopeKey();
-  const selected = getSelectedNewMakerRoute(owner);
+  const rawSelected = getSelectedNewMakerRoute(owner);
+  const selected = rawSelected && !rawSelected.agentDeviceId ? rawSelected : undefined;
   const selectedKind: NativeHarness | null = selected
     ? selected.harness === 'claude' ? 'cc' : selected.harness === 'codex' ? 'codex' : selected.harness === 'pi' ? 'pi' : null
     : null;

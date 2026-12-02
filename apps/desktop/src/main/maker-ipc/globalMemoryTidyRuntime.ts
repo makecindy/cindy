@@ -23,6 +23,7 @@ import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getMakerIfReady } from '../maker-host/index.js';
+import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { assertDesktopSendDispatched } from '../maker-host/send-outcome.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
@@ -36,6 +37,7 @@ import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
   createGlobalMemoryTidyCoordinator,
+  selectLocalTidyRoute,
   TIDY_MIN_HUMAN_MESSAGES,
   type GlobalMemoryTidyCoordinator,
   type TidyTeammateInput,
@@ -333,17 +335,7 @@ async function hasConcurrentTeammateActivity(
 
 async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  const current = inspected?.current;
-  const route = current && current.harness !== 'acp' && !current.agentDeviceId
-    ? current
-    : inspected?.available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId)?.route ?? null;
-  if (!route || route.harness === 'acp') return null;
-  const agentKind: EngineKind = route.harness === 'claude' ? 'claude-code' : route.harness;
-  return {
-    agentKind,
-    model: route.model,
-    ...(route.providerId ? { providerId: route.providerId } : {}),
-  };
+  return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
 }
 
 // 一次性整理会话不该出现在侧栏：老版本只归档、没隐藏，会在任务列表留下「未启动」空壳。

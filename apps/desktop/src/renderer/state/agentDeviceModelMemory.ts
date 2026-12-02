@@ -162,6 +162,11 @@ export function useAgentDeviceModelMemoryVersion(): number {
   return useSyncExternalStore(subscribe, getVersion, getVersion);
 }
 
+/** 订阅远程设备模型档位记忆变化(App.tsx 镜像给 main 默认模型控制用)。 */
+export function subscribeAgentDeviceModelMemory(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 function persist(next: MemoryMap): void {
   cache = next;
   emit();
@@ -320,6 +325,30 @@ export function snapshotAgentDeviceModelMemory(
       fastByModel: { ...slot.fastByModel },
       thinkingByModel: { ...slot.thinkingByModel },
     };
+  }
+  return out;
+}
+
+/**
+ * 当前账号全部远程设备的模型档位记忆快照(供 App.tsx 随新任务偏好一起镜像给 main)。
+ * ownerId 不匹配当前命名空间时返回 null，避免切账号期间把旧账号记忆贴上新账号戳。
+ */
+export function snapshotAllAgentDeviceModelMemoryForOwner(
+  ownerId: string | null,
+): Record<string, AgentDeviceModelMemorySnapshot> | null {
+  if (activeDataOwnerId !== ownerId) return null;
+  const map = freshMap();
+  const out: Record<string, AgentDeviceModelMemorySnapshot> = {};
+  for (const [deviceId, device] of Object.entries(map)) {
+    const slots: AgentDeviceModelMemorySnapshot = {};
+    for (const [key, slot] of Object.entries(device)) {
+      slots[key] = {
+        effortByModel: { ...slot.effortByModel },
+        fastByModel: { ...slot.fastByModel },
+        thinkingByModel: { ...slot.thinkingByModel },
+      };
+    }
+    if (Object.keys(slots).length > 0) out[deviceId] = slots;
   }
   return out;
 }

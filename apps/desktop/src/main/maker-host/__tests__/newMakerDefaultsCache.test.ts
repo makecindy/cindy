@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   getGroupAssistantPluginSelection,
+  getNewMakerRemoteModelTuning,
   getNewTaskDraftSelection,
+  getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
   GroupCindyRemoteEngineError,
   setWorkerCreationPrefsCache,
@@ -392,4 +394,50 @@ it('projects active ACP plugin engines via getSelectedAppDefaultRoute without br
     effort: 'high',
     permissionMode: undefined,
   });
+});
+
+// 依据：PR #14634 P1 评审回归（远程默认不能覆盖本机创建与导入读取的本机内置回退，即使两台电脑共享同一 providerId 和模型名）。
+// 覆盖缺口：此前 selectedRoute 直接写入远程供应商与模型，本机调用方丢掉 agentDeviceId 后可能落到本机同名供应商的另一账号。
+// 最小失败输入（unit）：本机内置回退与远端默认使用同名 providerId('openai')/model('gpt-5.4') 但不同档位/位置，同时镜像 overlay 与按设备记忆。
+it('keeps local built-in fallback isolated from remote app default even when providerId and model match across computers', () => {
+  const owner = { dataOwnerId: 'D', ownerGeneration: 5 };
+  const localFallback = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'low', fastMode: false };
+  const remoteDefault = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: 'ultrafast' as const, agentDeviceId: 'studio-mac' };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: localFallback,
+    selectedAppDefaultRoute: remoteDefault,
+    selectedOverlay: { modelGroupId: 'coding', pluginModel: null },
+    agentDeviceModelMemory: {
+      'studio-mac': {
+        'codex:openai': { effortByModel: { 'gpt-5.4': 'high' }, fastByModel: { 'gpt-5.4': 'ultrafast' } },
+      },
+    },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'D:5', false)).toBe(true);
+
+  expect(getSelectedAppDefaultRoute('D:5')).toEqual(remoteDefault);
+  expect(getSelectedNewMakerRoute('D:5')).toEqual(localFallback);
+  expect(getSelectedNewMakerRoute('D:5')?.agentDeviceId).toBeUndefined();
+  expect(getSelectedAppDefaultOverlay('D:5')).toEqual({ modelGroupId: 'coding', pluginModel: null });
+  expect(getNewMakerRemoteModelTuning('D:5', 'studio-mac', 'codex', 'openai', 'gpt-5.4')).toEqual({
+    effort: 'high',
+    fastMode: 'ultrafast',
+  });
+  expect(getNewMakerRemoteModelTuning('other:5', 'studio-mac', 'codex', 'openai', 'gpt-5.4')).toEqual({});
+
+  // Even if a snapshot mistakenly sets agentDeviceId on selectedRoute alongside selectedAppDefaultRoute,
+  // selectedRoute is never exposed as a local built-in fallback.
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: remoteDefault,
+    selectedAppDefaultRoute: remoteDefault,
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'D:5', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('D:5')).toEqual(remoteDefault);
+  expect(getSelectedNewMakerRoute('D:5')).toBeUndefined();
 });
