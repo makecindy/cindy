@@ -11,11 +11,16 @@ vi.mock('@/lib/annotationBurnIn', () => ({
 }));
 
 const {
+  SHARE_AVATAR_FALLBACK_ATTR,
   SHARE_EXCLUDE_ATTR,
+  SHARE_IDENTITY_ATTR,
   SHARE_MESSAGE_ATTR,
   SHARE_PENDING_IMAGE_ATTR,
   SHARE_SESSION_ATTR,
   SHARE_SOURCE_ATTR,
+  SHARE_SPEAKER_ATTR,
+  SHARE_CONTINUED_ATTR,
+  SHARE_STRIP_CLASS_ATTR,
   ShareImageTooLargeError,
   appendShareMessages,
   assertShareImageReadableSize,
@@ -555,5 +560,60 @@ describe('buildShareImageFooter', () => {
     const footer = buildShareImageFooter({ logoSrc: 'logo.png' });
     const imgs = Array.from(footer.querySelectorAll('img'));
     expect(imgs.map((el) => el.getAttribute('src'))).toEqual(['logo.png']);
+  });
+});
+
+// Unit: group share cloning strips selection margin offsets, reveals speaker identity
+// on first/gap/speaker-change rows, collapses adjacent same-speaker rows, and falls back failed avatars.
+describe('group share speaker identity and alignment', () => {
+  it('strips selection-only margins, reveals identity after gaps, and keeps adjacent same-speaker spacers', () => {
+    const makeRow = (id: string, speaker: string, stripClass: string, text: string) => {
+      const article = document.createElement('article');
+      article.className = `flex ${stripClass}`;
+      article.setAttribute(SHARE_SPEAKER_ATTR, speaker);
+      article.setAttribute(SHARE_STRIP_CLASS_ATTR, stripClass);
+      article.innerHTML =
+        `<time ${SHARE_IDENTITY_ATTR}="continued-only">10:00</time>` +
+        `<span ${SHARE_IDENTITY_ATTR}="show" style="display: none" class="author-badge">${speaker}</span>` +
+        `<span ${SHARE_IDENTITY_ATTR}="spacer" style="display: none" class="author-spacer"></span>` +
+        `<p>${text}</p>`;
+      article.setAttribute(SHARE_MESSAGE_ATTR, id);
+      return article;
+    };
+
+    const m1 = makeRow('m1', 'self:me', 'ml-10', 'First self');
+    const m2 = makeRow('m2', 'self:me', 'ml-10', 'Adjacent self');
+    const m4 = makeRow('m4', 'self:me', 'ml-10', 'After gap self');
+    const m5 = makeRow('m5', 'bot:cindy', 'ml-8', 'Cindy reply');
+    m2.setAttribute(SHARE_CONTINUED_ATTR, '');
+    m4.setAttribute(SHARE_CONTINUED_ATTR, '');
+    const stage = document.createElement('div');
+    const orderInAll = new Map([['m1', 0], ['m2', 1], ['m3', 2], ['m4', 3], ['m5', 4]]);
+
+    const appended = appendShareMessages(stage, [m1, m2, m4, m5], ['m1', 'm2', 'm4', 'm5'], orderInAll);
+    expect(appended).toBe(4);
+    const articles = Array.from(stage.querySelectorAll('article'));
+    expect(articles.every((el) => !el.classList.contains('ml-10') && !el.classList.contains('ml-8'))).toBe(true);
+    expect(stage.querySelectorAll(`[${SHARE_IDENTITY_ATTR}]`)).toHaveLength(0);
+    // m1 starts speaker block -> identity shown, spacer removed
+    expect(articles[0]?.querySelector('.author-badge')?.getAttribute('style')).toBe('');
+    expect(articles[0]?.querySelector('.author-spacer')).toBeNull();
+    // m2 is adjacent same speaker -> identity removed, spacer shown
+    expect(articles[1]?.querySelector('.author-badge')).toBeNull();
+    expect(articles[1]?.querySelector('.author-spacer')?.getAttribute('style')).toBe('');
+    expect(articles[1]?.parentElement).toBe(articles[0]?.parentElement);
+    expect(articles[2]?.parentElement).not.toBe(articles[1]?.parentElement);
+    // m4 follows a skipped message gap -> identity restored
+    expect(articles[2]?.querySelector('.author-badge')?.getAttribute('style')).toBe('');
+    // m5 switches speaker -> identity shown
+    expect(articles[3]?.querySelector('.author-badge')?.getAttribute('style')).toBe('');
+  });
+
+  it('replaces an unreachable avatar image with its initial fallback instead of an empty circle', async () => {
+    const container = document.createElement('div');
+    container.innerHTML = `<span class="avatar"><img src="blob:unreachable" ${SHARE_AVATAR_FALLBACK_ATTR}="A" /></span>`;
+    await inlineCloneImages(container);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.avatar')?.textContent).toBe('A');
   });
 });

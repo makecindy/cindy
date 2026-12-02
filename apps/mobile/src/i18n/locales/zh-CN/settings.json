@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤夜漫步",
         "cindy-neon": "霓光侧影",
         "cindy-prism": "棱镜碎光"
-      }
+      },
+      "followApp": "跟随应用",
+      "followAppHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；当前跟随应用壁纸：{{name}}。",
+      "companionHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；选择「跟随应用」可恢复应用壁纸。"
     },
     "userBubble": {
       "title": "我的消息气泡颜色",

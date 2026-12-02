@@ -33,15 +33,6 @@ function nonPiRuns(...providers: Array<'claude-code' | 'codex'>): SubagentRunsLi
   };
 }
 
-function mixedRuns(): SubagentRunsListResponse {
-  return {
-    supported: true,
-    runs: [
-      { id: 'legacy-0', provider: 'claude-code' },
-      { id: 'run-0', provider: 'pi', status: 'running' },
-    ] as unknown as SubagentRunsListResponse['runs'],
-  };
-}
 
 const EMPTY: SubagentRunsListResponse = { supported: true, runs: [] };
 const UNSUPPORTED: SubagentRunsListResponse = { supported: false, runs: [] };
@@ -140,14 +131,11 @@ describe('startSubagentTabDiscovery', () => {
     dispose();
   });
 
-  it('does not register the Pi-only tab for non-Pi history alone', async () => {
-    // The tab is Pi-only and SubagentsBody drops every non-Pi row, so a task
-    // that switched to Pi but still has Claude Code / Codex history would have
-    // opened a permanently empty tab. The remote read is already Pi-narrowed on
-    // the Main side; this is the local path.
+  it('exposes Claude history and opens the tab when a new Codex run is added', async () => {
     const h = harness();
-    h.listLocal.mockResolvedValue(nonPiRuns('claude-code', 'codex'));
+    h.listLocal.mockResolvedValue(nonPiRuns('claude-code'));
 
+    const onPresenceChange = vi.fn();
     const dispose = startSubagentTabDiscovery({
       sessionId: 's1',
       deviceId: null,
@@ -155,13 +143,14 @@ describe('startSubagentTabDiscovery', () => {
       listRemote: h.listRemote,
       subscribeLocalChanges: h.subscribeLocalChanges,
       registerTab: h.registerTab,
+      onPresenceChange,
       isRequestOwnerCurrent: () => true,
     });
     await settle();
+    expect(onPresenceChange).toHaveBeenCalledWith(true);
     expect(h.registerTab).not.toHaveBeenCalled();
 
-    // The first Pi run in the same mixed history does register it.
-    h.listLocal.mockResolvedValue(mixedRuns());
+    h.listLocal.mockResolvedValue(nonPiRuns('claude-code', 'codex'));
     h.emitLocalChange();
     await settle();
     expect(h.registerTab).toHaveBeenCalledOnce();
@@ -622,18 +611,18 @@ describe('startSubagentTabDiscovery', () => {
 
     it('declares the entry available for a local Pi task or for one that owns runs', () => {
       expect(source).toContain(
-        "(session.agentKind === 'pi' && !session.remoteHostId) || durablePiRunsPresent",
+        "(session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent",
       );
       // The harness alone is not enough: `agents/pi` treats a session with a
       // `remoteHostId` as remote and never installs the durable Subagent
       // extension for it, so an SSH-hosted Pi task can never own a run.
       // Declaring the entry from `agentKind` alone opened a tab that stays
       // empty forever and whose controls address the local filesystem rather
-      // than the remote host. `durablePiRunsPresent` stays ungated: device-link
+      // than the remote host. `subagentRunsPresent` stays ungated: device-link
       // is supported and discovers remotely, and an SSH task's local list is
       // always empty so it cannot come back through that branch.
       expect(source).not.toContain(
-        "session ? session.agentKind === 'pi' || durablePiRunsPresent : undefined",
+        "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
       );
       // Unresolved session still reads as "not known yet" rather than
       // "unavailable" — the shell distinguishes the two.
@@ -641,7 +630,7 @@ describe('startSubagentTabDiscovery', () => {
       // Presence is keyed by the session it was observed for, so navigating to
       // another task cannot inherit the previous one's answer.
       expect(source).toContain(
-        "const durablePiRunsPresent = Boolean(sessionId) && sessionOwningDurablePiRuns === sessionId;",
+        "const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;",
       );
     });
   });

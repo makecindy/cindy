@@ -5,7 +5,7 @@ import {
 } from './deviceProvidersCache';
 import {
   commitAgentCapabilities, evictAgentCapabilitiesForDevice, fetchAgentCapabilities,
-  getAgentCapabilitiesGeneration,
+  getAgentCapabilitiesGeneration, markAgentCapabilitiesStaleForDevice,
 } from '@/session/agentCapabilitiesCache';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 
@@ -20,7 +20,11 @@ export function createDeviceCatalogRefresh(options: {
   let disposed = false;
   const queued = new Map<string, ReturnType<typeof setTimeout>>();
   const devices = new Set<string>();
-  const invalidate = (id: string) => {
+  const invalidateForRefresh = (id: string) => {
+    invalidateDeviceProvidersForRefresh(id);
+    markAgentCapabilitiesStaleForDevice(id);
+  };
+  const invalidateHard = (id: string) => {
     invalidateDeviceProvidersForRefresh(id);
     evictAgentCapabilitiesForDevice(id);
   };
@@ -43,7 +47,7 @@ export function createDeviceCatalogRefresh(options: {
       ...(['claude-code', 'codex', 'pi'] as const).map(async (agent) => {
         const raw = await fetchAgentCapabilities(id, agent, () => read(() => options.readCapabilities(id, agent)));
         const normalized = normalizeMobileAgentCapabilities(raw);
-        if (!disposed && normalized) commitAgentCapabilities(id, agent, generation, normalized);
+        if (!disposed && normalized) commitAgentCapabilities(id, agent, generation, normalized, raw);
       }),
     ]);
     // A gate may close while a cache read waits for an older in-flight read.
@@ -65,7 +69,7 @@ export function createDeviceCatalogRefresh(options: {
     notify(id: string) {
       if (disposed) return;
       devices.add(id);
-      invalidate(id); // Immediately fence responses already on the wire.
+      invalidateForRefresh(id); // Immediately fence responses already on the wire while keeping display snapshots.
       if (queued.has(id)) return;
       // Separate socket callbacks from the same burst need a bounded batching
       // window, not just a microtask. Further notifications never extend it.
@@ -79,13 +83,13 @@ export function createDeviceCatalogRefresh(options: {
       clearTimeout(queued.get(id));
       queued.delete(id);
       scheduler.cancel(id);
-      if (devices.delete(id)) invalidate(id);
+      if (devices.delete(id)) invalidateHard(id);
     },
     clear() {
       for (const timer of queued.values()) clearTimeout(timer);
       queued.clear();
       scheduler.clear();
-      for (const id of devices) invalidate(id);
+      for (const id of devices) invalidateHard(id);
       devices.clear();
     },
     dispose() {
@@ -93,7 +97,7 @@ export function createDeviceCatalogRefresh(options: {
       for (const timer of queued.values()) clearTimeout(timer);
       queued.clear();
       scheduler.clear();
-      for (const id of devices) invalidate(id);
+      for (const id of devices) invalidateHard(id);
       devices.clear();
     },
   };

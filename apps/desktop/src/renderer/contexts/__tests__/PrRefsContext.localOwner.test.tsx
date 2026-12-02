@@ -18,7 +18,7 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }),
 }));
 
-import { PrRefsProvider, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
+import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@/lib/prStatus';
@@ -978,5 +978,114 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   // A brand-new refresh started AFTER the push can still update PR #1.
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
   await waitFor(() => expect(screen.getByTestId('pr1').textContent).toBe('closed'));
+  view.unmount();
+});
+
+it('only escalates expired configured GitLab credentials (including fallback no-token) and reports all expired hosts sorted', async () => {
+  const unconfigured = {
+    id: 'mr-unconfigured',
+    sessionId: 'sess-gl',
+    provider: 'gitlab' as const,
+    host: 'git.legacy.internal',
+    owner: 'team',
+    repo: 'app',
+    prNumber: 11,
+    url: 'https://git.legacy.internal/team/app/-/merge_requests/11',
+    firstSeenAt: 1,
+    lastSeenAt: 2,
+  };
+  const expired = {
+    id: 'mr-expired',
+    sessionId: 'sess-gl',
+    provider: 'gitlab' as const,
+    host: 'gitlab.configured.internal',
+    owner: 'team',
+    repo: 'api',
+    prNumber: 22,
+    url: 'https://gitlab.configured.internal/team/api/-/merge_requests/22',
+    firstSeenAt: 3,
+    lastSeenAt: 4,
+  };
+  const expiredFallbackError = {
+    id: 'mr-expired-fallback',
+    sessionId: 'sess-gl',
+    provider: 'gitlab' as const,
+    host: 'alpha.gitlab.internal',
+    owner: 'team',
+    repo: 'web',
+    prNumber: 33,
+    url: 'https://alpha.gitlab.internal/team/web/-/merge_requests/33',
+    firstSeenAt: 5,
+    lastSeenAt: 6,
+  };
+  let includeExpired = false;
+  let includeFallbackExpired = false;
+  const getPrStatuses = vi.fn(async (queries: Array<{ host?: string; owner: string; repo: string; prNumber: number; provider?: 'github' | 'gitlab' }>) =>
+    queries.map((q) => {
+      if (q.host === expired.host && includeExpired) {
+        return { ...q, ok: false as const, reason: 'glab-not-logged-in' as const, authExpired: true };
+      }
+      if (q.host === expiredFallbackError.host && includeFallbackExpired) {
+        return { ...q, ok: false as const, reason: 'no-token' as const, authExpired: true };
+      }
+      return { ...q, ok: false as const, reason: 'glab-missing' as const };
+    }),
+  );
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError]),
+      listPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError]),
+      onPrRefsChanged: vi.fn(() => () => undefined),
+      onPrStatusChanged: vi.fn(() => () => undefined),
+      getPrStatuses,
+    },
+  } as unknown as typeof window.electronAPI;
+
+  const localIds = new Set(['sess-gl']);
+  function Probe() {
+    const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+    const auth = useLocalPrAuthAlerts(localIds);
+    useEffect(() => registerPrConsumer('sess-gl'), [registerPrConsumer]);
+    return (
+      <div>
+        <span data-testid="auth">{JSON.stringify(auth)}</span>
+        <button onClick={() => fetchStatusesForSession('sess-gl')}>refresh</button>
+      </div>
+    );
+  }
+
+  const view = render(
+    <PrRefsProvider>
+      <Probe />
+    </PrRefsProvider>,
+  );
+  await waitFor(() => expect(getPrStatuses).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({});
+
+  includeExpired = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
+  await waitFor(() =>
+    expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({
+      gitlab: {
+        reason: 'glab-not-logged-in',
+        affectedPrCount: 1,
+        host: 'gitlab.configured.internal',
+        hosts: ['gitlab.configured.internal'],
+      },
+    }),
+  );
+
+  includeFallbackExpired = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
+  await waitFor(() =>
+    expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({
+      gitlab: {
+        reason: 'glab-not-logged-in',
+        affectedPrCount: 2,
+        host: 'alpha.gitlab.internal',
+        hosts: ['alpha.gitlab.internal', 'gitlab.configured.internal'],
+      },
+    }),
+  );
   view.unmount();
 });

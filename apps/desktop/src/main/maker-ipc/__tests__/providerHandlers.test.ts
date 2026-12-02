@@ -4265,6 +4265,31 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(deps.setModelsDisabled).toHaveBeenCalled();
   });
 
+  // PR #13558 review (P1), unit: clearing a deleted provider's custom name read the presentation
+  // file strictly; an unreadable file threw after credentials were already removed, skipping
+  // the catalog refresh and provider-group cleanup. Real entry: PROVIDER_CUSTOM_DELETE.
+  // Minimal failing input: one custom provider and an unreadable presentation store. Tier: unit.
+  it('finishes provider deletion when the presentation file is unreadable', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const kickProviderGroupReshare = vi.fn();
+    const deps = makeDeps({ kickProviderGroupReshare });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, validConfig, { codex: 'delete-me' });
+    const read = vi.spyOn(providerPresentation, 'readProviderPresentation').mockImplementation(() => {
+      throw new Error('PROVIDER_PRESENTATION_UNREADABLE');
+    });
+    try {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'openrouter')).resolves.toEqual({ ok: true });
+      expect(read).toHaveBeenCalled();
+      expect(await listCustomProviders()).toEqual([]);
+      expect(deps.broadcastPricingChanged).toHaveBeenCalled();
+      expect(kickProviderGroupReshare).toHaveBeenCalledWith('provider-delete');
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('deletes (idempotent) + broadcasts; bad providerId → INVALID_PARAMS', async () => {
     mountDb();
     const harness = new IpcHarness();

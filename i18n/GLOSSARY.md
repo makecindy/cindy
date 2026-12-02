@@ -842,6 +842,10 @@ Plugin 声明的应用级完整页面能力；区别于会话内 Panel。V1 由 
 
 插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。
 
+### Visibility
+
+企业插件对哪些成员可见：全部成员，或指定部门、成员、邮箱；发布确认屏和企业插件详情使用。与壁纸可见度（wallpaper-visibility）无关。
+
 ### Audio
 
 模型报价中的收费项类别，不是计价单位；用于类别名及类别与输入、输出、缓存读写的组合名称。
@@ -961,6 +965,10 @@ Explicit user action that replaces the current remote desktop viewer; never used
 ### Remote device
 
 远程连接、任务与设备列表中的另一台设备；明确是电脑时优先说远程电脑。不要把本地浏览器内部控制器称为远程设备。
+
+### Repository
+
+Git 等版本库（GitHub / GitLab 仓库、Hugging Face 仓库）。插件安装确认里自定义市场的来源行写「仓库 host/owner/repo」。现有文案以表中译法为主；zh-TW 与 zh-Hant-x-lzh 的插件市场来源说明里另有「倉庫」，ko 的插件市场说明里另有「리포지토리」。先按现有多数译法登记为 proposed，待术语评审后统一。
 
 ### Request Refund
 
