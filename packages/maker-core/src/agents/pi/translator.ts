@@ -78,6 +78,8 @@ interface PiUsage {
   cacheRead?: number;
   cacheWrite?: number;
   cost?: { total?: number };
+  /** 1-hour TTL prompt cache write subset when reported by the provider. */
+  cacheWrite1h?: number;
   /** Anthropic bridge metadata: the tier accepted for this concrete request. */
   service_tier?: string;
 }
@@ -128,6 +130,8 @@ export interface PiTranslateContext {
   cacheRecoveryHasOutput?: boolean;
   cacheRecoveryHandled?: boolean;
   logger: Logger;
+  /** Latest known model for this Pi runtime (used by compaction receipts when result omits model). */
+  currentModel?: string;
   /** Host-owned live tariff selector fallback when the provider response has no accepted tier. */
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
@@ -265,14 +269,8 @@ export interface PiTranslateContext {
   toolNamesByCallId: Map<string, string>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
-  /**
-   * compaction_start 锁存的 turnScope。end/boundary 必须复用，不能按结束时的
-   * isStreaming 重判——idle compact 期间用户开了新 turn 时，重判会把后台边界
-   * 当成前台事件，截断正在流式的 assistant。
-   */
-  compactTurnScope: 'background' | 'turn' | null;
-  /** Generation at compaction_start; a delayed end must not overwrite a new run. */
-  compactTurnGeneration: number | null;
+  /** Ownership and model observed when Pi starts the compaction request. */
+  activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
 const OPENAI_RESPONSES_APIS = new Set([
@@ -297,6 +295,9 @@ export function setPiTranslateModel(
   model?: string,
   api?: string,
 ): void {
+  if (typeof model === 'string' && model.trim().length > 0) {
+    ctx.currentModel = model.trim();
+  }
   ctx.tokenSpeed.setSummarizedThinking(isPiSummarizedThinkingModel(model, api));
 }
 
@@ -306,6 +307,9 @@ export function createPiTranslateContext(
 ): PiTranslateContext {
   return {
     logger,
+    ...(typeof options?.model === 'string' && options.model.trim().length > 0
+      ? { currentModel: options.model.trim() }
+      : {}),
     getPriceVariant: undefined,
     contextWindow: 0,
     turnTokens: 0,
@@ -366,8 +370,7 @@ export function createPiTranslateContext(
     workerDispatched: false,
     pendingAssistantError: null,
     terminalAssistantErrorEmitted: false,
-    compactTurnScope: null,
-    compactTurnGeneration: null,
+    activeCompaction: null,
   };
 }
 
@@ -467,8 +470,7 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   clearPiHostAbortRequests(ctx);
   ctx.pendingAssistantError = null;
   ctx.terminalAssistantErrorEmitted = false;
-  ctx.compactTurnScope = null;
-  ctx.compactTurnGeneration = null;
+  ctx.activeCompaction = null;
   ctx.subagentToolCalls.clear();
   ctx.toolNamesByCallId.clear();
   ctx.pendingWorkerDispatches.clear();
@@ -535,30 +537,6 @@ function pushStatus(
     source: 'pi',
     ...(extras?.turnScope ? { turnScope: extras.turnScope } : {}),
   });
-}
-
-/** Idle compact is not a product turn; mark it background so host/UI do not latch busy. */
-function idleCompactScope(ctx: PiTranslateContext): Pick<AgentEvent, 'turnScope'> | undefined {
-  return ctx.isStreaming ? undefined : { turnScope: 'background' };
-}
-
-function latchCompactTurnScope(
-  ctx: PiTranslateContext,
-): Pick<AgentEvent, 'turnScope'> | undefined {
-  const scope = idleCompactScope(ctx);
-  ctx.compactTurnScope = scope?.turnScope === 'background' ? 'background' : 'turn';
-  ctx.compactTurnGeneration = ctx.turnGeneration;
-  return scope;
-}
-
-function takeCompactTurnScope(
-  ctx: PiTranslateContext,
-): Pick<AgentEvent, 'turnScope'> | undefined {
-  const latched = ctx.compactTurnScope;
-  ctx.compactTurnScope = null;
-  if (latched === 'background') return { turnScope: 'background' };
-  if (latched === 'turn') return undefined;
-  return idleCompactScope(ctx);
 }
 
 function applyUsage(
@@ -1583,16 +1561,20 @@ function translatePiEventInternal(
       // Idle manual compaction is background work, while native threshold and
       // overflow compaction remain inside Pi's active agent run.
       // Latch the scope at start because a new turn may begin before end arrives.
-      pushStatus(queue, ctx, 'Compacting context…', true, latchCompactTurnScope(ctx));
+      const background = !ctx.isStreaming;
+      ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
+      pushStatus(queue, ctx, 'Compacting context…', true, background ? { turnScope: 'background' } : undefined);
       return;
     }
 
     case 'compaction_end': {
-      ctx.replyPhase = null;
-      const belongsToCurrentTurn = ctx.compactTurnGeneration === null
-        || ctx.compactTurnGeneration === ctx.turnGeneration;
-      ctx.compactTurnGeneration = null;
-      const compactScope = takeCompactTurnScope(ctx);
+      const compact = ctx.activeCompaction;
+      ctx.activeCompaction = null;
+      const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
+      const background = !belongsToCurrentTurn || (compact?.background ?? !ctx.isStreaming);
+      const compactScope = background ? { turnScope: 'background' as const } : undefined;
+      const appendToTurn = !background && ctx.isStreaming;
+      if (belongsToCurrentTurn && !background) ctx.replyPhase = null;
       if (isFailedOrAbortedPiCompaction(event)) {
         // 失败/取消不是压缩边界。手动压缩仍要收口 Compacting 状态，避免圆环卡 running。
         if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
@@ -1600,7 +1582,87 @@ function translatePiEventInternal(
         }
         return;
       }
-      const result = event.result as { tokensBefore?: number; estimatedTokensAfter?: number } | null;
+      const result = event.result as {
+        tokensBefore?: number;
+        estimatedTokensAfter?: number;
+        usage?: PiUsage;
+        model?: string;
+      } | null;
+      const compactUsage = result?.usage;
+      if (compactUsage && typeof compactUsage === 'object') {
+        const input = typeof compactUsage.input === 'number' && Number.isFinite(compactUsage.input) && compactUsage.input > 0 ? compactUsage.input : 0;
+        const output = typeof compactUsage.output === 'number' && Number.isFinite(compactUsage.output) && compactUsage.output > 0 ? compactUsage.output : 0;
+        const cacheRead = typeof compactUsage.cacheRead === 'number' && Number.isFinite(compactUsage.cacheRead) && compactUsage.cacheRead > 0 ? compactUsage.cacheRead : 0;
+        const cacheWrite = typeof compactUsage.cacheWrite === 'number' && Number.isFinite(compactUsage.cacheWrite) && compactUsage.cacheWrite > 0 ? compactUsage.cacheWrite : 0;
+        const cacheWrite1h = typeof compactUsage.cacheWrite1h === 'number' && Number.isFinite(compactUsage.cacheWrite1h) && compactUsage.cacheWrite1h > 0 ? compactUsage.cacheWrite1h : undefined;
+        const reasoning = parseOutputLimitDetails({
+          outputTokens: output, reasoningTokens: compactUsage.reasoning,
+        })?.reasoningTokens;
+        const cost = compactUsage.cost?.total;
+        const hasBillableCompactUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
+        if (hasBillableCompactUsage) {
+          const compactModel =
+            (typeof result?.model === 'string' && result.model.trim().length > 0
+              ? result.model.trim()
+              : undefined) ?? (compact ? compact.model : ctx.currentModel);
+          const recordedAt = Date.now();
+          ctx.requestUsageTracker.ingest({
+            model: compactModel,
+            inputTokens: input,
+            outputTokens: output,
+            cacheReadTokens: cacheRead,
+            cacheCreateTokens: cacheWrite,
+          });
+          const compactSegment: UsageSegment = {
+            id: appendToTurn ? `pi-compact:${++ctx.turnUsageSegmentSeq}` : 'pi-compact:1',
+            ...(compactModel ? { model: compactModel } : {}),
+            inputTokens: input,
+            outputTokens: output,
+            ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
+            cacheReadTokens: cacheRead,
+            cacheCreateTokens: cacheWrite,
+            ...(cacheWrite1h !== undefined ? { cacheCreate1hTokens: cacheWrite1h } : {}),
+            ...(typeof cost === 'number' && Number.isFinite(cost) ? { costUsd: cost } : {}),
+            priceVariant: 'standard',
+          };
+          if (appendToTurn) {
+            // Mid-turn auto compaction belongs to the active turn's bill, without
+            // overwriting ctx.contextTokens (which must reflect postTokens below) or
+            // ctx.turnMainOutput (generation TPS).
+            ctx.turnTokens += input + output;
+            ctx.turnInput += input;
+            ctx.turnOutput += output;
+            if (reasoning !== undefined) ctx.turnReasoning = (ctx.turnReasoning ?? 0) + reasoning;
+            ctx.turnCacheRead += cacheRead;
+            ctx.turnCacheWrite += cacheWrite;
+            if (typeof cost === 'number' && Number.isFinite(cost)) ctx.costUsd += cost;
+            ctx.turnUsageSegments.push(compactSegment);
+            ctx.usageReceipts.push({ ...compactSegment, recordedAt });
+            publishUsageReceipts(queue, ctx);
+          } else {
+            // Idle or late compaction settles independently of the current reply.
+            const receipt: PiUsageReceipt = { ...compactSegment, recordedAt };
+            queue.push({
+              type: 'account_usage',
+              source: 'pi',
+              turnScope: 'background',
+              data: {
+                type: 'pi/request_usage',
+                usage: {
+                  settlementId: `pi-compact:${randomUUID()}`,
+                  receipts: [receipt],
+                  inputTokens: input,
+                  outputTokens: output,
+                  cacheReadTokens: cacheRead,
+                  cacheCreationTokens: cacheWrite,
+                  segments: [receipt],
+                  segmentsComplete: true,
+                },
+              },
+            });
+          }
+        }
+      }
       const postTokens = result?.estimatedTokensAfter;
       const hasCurrentSnapshot = belongsToCurrentTurn
         && typeof postTokens === 'number' && Number.isFinite(postTokens) && postTokens >= 0;
@@ -1624,7 +1686,7 @@ function translatePiEventInternal(
       // idle compact 的 status 带 turnScope=background，产品 turn 位不再闪。
       if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
-      } else if (hasCurrentSnapshot && ctx.isStreaming && compactScope?.turnScope !== 'background') {
+      } else if (hasCurrentSnapshot && appendToTurn) {
         // A compaction is not a turn terminal. Publish the lower watermark now,
         // using the applied runtime window and keeping subsequent tools alive.
         pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true });

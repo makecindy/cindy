@@ -17,9 +17,11 @@
  *   4. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE             } the local app sets,
  *   5. CLAUDE_CODE_ATTRIBUTION_HEADER              } matching the same
  *   6. ENABLE_TOOL_SEARCH                          } proxy behaviour
- *   7. DISABLE_TELEMETRY                 } silence telemetry that would
- *   8. DISABLE_ERROR_REPORTING           } 401 against company proxy
- *   9. OTEL_SDK_DISABLED                 }
+ *   7. CLAUDE_CODE_ENABLE_TODO_TOOLS     — plan tools for models the CLI
+ *                                          does not whitelist
+ *   8. DISABLE_TELEMETRY                 } silence telemetry that would
+ *   9. DISABLE_ERROR_REPORTING           } 401 against company proxy
+ *  10. OTEL_SDK_DISABLED                 }
  *
  * Security: every value here is potentially secret (esp. the API key).
  * Callers MUST inject via stdin (never via cmd line) so values don't leak
@@ -75,6 +77,9 @@ export function getRemoteClaudeEnv(): Record<string, string> | null {
     // issue #758)不适用于这里。
     CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
     ENABLE_TOOL_SEARCH: 'true',
+    // 远端同样按网关模型跑:计划工具默认被 CLI 的模型白名单关掉,宿主统一 opt-in
+    // 才能让计划面板收到步骤(#11024、#9871)。与本地 behaviorFlags 保持一致。
+    CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
     // Telemetry off — endpoints would 401 against the company proxy
     // (telemetry hits real api.anthropic.com which doesn't accept our token),
     // creating log noise without value.

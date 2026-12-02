@@ -30,6 +30,7 @@ export interface CompanionCloudActor {
   arrivalNotices?: CompanionArrivalNoticeKind[];
   /** This computer could not restore the source. No user content; absent on older hosts. */
   profileFailure?: BotProfileSourceFailure;
+  needsModelSetup?: boolean;
 }
 
 export interface CompanionCloudSnapshot {
@@ -58,7 +59,7 @@ export type CompanionCloudFailureCode =
   | 'HOME_OUTDATED'
   /** The companion (one of the copies, for a merge) is paused: resume it first. */
   | 'PAUSED'
-  /** The chosen computer runs a Cindy too old for a V2 teammate (a project): update it first. */
+  /** A legacy source refused to move a V2 companion to a target without project support. */
   | 'TARGET_OUTDATED'
   /** The chosen computer still rejects imported skills above its 64 KiB body limit. */
   | 'SKILL_TARGET_OUTDATED'
@@ -69,6 +70,8 @@ export type CompanionCloudActionResult =
   | { ok: true }
   | { ok: false; code: CompanionCloudFailureCode; homeDeviceId?: string | null;
       oversizedSkill?: CompanionOversizedSkill;
+      /** The registered home's installation has no runnable copy to hand over. */
+      handOverFailure?: 'HOME_NOT_READY';
       /** Local identity conflict provenance; older/remote replies may omit it. Never a cleanup authorization. */
       conflictingBotId?: string; conflictingDeviceId?: string | null;
       /** Optional detail of FAILED; older clients retain the existing generic failure. */
@@ -134,8 +137,10 @@ export interface CompanionTransferTarget {
   online: boolean;
   /** The computer asking (only in `CompanionHomeChoices`). */
   isSelf?: boolean;
-  /** Its Cindy cannot run a V2 teammate yet: shown, not selectable, until it is updated. */
+  /** Selectable target where the companion's project rules and automations do not run. */
   outdated?: boolean;
+  /** A V2 buddy with project automations can run them here without desktop notifications. */
+  projectAutomationNotice?: true;
 }
 
 /**

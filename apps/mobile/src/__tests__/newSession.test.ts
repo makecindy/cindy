@@ -602,7 +602,8 @@ describe('isNewSessionRuntimePending', () => {
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
-    expect(source).toContain('disabled={worktreeCreateBlocked || runtimePending}');
+    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending}');
+    expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
   });
 
   it('aborts creation instead of sending an empty model after the submit-time catalog check', () => {
@@ -2250,9 +2251,9 @@ describe('new session worktree wiring (source locks)', () => {
       detectEffect,
     );
     const detectBlock = newSource.slice(detectEffect, preferenceEffect);
-    expect(detectBlock).toContain('connectionEpoch,');
+    expect(detectBlock).toContain('worktreeConnectionEpoch,');
     expect(detectBlock).toContain('deviceLinkStatus,');
-    expect(detectBlock).toContain('presenceVersion,');
+    expect(detectBlock).toContain('worktreePresenceEpoch,');
   });
 
   it('settles an unowned cleanup obligation before creating another worktree', () => {
@@ -2345,8 +2346,9 @@ describe('new session worktree wiring (source locks)', () => {
     expect(newSource).toContain('const worktreeTarget = {');
     expect(newSource).toContain('deviceId: selectedDeviceId ??');
     expect(newSource).toContain('worktreeEligibilityForTarget(worktreeProbe, worktreeTarget)');
-    expect(newSource).toContain('probeGeneration: `${connectionEpoch}\\u0000${presenceVersion}`');
+    expect(newSource).toContain('probeGeneration: `${worktreeConnectionEpoch}\\u0000${worktreePresenceEpoch}`');
     expect(newSource).toContain('worktreeSourceBranchFromPreference(');
+    expect(newSource).toContain('settleWorktreeSourceBranchForDisplay({');
     expect(newSource).toContain('shouldAcceptWorktreeBranchListResult({');
     expect(newSource).toContain('sourceBranch: worktreeIntent.sourceBranch,');
     expect(newSource).toContain('const worktreeIntent = prepareWorktreeCreateIntent(');
@@ -2905,9 +2907,9 @@ describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)'
     const depsEnd = source.indexOf(']);', depsStart);
     const deps = source.slice(depsStart, depsEnd);
     for (const dep of [
-      'connectionEpoch',
+      'worktreeConnectionEpoch',
       'deviceLinkStatus',
-      'presenceVersion',
+      'worktreePresenceEpoch',
       'worktreeDetectRetryNonce',
       'selectedDeviceId',
       'draft.workspaceKind',

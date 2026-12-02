@@ -98,6 +98,35 @@ it('shows the context-full notice on a skipped short input', async () => {
   expect(notice[0].textContent).toBe('上下文已满，这条消息未能处理。后面的消息会继续按顺序处理。');
 });
 
+// PR #13360 follow-up / unit: normal messages (including historical rows carrying a
+// non-mismatch dispatchRoute) must not show a route header above the bubble; only a
+// mismatched fallback shows ErrorNotice, using a readable plugin engine name without
+// leaking raw `acp-plugin:...` internal ids.
+it('hides non-mismatch dispatchRoute on UserMessage and shows readable plugin names only on fallback mismatch', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const normal = render(<I18nextProvider i18n={i18n}><MemoryRouter><Tooltip.Provider>
+    <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="" content="普通消息"
+      dispatchRoute={{ agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', agentDeviceId: null }} />
+  </Tooltip.Provider></MemoryRouter></I18nextProvider>);
+  expect(normal.container.textContent).toBe('普通消息');
+  expect(normal.container.textContent).not.toContain('插件引擎');
+  expect(normal.container.textContent).not.toContain('acp-plugin:');
+  normal.unmount();
+
+  const fallback = render(<I18nextProvider i18n={i18n}><MemoryRouter><Tooltip.Provider>
+    <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="" content="回退消息"
+      dispatchRoute={{
+        agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: null, engineName: 'Antigravity',
+        selected: { agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai', agentDeviceId: null },
+        switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out',
+      }} />
+  </Tooltip.Provider></MemoryRouter></I18nextProvider>);
+  expect(fallback.container.textContent).toContain('本次使用 Antigravity · gemini-4-neon，Codex · openai · gpt-6-astra 尚未就绪');
+  expect(fallback.container.textContent).not.toContain('acp-plugin:');
+});
+
 it.each(['live', 'history'] as const)('reports a clean Codex transport exit as an interruption in %s', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
@@ -148,7 +177,7 @@ it.each(['live', 'history'] as const)('names the upstream status in %s', async s
   render(<I18nextProvider i18n={i18n}>{surface === 'history'
     ? <ErrorMessageCard message={message} />
     : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
-  expect(screen.getByText('上游返回 550，本次回复未完成。')).toBeTruthy();
+  expect(screen.getByText('模型供应商服务返回异常（HTTP 550），本次回复未完成。')).toBeTruthy();
 });
 
 // #12924, unit: a Pi history read the upstream refused never reached the
@@ -183,7 +212,7 @@ it.each(['live', 'history'] as const)('keeps a refused Pi history read ahead of 
     expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable, { ignore: 'style,script' })).toBeTruthy();
     expect(screen.queryByText(zhCN.chat.errorBanner.networkUnreachable)).toBeNull();
     expect(screen.queryByText(zhCN.chat.errorBanner.overloadBusy)).toBeNull();
-    expect(screen.queryByText(/上游返回/)).toBeNull();
+    expect(screen.queryByText(/服务返回异常/)).toBeNull();
     unmount();
   }
 });
@@ -638,3 +667,31 @@ it.each(['live', 'tail', 'history'] as const)(
     expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
   },
 );
+
+// #13201 / #13601, unit: 两个终态原因码都只说明「这一轮没拿到完成确认」。
+// 生产入口：ErrorBanner（实时横幅）与 ErrorMessageCard（历史错误行）共用
+// errorReasonI18n 的 reason→文案映射；用户可观察结果 = 两处显示同一条中性文案，
+// 原始报错仍留在可展开的详情里。
+// 现有覆盖缺口：errorMessageRestore 只断言映射表本身，没有任何用例渲染这两个
+// 原因码，所以「crash 被说成模型没返回详情」「关闭原因直接露出英文原文」都没被挡住。
+// 最小失败输入：errorReason='session_closed_mid_turn'（改动前无映射 → 界面显示
+// maker-core 英文原文）、errorReason='session_event_loop_crashed'（改动前显示
+// 「模型未返回错误详情」并劝重试）。
+// tier：unit（jsdom 组件渲染，走真实 locale bundle）。
+it.each([
+  ['session_event_loop_crashed', 'Session event loop stopped unexpectedly without a terminal event', zhCN.logic.errors.sessionInterrupted],
+  ['session_closed_mid_turn', 'Session closed before the current turn delivered a terminal event', zhCN.logic.errors.sessionClosedMidTurn],
+])('names the unfinished turn instead of blaming the model (%s)', async (reason, rawMessage, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={rawMessage} errorReason={reason} onRetry={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(rawMessage)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={rawMessage} reason={reason} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(rawMessage)).toBeNull();
+});

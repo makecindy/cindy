@@ -21,18 +21,20 @@ export type GhostCardSpawnIndex = ReadonlyMap<string, readonly SpawnCard[]>;
  * Returns only images whose click route opens ImageLightbox. Action/link images
  * remain card controls, while model posters continue to open ModelLightbox.
  */
+export function getGhostCardGalleryImages(cardDocument: Document): HTMLImageElement[] {
+  return [...cardDocument.querySelectorAll<HTMLImageElement>('img[src]')].filter((img) => {
+    const src = img.getAttribute('src')?.trim() ?? '';
+    return (
+      CINDY_MEDIA_IMAGE_RE.test(src) &&
+      !img.closest('[data-ghost-action], [data-ghost-link]') &&
+      !img.dataset.ghostModel
+    );
+  });
+}
+
 export function extractGhostCardGallerySrcs(html: string): string[] {
   const cardDocument = new DOMParser().parseFromString(html, 'text/html');
-  return [...cardDocument.querySelectorAll<HTMLImageElement>('img[src]')]
-    .filter((img) => {
-      const src = img.getAttribute('src')?.trim() ?? '';
-      return (
-        CINDY_MEDIA_IMAGE_RE.test(src) &&
-        !img.closest('[data-ghost-action], [data-ghost-link]') &&
-        !img.dataset.ghostModel
-      );
-    })
-    .map((img) => img.getAttribute('src')!.trim());
+  return getGhostCardGalleryImages(cardDocument).map((img) => img.getAttribute('src')!.trim());
 }
 
 /** Stable identity used to locate duplicate URLs at the exact clicked card image. */

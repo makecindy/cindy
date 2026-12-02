@@ -35,9 +35,10 @@ import {
   normalizeToolCallFields,
   type AcpPlanEntry,
   type AcpRecord,
+  type AcpPromptUsageReceipt,
   type AcpStopReason,
   type AcpToolCallFields,
-  type AcpTurnUsage,
+  type AcpTurnTiming,
 } from './protocol.js';
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
@@ -286,7 +287,11 @@ export class AcpUpdateTranslator {
    * or failed turn marks unfinished calls as interrupted; other stop reasons keep
    * the earlier rule and treat them as done.
    */
-  finish(outcome: AcpTurnOutcome, receipt?: { usage: AcpTurnUsage; usageModel?: string }): AgentEvent[] {
+  finish(
+    outcome: AcpTurnOutcome,
+    receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] },
+    timing?: AcpTurnTiming,
+  ): AgentEvent[] {
     const events = this.flushPending();
     this.planTurnSeq += 1;
     const interrupted = 'error' in outcome || outcome.stopReason === 'cancelled';
@@ -306,7 +311,7 @@ export class AcpUpdateTranslator {
         type: 'error',
         data: {
           ...(outcome.signals ?? {}),
-          ...(receipt && { type: 'acp/prompt_end', ...receipt }),
+          ...(receipt && { type: 'acp/prompt_end', ...receipt, ...timing }),
           message: outcome.error,
           isTerminal: true,
           ...(reason ? { reason } : {}),
@@ -322,6 +327,7 @@ export class AcpUpdateTranslator {
         result: outcome.stopReason === 'cancelled' ? '' : result,
         stopReason: outcome.stopReason,
         ...receipt,
+        ...timing,
       },
     });
     return events;

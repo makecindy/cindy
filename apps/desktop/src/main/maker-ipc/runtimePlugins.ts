@@ -1,7 +1,8 @@
-import { MODEL_REQUEST_CONTROL, type ModelRequestControl, type SendOptions } from '@cindy/maker-core';
+import { MODEL_REQUEST_CONTROL, resolveAgentCredentialMode, type ModelRequestControl, type SendOptions } from '@cindy/maker-core';
 import type { GhostModelRoute, GhostRuntimePointData } from '../../shared/ghost.js';
-import { assertRuntimeRequestShape, type RuntimePluginSettings } from '../../shared/pluginRuntime.js';
+import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
+import { createModelRequestPayloadRunner } from './runtimeModelRequestCore.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { pluginMessageText } from '../../shared/pluginMessage.js';
 
@@ -24,12 +25,15 @@ export function createTaskRuntimePlugins(deps: {
   readRoute(sessionId: string): Promise<GhostModelRoute>;
   routeAvailable(route: GhostModelRoute): Promise<boolean>;
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
-  requestSupported?(sessionId: string): boolean;
+  requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
 }) {
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal): Promise<Partial<SendOptions>> | undefined {
       const settings = deps.readSettings(sessionId);
+      if (settings?.['will-model-request']?.length || settings?.['did-tool-result']?.length || settings?.['will-tool-call']?.length) {
+        deps.control.warmSession?.(sessionId);
+      }
       if (!settings?.['will-start-turn']?.length && !settings?.['will-model-request']?.length
         && !settings?.['will-compose-context']?.length && !settings?.['will-search-memory']?.length) return undefined;
       deps.control.beginTurn(sessionId);
@@ -49,17 +53,56 @@ export function createTaskRuntimePlugins(deps: {
         if (turn) await turn;
         if (!settings['will-model-request']?.length) return {};
         const selected = await deps.readRoute(sessionId);
-        if (selected.agentKind !== 'pi' || selected.agentDeviceId || deps.requestSupported?.(sessionId) === false) {
-          for (const target of settings['will-model-request']) if (target.onFailure !== 'allow') {
-            throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
+        const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
+        // Local Claude Code subscription sessions (`nativeCliAuth`) strip `ANTHROPIC_BASE_URL`
+        // and talk directly to Anthropic without passing through the loopback proxy, so
+        // `will-model-request` cannot observe or rewrite them.
+        const directClaudeSubscription = selected.agentKind === 'cc'
+          && resolveAgentCredentialMode({
+            agentKind: 'claude-code',
+            providerId: selected.providerId,
+            model: selected.model,
+          }) === 'oauth-bearer';
+        if (!supportsPayloadHarness || selected.agentDeviceId || directClaudeSubscription
+          || (await deps.requestSupported?.(sessionId, selected)) === false) {
+          for (const target of settings['will-model-request']) {
+            if (target.onFailure !== 'allow' && target.onFailure !== 'skip-optimization') {
+              throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
+            }
           }
           return {};
         }
+        // Claude Code and Codex run `will-model-request` (`phase: 'payload'`) inside their
+        // local loopback proxies (anthropicCompatProxyHostCore / codex-proxy-host), so no
+        // Pi-specific send option is attached here.
+        if (selected.agentKind !== 'pi') return {};
+        const payloadRunner = createModelRequestPayloadRunner({
+          control: () => deps.control,
+          readSettings: deps.readSettings,
+          changed: deps.changed,
+        });
         let requestBudget: ReturnType<typeof deps.control.requestBudget> | undefined;
         const control: ModelRequestControl = async input => {
           if (input.phase === 'select' || !requestBudget) requestBudget = deps.control.requestBudget();
           const sharedRequestBudget = requestBudget;
           if (input.phase === 'payload') requestBudget = undefined;
+          if (input.phase === 'payload') {
+            const outcome = await payloadRunner.runPayload({
+              sessionId,
+              route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
+              request: input.request,
+              preRetained: input.retained,
+              failure: input.failure,
+              signal,
+              requestBudget: sharedRequestBudget,
+            });
+            if (outcome.kind === 'skip') return { skip: true as const };
+            if (outcome.kind === 'degraded') return { degraded: true as const };
+            if (outcome.kind === 'block') {
+              throw new RuntimePluginControlError('block', outcome.pluginId, outcome.failure, outcome.reason);
+            }
+            return { request: outcome.kind === 'transformed' ? outcome.request : input.request };
+          }
           let changedRoute = false;
           const result = deps.control.run<GhostRuntimePointData>('will-model-request', sessionId, async () => ({ sessionId,
             route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
@@ -74,20 +117,16 @@ export function createTaskRuntimePlugins(deps: {
               deps.changed(sessionId, verdict.ghostId, 'select');
               return { ...data, route: verdict.route };
             }
-            if (verdict.action === 'transform') {
-              assertRuntimeRequestShape(data.request!, verdict.request);
-              deps.changed(sessionId, verdict.ghostId, 'payload');
-              return { ...data, request: verdict.request };
-            }
-          }, signal, input.failure ? new Error('Model request exceeds the Pi transport frame budget') : undefined, sharedRequestBudget);
+          }, signal, undefined, sharedRequestBudget);
           if (!result) throw new Error('Runtime selection changed');
           let data;
           try { data = await result; }
           catch (error) {
             if (error instanceof RuntimePluginControlError && error.action === 'skip') return { skip: true as const };
+            if (error instanceof RuntimePluginControlError && error.action === 'skip-optimization') return { degraded: true as const };
             throw error;
           }
-          return { ...(changedRoute ? { route: data.route } : {}), ...(input.phase === 'payload' ? { request: data.request } : {}) };
+          return changedRoute ? { route: data.route } : {};
         };
         return { [MODEL_REQUEST_CONTROL]: control };
       })();

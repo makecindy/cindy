@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { inspectLocalSkillTarget, isLocalSkillTargetCurrent } from '../localSkillTarget';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-local-skill-target-'));
@@ -101,6 +101,31 @@ describe('local Skill removal targets', () => {
     fs.renameSync(dir, `${dir}-old`);
     directory('.claude', 'skills', 'replace');
     expect(isLocalSkillTargetCurrent(target)).toBe(false);
+  });
+
+  // Windows file IDs can exceed Number.MAX_SAFE_INTEGER. Keep the real-filesystem
+  // replacement test above; inject colliding IDs here so this regression is
+  // deterministic on every filesystem, for both the entry and its physical target.
+  it.each(['lstatSync', 'statSync'] as const)('detects replacement when %s file IDs collide as Numbers', (method) => {
+    const dir = fs.realpathSync.native(directory('.claude', 'skills', `precision-${method}`));
+    const original = fs[method];
+    let inode = 9007199259163327n;
+    const replacementInode = 9007199259163328n;
+    expect(Number(inode)).toBe(Number(replacementInode));
+    const stat = vi.spyOn(fs, method).mockImplementation(((...args: Parameters<typeof original>) => {
+      const result = Reflect.apply(original, fs, args) as fs.Stats | fs.BigIntStats | undefined;
+      if (!result || args[0] !== dir) return result;
+      return Object.assign(result, { ino: typeof result.ino === 'bigint' ? inode : Number(inode) });
+    }) as typeof original);
+    try {
+      const target = inspectLocalSkillTarget(dir, [dir])!;
+      expect(target).not.toBeNull();
+      expect(isLocalSkillTargetCurrent(target)).toBe(true);
+      inode = replacementInode;
+      expect(isLocalSkillTargetCurrent(target)).toBe(false);
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it('excludes plugin snapshots through direct and chained discovery links without blocking external imports', () => {

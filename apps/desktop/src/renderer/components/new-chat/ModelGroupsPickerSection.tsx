@@ -6,6 +6,7 @@
  * 本机选择器「其他电脑」那几段各有一格列那台电脑自己的模式(model-groups.md §6.3)：选中后由那台选来源，
  * 这些行不带 ☆(收藏只记本机的模式)，也没有管理入口(那台的模式在那台上改)。
  */
+import { useEffect, useRef } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -14,18 +15,22 @@ import { COMPOSER_MENU_ROW, menuRowAttrs } from '@/components/ui/menu-row';
 import { toggleModelGroupFavorite, useModelGroupFavorites } from '@/features/model-groups/modelGroupFavorites';
 import { cn } from '@/lib/utils';
 
-import type {
-  ModelGroupRoute,
-  ModelGroupSelection,
-  ModelGroupSessionBindingView,
-  ModelGroupsConfig,
+import {
+  modelGroupUniformEffort,
+  type ModelGroupSelection,
+  type ModelGroupSessionBindingView,
+  type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
 
 export interface ModelGroupsPickerProps {
   config: ModelGroupsConfig;
   /** 当前选中的模式；null = 用普通模型(进行中的任务在处于持续托管时也会带上当前托管的路由)。 */
   active: ModelGroupSelection | null;
-  onSelect(selection: ModelGroupSelection): void;
+  /**
+   * 选中某条智能路由。支持异步解析（如插件卡片/弹窗先预检或解析路由再提交）；
+   * 返回 `false` 或 reject 表示取消/失败，保持面板打开不触发 `onPicked`。
+   */
+  onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   /**
    * 进行中的任务处于智能路由持续托管时的元信息：按钮显示实际运行的模型 + 路由标记，
    * 选择器顶部显示当前托管路由并提供显式「解除托管」入口(2026-11-27)。
@@ -47,11 +52,24 @@ export interface ModelGroupsPickerProps {
     selection: ModelGroupSelection,
     context: { effort?: string; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
+  /**
+   * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，
+   * 也能钉死某一个成员。
+   */
+  listMembers?: boolean;
   /** 打开设置里的「模型组」。组属于另一台电脑(远程控制它的伙伴)时不传：这台电脑的设置管不到那边的组。 */
   onManage?(): void;
   /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */
   devices?: readonly ModelGroupsPickerDevice[];
+  /**
+   * 新任务草稿选中智能路由时，底栏拉杆只改这个任务的推理强度，不改路由本身(2026-11-29 用户裁决)。
+   * value null = 没调过，按来源 / 路由的推理强度。发出后由主进程记在任务的托管绑定上，之后换来源也沿用。
+   */
+  taskEffort?: { value: string | null; onChange(effort: string): void };
 }
+
+/** 智能路由可选的推理强度档(设置页与底栏共用)。选中的模型不支持某一档时按它自己的默认档运行。 */
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export interface ModelGroupsPickerDevice {
   deviceId: string;
@@ -67,6 +85,8 @@ interface PickerRow {
   selection: ModelGroupSelection;
   name: string;
   hint: string;
+  /** 启用来源共同的推理强度(显示名)。按钮上写在路由名后面。 */
+  effortLabel?: string;
   /** 供应商路由在这个模型上的展开：列在那条供应商路由的名字下面。 */
   parent?: { id: string; name: string };
 }
@@ -78,18 +98,22 @@ export function useModelGroupPickerRows(config: ModelGroupsConfig, deviceId?: st
 
 /** 选择器里一个模式的一行：名字与「来源数 · 选法 · 推理强度」。 */
 export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunction, deviceId?: string): PickerRow[] {
-  const hint = (route: ModelGroupRoute) => [
-    t('modelGroups.sourceCount', { count: route.candidates.length }),
-    t(`modelGroups.strategy.${route.strategy}.title`),
-    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '',
-  ].filter(Boolean).join(' · ');
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
-  return config.routes.filter((route) => !route.hidden).map((route) => ({
-    selection: { type: 'route', id: route.id, ...(deviceId ? { deviceId } : {}) },
-    name: route.name,
-    hint: hint(route),
-    ...(route.parent ? { parent: route.parent } : {}),
-  }));
+  return config.routes.filter((route) => !route.hidden).map((route) => {
+    const effort = modelGroupUniformEffort(route);
+    const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
+    return {
+      selection: { type: 'route', id: route.id, ...(deviceId ? { deviceId } : {}) },
+      name: route.name,
+      hint: [
+        t('modelGroups.sourceCount', { count: route.candidates.length }),
+        t(`modelGroups.strategy.${route.strategy}.title`),
+        effortLabel,
+      ].filter(Boolean).join(' · '),
+      ...(effortLabel ? { effortLabel } : {}),
+      ...(route.parent ? { parent: route.parent } : {}),
+    };
+  });
 }
 
 function matches(rows: readonly PickerRow[], query: string): PickerRow[] {
@@ -133,6 +157,14 @@ export function ModelGroupsPickerSection({
   deviceId?: string;
 }) {
   const { t } = useTranslation();
+  const selectionInFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);
   const starEnabled = !device;
@@ -204,8 +236,23 @@ export function ModelGroupsPickerSection({
               ? t('newChat.modelSelector.unified.removeFavorite')
               : t('newChat.modelSelector.unified.addFavorite');
             const choose = () => {
-              picker.onSelect(row.selection);
-              onPicked();
+              if (selectionInFlight.current) return;
+              const result = picker.onSelect(row.selection);
+              if (result && typeof result === 'object' && 'then' in result) {
+                selectionInFlight.current = true;
+                void Promise.resolve(result)
+                  .then(
+                    (applied) => {
+                      if (applied !== false && mountedRef.current) onPicked();
+                    },
+                    () => {},
+                  )
+                  .finally(() => {
+                    selectionInFlight.current = false;
+                  });
+                return;
+              }
+              if (result !== false) onPicked();
             };
             return (
               <div

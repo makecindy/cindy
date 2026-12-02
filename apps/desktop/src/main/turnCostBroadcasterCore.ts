@@ -319,10 +319,11 @@ export async function recordTurnUsageOnMessage(
     sessionId: string;
     clientId: string;
     turnUsageDetails?: TurnUsageDetails | null;
+    turnOrigin?: SendOrigin;
   },
   deps: TurnUsageDeps = defaultDeps,
 ): Promise<boolean> {
-  const { sessionId, clientId, turnUsageDetails } = args;
+  const { sessionId, clientId, turnUsageDetails, turnOrigin } = args;
   if (!sessionId || !clientId || !turnUsageDetails) return false;
   let ownerScope = captureOwnerScope();
   try {
@@ -340,6 +341,9 @@ export async function recordTurnUsageOnMessage(
       const userTurnMoney =
         prior.money && prior.money.amount > 0 ? prior.money : null;
       const patch: Record<string, unknown> = { turnUsageDetails: detailsWithAdditional };
+      if (turnOrigin?.kind === 'scheduler' && turnOrigin.runId) {
+        patch.origin = turnOrigin;
+      }
       if (userTurnMoney) {
         patch.userTurnCost = userTurnMoney;
         patch.userTurnCostIsEstimate = prior.hasEstimatedValue;
