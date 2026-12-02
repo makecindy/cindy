@@ -161,6 +161,7 @@ import { navigationChrome } from "@/theme/tokens";
 import { RemoteDesktopBackButton } from "./RemoteDesktopBackButton";
 import { RemoteDesktopWindows } from "./RemoteDesktopWindows";
 import { RemoteDesktopNetworkStatus } from "./RemoteDesktopNetworkStatus";
+import { readVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
 import type { DesktopNetworkStats } from "./networkStats";
 import {
   findRememberedMode,
@@ -972,7 +973,10 @@ export function RemoteDesktopSession({
             : null;
         },
         onAttempt: (attempt) => {
-          if (mediaAttempt.current !== attempt) abandonChannelRequests();
+          if (mediaAttempt.current !== attempt) {
+            abandonChannelRequests();
+            setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+          }
           mediaAttempt.current = attempt;
         },
         onOfferStart: (lease) =>
@@ -1774,6 +1778,9 @@ export function RemoteDesktopSession({
     alive.current = true;
     const subscription = AppState.addEventListener("change", (state) => {
       setAppState(state);
+      send({ type: "statsVisibility", hidden: state !== "active" });
+      if (state !== "active")
+        setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
       // iOS enters inactive during an interrupted Home gesture or a system
       // overlay. Release held input, but keep this viewer's lease and stream.
@@ -1960,8 +1967,8 @@ export function RemoteDesktopSession({
         setNetwork((previous) =>
           previous &&
           now - previous.at > 5000 &&
-          (previous.bytesPerSecond !== null || previous.latencyMs !== null)
-            ? { ...previous, bytesPerSecond: null, latencyMs: null }
+          (previous.bytesPerSecond !== null || previous.latencyMs !== null || previous.videoQuality !== null)
+            ? { ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null }
             : previous,
         );
         return;
@@ -1971,6 +1978,7 @@ export function RemoteDesktopSession({
       if (elapsed <= 0 || meter.frameAt === 0) return;
       setNetwork({
         transport: "screenshots",
+        videoQuality: null,
         bytesPerSecond: (meter.bytes * 1000) / elapsed,
         latencyMs: now - meter.frameAt <= 5000 ? meter.frameMs : null,
         at: now,
@@ -2297,8 +2305,10 @@ export function RemoteDesktopSession({
         }
         break;
       case "reconnecting":
-        if (message.attemptId === mediaAttempt.current)
+        if (message.attemptId === mediaAttempt.current) {
+          setNetwork(null);
           setStatus("reconnecting");
+        }
         break;
       case "pipCapability":
         setCanPip(message.supported === true);
@@ -2579,9 +2589,11 @@ export function RemoteDesktopSession({
         if (linkRef.current.status !== "online" && !presentation.current) pause();
         break;
       case "network": {
+        const transport = message.transport;
         if (
-          !streaming.current ||
-          !["video", "direct", "relay"].includes(String(message.transport))
+          !streaming.current || status === "reconnecting" || AppState.currentState !== "active" ||
+          (message.attemptId !== undefined && !viewerMedia.matches(message.attemptId)) ||
+          (transport !== "video" && transport !== "direct" && transport !== "relay")
         )
           return;
         const metric = (value: unknown) =>
@@ -2589,7 +2601,8 @@ export function RemoteDesktopSession({
             ? value
             : null;
         setNetwork({
-          transport: message.transport as DesktopNetworkStats["transport"],
+          transport,
+          videoQuality: readVideoReceiveQuality(message),
           bytesPerSecond: metric(message.bytesPerSecond),
           latencyMs: metric(message.latencyMs),
           at: Date.now(),
@@ -2795,6 +2808,7 @@ export function RemoteDesktopSession({
       setVideoSettings(latest);
       pendingVideoSettings.current = null;
       streaming.current = false;
+      setNetwork(null);
       abandonChannelRequests();
       setCanPip(false);
       send({ type: "videoSettings", audio: settings.audio });
@@ -3191,6 +3205,7 @@ export function RemoteDesktopSession({
         height: next.display.height,
         restore: restore || Boolean(modeId),
       };
+      setNetwork(null);
       if (videoKept) send({ type: "displayGeometry", ...geometry });
       else {
         if (keepVideo) viewerMedia.reset();
@@ -4286,13 +4301,16 @@ export function RemoteDesktopSession({
             !screenPlugin &&
             !showConnectionStatus &&
             !operations &&
-            !landscape && (
+            (!landscape || !!network?.videoQuality) && (
               <RemoteDesktopNetworkStatus
                 foreground={viewerColors.textPrimary}
                 send={send}
-                stats={network}
+                stats={appState === "active" ? network : null}
                 video={status === "live"}
                 top={edgePadding.paddingTop + spacing.sm}
+                right={landscape ? spacing.sm + Math.max(insets.right,
+                  systemSideRail ? sideRailWidth : toolbarOnLeft ? 0 : toolbarSize.width,
+                ) : undefined}
               />
             )}
           {windowsOpen &&

@@ -1245,6 +1245,7 @@
     "directConnection": "Directement vers l'ordinateur",
     "videoRelay": "Relais vidéo via le serveur",
     "screenshotRelay": "Relais de captures via le serveur",
+    "packetLoss": "Perte {{value}}",
     "shortcut": {
       "open": "Ouvrir le bureau à distance",
       "checking": "Vérification du bureau à distance…",
@@ -1267,6 +1268,7 @@
       "controlMode": "Contrôle",
       "settings": "Commandes",
       "sound": "Son",
+      "showConnectionInfo": "Afficher les infos de connexion sur l’image",
       "fullscreen": "Plein écran",
       "exitFullscreen": "Quitter le plein écran",
       "fps": "Fréquence d'images",

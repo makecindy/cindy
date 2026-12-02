@@ -1228,6 +1228,7 @@
     "directConnection": "Direkt zum Computer",
     "videoRelay": "Videoübertragung über Server",
     "screenshotRelay": "Screenshot-Übertragung über Server",
+    "packetLoss": "Paketverlust {{value}}",
     "shortcut": {
       "open": "Remotedesktop öffnen",
       "checking": "Remotedesktop wird geprüft…",
@@ -1250,6 +1251,7 @@
       "controlMode": "Steuerung",
       "settings": "Steuerung",
       "sound": "Ton",
+      "showConnectionInfo": "Verbindungsinfos im Bild anzeigen",
       "fullscreen": "Vollbild",
       "exitFullscreen": "Vollbild beenden",
       "fps": "Bildrate",

@@ -1216,6 +1216,7 @@
     "directConnection": "电脑直连",
     "videoRelay": "服务器视频中转",
     "screenshotRelay": "服务器截图中转",
+    "packetLoss": "丢包 {{value}}",
     "shortcut": {
       "open": "打开远程桌面",
       "checking": "正在检查远程桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "控制",
       "settings": "操作",
       "sound": "声音",
+      "showConnectionInfo": "在画面上显示连接信息",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",

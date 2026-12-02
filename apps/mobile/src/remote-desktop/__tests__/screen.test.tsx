@@ -311,8 +311,9 @@ vi.mock("react-native-safe-area-context", async () => {
   };
 });
 vi.mock("react-i18next", () => {
-  const t = (key: string) => key;
-  return { useTranslation: () => ({ t }) };
+  const t = (key: string, options?: { value?: string }) =>
+    key === "remoteDesktop.packetLoss" ? `${key} ${options?.value}` : key;
+  return { useTranslation: () => ({ t, i18n: { resolvedLanguage: "en" } }) };
 });
 vi.mock("expo-modules-core", () => ({
   requireOptionalNativeModule: () => null,
@@ -5351,7 +5352,9 @@ describe("remote desktop controls", () => {
       expect(ownership()).toEqual(previousOwnership);
     },
   );
-  it("shows live receive rate, rejects old lease samples, and expires stale metrics", async () => {
+  // Unit, Screen → WebView status bridge (§3.2): a valid interval followed by an
+  // old client message or JPEG fallback must never expose a made-up 0% loss.
+  it("shows receive quality only for current samples and degrades for older native events and JPEG", async () => {
     await connect();
     const message = (data: object) =>
       act(() =>
@@ -5364,6 +5367,8 @@ describe("remote desktop controls", () => {
       transport: "direct",
       bytesPerSecond: 125000,
       latencyMs: 42,
+      decodedFps: 1.4,
+      packetLossPercent: 0.4,
     });
     const badge = () =>
       sent()
@@ -5373,25 +5378,55 @@ describe("remote desktop controls", () => {
     expect(badge()).toContain("125 KB/s");
     expect(badge()).toContain("42 ms");
     expect(badge()).not.toContain("↓");
+    expect(badge()).toContain("1.4 FPS · remoteDesktop.packetLoss 0.4%");
     message({
       type: "network",
       epoch: "old-lease",
       transport: "relay",
       bytesPerSecond: 999000,
+      decodedFps: 60,
     });
     expect(badge()).toContain("remoteDesktop.directConnection");
+    expect(badge()).not.toContain("60 FPS");
+    message({ type: "network", epoch: "lease", transport: "direct", decodedFps: 60, attemptId: "retired" });
+    expect(badge()).toContain("1.4 FPS");
+    message({ type: "network", epoch: "lease", transport: "direct", latencyMs: 42 });
+    expect(badge()).toContain("42 ms");
+    expect(badge()).not.toMatch(/FPS|packetLoss/);
+    message({ type: "network", epoch: "lease", transport: "direct", decodedFps: 0, packetLossPercent: 0 });
+    expect(badge()).toContain("0 FPS · remoteDesktop.packetLoss 0%");
     await act(async () => vi.advanceTimersByTimeAsync(6000));
     expect(badge()).toContain("— KB/s");
     expect(badge()).not.toContain("roundTrip");
+    expect(badge()).not.toMatch(/FPS|packetLoss/);
     message({ type: "fallback", epoch: "lease" });
     message({
       type: "network",
       epoch: "lease",
       transport: "direct",
       bytesPerSecond: 999000,
+      decodedFps: 60,
+      packetLossPercent: 0,
     });
     expect(badge()).toContain("remoteDesktop.connecting");
+    expect(badge()).not.toMatch(/FPS|packetLoss/);
     expect(badge()).not.toContain("999 KB/s");
+  });
+  it("keeps live quality clear of the landscape control rail", async () => {
+    fixture.size = { width: 844, height: 390 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const rail = fixture.views["remoteDesktop.toolbarPosition"];
+    act(() => rail.onLayout({ nativeEvent: { layout: { width: 68, height: 390 } } }));
+    const message = (data: object) => act(() => fixture.message!({
+      nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) },
+    }));
+    message({ type: "streaming" });
+    message({ type: "network", transport: "direct", decodedFps: 1.4 });
+    expect(sent().findLast((m) => m.type === "networkStatus")).toMatchObject({
+      text: "remoteDesktop.directConnection\n— KB/s\n1.4 FPS",
+      right: 76,
+    });
   });
   it("keeps waiting for a temporarily absent capture source without restarting the lease", async () => {
     const original = fixture.invoke.getMockImplementation()!;

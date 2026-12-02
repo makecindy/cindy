@@ -1228,6 +1228,7 @@
     "directConnection": "Direct to computer",
     "videoRelay": "Server video relay",
     "screenshotRelay": "Server screenshot relay",
+    "packetLoss": "Loss {{value}}",
     "shortcut": {
       "open": "Open remote desktop",
       "checking": "Checking remote desktop…",
@@ -1250,6 +1251,7 @@
       "controlMode": "Control",
       "settings": "Controls",
       "sound": "Sound",
+      "showConnectionInfo": "Show connection info on the picture",
       "fullscreen": "Full screen",
       "exitFullscreen": "Exit full screen",
       "fps": "Frame rate",

@@ -145,6 +145,7 @@
   "directConnection": "컴퓨터에 직접 연결",
   "videoRelay": "서버 영상 중계",
   "screenshotRelay": "서버 스크린샷 중계",
+  "packetLoss": "패킷 손실 {{value}}",
   "roundTrip": "왕복 {{ms}} ms",
   "frameTime": "화면 준비 {{ms}} ms",
   "rotate": "화면 회전",

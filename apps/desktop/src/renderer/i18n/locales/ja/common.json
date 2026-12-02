@@ -1216,6 +1216,7 @@
     "directConnection": "パソコンに直接接続",
     "videoRelay": "サーバー経由の映像",
     "screenshotRelay": "サーバー経由のスクリーンショット",
+    "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
       "checking": "リモートデスクトップを確認中…",
@@ -1238,6 +1239,7 @@
       "controlMode": "操作",
       "settings": "操作",
       "sound": "音声",
+      "showConnectionInfo": "画面に接続情報を表示",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",

@@ -37,8 +37,20 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var iceTimer: Timer?
   private var disconnectTimer: Timer?
   private var statsTimer: Timer?
+  private struct StatsSample {
+    var id: String
+    var ssrc: Int?
+    var path: String?
+    var time: Double
+    var bytes: Int?
+    var frames: Int?
+    var received: Int?
+    var lost: Int?
+    var unambiguous: Bool
+  }
   private var statsBusy = false
-  private var statsSample: (id: String, bytes: Double, time: Double)?
+  private var statsRevision = 0
+  private var statsSample: StatsSample?
   private var offerSent = false
   private var frameReady = false
   private var pendingViewChallenge: String?
@@ -291,15 +303,27 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     post("fallback", ["reason": reason, "retry": retry])
     stop()
   }
+  func resetStats() {
+    statsSample = nil
+    statsRevision += 1
+  }
   private func reportStats() {
-    guard !stopped, !statsBusy, UIApplication.shared.applicationState == .active, let peer else { return }
+    guard !stopped, !statsBusy, UIApplication.shared.applicationState == .active,
+          let peer, peer.connectionState == .connected else { return }
     statsBusy = true
+    let revision = statsRevision
     peer.statistics { [weak self] report in
       DispatchQueue.main.async {
         guard let self, !self.stopped else { return }
         self.statsBusy = false
+        guard self.statsRevision == revision, UIApplication.shared.applicationState == .active,
+              self.peer?.connectionState == .connected else { return }
         let rows = Array(report.statistics.values)
-        let pairID = rows.first(where: { $0.type == "transport" })?.values["selectedCandidatePairId"] as? String
+        let videos = rows.filter { $0.type == "inbound-rtp" && (($0.values["kind"] as? String) ?? ($0.values["mediaType"] as? String)) == "video" }
+        let video = videos.first
+        let transport = (video?.values["transportId"] as? String)
+          .map { report.statistics[$0] } ?? rows.first(where: { $0.type == "transport" && $0.values["selectedCandidatePairId"] != nil })
+        let pairID = transport?.values["selectedCandidatePairId"] as? String
         let pair = pairID.flatMap { report.statistics[$0] }
         let local = (pair?.values["localCandidateId"] as? String).flatMap { report.statistics[$0] }?.values["candidateType"] as? String
         let remote = (pair?.values["remoteCandidateId"] as? String).flatMap { report.statistics[$0] }?.values["candidateType"] as? String
@@ -310,16 +334,38 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
             self.diagnose("selected-pair", ["localKind": local, "remoteKind": remote])
           }
         }
-        guard let video = rows.first(where: { $0.type == "inbound-rtp" && (($0.values["kind"] as? String) ?? ($0.values["mediaType"] as? String)) == "video" }) else { return }
         var data: [String: Any] = ["transport": local == "relay" || remote == "relay" ? "relay" : (local != nil && remote != nil ? "direct" : "video")]
         if let rtt = pair?.values["currentRoundTripTime"] as? Double { data["latencyMs"] = rtt * 1000 }
-        if let bytes = video.values["bytesReceived"] as? Double {
-          let time = video.timestamp_us / 1_000_000
-          if let previous = self.statsSample, previous.id == video.id, time > previous.time, bytes >= previous.bytes {
-            data["bytesPerSecond"] = (bytes - previous.bytes) / (time - previous.time)
+        if let video, video.timestamp_us.isFinite {
+          func counter(_ key: String, signed: Bool = false) -> Int? {
+            guard let value = RemoteDesktopBridgeNumber.integer(video.values[key]), signed || value >= 0 else { return nil }
+            return value
           }
-          self.statsSample = (video.id, bytes, time)
-        }
+          let sample = StatsSample(id: video.id, ssrc: counter("ssrc"), path: pair?.id,
+                                   time: video.timestamp_us, bytes: counter("bytesReceived"),
+                                   frames: counter("framesDecoded"), received: counter("packetsReceived"),
+                                   lost: counter("packetsLost", signed: true),
+                                   unambiguous: videos.count == 1 && pair != nil)
+          let previous = self.statsSample
+          self.statsSample = sample
+          if let previous, sample.id == previous.id, sample.ssrc == previous.ssrc, sample.path == previous.path {
+            let elapsed = (sample.time - previous.time) / 1_000_000
+            if elapsed <= 0 { self.statsSample = nil }
+            else {
+              func delta(_ value: Int?, _ before: Int?) -> Double? {
+                guard let value, let before, value >= before else { return nil }
+                return Double(value - before)
+              }
+              if let bytes = delta(sample.bytes, previous.bytes) { data["bytesPerSecond"] = bytes / elapsed }
+              if elapsed <= 5 && sample.unambiguous && previous.unambiguous {
+                if let frames = delta(sample.frames, previous.frames) { data["decodedFps"] = frames / elapsed }
+                if let received = delta(sample.received, previous.received), let lost = delta(sample.lost, previous.lost), received + lost > 0 {
+                  data["packetLossPercent"] = lost * 100 / (received + lost)
+                }
+              }
+            }
+          }
+        } else { self.statsSample = nil }
         self.post("network", data)
       }
     }
@@ -347,6 +393,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       self.diagnose("connection", ["stateCode": newState.rawValue])
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
+        self.resetStats()
         guard self.disconnectTimer == nil else { return }
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
@@ -366,6 +413,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         audio.isEnabled = self.audio
       }
       guard let video = transceiver.receiver.track as? RTCVideoTrack else { return }
+      self.resetStats()
       if let sink = self.sink { self.track?.remove(sink) }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in

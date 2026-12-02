@@ -22,6 +22,7 @@ import {
   type DesktopInput,
 } from '@cindy/device-link';
 import { mountRemoteDesktopViewer } from '@cindy/maker-shared/remote-desktop-viewer';
+import { readVideoReceiveQuality, type VideoReceiveQuality } from '@cindy/maker-shared/remote-desktop-quality';
 import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import {
@@ -64,6 +65,7 @@ export interface ViewerSnapshot {
   preferences: RemoteViewerPreferences;
   safety: RemoteViewerSafety;
   receiveRate: number | null;
+  videoQuality: VideoReceiveQuality | null;
   closing: boolean;
   credential: RemoteViewerCredentialState | null;
   credentialBusy: boolean;
@@ -176,6 +178,7 @@ export class DesktopViewerController {
     preferences: { ...DEFAULT_VIEWER_PREFERENCES },
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
+    videoQuality: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -265,6 +268,7 @@ export class DesktopViewerController {
               },
             }
           : null,
+      onAttempt: () => this.clearVideoQuality(),
       onOfferStart: (lease) => {
         this.offers.add(lease);
         this.videoStream++;
@@ -297,7 +301,7 @@ export class DesktopViewerController {
       setInterval(() => {
         void this.refreshSafety();
         if (this.statsAt && Date.now() - this.statsAt > 5000)
-          this.publish({ receiveRate: null, latency: null });
+          this.publish({ receiveRate: null, latency: null, videoQuality: null });
       }, 1500),
     ];
   }
@@ -477,6 +481,7 @@ export class DesktopViewerController {
       transport: '',
       latency: null,
       receiveRate: null,
+      videoQuality: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       fittedDisplay: null,
     });
@@ -703,7 +708,7 @@ export class DesktopViewerController {
     if (shape.width === lease.display.width && shape.height === lease.display.height) return;
     lease.display = { ...lease.display, ...shape };
     this.runtime.receive({ type: 'displayGeometry', ...shape, restore: true });
-    this.publish({ screenSize: shape });
+    this.publish({ screenSize: shape, videoQuality: null });
   }
   selectDisplay(displayId: string): void {
     if (
@@ -740,6 +745,7 @@ export class DesktopViewerController {
       return;
     this.pendingSettings = false;
     this.mediaChanging = true;
+    this.clearVideoQuality();
     this.runtime.receive({
       type: 'videoSettings',
       audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
@@ -829,8 +835,15 @@ export class DesktopViewerController {
   releaseInput(): void {
     this.runtime.receive({ type: 'releaseInput' });
   }
+  private clearVideoQuality(): void {
+    if (this.state.videoQuality) this.publish({ videoQuality: null });
+  }
   /** Hiding keeps the session but pauses the host's video; showing resumes it. */
   setHidden(hidden: boolean): void {
+    if (hidden !== this.hidden) {
+      this.runtime.receive({ type: 'statsVisibility', hidden });
+      this.clearVideoQuality();
+    }
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer);
     this.hiddenTimer = null;
     this.hidden = hidden;
@@ -1088,6 +1101,7 @@ export class DesktopViewerController {
         height: next.display.height,
         restore: restore || Boolean(modeId),
       };
+      this.clearVideoQuality();
       if (videoKept) this.runtime.receive({ type: 'displayGeometry', ...geometry });
       else {
         if (keepVideo) this.media.reset();
@@ -1276,13 +1290,13 @@ export class DesktopViewerController {
       case 'streaming':
         this.streaming = true;
         this.lastLoggedRoute = null;
-        this.publish({ transport: 'video', latency: null });
+        this.publish({ transport: 'video', latency: null, videoQuality: null });
         this.present('live');
         void this.syncHidden();
         break;
       case 'framePresented':
         if (this.streaming) break;
-        this.publish({ transport: 'screenshots', latency: null });
+        this.publish({ transport: 'screenshots', latency: null, videoQuality: null });
         this.present('compatibility');
         break;
       case 'fallback':
@@ -1290,7 +1304,7 @@ export class DesktopViewerController {
         this.streaming = false;
         this.lastLoggedRoute = null;
         this.abandonChannelRequests();
-        this.publish({ transport: 'screenshots', status: 'compatibility', latency: null });
+        this.publish({ transport: 'screenshots', status: 'compatibility', latency: null, videoQuality: null });
         this.applySettings();
         break;
       case 'channelRequestState':
@@ -1316,14 +1330,16 @@ export class DesktopViewerController {
         break;
       }
       case 'reconnecting':
-        this.publish({ status: 'reconnecting' });
+        if (message.attemptId !== undefined && !this.media.matches(message.attemptId)) break;
+        this.publish({ status: 'reconnecting', videoQuality: null });
         break;
       case 'network': {
         const transport = message.transport;
         // Only the presented video may supply its route/RTT. JPEG fallback
         // must not inherit a previous video's route or latency.
         if (
-          !this.streaming ||
+          !this.streaming || this.hidden || this.state.status === 'reconnecting' ||
+          (message.attemptId !== undefined && !this.media.matches(message.attemptId)) ||
           (transport !== 'video' && transport !== 'direct' && transport !== 'relay')
         )
           break;
@@ -1354,6 +1370,7 @@ export class DesktopViewerController {
         }
         this.publish({
           transport,
+          videoQuality: this.mediaChanging ? null : readVideoReceiveQuality(message),
           receiveRate:
             typeof message.bytesPerSecond === 'number' &&
             Number.isFinite(message.bytesPerSecond) &&

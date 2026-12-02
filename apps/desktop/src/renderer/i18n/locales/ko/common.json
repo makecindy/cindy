@@ -1216,6 +1216,7 @@
     "directConnection": "컴퓨터에 직접 연결",
     "videoRelay": "서버 영상 중계",
     "screenshotRelay": "서버 스크린샷 중계",
+    "packetLoss": "패킷 손실 {{value}}",
     "shortcut": {
       "open": "원격 데스크톱 열기",
       "checking": "원격 데스크톱 확인 중…",
@@ -1238,6 +1239,7 @@
       "controlMode": "제어",
       "settings": "조작",
       "sound": "소리",
+      "showConnectionInfo": "화면에 연결 정보 표시",
       "fullscreen": "전체 화면",
       "exitFullscreen": "전체 화면 종료",
       "fps": "프레임 속도",

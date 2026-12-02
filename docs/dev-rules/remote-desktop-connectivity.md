@@ -54,6 +54,20 @@ TURN; old viewer + new Desktop can use host-side TURN. Existing full-SDP and tri
 ICE capabilities stay unchanged. The desktop-video connectivity change adds no new wire kinds or native dependencies.
 The independent file transport below has its own authorized IPC channel.
 
+## Viewing connection quality
+
+Desktop shows the current route and receive statistics in the viewer’s **Display & Sound** panel.
+Its on-screen overlay is off by default, including in full screen. The panel switch changes only
+this viewer profile’s display preference; it does not reconnect the video or change the route.
+Mobile shows the same measurements in the existing connection status. An older iOS native
+receiver can still show its existing statistics without reporting FPS or loss.
+
+FPS counts frames decoded by the viewer, not the requested capture frame rate. Packet loss is
+the increase in lost packets divided by the increase in received plus lost packets between two
+samples (normally one second apart). Both require the same video stream and selected path.
+Missing counters, a retired stream, or JPEG fallback produce no reading, not a zero. A sample
+with no new packets has no loss percentage.
+
 ## iOS native video and Picture in Picture
 
 New iOS binaries expose `CindyRemotePresentation.nativeVideo`. They receive and

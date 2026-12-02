@@ -105,6 +105,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     inactiveObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
+      self.receiver?.resetStats()
       self.reportPresentationState("willResignActive")
       // The source scene has already resigned active by this notification,
       // even when UIApplication still reports .active. A manual start here is
@@ -188,6 +189,8 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       configuration?.merge(message) { _, new in new }
       retries = 0
       connect()
+    case "displayGeometry":
+      receiver?.resetStats()
     case "nativeViewport":
       guard let x = message["x"] as? Double, let y = message["y"] as? Double,
             let width = message["width"] as? Double, let height = message["height"] as? Double,

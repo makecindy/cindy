@@ -145,6 +145,7 @@
   "directConnection": "電腦直連",
   "videoRelay": "伺服器影片中繼",
   "screenshotRelay": "伺服器截圖中繼",
+  "packetLoss": "封包遺失 {{value}}",
   "roundTrip": "延遲 {{ms}} ms",
   "frameTime": "畫面準備 {{ms}} ms",
   "rotate": "旋轉螢幕",
