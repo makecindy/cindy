@@ -369,13 +369,19 @@ export function createMobileLocalAttachmentUploadController(
     task.resolvedSource = source;
     task.localUris.add(source.uri);
     if (!disposed && !task.discarded && source.uri !== task.candidate.uri) notifyPending();
+    // 图片入队或 resolve(剪贴板粘贴、最近照片条、HEIC 转 JPEG)后 size 常为 0:
+    // preprocess 依赖真实字节数做 30 MB 防 OOM 熔断、400 KB 压缩阈值与「产物反增回退原图」
+    // 守卫,必须在 preprocess 之前补齐 size。
+    const sourceSize = source.size > 0
+      ? source.size
+      : await step(deps.statSize(source.uri));
     // 只有图片需要降采样;文件(pdf / office / 文本)与已优化产物原样直传。
     const prepared = source.kind === 'image' && !source.skipPreprocess
       ? await step(deps.preprocess({
         uri: source.uri,
         name: source.name,
         mimeType: source.mimeType,
-        size: source.size,
+        size: sourceSize,
         width: source.width,
         height: source.height,
       }))
@@ -383,10 +389,14 @@ export function createMobileLocalAttachmentUploadController(
         uri: source.uri,
         name: source.name,
         mimeType: source.mimeType,
-        size: source.size,
+        size: sourceSize,
       };
     task.localUris.add(prepared.uri);
-    const size = prepared.size > 0 ? prepared.size : await step(deps.statSize(prepared.uri));
+    const size = prepared.size > 0
+      ? prepared.size
+      : prepared.uri === source.uri
+        ? sourceSize
+        : await step(deps.statSize(prepared.uri));
     deps.assertSize(size, task.candidate);
     return { ...source, ...prepared, size, resolve: undefined, skipPreprocess: true };
     } finally { clearTimeout(timer); }

@@ -177,7 +177,7 @@ export class WorkerSessions {
     switch (message?.type) {
       case 'session-up': {
         if (!this.config) return true;
-        this.sessions.get(message.peer)?.broken('DEVICE_OFFLINE');
+        this.sessions.get(message.peer)?.broken('SESSION_REPLACED');
         const session = new WorkerSession(message.peer, this.config, this);
         this.sessions.set(message.peer, session);
         this.devices.set(message.peer, typeof message.device === 'string' ? message.device : message.peer);
@@ -235,10 +235,11 @@ export class WorkerSessions {
   /** @internal */
   forget(session: WorkerSession, code: string): void {
     if (this.sessions.get(session.deviceId) === session) { this.sessions.delete(session.deviceId); this.devices.delete(session.deviceId); }
+    const callCode = code === 'SESSION_REPLACED' ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE';
     for (const [id, call] of this.calls) {
       if (call.session !== session) continue;
       this.calls.delete(id);
-      call.settle({ result: failure('DEVICE_OFFLINE', `session ${code}`), error: { code: 'DEVICE_OFFLINE', message: `session ${code}` } });
+      call.settle({ result: failure(callCode, `session ${code}`), error: { code: callCode, message: `session ${code}` } });
     }
   }
 }

@@ -1836,6 +1836,32 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  resolvePluginSkillProjection: () => {
+    if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
+    const ownerScope = activeOwnerScopeKey();
+    const manager = pluginManager;
+    try {
+      return {
+        skillsRoot: path.join(manager.approvalStateRoot(), 'agent-skills', 'skills'),
+        resolveStoragePart: (identity) => {
+          if (
+            isAppSessionBoundaryPending() ||
+            activeOwnerScopeKey() !== ownerScope ||
+            pluginManager !== manager
+          ) {
+            return null;
+          }
+          try {
+            return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+          } catch {
+            return null;
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  },
   provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
     captureOwner: () => {
       const owner = getCurrentDbClientSnapshot();
