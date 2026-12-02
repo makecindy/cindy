@@ -343,6 +343,7 @@ export function parseMobileMarkdownDocument(
   let paragraphStartsInComment = false;
   let paragraphReferenceHtmlEnd: RegExp | undefined;
   let paragraphHtmlLine: number | undefined;
+  let paragraphIndentedCodeLines = 0;
   let paragraphStart = 0;
   // Only exclusion state for definitions inside raw HTML that survives blank lines.
   // Ordinary tags already stay in the existing open paragraph until a blank line.
@@ -445,8 +446,11 @@ export function parseMobileMarkdownDocument(
     const text = source.trim();
     const htmlLimit = paragraphHtmlLine === undefined ? Infinity : paragraphHtmlLine === 0 ? 0
       : Math.max(0, paragraph.slice(0, paragraphHtmlLine).join('\n').length + 1 - (source.length - source.trimStart().length));
+    const referenceStart = paragraphIndentedCodeLines === 0 ? 0 : paragraphIndentedCodeLines === paragraph.length ? text.length
+      : Math.max(0, paragraph.slice(0, paragraphIndentedCodeLines).join('\n').length + 1 - (source.length - source.trimStart().length));
     paragraph = [];
     paragraphHtmlLine = undefined;
+    paragraphIndentedCodeLines = 0;
     if (!text) return;
     const block: Extract<MobileMarkdownBlock, { type: 'paragraph' }> = {
       type: 'paragraph',
@@ -459,7 +463,7 @@ export function parseMobileMarkdownDocument(
       : null;
     if (imageOnlyParagraph) {
       block.inlines = imageOnlyParagraph;
-    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !closesLiteralHtml && htmlLimit === Infinity && !allowLocalHtmlImages && text.length >= 1024) {
+    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !closesLiteralHtml && htmlLimit === Infinity && referenceStart === 0 && !allowLocalHtmlImages && text.length >= 1024) {
       const previous = previousParagraphs.get(lineNumber(paragraphStart));
       const resolveParagraph = () => {
         const retained = previous && text.startsWith(previous.source) ? previous : undefined;
@@ -477,7 +481,7 @@ export function parseMobileMarkdownDocument(
       if (hasReferenceContext) pendingInlines.push(resolveParagraph);
       else resolveParagraph();
     } else {
-      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml, 0, htmlLimit, undefined, true);
+      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml, referenceStart, htmlLimit, undefined, true);
     }
     pushBlock(block, paragraphStart, lineIndex);
   };
@@ -653,13 +657,10 @@ export function parseMobileMarkdownDocument(
     if (candidate && paragraph.length === 0) {
       while (referenceListColumns.length && referenceListColumns.at(-1)! > leadingIndentColumns(line)) referenceListColumns.pop();
     }
-    if (candidate && referenceListColumns.length === 0 && (paragraph.length === 0 || paragraph.every(row => leadingIndentColumns(row) >= 4))) {
+    if (candidate && referenceListColumns.length === 0 && paragraph.length === paragraphIndentedCodeLines) {
       // The definition is deindented. End a root indented-code paragraph for
       // reference parsing without adding a new rendered block type.
-      if (paragraph.length > 0) {
-        paragraphHtmlLine = 0;
-        flushParagraph(index);
-      }
+      if (paragraph.length > 0) flushParagraph(index);
       listIndents.length = 0;
       if (!definitions.has(candidate.label)) {
         definitions.set(candidate.label, candidate.url);
@@ -875,6 +876,13 @@ export function parseMobileMarkdownDocument(
       paragraphStart = index;
     }
     if (referenceHtmlBlock) paragraphHtmlLine ??= paragraph.length;
+    // Preserve the literal prefix before paragraph trimming discards indent.
+    // Indented lines cannot start a code block in an open prose paragraph.
+    if (hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
+      && referenceListColumns.length === 0 && index !== containerParagraphEnd
+      && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock && leadingIndentColumns(line) >= 4) {
+      paragraphIndentedCodeLines++;
+    }
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.

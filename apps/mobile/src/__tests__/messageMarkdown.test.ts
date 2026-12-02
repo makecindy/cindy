@@ -2445,6 +2445,31 @@ describe('root reference links and images', () => {
     const ordinaryParagraph = '[site][s]\n\nordinary\n' + indent + 'continued\n[s]: https://example.com/';
     expect(parseMobileMarkdown(ordinaryParagraph)[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
   });
+
+  it.each(['    ', '\t'])('keeps indented reference syntax literal at blank lines, EOF and deindent (%j)', indent => {
+    const prefix = '[s]: https://example.com/\n[p]: https://example.com/a.png\n\n';
+    const code = indent + '[site][s]\n' + indent + '![pic][p]';
+    const literal = { srcLine: 3, inlines: [{ type: 'text', text: '[site][s]\n' + indent + '![pic][p]' }] };
+    const atEnd = prefix + code;
+    expect(parseMobileMarkdownDocument(atEnd, { srcLines: true }).blocks).toMatchObject([literal]);
+    expect(collectMobileMarkdownImages(atEnd)).toEqual([]);
+    const afterBlank = atEnd + '\n\n[site][s]';
+    const fullAfterBlank = parseMobileMarkdownDocument(afterBlank, { srcLines: true });
+    expect(fullAfterBlank.blocks).toMatchObject([
+      literal,
+      { srcLine: 6, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] },
+    ]);
+    const afterDeindent = atEnd + '\n[site][s]';
+    const fullAfterDeindent = parseMobileMarkdownDocument(afterDeindent);
+    expect(fullAfterDeindent.blocks).toMatchObject([{ inlines: [
+      { type: 'text', text: '[site][s]\n' + indent + '![pic][p]\n' },
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+    ] }]);
+    const before = parseMobileMarkdownIncremental(atEnd);
+    const after = parseMobileMarkdownIncremental(afterDeindent, before);
+    expect(after.blocks).toEqual(fullAfterDeindent.blocks);
+    expect(after.ranges).toEqual(fullAfterDeindent.ranges);
+  });
   it.each([
     '```md\n[s]: https://example.com/\n```',
     '<div>\n~~~md\n\n[s]: https://example.com/\n~~~\n</div>',
