@@ -541,7 +541,8 @@
       "view": {
         "card": "Cards",
         "text": "Text",
-        "list": "List"
+        "list": "List",
+        "avatars": "Avatars"
       },
       "taskInfoHeading": "Session info",
       "taskInfo": {
@@ -619,6 +620,32 @@
       "taskListMode": {
         "enterInbox": "Switch to inbox",
         "leaveInbox": "Switch to task list"
+      },
+      "sortByHeading": "Sort by",
+      "groupHint": {
+        "device": "Outermost",
+        "dialogue": "Sessions without a project",
+        "automation": "Automation runs"
+      },
+      "sortByHint": {
+        "priority": "Waiting on you first",
+        "recency": "Latest activity first",
+        "created": "Newest first"
+      },
+      "projectOrderHint": {
+        "custom": "Hold and drag project rows"
+      },
+      "filterSelectedHarnesses": "{{count}} selected",
+      "filterVendorPluginHeading": "From plugins",
+      "hideHeading": "Hide",
+      "hideOptions": {
+        "automations": "Automation tasks",
+        "taskCreated": "Tasks from other tasks",
+        "teammates": "Buddy tasks"
+      },
+      "taskInfoSection": {
+        "identity": "Session markers",
+        "meta": "Right-side details · shown in the order you select"
       }
     },
     "search": {

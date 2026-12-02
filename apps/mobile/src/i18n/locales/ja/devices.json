@@ -541,7 +541,8 @@
       "view": {
         "card": "カード",
         "text": "テキスト",
-        "list": "リスト"
+        "list": "リスト",
+        "avatars": "アバター"
       },
       "taskInfoHeading": "タスク情報",
       "taskInfo": {
@@ -619,6 +620,32 @@
       "taskListMode": {
         "enterInbox": "受信トレイへ",
         "leaveInbox": "タスク一覧へ"
+      },
+      "sortByHeading": "並び替え",
+      "groupHint": {
+        "device": "最上位",
+        "dialogue": "プロジェクトのないセッション",
+        "automation": "自動化の実行"
+      },
+      "sortByHint": {
+        "priority": "要対応を先頭に",
+        "recency": "最近動いたものを先頭に",
+        "created": "新しく作成したものを先頭に"
+      },
+      "projectOrderHint": {
+        "custom": "プロジェクト行を長押しでドラッグ"
+      },
+      "filterSelectedHarnesses": "{{count}} 件選択",
+      "filterVendorPluginHeading": "プラグイン提供",
+      "hideHeading": "非表示",
+      "hideOptions": {
+        "automations": "自動化タスク",
+        "taskCreated": "他のタスクから作成されたタスク",
+        "teammates": "仲間のタスク"
+      },
+      "taskInfoSection": {
+        "identity": "セッションの目印",
+        "meta": "右側の情報 · 選択した順に表示"
       }
     },
     "search": {

@@ -12507,7 +12507,7 @@
       "pinFailed": "Couldn’t change the buddy’s pin.",
       "hideFailed": "Couldn’t change whether the buddy is hidden.",
       "moreActions": "More actions for {{name}}",
-      "viewIcons": "Icons",
+      "viewIcons": "Avatars",
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "sectionExpand": "Expand buddies",
       "showLess": "Show less",

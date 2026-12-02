@@ -541,7 +541,8 @@
       "view": {
         "card": "Karten",
         "text": "Text",
-        "list": "Liste"
+        "list": "Liste",
+        "avatars": "Avatare"
       },
       "taskInfoHeading": "Aufgabeninfo",
       "taskInfo": {
@@ -619,6 +620,32 @@
       "taskListMode": {
         "enterInbox": "Zum Posteingang",
         "leaveInbox": "Zur Aufgabenliste"
+      },
+      "sortByHeading": "Sortieren nach",
+      "groupHint": {
+        "device": "Äußerste Ebene",
+        "dialogue": "Sitzungen ohne Projekt",
+        "automation": "Automatisierungsläufe"
+      },
+      "sortByHint": {
+        "priority": "Wartet auf dich zuerst",
+        "recency": "Zuletzt aktiv zuerst",
+        "created": "Neueste zuerst"
+      },
+      "projectOrderHint": {
+        "custom": "Projektzeilen gedrückt halten & ziehen"
+      },
+      "filterSelectedHarnesses": "{{count}} ausgewählt",
+      "filterVendorPluginHeading": "Aus Plugins",
+      "hideHeading": "Ausblenden",
+      "hideOptions": {
+        "automations": "Automatisierte Aufgaben",
+        "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
+        "teammates": "Aufgaben von Freunden"
+      },
+      "taskInfoSection": {
+        "identity": "Sitzungskennzeichen",
+        "meta": "Details rechts · in Auswahlreihenfolge"
       }
     },
     "search": {
