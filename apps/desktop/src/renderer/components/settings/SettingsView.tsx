@@ -691,7 +691,10 @@ function SettingsViewContent() {
               >
                 {/* 应用级快捷键改绑; registry 见 shared/appShortcuts.ts。 */}
                 <section aria-label={t(keyboardShortcutsSettings.shortcuts.sectionKey)}>
-                  <KeyboardShortcutsSection scrollRef={contentScrollRef} />
+                  <KeyboardShortcutsSection
+                    scrollRef={contentScrollRef}
+                    onSelectTab={(tab) => handleSelectTab(tab)}
+                  />
                 </section>
               </div>
             )}

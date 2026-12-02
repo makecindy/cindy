@@ -36,6 +36,9 @@ export interface ImRuntimePorts {
     | 'getPendingCredentialSwitchTarget' | 'registerPendingCredentialSwitchForSession'
     | 'isSessionInTurn' | 'wakeSessionInputAfterCredentialSwitch'> & {
       acquirePendingAgentSwitchForDirectSend(sessionId: string): Promise<() => void>;
+      startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
+      canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
+      tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
   persistUserMessage: typeof persistence.persistUserMessage;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;

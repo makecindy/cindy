@@ -1,3 +1,4 @@
+import { formatCommandArguments } from './commandDisplay.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -658,6 +659,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   const kind = interactionKind(item);
   if (REMOTE_RESOLVABLE_KINDS.has(kind)) return 'resolvable';
   if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
+  if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
   // 代输入: the controller fills each step through the signed per-step channel
   // and sends value-less decisions (done / cancel / stay / refresh) through resolve.
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
@@ -680,9 +682,9 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
  * 死锁:任何被控端新增的 interaction kind 默认都落进「不阻塞」这一侧。
  */
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
-  // Host-owned input and feedback review keep normal conversation available.
-  // Sending a message does not resolve either confirmation.
-  if (item && ['input_handoff', 'issue_confirm'].includes(interactionKind(item))) return false;
+  // Host-owned input, feedback review, and file-grant confirmations keep normal conversation available.
+  // Sending a message does not resolve them, and older remote clients without a file-grant card stay unlocked.
+  if (item && ['input_handoff', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 
@@ -1084,20 +1086,6 @@ function parseMcpToolName(toolName: string): { server: string; tool: string } | 
   return tool ? { server, tool } : null;
 }
 
-function shellQuote(arg: string): string {
-  return /^[A-Za-z0-9_\/.:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
-}
-
-function commandText(input: Record<string, unknown>): string | null {
-  const command = input.command ?? input.cmd;
-  if (typeof command === 'string' && command.trim()) return command;
-  // argv arrays: quote each element so "one value with a space" and "two values" stay distinguishable.
-  if (Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string')) {
-    return command.map(shellQuote).join(' ');
-  }
-  return null;
-}
-
 function filePaths(input: Record<string, unknown>, search: boolean): string | null {
   const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
   // A search reads everything under its path: show the query and where it looks.
@@ -1161,7 +1149,7 @@ export function describePermissionAction(toolName: string, input: Record<string,
     return { kind: 'plugin', subject: readString(input.ghost_id)!, preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(input) };
   }
   if (COMMAND_TOOLS.has(name)) {
-    const command = commandText(input);
+    const command = formatCommandArguments(input.command ?? input.cmd);
     // The same relative command in two repositories is not the same operation: keep the cwd.
     const cwd = readString(input.cwd) ?? readString(input.workdir);
     if (command) {

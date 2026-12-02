@@ -1,3 +1,4 @@
+import { resolveResumeSource } from './mobileSessionResume';
 import { useEffect, useRef } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
 import { useRouter, useSegments } from 'expo-router';
@@ -5,6 +6,7 @@ import { useRouter, useSegments } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  currentIncomingShareBatch,
   receiveIncomingShare,
   useIncomingShareBatch,
   watchIncomingShareAccount,
@@ -21,7 +23,7 @@ export function IncomingShareBridge() {
   const batch = useIncomingShareBatch();
   const presentedBatchIds = useRef(new Set<string>());
   useEffect(() => {
-    if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+    if (Platform.OS !== 'ios' && Platform.OS !== 'android') { resolveResumeSource('share', false); return; }
     let active = true;
     const initialOwner = getMobileAuthOwner();
     let stopWatchingAccount: (() => void) | undefined;
@@ -46,8 +48,11 @@ export function IncomingShareBridge() {
                 await cleanupExpiredIncomingShares();
               } catch { /* Older binaries may not expose the shared container. */ }
               if (!active) return;
-              try { await receiveIncomingShare(sharing); }
-              catch { /* Preserve the native inbox for the next foreground/retry. */ }
+              const owner = getMobileAuthOwner();
+              try {
+                await receiveIncomingShare(sharing);
+                if (active && owner.accountKey && owner === getMobileAuthOwner()) resolveResumeSource('share', !!currentIncomingShareBatch());
+              } catch { if (active) resolveResumeSource('share', true); }
             }
           } finally { refreshing = false; }
         })();
@@ -66,7 +71,7 @@ export function IncomingShareBridge() {
       // waits on the shared preferences, and being suspended with that lock held ends the
       // process (0xdead10cc). The 'active' listener above picks the inbox up on first foreground.
       if (AppState.currentState !== 'background') refresh();
-    }).catch(() => undefined);
+    }).catch(() => { if (active) resolveResumeSource('share', true); });
     return () => {
       active = false;
       stopWatchingAccount?.();
@@ -79,6 +84,7 @@ export function IncomingShareBridge() {
       presentedBatchIds.current.clear();
       return;
     }
+    resolveResumeSource('share', true);
     if (
       !auth.initialized
       || !auth.isAuthenticated

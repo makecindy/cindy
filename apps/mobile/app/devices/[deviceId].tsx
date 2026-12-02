@@ -337,6 +337,7 @@ function DeviceDetailScreenContent() {
   const runDisclosure = disclosure.run;
   const animateListChange = useCallback((apply: () => void) => runDisclosure(apply, { nested: true }), [runDisclosure]);
   const {
+    patchSession: patchSessionFromList,
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     closeRenameSession,
@@ -349,7 +350,7 @@ function DeviceDetailScreenContent() {
     setActionSheetSession,
     setRenameSessionDraft,
     swipeRegistry,
-  } = useSessionListActions({ animateListChange });
+  } = useSessionListActions({ animateListChange, preferredRpcDeviceId: deviceId });
 
   useEffect(() => {
     if (!deviceId || !scheduleMirrorInvalidations.has(deviceId)) return;
@@ -680,8 +681,10 @@ function DeviceDetailScreenContent() {
       session,
       rowDeviceId: session.deviceLinkDeviceId ?? remoteSessionStore.getSessionDeviceId(session.id) ?? deviceId,
     }));
-    for (const { session, rowDeviceId } of rows) {
-      remoteSessionStore.applySessionPatch(rowDeviceId, session.id, patch);
+    if (action !== 'delete') {
+      for (const { session, rowDeviceId } of rows) {
+        remoteSessionStore.applySessionPatch(rowDeviceId, session.id, patch);
+      }
     }
     setBulkConfirmAction(null);
     setSelectedSessionIds([]);
@@ -691,6 +694,10 @@ function DeviceDetailScreenContent() {
       const unconfirmed: typeof rows = [];
       await Promise.all(rows.map(async (row) => {
         try {
+          if (action === 'delete') {
+            await patchSessionFromList(row.session, patch);
+            return;
+          }
           const updated = await withNewSessionCreationRemoval(row.session.id, deviceId, patch.status,
             async () => { if (deletionCurrent()) return maker.patchSessionMeta(row.session.id, patch); });
           if (updated && deletionCurrent()) remoteSessionStore.applySessionPatch(row.rowDeviceId, row.session.id, updated);
@@ -707,12 +714,14 @@ function DeviceDetailScreenContent() {
       }));
       if (!deletionCurrent()) return;
       if (failed.length || unconfirmed.length) {
-        for (const { session, rowDeviceId } of [...failed, ...unconfirmed]) {
-          const shardName = remoteSessionStore.getSessions()
-            .find((s) => s.deviceLinkDeviceId === rowDeviceId)?.deviceLinkDeviceName
-            ?? session.deviceLinkDeviceName
-            ?? rowDeviceId;
-          remoteSessionStore.upsertDeviceSession(rowDeviceId, shardName, session);
+        if (action !== 'delete') {
+          for (const { session, rowDeviceId } of failed) {
+            const shardName = remoteSessionStore.getSessions()
+              .find((s) => s.deviceLinkDeviceId === rowDeviceId)?.deviceLinkDeviceName
+              ?? session.deviceLinkDeviceName
+              ?? rowDeviceId;
+            remoteSessionStore.upsertDeviceSession(rowDeviceId, shardName, session);
+          }
         }
         setSelectedSessionIds(failed.map(({ session }) => session.id));
         setBulkNotice(unconfirmed.length
@@ -723,7 +732,7 @@ function DeviceDetailScreenContent() {
     } finally {
       setBulkActionPending(null);
     }
-  }, [bulkActionPending, deviceId, loadSessions, maker, t]);
+  }, [bulkActionPending, deviceId, loadSessions, maker, patchSessionFromList, t]);
 
   // 确认卡打开后所选任务变了:提醒是按打开时的候选算的,关掉卡片让用户重新发起,
   // 避免确认时归档了从未被查询过的任务。

@@ -27,6 +27,7 @@ import type { IMAttachment } from '@cindy/im';
 import type { createMessage, patchMessageAgentMeta, broadcastMessageAgentMetaUpdate } from '../localDb/ipc/messages';
 import type { enqueueDurableWrite } from '../messagePersistBroadcaster.desktop';
 import type { ImMessageSource } from '../../shared/imMessageSource';
+import type { AutoResumeInfo } from '../../shared/agentInputQueue';
 import { createLogger } from '../logger';
 
 const log = createLogger('im:msg-persist');
@@ -57,6 +58,8 @@ export function createImUserMessagePersistence(ports: {
     autoResume?: boolean;
     /** 宿主已核实本条消息由绑定主人发送：落库写入 Auto Review 意图凭据供重启/续跑恢复。 */
     autoReviewOwnerTurn?: boolean;
+    /** 本次自动续跑的展示信息（含智能路由换源 `agentSwitch`，供活动行展示）。 */
+    autoResumeInfo?: AutoResumeInfo;
     /** Only use a pre-persisted row belonging to this session. Never reinsert it. */
     existingClientId?: string;
   }): Promise<{ clientId: string } | null> {
@@ -86,10 +89,11 @@ export function createImUserMessagePersistence(ports: {
         return { clientId };
       }
       const agentMeta =
-        args.source || args.autoResume || ownerReviewMeta
+        args.source || args.autoResume || args.autoResumeInfo || ownerReviewMeta
           ? {
               ...(args.source ? { imSource: args.source } : {}),
               ...(args.autoResume ? { autoResume: true } : {}),
+              ...(args.autoResumeInfo ? { autoResumeInfo: args.autoResumeInfo } : {}),
               ...(ownerReviewMeta ?? {}),
             }
           : undefined;

@@ -45,7 +45,7 @@ export class McpAppController {
     private readonly post: (message: AppRpc) => void,
     private readonly onState: (message: AppRpc) => void,
     private readonly onError: (error: unknown) => void,
-    private readonly openLink?: (url: string) => Promise<void>,
+    private readonly openLink?: (url: string, isCurrent?: () => boolean) => Promise<void>,
     private readonly resourceSource?: McpAppResourceSource | 'session',
     private readonly onSessionReady?: (ready: boolean) => void,
   ) {}
@@ -278,8 +278,12 @@ export class McpAppController {
                   )
                     throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
                   // Closing can win while the execution Host checks the current card.
-                  if (!this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument()) {
-                    await this.openLink(event.openLink.url);
+                  const isCurrent = () => !this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument();
+                  if (isCurrent()) {
+                    const { url } = event.openLink;
+                    if (url.startsWith('cindy://')) await this.openLink(url, () =>
+                      isCurrent() && isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt));
+                    else await this.openLink(url);
                     success = true;
                   }
                 }

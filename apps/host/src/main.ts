@@ -15,6 +15,8 @@ import { readHostDeviceName, readHostMachineStatus } from './platform/machine-st
 import { createHostCodexRuntime, createHostSubscriptionFastPolicies } from './agent/codex-runtime.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
+import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
+import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -68,7 +70,10 @@ import {
   createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
-import { createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
+import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { createSkillProjectionBoundaryObserver, readSkillProjectionBoundaryStatus } from './agent/skill-projection-boundary.js';
 import { refuseSkillProjectionOwnerCommit, sweepOwnerSkillProjectionsAtLogout } from './agent/skill-projection-owner.js';
@@ -239,8 +244,8 @@ import { createHandoffProvisioningService, type HandoffProvisioningService } fro
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
-import { resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
-import { getForSession, listAll } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
+import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -1178,6 +1183,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
     scheduler: hostScheduler.mcp,
+    getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
@@ -1192,9 +1198,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
-    onTaskRevealed: (sessionId, time) => {
+    onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
-      eventHub.publish({ type: 'session_changed', action: 'create', sessionId });
+      eventHub.publish({
+        type: 'session_changed',
+        action: 'create',
+        sessionId,
+        ...(status !== 'active' ? { includeArchived: true } : {}),
+      });
     },
     getLoginEmail: () => accountUser?.email ?? null,
     getUser: () => accountUser,
@@ -1299,6 +1310,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return agentGraph.maker;
     },
     pluginHost: taskPlugins, selection: runtimeSelection, log: hostLog,
+    readClaudeApiKey: () => currentGateway()?.credential ?? null,
     publish: event => {
       if (plugins?.taskPlugins === taskPlugins && toolOwnerCurrent()) eventHub.publish(event);
     },
@@ -1347,16 +1359,22 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (makerMemory.isEnabled()) await makerMemory.enable({ skipAgentSync: true });
     mcpRuntime = createHostMcpRuntime({ appServerIds: pluginGateway.appServerIds,
       getRemoteMcpBridgeToken: providerConfig.remoteBridgeToken });
+    const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
+      control: () => taskPlugins.getGhostRuntimePluginControl(),
+      readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
+    });
     if (codexBinary) codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
       config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       // Coexistence plan A: the subscription bridge neither reconciles nor renews (agent/codex-runtime.ts).
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      runtimeModelRequestPolicy: hostModelRequestPolicy,
     });
     if (claudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
         fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies(availabilityPolicy!).requestPolicy,
+        runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
         resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
@@ -1818,6 +1836,90 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  resolvePluginSkillProjection: () => {
+    if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
+    const ownerScope = activeOwnerScopeKey();
+    const manager = pluginManager;
+    try {
+      return {
+        skillsRoot: path.join(manager.approvalStateRoot(), 'agent-skills', 'skills'),
+        resolveStoragePart: (identity) => {
+          if (
+            isAppSessionBoundaryPending() ||
+            activeOwnerScopeKey() !== ownerScope ||
+            pluginManager !== manager
+          ) {
+            return null;
+          }
+          try {
+            return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+          } catch {
+            return null;
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  },
+  provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+    captureOwner: () => {
+      const owner = getCurrentDbClientSnapshot();
+      const ownerScope = activeOwnerScopeKey();
+      const generation = inputQueue.profileHoldGeneration();
+      return () => {
+        if (
+          !owner ||
+          getCurrentDbClientSnapshot() !== owner ||
+          activeOwnerScopeKey() !== ownerScope ||
+          isAppSessionBoundaryPending()
+        ) {
+          throw new Error('The Host account is not ready');
+        }
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+        if (generation !== inputQueue.profileHoldGeneration()) {
+          throw new Error('Host profile ownership changed');
+        }
+      };
+    },
+    assertActionCurrent: () => assertTaskActionCurrent(),
+    assertSourceAllowed: (row) => {
+      try {
+        assertHostTaskExecutionSupported({ ...row, botId: null }, false, false);
+        assertProviderExecutionSupported(row.id, row.providerId);
+      } catch (error) {
+        if (isIpcError(error) || (error instanceof Error && error.message.startsWith('[UNSUPPORTED_CAPABILITY]'))) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(
+            message.startsWith('[UNSUPPORTED_CAPABILITY]') ? message : `[UNSUPPORTED_CAPABILITY] ${message}`,
+          );
+        }
+        throw error;
+      }
+    },
+    worktree: {
+      getForSession,
+      listAll,
+      detectCwd: (cwd) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).detect(cwd),
+      listBranches: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).listBranches(repo),
+      suggestName: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).suggestName(repo),
+      resolveCommit: revParseCommit,
+      resolveFreshSource: resolveFreshSourceBranch,
+      resolveExplicitSource: resolveExplicitSourceRef,
+      createWorktree: (req) =>
+        (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).createWorktree(req, {
+          awaitFullCheckout: true,
+        }),
+    },
+    discardWorktree: async (sessionId, worktreePath) => {
+      await (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).discardPrecreatedWorktree(
+        sessionId,
+        worktreePath,
+      );
+    },
+    broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
+  }),
   teammateProjects: {
     async readModelChain(config) {
       const companion = companionAssembly?.local();
@@ -1980,6 +2082,7 @@ const hostSessionControl = createHostSessionControl({
 bindHostSessionRuntimeHooks(runtimeSelection);
 
 const subagentReads = createSubagentReadService({
+  locateCodexChild: async (parent, child) => codexRuntime?.codexHistory.locateCodexChild(parent, child),
   getUserDataDir,
   isBoundaryPending: () => runtime.state !== 'ready',
   activeOwnerScopeKey: () => {
@@ -2391,7 +2494,7 @@ const serverDeps = {
    * The desktop's set-effort, set-fast-mode and set-thinking-enabled (runtime-selection.ts, the shared
    * handler bodies of sessionRuntimeAxisSettings.ts), with the desktop IPC's arguments.
    */
-  setSessionEffort: (sessionId: unknown, effort: unknown) => runtimeSelection.setEffort(sessionId, effort),
+  setSessionEffort: (sessionId: unknown, effort: unknown, options?: unknown) => runtimeSelection.setEffort(sessionId, effort, options),
   setSessionFastMode: (sessionId: unknown, requestedSpeed: unknown) => runtimeSelection.setFastMode(sessionId, requestedSpeed),
   setSessionThinkingEnabled: (sessionId: unknown, enabled: unknown) => runtimeSelection.setThinkingEnabled(sessionId, enabled),
   /**

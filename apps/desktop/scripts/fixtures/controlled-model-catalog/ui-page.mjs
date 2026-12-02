@@ -59,7 +59,8 @@ export default {
       await page.waitForFunction(() => window.catalogAcceptance.favorites().length === 1);
       const saved = await page.evaluate(() => window.catalogAcceptance.favorites()[0]);
       assert.equal(saved.providerId, 'provider-share-favorite:["b-only","b-member","shared","global"]');
-      await page.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.railFavorites'), exact: true }).click();
+      await page.locator('[data-rail-item="all"]').click();
+      await page.locator('[data-picker-sub-tab=":favorites"]').click();
       await list.getByText('Shared Model', { exact: true }).waitFor();
       await ui.capture('host-share-favorite');
       await list.getByText('Shared Model', { exact: true }).click();
