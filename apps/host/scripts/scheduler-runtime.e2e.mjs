@@ -815,7 +815,7 @@ setInterval(() => {}, 1000);
     assert.equal(typeof batch, 'function', 'the Host scheduled Agent accepts attachment preservation');
     const bytes = Buffer.alloc(600_000, fill);
     const reference = await batch(new AbortController().signal, preserve => preserve(bytes, 'application/octet-stream', 0));
-    assert.match(reference, /[\/]additional[\/]attachments[\/]files[\/]/);
+    assert.deepEqual(path.dirname(reference).split(path.sep).slice(-3), ['additional', 'attachments', 'files']);
     const response = await fetch(new URL('/exec/fs.read', tunnel.url), {
       method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
       body: JSON.stringify({ path: reference, encoding: 'base64' }),
