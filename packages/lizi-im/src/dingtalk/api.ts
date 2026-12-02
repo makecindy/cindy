@@ -7,6 +7,8 @@ const DIRECT_SEND_URL =
   "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
 const GROUP_SEND_URL = "https://api.dingtalk.com/v1.0/robot/groupMessages/send";
 export const MAX_DINGTALK_IMAGE_BYTES = 20 * 1024 * 1024;
+/** 文件 / 视频的字节上限: 与飞书入站文件的 30MB 上限一致。 */
+export const MAX_DINGTALK_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const HTTP_TIMEOUT_MS = 30_000;
 
@@ -179,6 +181,59 @@ export class DingTalkApiClient {
     return validateDownloadedImage(
       await readBodyLimited(res, MAX_DINGTALK_IMAGE_BYTES),
     );
+  }
+
+  /**
+   * 文件 / 视频的下载: 与图片同一个平台接口, 但不按图片校验(文件可能是 Excel、
+   * PDF 或视频), 字节上限也比图片宽。返回的 MIME 以平台给的响应头为准, 判别
+   * 由调用方按文件名与 MIME 一起做。
+   */
+  async downloadFile(
+    downloadCode: string,
+    guardedMediaFetcher?: DingTalkMediaFetcher,
+  ): Promise<{ buffer: Uint8Array; mimeType: string }> {
+    const token = await this.getAccessToken();
+    const response = await this.postJson(
+      DOWNLOAD_URL,
+      { downloadCode, robotCode: this.appKey },
+      token,
+    );
+    const downloadUrl = stringField(response, "downloadUrl");
+    if (!downloadUrl)
+      throw new Error("dingtalk file response missing downloadUrl");
+    const normalizedDownloadUrl = normalizeMediaDownloadUrl(downloadUrl);
+    if (guardedMediaFetcher) {
+      let downloaded: Awaited<ReturnType<DingTalkMediaFetcher>>;
+      try {
+        downloaded = await guardedMediaFetcher(
+          normalizedDownloadUrl,
+          MAX_DINGTALK_FILE_BYTES,
+        );
+      } catch {
+        // Signed media URLs may contain temporary credentials in their query.
+        // Do not propagate host errors that could echo the full URL into logs.
+        throw new Error("dingtalk guarded file download failed");
+      }
+      return {
+        buffer: downloaded.buffer,
+        mimeType: downloaded.mimeType ?? "application/octet-stream",
+      };
+    }
+    const res = await this.fetchTrustedMedia(normalizedDownloadUrl);
+    if (!res.ok)
+      throw new Error(`dingtalk file download failed: HTTP ${res.status}`);
+    const declaredLength = Number(res.headers.get("content-length") ?? 0);
+    if (declaredLength > MAX_DINGTALK_FILE_BYTES) {
+      throw new Error("dingtalk file exceeds the file size limit");
+    }
+    return {
+      buffer: await readBodyLimited(
+        res,
+        MAX_DINGTALK_FILE_BYTES,
+        "dingtalk file exceeds the file size limit",
+      ),
+      mimeType: res.headers.get("content-type") ?? "application/octet-stream",
+    };
   }
 
   private async fetchTrustedMedia(downloadUrl: string): Promise<Response> {
@@ -411,6 +466,7 @@ function numberField(value: unknown, key: string): number | null {
 async function readBodyLimited(
   response: Response,
   maxBytes: number,
+  sizeErrorMessage = "dingtalk media exceeds the image size limit",
 ): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
@@ -423,7 +479,7 @@ async function readBodyLimited(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        throw new Error("dingtalk media exceeds the image size limit");
+        throw new Error(sizeErrorMessage);
       }
       chunks.push(value);
     }

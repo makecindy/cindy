@@ -116,7 +116,7 @@ export interface IMHost {
  */
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     buffer: Uint8Array;
     /** 平台给的原始文件名(不可信, host 负责消毒)。 */
     fileName: string;
@@ -146,7 +146,7 @@ export interface IMHostMediaCache {
    * 不得新增写入冻结的 `cc-agent/*-media` 历史目录。
    */
   cacheMedia?(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     token: string;
     buffer: Uint8Array;
     mimeType: string;

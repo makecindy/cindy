@@ -528,6 +528,75 @@ describe("DingTalkIM", () => {
     ]);
   });
 
+  // #14765: 私聊里的文件消息(回调已带 downloadCode)要真正交给 agent, 而不是像
+  // 以前那样被标成不支持丢掉。最小失败输入: 把 file 解析回 unsupported 即可复现。
+  it("hands a direct-chat file to the host file staging", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: fileBytes,
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => ({
+        absPath: "/media/image.png",
+        url: "cindy-media://image.png",
+      })),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const stage = vi.fn(async () => ({
+      absPath: "/staging/quote.xlsx",
+      discard: async () => {},
+    }));
+    host.files = { stage };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-1",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(stage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integration: "dingtalk",
+        fileName: "quote.xlsx",
+        buffer: fileBytes,
+      }),
+    );
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        absPath: "/staging/quote.xlsx",
+        originalName: "quote.xlsx",
+        mimeType: "application/octet-stream",
+      }),
+    ]);
+    expect(received[0]?.unsupported).toEqual([]);
+  });
+
   it("accepts an unmentioned owner reply for a pending group interaction", async () => {
     const { host } = makeHost();
     const client = new FakeClient();

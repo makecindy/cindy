@@ -197,6 +197,37 @@ describe("DingTalkApiClient", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  // #14765: 文件 / 视频走同一个平台接口, 但不做图片字节校验, 字节上限也更宽。
+  it("downloads files through the same endpoint without image validation", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ accessToken: "token", expireIn: 7200 }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          downloadUrl:
+            "http://wukong-file-im-zjk.oss-cn-zhangjiakou.aliyuncs.com/signed/file?signature=secret",
+        }),
+      );
+    const guardedMediaFetcher = vi.fn(async () => ({
+      buffer: new TextEncoder().encode("PK"),
+      mimeType: "application/octet-stream",
+    }));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+
+    await expect(
+      api.downloadFile("download-code", guardedMediaFetcher),
+    ).resolves.toEqual({
+      buffer: new TextEncoder().encode("PK"),
+      mimeType: "application/octet-stream",
+    });
+    expect(guardedMediaFetcher).toHaveBeenCalledWith(
+      "https://wukong-file-im-zjk.oss-cn-zhangjiakou.aliyuncs.com/signed/file?signature=secret",
+      30 * 1024 * 1024,
+    );
+  });
+
   it("validates media bytes returned by the host guarded downloader", async () => {
     const fetcher = vi
       .fn<typeof fetch>()

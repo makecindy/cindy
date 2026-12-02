@@ -10,7 +10,9 @@ import {
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
+import { classifyInboundAttachment } from "../inboundKind.js";
 import type {
+  IMAttachment,
   IMCardActionEvent,
   IMHost,
   IMMessageEvent,
@@ -31,6 +33,7 @@ import {
   parseInboundContent,
   parseInboundEnvelope,
   type DingTalkInboundEnvelope,
+  type DingTalkInboundFile,
 } from "./inbound.js";
 import {
   collectRemoteMarkdownImages,
@@ -706,6 +709,23 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       if (attachment) attachments.push(attachment);
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
     }
+    for (const file of content.files) {
+      const attachment = await this.resolveFile(file, connectionVersion).catch(
+        (error) => {
+          this.log.warn(
+            `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return null;
+        },
+      );
+      if (attachment) attachments.push(attachment);
+      else {
+        unsupported.push({
+          type: file.kind === "video" ? "video" : "file",
+          label: `${file.fileName}（下载失败）`,
+        });
+      }
+    }
     if (connectionVersion !== this.connectionVersion) return;
 
     const event: IMMessageEvent = {
@@ -764,6 +784,76 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       mimeType: downloaded.mimeType,
     });
     return imageAttachment(stored.absPath, stored.url, stored.mimeType ?? downloaded.mimeType);
+  }
+
+  /**
+   * 私聊里的文件 / 视频: 去处只由共用判据决定 —— 图片进媒体总仓, 音视频进媒体
+   * 总仓(总仓拒收则如实标不支持), 其余文件交 host 文件暂存。host 缺对应能力时
+   * 不下载, 免得把字节拉下来又无处可放。
+   */
+  private async resolveFile(
+    file: DingTalkInboundFile,
+    connectionVersion: number,
+  ): Promise<IMAttachment | null> {
+    if (connectionVersion !== this.connectionVersion) return null;
+    const media = this.host.media;
+    const downloaded = await this.requireApi().downloadFile(
+      file.downloadCode,
+      media?.fetchRemoteImage
+        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes)
+        : undefined,
+    );
+    if (connectionVersion !== this.connectionVersion) return null;
+    const classified = classifyInboundAttachment(
+      downloaded.mimeType,
+      file.fileName,
+    );
+    if (classified.kind === "image") {
+      if (!media) return null;
+      const stored = await media.cacheImage({
+        integration: "dingtalk",
+        token: file.downloadCode,
+        buffer: downloaded.buffer,
+        mimeType: classified.mimeType,
+      });
+      return {
+        kind: "image",
+        absPath: stored.absPath,
+        originalName: file.fileName,
+        mimeType: stored.mimeType ?? classified.mimeType,
+        url: stored.url,
+      };
+    }
+    if (classified.kind === "av") {
+      const cacheMedia = media?.cacheMedia;
+      if (!cacheMedia) return null;
+      const stored = await cacheMedia({
+        integration: "dingtalk",
+        token: file.downloadCode,
+        buffer: downloaded.buffer,
+        mimeType: classified.mimeType,
+      });
+      return {
+        kind: "file",
+        absPath: stored.absPath,
+        originalName: file.fileName,
+        mimeType: stored.mimeType,
+        url: stored.url,
+      };
+    }
+    const files = this.host.files;
+    if (!files) return null;
+    const staged = await files.stage({
+      integration: "dingtalk",
+      buffer: downloaded.buffer,
+      fileName: file.fileName,
+    });
+    return {
+      kind: "file",
+      absPath: staged.absPath,
+      originalName: file.fileName,
+      mimeType: classified.mimeType,
+    };
   }
 
   private tryResolvePendingReply(
