@@ -707,12 +707,37 @@ function loadFromStorage(): NewMakerDraft {
 // 落盘最稳。
 type StoredDraftRecord = Record<string, unknown>;
 
+// A failed deletion write must survive subsequent rebases from the pre-deletion
+// snapshot. Keep only the invalidated identity, not a stale complete draft.
+const unpersistedProviderDeletions = new Map<MakerVendor, {
+  ownerStamp: DataOwnerPushStamp;
+  providerId: string;
+  model: string;
+}>();
+
 function parseStoredDraftRecord(raw: string | null): StoredDraftRecord | undefined {
   if (raw == null) return undefined;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-    return parsed as StoredDraftRecord;
+    let record = parsed as StoredDraftRecord;
+    for (const [vendor, deletion] of unpersistedProviderDeletions) {
+      if (activeDataOwnerId !== deletion.ownerStamp.dataOwnerId
+        || !isDataOwnerPushStampCurrent(deletion.ownerStamp)) {
+        unpersistedProviderDeletions.delete(vendor);
+        continue;
+      }
+      const draft = sanitize(record);
+      const prefs = draft.lastByVendor[vendor];
+      if (prefs.providerId !== deletion.providerId || prefs.model !== deletion.model
+        || prefs.modelSelectionPending) {
+        unpersistedProviderDeletions.delete(vendor);
+        continue;
+      }
+      record = { ...record, defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
+        lastByVendor: { ...draft.lastByVendor, [vendor]: { ...prefs, modelSelectionPending: true } } };
+    }
+    return record;
   } catch {
     return undefined;
   }
@@ -1012,6 +1037,7 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
   activeDataOwnerId = normalized;
+  unpersistedProviderDeletions.clear();
   currentDraft = loadFromStorage();
   preferenceSyncFallback = null;
   emit();
@@ -1294,6 +1320,7 @@ export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp
     } catch (error) {
       // The connection is already gone: retain the fail-closed state in this window,
       // even when persistence fails, and report the incomplete deletion cleanup.
+      unpersistedProviderDeletions.set(vendor, { ownerStamp, providerId, model: prefs.model });
       currentDraft = mergeStoredTuple(defaultTuplePreferenceOf(next));
       preferenceSyncFallback = 'full-draft';
       emit();
@@ -1333,6 +1360,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(next));
   } catch { return false; }
+  unpersistedProviderDeletions.delete(vendor);
   currentDraft = { ...mergeStoredTuple(defaultTuplePreferenceOf(next)), vendor,
     effortByModel: next.effortByModel, fastModeByModel: next.fastModeByModel };
   preferenceSyncFallback = null;
@@ -1594,6 +1622,7 @@ function patchVendorPrefsInternal(
     [vendor]: { ...currentDraft.lastByVendor[vendor], ...nextPatch },
   };
   if (marksSelection) delete nextLastByVendor[vendor].modelSelectionPending;
+  if (marksSelection) unpersistedProviderDeletions.delete(vendor);
   if (explicitPermissionMode) {
     for (const slot of ALL_BUILTIN_VENDORS) {
       nextLastByVendor[slot] = {
@@ -1771,7 +1800,7 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
   try {
     const raw = window.localStorage.getItem(storageKey());
     if (!raw) return '';
-    const parsed = JSON.parse(raw) as Partial<NewMakerDraft> | null;
+    const parsed = parseStoredDraftRecord(raw) as Partial<NewMakerDraft> | undefined;
     if (parsed?.modelChosenByVendor?.[vendor] !== true) return '';
     const model = parsed?.lastByVendor?.[vendor]?.model;
     if (parsed?.lastByVendor?.[vendor]?.modelSelectionPending) return '';
@@ -1783,6 +1812,7 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
 
 /** 测试用 —— 重置 store + 清 localStorage(其它代码不应调用)。 */
 export function __resetForTest(): void {
+  unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   currentDraft = makeDefault();
   activeDataOwnerId = null;
@@ -1801,6 +1831,7 @@ export function __resetForTest(): void {
  * 方式从 localStorage 恢复,不写盘、不通知。新增模块级状态时要在这里一并复位。
  */
 export function __reloadForTest(): void {
+  unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
   activeDataOwnerId = null;

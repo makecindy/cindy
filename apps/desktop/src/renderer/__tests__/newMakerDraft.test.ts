@@ -2284,6 +2284,57 @@ describe('confirmed provider deletion default recovery', () => {
     expect(store.appDefaultModelRouteForDraft(draft)).toBeUndefined();
   });
 
+  // Review #14633: the existing storage-failure case stops before the next edit.
+  // A successful deletion + failed write + ordinary edit must stay blocked (unit).
+  it.each(['project', 'fast', 'worktree', 'storage-event'] as const)(
+    'retains failed-write deletion invalidation after %s and persists it when storage recovers', async edit => {
+      const { store, deleteCustomProvider, scope } = await setup();
+      const write = vi.spyOn(memStorage, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+      try {
+        await expect(deleteCustomProvider('test-source-a', scope)).rejects.toThrow('storage unavailable');
+        if (edit === 'project') store.patchDraft({ workingDir: 'E:/test-project' });
+        if (edit === 'fast') store.setFastModeForModel('test-shared-model', true);
+        if (edit === 'worktree') store.setWorktreePreference(false);
+        if (edit === 'storage-event') onStorage?.({ key: `${store.__STORAGE_KEY}:${scope.dataOwnerId}` } as StorageEvent);
+        expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBe(true);
+        expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toBeUndefined();
+        expect(store.getPersistedVendorModel('pi')).toBe('');
+      } finally { write.mockRestore(); }
+      store.patchDraft({ workingDir: 'E:/recovered-project' });
+      store.__reloadForTest();
+      store.setNewMakerDraftOwner(scope.dataOwnerId);
+      expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBe(true);
+      expect(store.getPersistedVendorModel('pi')).toBe('');
+    },
+  );
+
+  it.each(['picker', 'application-default', 'other-window', 'owner-generation'] as const)(
+    'does not retain failed-write invalidation over a new %s choice', async choice => {
+      const { store, owner, deleteCustomProvider, scope } = await setup();
+      const write = vi.spyOn(memStorage, 'setItem').mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+      await expect(deleteCustomProvider('test-source-a', scope)).rejects.toThrow('storage unavailable');
+      write.mockRestore();
+      if (choice === 'picker') store.patchVendorPrefs('pi', { providerId: 'test-source-b' });
+      if (choice === 'application-default') {
+        // Explicitly recreating/reselecting the same identity must also clear the guard.
+        expect(store.applyAppDefaultModelSelection({ requestId: 'reselect-default', expectedRoute: null,
+          route: { harness: 'pi', model: 'test-shared-model', providerId: 'test-source-a', effort: 'high', fastMode: false },
+          ownerStamp: scope, expiresAt: Date.now() + 5000 })).toBe(true);
+      }
+      if (choice === 'other-window') {
+        const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
+        const saved = JSON.parse(memStorage.getItem(key)!);
+        saved.lastByVendor.pi.providerId = 'test-source-b';
+        memStorage.setItem(key, JSON.stringify(saved));
+      }
+      if (choice === 'owner-generation') owner.setDataOwnerGeneration(scope.dataOwnerId, 11);
+      store.patchDraft({ workingDir: 'E:/new-choice-project' });
+      expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBeUndefined();
+      expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())?.providerId)
+        .toBe(choice === 'application-default' || choice === 'owner-generation' ? 'test-source-a' : 'test-source-b');
+    },
+  );
+
   it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window', 'remote'] as const)(
     'does not overwrite defaults after %s', async scenario => {
       const { store, owner, remove, deleteCustomProvider, scope } = await setup();
