@@ -23,6 +23,8 @@ import {
   isX11Desktop,
   resolveX11InputGeometry,
   x11InputGeometry,
+  x11LayoutSignature,
+  type X11DisplayLike,
   type X11RandrOutputBounds,
 } from './linuxInput';
 import { GNOME_DISPLAY, gnomeMonitor, resolveGnomeCaptureBinary } from './gnomeDesktop';
@@ -208,18 +210,69 @@ export function x11CaptureDisplay(
   }
 }
 
+type CachedX11CaptureLayout = {
+  signature: string;
+  results: Map<string, Promise<{ output: string; scale: number } | null>>;
+};
+let cachedX11CaptureLayout: CachedX11CaptureLayout | null = null;
+
+function x11CaptureLayoutKey(
+  displays: readonly (X11DisplayLike & { rotation?: number })[],
+  primaryDisplayId?: number,
+): string {
+  const extra = displays.map((d) => `${d.rotation ?? 0}:${d.label ?? ''}`).join('\0');
+  return `${process.env.DISPLAY ?? ''}|${primaryDisplayId ?? ''}|${x11LayoutSignature(displays)}|${extra}`;
+}
+
+export function clearX11CaptureDisplayCache(): void {
+  cachedX11CaptureLayout = null;
+}
+
 export async function resolveX11CaptureDisplay(
   display: string,
 ): Promise<{ output: string; scale: number } | null> {
+  let displays: ReturnType<typeof screen.getAllDisplays>;
+  let primaryDisplayId: number | undefined;
   try {
-    const displays = screen.getAllDisplays();
-    const geometry = await resolveX11InputGeometry(displays, display, {
-      primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
-    });
-    return formatX11CaptureDisplay(displays, display, geometry);
+    displays = screen.getAllDisplays();
+    primaryDisplayId = screen.getPrimaryDisplay?.()?.id;
   } catch {
     return null;
   }
+  const signature = x11CaptureLayoutKey(displays, primaryDisplayId);
+  if (cachedX11CaptureLayout?.signature !== signature) {
+    cachedX11CaptureLayout = { signature, results: new Map() };
+  }
+  const cache = cachedX11CaptureLayout;
+  const existing = cache.results.get(display);
+  if (existing) return existing;
+  let pending: Promise<{ output: string; scale: number } | null> | undefined;
+  pending = (async () => {
+    try {
+      const geometry = await resolveX11InputGeometry(displays, display, {
+        primaryDisplayId,
+      });
+      return formatX11CaptureDisplay(displays, display, geometry);
+    } catch {
+      return null;
+    } finally {
+      try {
+        const afterDisplays = screen.getAllDisplays();
+        const afterSignature = x11CaptureLayoutKey(
+          afterDisplays,
+          screen.getPrimaryDisplay?.()?.id,
+        );
+        if (afterSignature !== signature && pending && cache.results.get(display) === pending) {
+          cache.results.delete(display);
+          if (cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
+        }
+      } catch {
+        if (cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
+      }
+    }
+  })();
+  cache.results.set(display, pending);
+  return pending;
 }
 
 /** One capture child for the current lease. No sockets, files, or frame history.
@@ -474,6 +527,7 @@ export class NativeDesktopCapture {
   }
 
   stop(): void {
+    clearX11CaptureDisplayCache();
     this.confirmedExclusion = '';
     this.generation++;
     this.windows?.close();

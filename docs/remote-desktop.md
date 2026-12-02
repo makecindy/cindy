@@ -1706,10 +1706,16 @@ one mapping. Uniform-scale layouts derive the rectangle directly from Electron's
 bounds; mixed monitor scaling queries RandR CRTC physical bounds via the fixed
 `/usr/bin/xrandr` binary and succeeds only when the target display maps uniquely
 by physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
-connector name equality, and primary flag. Ambiguous mixed-scaling layouts,
-missing RandR output, and monitors beyond the helper's buffer bound (8192 per
-side, 16777216 pixels, e.g. an 8K monitor) reject XTest input and keep Chromium
-capture. GetImage never contains
+connector name equality, and primary flag. Capture resolution caches the parsed
+RandR result keyed by Electron's display layout signature (re-querying on cold
+start or layout/session changes) so screenshot fallback polling does not spawn
+`xrandr` per frame. Display-mode reads convert RandR physical sizes to Electron
+DIP logical sizes so mode waiting and lease geometry share one coordinate space,
+and temporary mode switches pin their pre-switch RandR output identity only for
+restorable changes (permanent switches clear any saved identity). Ambiguous
+mixed-scaling layouts, missing RandR output, and monitors beyond the helper's
+buffer bound (8192 per side, 16777216 pixels, e.g. an 8K monitor) reject XTest
+input and keep Chromium capture. GetImage never contains
 the pointer. XFIXES supplies the cursor raster, hotspot, position and theme name;
 names map to shape keywords in `linux-capture/cursor_shape.h` (CSS names from
 GTK/Chromium and legacy cursor-font names from Qt/Xt). A fully transparent raster

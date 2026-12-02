@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
     output: 'x11:0,0,1920,1080',
     scale: 1,
   })),
+  useRealX11CaptureResolve: false,
   x11LocalOnly: false,
   x11PrivacyInput: false,
   gnomeClipboard: false,
@@ -165,6 +166,7 @@ vi.mock('electron', () => ({
     getAllDisplays: () => [
       { id: 1, label: 'DP-1', scaleFactor: 1, size: { width: 1920, height: 1080 }, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
     ],
+    getPrimaryDisplay: () => ({ id: 1 }),
   },
   systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
@@ -259,18 +261,24 @@ vi.mock('../controller', () => ({
     viewHeartbeat = h.viewHeartbeat;
   },
 }));
-vi.mock('../nativeCapture', async (original) => ({
-  ...(await original<typeof import('../nativeCapture')>()),
-  NativeDesktopCapture: class {
-    stop = h.nativeStop;
-    frame = h.nativeFrame;
-    setWindow = h.setWindow;
-    setExcludedWindows = h.setExcludedWindows;
-    preparePrivacy = h.preparePrivacy;
-  },
-  x11CaptureDisplay: (display: string) => h.x11CaptureDisplay(display),
-  resolveX11CaptureDisplay: async (display: string) => h.x11CaptureDisplay(display),
-}));
+vi.mock('../nativeCapture', async (original) => {
+  const actual = await original<typeof import('../nativeCapture')>();
+  return {
+    ...actual,
+    NativeDesktopCapture: class {
+      stop = h.nativeStop;
+      frame = h.nativeFrame;
+      setWindow = h.setWindow;
+      setExcludedWindows = h.setExcludedWindows;
+      preparePrivacy = h.preparePrivacy;
+    },
+    x11CaptureDisplay: (display: string) => h.x11CaptureDisplay(display),
+    resolveX11CaptureDisplay: async (display: string) =>
+      h.useRealX11CaptureResolve
+        ? actual.resolveX11CaptureDisplay(display)
+        : h.x11CaptureDisplay(display),
+  };
+});
 vi.mock('../inputHost', () => ({
   isEditableDesktopPoint: vi.fn(async () => false),
   resolveDesktopInputBinary: vi.fn(async () => '/fake/desktop-input'),
@@ -373,6 +381,7 @@ beforeEach(() => {
   h.x11CaptureDisplay
     .mockReset()
     .mockImplementation(() => ({ output: 'x11:0,0,1920,1080', scale: 1 }));
+  h.useRealX11CaptureResolve = false;
   h.x11LocalOnly = false;
   h.x11PrivacyInput = false;
   h.gnomeClipboard = false;
@@ -2234,6 +2243,122 @@ it('advertises liveDisplaySwitch on X11 native capture and falls back when targe
     ).resolves.toBe(false);
     expect(owner.send.mock.calls.length).toBe(callsBefore);
   } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// 依据：#14379 评审 PRRT_kwDOTgdRUs6966X1 — index.ts 必须只在临时分辨率切换（带 expected）时
+// 以 temporary=true 通知 setDesktopDisplayMode 记录恢复状态，永久切换（不带 expected）传 false，恢复时传 restoringOriginal=true。
+// 覆盖缺口：已有 waitForGeometry 测试未断言 permanent vs temporary vs restore 传入 setDesktopDisplayMode 的位置参数差异。
+// 最小失败输入：分别经 h.deps.resolution（无/有 expected）与 h.deps.restoreResolution 调用一次。
+// tier: unit。
+it('passes temporary=true only for temporary resolution switches and restoringOriginal=true for restores', async () => {
+  const { setDesktopDisplayMode } = await import('../inputHost');
+  const setMock = vi.mocked(setDesktopDisplayMode);
+  setMock.mockClear();
+  const before = vi.fn();
+
+  await h.deps.resolution('1', '2', before);
+  expect(setMock).toHaveBeenLastCalledWith('1', '2', before, false, false);
+
+  await h.deps.resolution('1', '2', before, { width: 1280, height: 720 });
+  expect(setMock).toHaveBeenLastCalledWith('1', '2', before, false, true);
+
+  await h.deps.restoreResolution('1', '1', before, { width: 1920, height: 1080 });
+  expect(setMock).toHaveBeenLastCalledWith('1', '1', before, true);
+});
+
+// 依据：#14379 评审 PRRT_kwDOTgdRUs6966X4 — 混合缩放 X11 + 协商 cursorOverlay 的备用截图回退路径中，
+// 稳定拓扑下连续多次取帧必须复用按布局签名缓存的 RandR 解析结果，只读一次 RandR；布局变化后重新读取。
+// 覆盖缺口：已有 captureBoundary 测试把 resolveX11CaptureDisplay 整体 mock，未覆盖真实解析在连续 frame 轮询中的 RandR 调用次数。
+// 最小失败输入：混合缩放 X11 下连续调用 5 次 h.deps.frame('2', true)，再变更显示器布局后再次调用。
+// tier: unit。
+it('reuses layout-keyed X11 RandR capture resolution across consecutive screenshot frames and re-queries after layout changes', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  const { screen } = await import('electron');
+  const { linuxX11Modes } = await import('../linuxX11Modes');
+  const readOutputs = vi.spyOn(linuxX11Modes, 'readOutputs');
+  const displaysSpy = vi.spyOn(screen, 'getAllDisplays');
+  const primarySpy = vi.spyOn(screen, 'getPrimaryDisplay');
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    h.x11Capture = true;
+    h.useRealX11CaptureResolve = true;
+    h.nativeFrame.mockResolvedValue('anBlZw==');
+
+    let currentDisplays = [
+      {
+        id: 1,
+        label: 'HDMI-1',
+        scaleFactor: 1,
+        rotation: 0,
+        size: { width: 960, height: 540 },
+        bounds: { x: 0, y: 0, width: 960, height: 540 },
+      },
+      {
+        id: 2,
+        label: 'DP-1',
+        scaleFactor: 2,
+        rotation: 0,
+        size: { width: 1280, height: 800 },
+        bounds: { x: 960, y: 0, width: 1280, height: 800 },
+      },
+    ];
+    displaysSpy.mockImplementation(() => currentDisplays as unknown as Electron.Display[]);
+    primarySpy.mockImplementation(() => currentDisplays[1] as unknown as Electron.Display);
+    readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 960, y: 0, width: 2560, height: 1600 } },
+    ]);
+
+    for (let i = 0; i < 5; i++) {
+      await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    }
+    expect(readOutputs).toHaveBeenCalledTimes(1);
+
+    // Changing Electron display layout must invalidate the cached RandR resolution and re-query once.
+    currentDisplays = [
+      {
+        id: 1,
+        label: 'HDMI-1',
+        scaleFactor: 1,
+        rotation: 0,
+        size: { width: 1920, height: 1080 },
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      },
+      {
+        id: 2,
+        label: 'DP-1',
+        scaleFactor: 2,
+        rotation: 0,
+        size: { width: 1280, height: 800 },
+        bounds: { x: 1920, y: 0, width: 1280, height: 800 },
+      },
+    ];
+    readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 1920, y: 0, width: 2560, height: 1600 } },
+    ]);
+    await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    expect(readOutputs).toHaveBeenCalledTimes(2);
+
+    // A metrics-changed event (e.g. rotation without changing bounds) also invalidates the cache.
+    h.screenHandlers.get('display-metrics-changed')(
+      {},
+      { id: 2, size: { width: 1280, height: 800 } },
+      ['rotation'],
+    );
+    await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    expect(readOutputs).toHaveBeenCalledTimes(3);
+  } finally {
+    readOutputs.mockRestore();
+    displaysSpy.mockRestore();
+    primarySpy.mockRestore();
     Object.defineProperty(process, 'platform', { value: platform });
   }
 });

@@ -18,7 +18,7 @@ vi.mock('../gnomeDesktop', async (load) => ({
   gnomeMonitor: h.gnomeMonitor,
 }));
 vi.mock('../windowsHost', () => ({ openWindowsDesktopConnection: vi.fn() }));
-import { NativeDesktopCapture, x11CaptureDisplay } from '../nativeCapture';
+import { NativeDesktopCapture, resolveX11CaptureDisplay, x11CaptureDisplay } from '../nativeCapture';
 const owners: NativeDesktopCapture[] = [];
 beforeEach(() => {
   vi.stubGlobal('process', { ...process, platform: 'linux' });
@@ -270,6 +270,69 @@ it('confirms X11 Composite exclusion through preparePrivacy and fails closed whe
     child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
     await expect(preparing).resolves.toBeUndefined();
     expect(owner.privacyReady).toBe(true);
+  } finally {
+    displays.mockRestore();
+  }
+});
+
+// 依据：#14379 评审 PRRT_kwDOTgdRUs6966X4 — 混合缩放 X11 捕获地址解析应按布局签名缓存，
+// 冷启动先查可用性再起采集进程、以及后续稳定拓扑下的重复检查都只读一次 RandR，布局变更后立即重读。
+// 覆盖缺口：已有 linuxNativeCapture 单测未断言连续解析与冷启动复用同一 RandR 查询。
+// 最小失败输入：混合缩放拓扑下先调 resolveX11CaptureDisplay('2') 再调 owner.frame('2', true) 与重复查询，随后改变布局。
+// tier: unit。
+it('caches mixed-DPI X11 RandR capture display resolution while layout is stable and invalidates on layout change', async () => {
+  vi.stubGlobal('process', {
+    ...process,
+    platform: 'linux',
+    env: { ...process.env, DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: '' },
+  });
+  h.readOutputs.mockReset();
+  let layout = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 960, y: 0, width: 1280, height: 800 } },
+  ];
+  const displays = vi.spyOn(screen, 'getAllDisplays').mockImplementation(() => layout as never);
+  try {
+    h.readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 960, y: 0, width: 2560, height: 1600 } },
+    ]);
+    await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+      output: 'x11:960,0,2560,1600',
+      scale: 2,
+    });
+    const { child, owner } = setup();
+    const first = owner.frame('2', true);
+    await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+    child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+    await first;
+
+    for (let i = 0; i < 4; i++) {
+      await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+        output: 'x11:960,0,2560,1600',
+        scale: 2,
+      });
+    }
+    expect(h.readOutputs).toHaveBeenCalledTimes(1);
+
+    // Changing layout signature triggers a fresh RandR read with updated coordinates.
+    layout = [
+      { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, scaleFactor: 2, bounds: { x: 1920, y: 0, width: 1280, height: 800 } },
+    ];
+    h.readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 1920, y: 0, width: 2560, height: 1600 } },
+    ]);
+    await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+      output: 'x11:1920,0,2560,1600',
+      scale: 2,
+    });
+    await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+      output: 'x11:1920,0,2560,1600',
+      scale: 2,
+    });
+    expect(h.readOutputs).toHaveBeenCalledTimes(2);
   } finally {
     displays.mockRestore();
   }

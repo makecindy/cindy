@@ -791,6 +791,31 @@ async function x11ModeTarget(displays: readonly X11DisplayLike[], displayId: str
   }
 }
 
+/** Convert RandR physical mode dimensions to Electron DIP logical sizes so
+ * resolution waiting, lease geometry, and viewer mode menus share one domain. */
+function x11ModesToDip(
+  modes: readonly RemoteDesktopDisplayMode[],
+  display: { scaleFactor: number; size?: { width: number; height: number } },
+): RemoteDesktopDisplayMode[] {
+  const scale = display.scaleFactor;
+  if (!Number.isFinite(scale) || scale <= 0 || scale === 1) return [...modes];
+  return modes.map((mode) => {
+    const width = Math.max(1, Math.round(mode.width / scale));
+    const height = Math.max(1, Math.round(mode.height / scale));
+    if (
+      mode.current &&
+      display.size &&
+      Number.isInteger(display.size.width) &&
+      Number.isInteger(display.size.height) &&
+      Math.abs(width - display.size.width) <= 1 &&
+      Math.abs(height - display.size.height) <= 1
+    ) {
+      return { ...mode, width: display.size.width, height: display.size.height };
+    }
+    return { ...mode, width, height };
+  });
+}
+
 /** Native mode IDs come only from this computer's current display enumeration. */
 export async function readDesktopDisplayModes(
   displayId: string,
@@ -798,8 +823,11 @@ export async function readDesktopDisplayModes(
   if (process.platform === 'linux') {
     if (GNOME_DISPLAY.test(displayId)) return readGnomeDisplayModes(displayId);
     const displays = screen.getAllDisplays();
-    if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
-      return linuxX11Modes.read(await x11ModeTarget(displays, displayId));
+    const display = displays.find(({ id }) => String(id) === displayId);
+    if (isX11Desktop() && display) {
+      const modes = await linuxX11Modes.read(await x11ModeTarget(displays, displayId));
+      return x11ModesToDip(modes, display);
+    }
     return readLinuxDisplayModes(displayId);
   }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
@@ -875,12 +903,16 @@ export async function setDesktopDisplayMode(
           await x11ModeTarget(displays, displayId),
           modeId,
           beforeChange,
-          (resolved) => {
-            const existing = savedX11RestoreOutputs.get(displayId);
-            if (!existing || existing.outputName !== resolved.outputName) {
-              savedX11RestoreOutputs.set(displayId, resolved);
-            }
-          },
+          temporary
+            ? (resolved) => {
+                const existing = savedX11RestoreOutputs.get(displayId);
+                if (!existing || existing.outputName !== resolved.outputName) {
+                  savedX11RestoreOutputs.set(displayId, resolved);
+                }
+              }
+            : () => {
+                savedX11RestoreOutputs.delete(displayId);
+              },
         );
         return;
       }
