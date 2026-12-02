@@ -2,6 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
 import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
@@ -558,8 +559,9 @@ export function ErrorBanner({
     // retry alongside settings, without claiming that cached credentials recovered.
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const safeRetryText = !hideRetry && retryText ? retryText : null;
-  const showQueuedSendRecovery = queuedSendRecovery && Boolean(safeRetryText)
-    && !isRecoverable && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE';
+  const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
+  let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
+    && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && !isRecoverable && !requiresAgentErrorConfigurationChange(error)
@@ -884,8 +886,14 @@ export function ErrorBanner({
         providerName: externalProviderName,
       });
     } else {
-      displayError = localizedReasonError ?? t(preconditionMessage === undefined
-        ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
+        && !localizedReasonError && preconditionMessage === undefined) {
+        displayError = t('newChat.pendingQueue.queued');
+        showQueuedSendRecovery = true;
+      } else {
+        displayError = localizedReasonError ?? t(preconditionMessage === undefined
+          ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      }
     }
     hasSpecialGuidance = false;
   }
