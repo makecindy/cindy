@@ -118,17 +118,20 @@ vi.mock("@expo/ui/swift-ui", () => {
     if (props.testID) captured.listItems.push(props);
     return createElement("div", null, props.label as ReactNode, props.children);
   };
-  return { Button, Circle: () => null, HStack: container, Image: () => null, List: container,
-    ProgressView: () => null, RNHostView: container, Section: container, Spacer: () => null, SwipeActions,
-    Text: container, VStack: container };
+  return { Button, Capsule: () => null, Circle: () => null, HStack: container, Image: () => null, List: container,
+    ProgressView: () => null,
+    RNHostView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-rn-host": "" }, children),
+    Section: container, Spacer: () => null, SwipeActions,
+    Text: ({ children }: { children?: ReactNode }) => createElement("span", { "data-swiftui-text": "" }, children),
+    VStack: container, ZStack: container };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
   return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonStyle: modifier,
     contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
     foregroundStyle: modifier, frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowInsets: modifier, listRowBackground: modifier,
-    listStyle: modifier, monospacedDigit: modifier, padding: modifier, refreshable: modifier,
-    scrollContentBackground: modifier, shapes: { capsule: modifier, rectangle: modifier }, tint: modifier };
+    listStyle: modifier, monospacedDigit: modifier, offset: modifier, padding: modifier, refreshable: modifier,
+    scrollContentBackground: modifier, shapes: { capsule: modifier, circle: modifier, rectangle: modifier, roundedRectangle: modifier }, tint: modifier };
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
@@ -354,6 +357,17 @@ describe("Android device management follows iOS interactions", () => {
     expect(label('off')).toContain('connection.offline, devices.management.signal.unavailable');
     expect(html).toContain('221 ms');
     expect(html).toContain('devices.management.signal.rttUnavailable');
+    if (List === IOSDeviceManagementList) {
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      const nativeText = Array.from(page.querySelectorAll('[data-swiftui-text]'), element => element.textContent);
+      expect(nativeText).toContain('Mac mac');
+      expect(nativeText).toContain('devices.management.platform.macos · Online · now');
+      expect(nativeText).toContain('devices.management.connection.relay');
+      expect(nativeText).toContain('devices.management.transport.turn');
+      expect(nativeText).toContain('221 ms');
+      expect(nativeText).toContain('devices.management.signal.slow');
+      expect(Array.from(page.querySelectorAll('[data-rn-host]'), host => host.textContent)).not.toContainEqual(expect.stringMatching(/Online|221 ms/));
+    }
   });
 
   it("puts field labels on the left and values on the right", () => {

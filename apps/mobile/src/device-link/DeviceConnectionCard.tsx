@@ -14,7 +14,7 @@ import { DevicePlatformGlyph } from './DevicePlatformGlyph';
 
 const routeIcons = { direct: ArrowUpRight, relay: Waypoints, deviceLink: Link2, offline: Unplug, pending: CircleDashed };
 const grades = ['unavailable', 'slow', 'fair', 'good', 'excellent'] as const;
-const heights = [4, 7, 10, 13] as const;
+export const deviceSignalBarHeights = [4, 7, 10, 13] as const;
 
 export function deviceConnectionCardInfo(
   t: TFunction,
@@ -102,7 +102,7 @@ export function DeviceConnectionCard({ info }: { info: ReturnType<typeof deviceC
       </View>
       <View style={styles.meter}>
         <View style={styles.bars}>
-          {heights.map((height, index) => (
+          {deviceSignalBarHeights.map((height, index) => (
             <View key={height} style={[styles.bar, { height, backgroundColor: index < info.bars ? meterColor : colors.border }]} />
           ))}
         </View>

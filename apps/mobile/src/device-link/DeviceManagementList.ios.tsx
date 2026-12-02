@@ -3,6 +3,8 @@ import { useMemo, useState } from 'react';
 import { Host } from '@expo/ui';
 import {
   Button,
+  Capsule,
+  Circle,
   HStack,
   Image,
   List,
@@ -12,6 +14,7 @@ import {
   SwipeActions,
   Text,
   VStack,
+  ZStack,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel,
@@ -25,11 +28,13 @@ import {
   foregroundStyle,
   frame,
   labelStyle,
+  lineLimit,
   listRowBackground,
   listRowInsets,
   listStyle,
   monospacedDigit,
   padding,
+  offset,
   refreshable,
   scrollContentBackground,
   shapes,
@@ -41,10 +46,108 @@ import {
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
-import { useTheme } from '@/theme';
-import { iconSize, spacing } from '@/theme/tokens';
+import { useTheme, type ThemeColors } from '@/theme';
+import { iconSize, radius, spacing } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
-import { DeviceConnectionCard, deviceConnectionCardInfo } from './DeviceConnectionCard';
+import { deviceConnectionCardInfo, deviceSignalBarHeights } from './DeviceConnectionCard';
+import { DevicePlatformGlyph } from './DevicePlatformGlyph';
+
+const routeSymbols = {
+  direct: 'arrow.up.right',
+  relay: 'point.3.connected.trianglepath.dotted',
+  deviceLink: 'link',
+  offline: 'bolt.slash',
+  pending: 'circle.dashed',
+} as const;
+
+function DeviceConnectionLabel({ info, colors, batteryLabel }: {
+  info: ReturnType<typeof deviceConnectionCardInfo>;
+  colors: ThemeColors;
+  batteryLabel: string;
+}) {
+  const glyphColor = info.canOpen ? colors.textPrimary : colors.textSecondary;
+  const dotColor = !info.canOpen ? colors.borderStrong : info.busy ? colors.statusAccent : colors.statusReady;
+  const meterColor = info.bars >= 3 ? colors.statusReady : colors.warningFg;
+  const platformSymbol = info.platform === 'macos' ? 'apple.logo'
+    : info.platform === 'cloud' ? 'cloud'
+    : info.platform === 'unknown' ? 'desktopcomputer' : null;
+  const secondaryText = foregroundStyle(colors.textSecondary);
+
+  return (
+    <HStack spacing={spacing.md} modifiers={[
+      frame({ maxWidth: Infinity, minHeight: 44, alignment: 'leading' }),
+      padding({ horizontal: spacing.lg, vertical: spacing.md }),
+      contentShape(shapes.rectangle()),
+    ]}>
+      <ZStack alignment="bottomTrailing">
+        <ZStack modifiers={[
+          frame({ width: 36, height: 36 }),
+          background(colors.surfaceChip, shapes.roundedRectangle({ cornerRadius: radius.control })),
+        ]}>
+          {platformSymbol ? <Image systemName={platformSymbol} size={iconSize.xl} color={glyphColor} /> : (
+            // SF Symbols has no Linux or Windows logo. Keep their existing brand vectors in the native tile.
+            <RNHostView matchContents>
+              <DevicePlatformGlyph platform={info.platform} color={glyphColor} />
+            </RNHostView>
+          )}
+        </ZStack>
+        {info.online ? (
+          <Circle modifiers={[
+            foregroundStyle(dotColor), frame({ width: 6, height: 6 }), padding({ all: 2 }),
+            background(colors.surfaceElevated, shapes.circle()), offset({ x: 2, y: 2 }),
+          ]} />
+        ) : null}
+      </ZStack>
+      <VStack alignment="leading" spacing={spacing.xs} modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
+        <Text modifiers={[font({ textStyle: 'callout', weight: 'medium' }), foregroundStyle(colors.textPrimary), lineLimit(2)]}>
+          {info.name}
+        </Text>
+        <Text modifiers={[font({ textStyle: 'caption' }), secondaryText]}>{info.platformLabel} · {info.status}</Text>
+        {info.onBattery || info.alert ? (
+          <HStack spacing={spacing.sm}>
+            {info.onBattery ? (
+              <HStack spacing={spacing.xs}>
+                <Image systemName="battery.50percent" size={iconSize.xs} color={colors.textTertiary} />
+                <Text modifiers={[font({ textStyle: 'caption' }), secondaryText]}>{batteryLabel}</Text>
+              </HStack>
+            ) : null}
+            {info.alert ? (
+              <Text modifiers={[font({ textStyle: 'caption', weight: 'medium' }), foregroundStyle(colors.statusAccent)]}
+                testID={`deviceManagement.alert.${info.id}`}>
+                {info.alert}
+              </Text>
+            ) : null}
+          </HStack>
+        ) : null}
+        <HStack spacing={spacing.sm}>
+          <HStack spacing={spacing.xs} modifiers={[
+            padding({ horizontal: spacing.sm, vertical: 2 }), background(colors.surfaceChip, shapes.capsule()),
+          ]}>
+            <Image systemName={routeSymbols[info.path]} size={iconSize.xs}
+              color={info.path === 'direct' ? colors.statusReady : colors.textSecondary} />
+            <Text modifiers={[font({ textStyle: 'caption2', weight: 'medium' }), foregroundStyle(colors.textPrimary)]}>
+              {info.pathLabel}
+            </Text>
+          </HStack>
+          {info.transport ? <Text modifiers={[font({ textStyle: 'caption2' }), secondaryText]}>{info.transport}</Text> : null}
+        </HStack>
+      </VStack>
+      <VStack alignment="trailing" spacing={spacing.xs}>
+        <HStack alignment="bottom" spacing={2}>
+          {deviceSignalBarHeights.map((height, index) => (
+            <Capsule key={height} modifiers={[
+              foregroundStyle(index < info.bars ? meterColor : colors.border), frame({ width: 4, height }),
+            ]} />
+          ))}
+        </HStack>
+        <Text modifiers={[font({ textStyle: 'footnote', weight: 'medium' }), foregroundStyle(colors.textPrimary), monospacedDigit()]}>
+          {info.latency}
+        </Text>
+        {info.bars > 0 ? <Text modifiers={[font({ textStyle: 'caption2' }), secondaryText]}>{info.quality}</Text> : null}
+      </VStack>
+    </HStack>
+  );
+}
 
 export function DeviceManagementList(props: DeviceManagementListProps) {
   const { rows, busy, onOpen, onRename, onDelete, onRefresh, onRequestPeerUpdate } = props;
@@ -127,13 +230,10 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
             onPress={() => onOpen(device)}
             testID={`deviceManagement.open.${device.deviceId}`}
             modifiers={[
-              buttonStyle('plain'), frame({ maxWidth: Infinity, alignment: 'leading' }),
-              contentShape(shapes.rectangle()), accessibilityLabel(info.label),
+              buttonStyle('plain'), accessibilityLabel(info.label),
             ]}
           >
-            <RNHostView matchContents={{ vertical: true }}>
-              <DeviceConnectionCard info={info} />
-            </RNHostView>
+            <DeviceConnectionLabel info={info} colors={colors} batteryLabel={t('devices.management.liveStatus.onBatteryShort')} />
           </Button>
           {trailing ? <HStack modifiers={[padding({ horizontal: spacing.lg })]}>{trailing}</HStack> : null}
         </VStack>
