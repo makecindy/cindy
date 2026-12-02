@@ -243,6 +243,42 @@ describe('official model discovery cache', () => {
     expect(hook.result.current.items).toEqual([item('restored')]);
   });
 
+  it('refreshes an expired page when document visibility follows native restore', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+      await flush();
+      act(() => setWindowHidden(true));
+      vi.setSystemTime(Date.now() + 300_000);
+      await act(async () => window.dispatchEvent(new Event('focus')));
+      visibility.mockReturnValue('hidden');
+      act(() => setWindowHidden(false));
+      expect(read).toHaveBeenCalledTimes(1);
+      read.mockResolvedValueOnce(page(['restored']));
+      visibility.mockReturnValue('visible');
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+      expect(read.mock.calls).toEqual([[null], [null]]);
+      expect(hook.result.current.items).toEqual([item('restored')]);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('defers a rejected cursor restart until the window is restored', async () => {
+    const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    await flush();
+    let reject!: (error: Error) => void;
+    read.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    act(() => { void hook.result.current.loadMore(); });
+    act(() => setWindowHidden(true));
+    await act(async () => reject(Object.assign(new Error('changed'), { code: 'PLUGIN_LIST_CHANGED' })));
+    expect(read.mock.calls).toEqual([[null], ['next']]);
+    read.mockResolvedValueOnce(page(['restored']));
+    await act(async () => setWindowHidden(false));
+    expect(read.mock.calls).toEqual([[null], ['next'], [null]]);
+    expect(hook.result.current.items).toEqual([item('restored')]);
+  });
+
   it('runs a deferred reconnect when document visibility follows native restore', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     try {

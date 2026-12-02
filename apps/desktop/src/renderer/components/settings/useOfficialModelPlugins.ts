@@ -127,6 +127,7 @@ function read(cache: CatalogCache, mode: 'open' | 'more' | 'retry' | 'refresh'):
     publish(cache, { ...(discard ? EMPTY : cache.snapshot), failed: true, loading: false });
     // A deployment can replace cursor formats. Restart once from the first page.
     if (cursor && code === 'PLUGIN_LIST_CHANGED') {
+      cache.refreshRequested = true;
       cache.pending = undefined;
       return read(cache, 'refresh');
     }
@@ -185,20 +186,19 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
     cache.users++;
     if (cache.releaseTimer) clearTimeout(cache.releaseTimer);
     void read(cache, 'open');
-    const refreshAfterReconnect = () => {
-      if (cache.refreshRequested && isWindowShown()) void read(cache, 'refresh');
+    const refreshWhenShown = () => {
+      if (!isWindowShown()) return;
+      if (cache.refreshRequested) void read(cache, 'refresh');
+      // A focus event can claim the shared throttle while the native window is hidden.
+      // Restore on either visibility signal using the last actual first-page request.
+      else if (cache.lastFirstPageReadAt === null || Date.now() - cache.lastFirstPageReadAt >= 30_000) void read(cache, 'open');
     };
     const offHidden = window.electronAPI?.onWindowHiddenChange?.(hidden => {
-      if (hidden || !isWindowShown()) return;
-      if (cache.refreshRequested) refreshAfterReconnect();
-      // The shared focus hook can claim its throttle while Main still reports
-      // hidden. Gate native restore on real reads so that claim cannot suppress recovery.
-      else if (cache.lastFirstPageReadAt === null || Date.now() - cache.lastFirstPageReadAt >= 30_000) void read(cache, 'open');
+      if (!hidden) refreshWhenShown();
     });
-    // Either the native window or the document can become visible last.
-    document.addEventListener('visibilitychange', refreshAfterReconnect);
+    document.addEventListener('visibilitychange', refreshWhenShown);
     return () => {
-      document.removeEventListener('visibilitychange', refreshAfterReconnect);
+      document.removeEventListener('visibilitychange', refreshWhenShown);
       offHidden?.();
       cache.users--;
       if (cache.users) return;
