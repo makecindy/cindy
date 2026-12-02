@@ -17606,6 +17606,7 @@
       "editStopTimeout": "等待任務停止逾時，請稍後重試",
       "editQueueNotEmpty": "任務有排隊中的訊息，先傳送或移除佇列內容後再編輯",
       "editNotLast": "任務裡已有更新的訊息，這則不再是最後一則，無法編輯重發",
+      "editPendingPersist": "這則訊息尚未送出，暫時無法編輯重發",
       "editFailed": "編輯重發失敗，請重試",
       "editCancel": "取消",
       "editSend": "傳送",

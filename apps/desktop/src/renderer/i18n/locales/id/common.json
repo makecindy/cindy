@@ -17678,6 +17678,7 @@
       "editStopTimeout": "Waktu habis menunggu tugas berhenti. Coba lagi.",
       "editQueueNotEmpty": "Sesi ini punya pesan dalam antrean — kirim atau hapus dulu sebelum mengubah",
       "editNotLast": "Sudah ada pesan yang lebih baru di sesi ini — pesan ini bukan yang terakhir sehingga tidak bisa diubah",
+      "editPendingPersist": "Pesan ini belum terkirim sehingga belum bisa diubah",
       "editFailed": "Gagal mengubah dan mengirim ulang. Coba lagi.",
       "editCancel": "Batal",
       "editSend": "Kirim",
