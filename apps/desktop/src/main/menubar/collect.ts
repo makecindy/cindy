@@ -195,23 +195,31 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
     return paygSource(provider);
   });
-  const pluginEngineReads = pluginEngines.map(async (engine): Promise<MenubarSubscriptionInput[]> => {
-    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return [];
+  const pluginEngineReads = pluginEngines.map(async (engine) => {
+    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return { engine, pool: null, sources: [] as MenubarSubscriptionInput[] };
     if (engine.accounts?.methods.length) {
       const pool = await safe(`plugin-pool:${engine.key}`, async () => deps.readPluginEnginePool?.(engine.providerId), null);
-      if (!pool) return [];
-      const base = engine.accountProviderOf && pluginEngines.find(view => view.key === engine.accountProviderOf);
-      // A detached provider's generated name can contain its literal login. Keep the base
-      // engine's display name, including a name the user chose, and let only the account
-      // field go through the panel and widget's privacy mask.
-      return pluginEnginePoolSources(base
-        ? { ...engine, name: base.name, declaredName: engine.declaredName ?? base.declaredName }
-        : engine, pool, deps.nowMs);
+      return { engine, pool, sources: null };
     }
     const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
-    return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
+    return { engine, pool: null, sources: usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [] };
   });
-  for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads)).flat()]) {
+  const pluginReads = await Promise.all(pluginEngineReads);
+  const familyActive = new Map<string, number>();
+  for (const read of pluginReads) {
+    if (!read.pool) continue;
+    const key = read.engine.accountProviderOf ?? read.engine.key;
+    familyActive.set(key, (familyActive.get(key) ?? 0) + signedInPluginAccounts(read.pool));
+  }
+  const pluginSources = pluginReads.flatMap(read => {
+    if (!read.pool) return read.sources ?? [];
+    const base = read.engine.accountProviderOf
+      ? pluginEngines.find(view => view.key === read.engine.accountProviderOf)
+      : undefined;
+    const family = familyActive.get(read.engine.accountProviderOf ?? read.engine.key) ?? 0;
+    return pluginEnginePoolSources(pluginEngineQuotaView(read.engine, base, family), read.pool, deps.nowMs);
+  });
+  for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...pluginSources]) {
     if (source) sources.push(source);
   }
 
@@ -1025,6 +1033,27 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
     account: null, plan: snapshot?.level?.toUpperCase() || null,
     windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
     updatedAtMs: windows.length > 0 ? snapshot?.fetchedAt ?? null : null,
+  };
+}
+
+function signedInPluginAccounts(pool: SubscriptionPoolView): number {
+  return pool.accounts.filter(account =>
+    !account.paused && (account.status === 'ready' || account.status === 'limited')).length;
+}
+
+/**
+ * A provider taken out of an engine gets a generated name that can contain the login. Use the
+ * base brand for that generated name, but keep a name the user set on the taken-out provider.
+ * Borrow the base engine's chosen name only when it is the family's only signed-in account.
+ */
+function pluginEngineQuotaView(
+  engine: PluginEngineView, base: PluginEngineView | undefined, familyActive: number,
+): PluginEngineView {
+  if (!base || engine.declaredName) return engine;
+  return {
+    ...engine,
+    name: base.name,
+    ...(familyActive === 1 && base.declaredName ? { declaredName: base.declaredName } : {}),
   };
 }
 

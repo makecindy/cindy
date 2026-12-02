@@ -291,6 +291,46 @@ describe('collectMenubarInputs', () => {
     expect(view.details['acp-plugin:agy:agy']?.facts.find(fact => fact.label === 'Account')?.value).toBe('prickywy@example.test');
   });
 
+  // Review #14695: a name set on a provider taken out of the engine must not be replaced by the
+  // base brand, and a renamed engine must not be copied onto every split account. Real entry:
+  // collectMenubarInputs -> buildMenubarView. Tier: unit.
+  it('keeps a taken-out plugin provider name and does not copy a renamed engine onto split accounts', async () => {
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const account = (id: string, identity: string) => ({
+      id, identity, plan: 'Pro', paused: false, running: 0, status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+    });
+    const pool = (providerId: string, accounts: ReturnType<typeof account>[]) =>
+      ({ providerId, configured: true, strategy: 'rotate' as const, accounts });
+    const work = {
+      ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
+      name: 'Work', declaredName: 'Antigravity',
+    };
+    const renamed = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [base, work],
+      readPluginEnginePool: async id => pool(id, id === work.providerId ? [account('work', 'ada@example.test')] : []),
+    }));
+    expect(renamed.sources.map(source => source.name)).toEqual(['Work']);
+
+    const gemini = { ...base, name: 'Gemini', declaredName: 'Antigravity' };
+    const split = {
+      ...gemini, key: gemini.key + '~split', providerId: gemini.providerId + '~split', accountProviderOf: gemini.key,
+      name: 'Gemini · bra@example.test', declaredName: undefined,
+    };
+    const divided = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [gemini, split],
+      readPluginEnginePool: async id => pool(id, [account(id === split.providerId ? 'bravo' : 'alpha', id === split.providerId ? 'bra@example.test' : 'ada@example.test')]),
+    }));
+    expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {
