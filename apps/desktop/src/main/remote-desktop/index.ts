@@ -109,6 +109,7 @@ import {
   coverRemoteDesktopExit,
   displayNeededForWork,
   hostAwayAfterMs,
+  isAwayCoverMasked,
   isAwayCoverUp,
   privacyScreenAvailable,
   privacyScreenEnabled,
@@ -334,7 +335,9 @@ export function isLinuxAwayCoverUp(): boolean {
  * refused while this is true (the cover's own rise ends an in-flight start).
  */
 export function isPrivacyCoverUp(): boolean {
-  return isAwayCoverUp() || linuxPrivacy.inputShielded || privacyScreen.active;
+  // `masked` covers the startup too: masks take a moment to shield input, and an overlay
+  // started in that window would appear above them.
+  return isAwayCoverMasked() || linuxPrivacy.inputShielded || privacyScreen.active;
 }
 
 const supportsPrivacyScreen =

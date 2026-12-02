@@ -194,6 +194,15 @@ export function isAwayCoverUp(): boolean {
   return controller?.inputShielded === true;
 }
 
+/**
+ * A cover is on screen *or on its way up*: the masks' startup still has no shielded input,
+ * but a frozen region-selection overlay started then would draw above them, so callers that
+ * keep things off the display must treat startup as covered too.
+ */
+export function isAwayCoverMasked(): boolean {
+  return controller?.masked === true;
+}
+
 /** Reuse the persistent local cover; remote lease cleanup must not remove it. */
 export async function coverRemoteDesktopExit(): Promise<void> {
   if (!controller) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
