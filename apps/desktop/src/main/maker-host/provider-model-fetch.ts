@@ -1,5 +1,6 @@
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
 import codexPackage from '../../../../../tools/codex-package/latest.json';
+import { isLegacySub2apiCatalog } from '../../shared/sub2apiCatalog.js';
 import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-account-url.js';
 import { collectModelDiscoveryPagesWithStatus } from './model-discovery-pages.js';
 import { GLM_API_BASE, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
@@ -258,8 +259,8 @@ export function buildModelsFetchRequest(spec: ProviderModelsFetchSpec): {
   const explicit = spec.modelsUrl?.trim();
   const modelsUrl = explicit ? parseModelsFetchUrl(explicit) : null;
   // Earlier Sub2API presets persisted this exact versioned URL on all engines.
-  const sub2apiDefault = spec.catalogPresetId === 'sub2api' && (!explicit ||
-    (modelsUrl?.origin === baseUrl.origin && explicit === `${spec.baseUrl.replace(/\/+$/, '')}/models?client_version=0.147.0`));
+  const sub2apiDefault = spec.catalogPresetId === 'sub2api' &&
+    (modelsUrl?.origin !== baseUrl.origin || isLegacySub2apiCatalog(spec));
   // Google's saved compatibility entry is an inference endpoint, not its catalog.
   // Resolve discovery independently, after Main has selected this connection's credentials.
   // The old bundled /openai/models address is normalized too. Other explicit

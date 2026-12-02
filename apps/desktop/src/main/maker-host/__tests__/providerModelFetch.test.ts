@@ -31,7 +31,8 @@ function fakeResponse(status: number, body: string): Response {
 
 describe('implicit Codex model manifests', () => {
   // #14714: a successful response can hide newer models when the selector is stale.
-  it.each([undefined, 'https://relay.example/team/v1/models?client_version=0.147.0'])(
+  it.each([undefined, 'https://relay.example/team/v1/models?client_version=0.147.0',
+    'https://previous.example/v1/models?client_version=0.147.0'])(
     'refreshes the Sub2API preset catalog for the packaged runtime (%s)', async modelsUrl => {
       const fetcher = vi.fn(async url => {
         const current = String(url) === `https://relay.example/team/v1/models?client_version=${codexPackage.version}`;
