@@ -34,6 +34,7 @@ vi.mock('@/lib/makerTransport', () => ({
       clearSession: vi.fn(async () => ({ text: '', images: [], files: [] })),
     },
     closeSession: vi.fn(async () => {}),
+    getPendingInteractions: vi.fn(async () => []),
   })),
   isRemoteSession: vi.fn(() => false),
 }));
@@ -72,7 +73,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 
 import { makerChatStore } from '@/lib/makerChatStore';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
-import { aroundMessagesByClientIdFor, listMessagesFor } from '@/lib/makerTransport';
+import { aroundMessagesByClientIdFor, isRemoteSession, listMessagesFor } from '@/lib/makerTransport';
 import {
   markSessionAutomaticHistoryLoadCompleted,
   restoreSessionAutomaticHistoryLoadAttempts,
@@ -173,6 +174,46 @@ describe('跳转补齐 — 窗口连续,不留历史空洞', () => {
     makerChatStore.__teardownGlobalListeners();
     delete (globalThis as { window?: unknown }).window;
     vi.clearAllMocks();
+  });
+
+  // #14561: a raw read that started before leave may update the mirror, but
+  // only the already-queued new activation's read can certify its bookmark.
+  it('certifies raw history for the current visit, not a late previous read', async () => {
+    vi.mocked(isRemoteSession).mockReturnValue(true);
+    const cached = serverMessage({ clientId: 'cached-tail' });
+    const newer = serverMessage({ clientId: 'new-tail', createdAt: '2026-07-25T00:00:01.000Z' });
+    const request = () => {
+      let resolve!: (rows: Message[]) => void;
+      const promise = new Promise<Message[]>(done => { resolve = done; });
+      return { promise, resolve };
+    };
+    const previous = request();
+    const current = request();
+    const list = vi.mocked(listMessagesFor);
+    list.mockResolvedValueOnce([cached]).mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+    let leave = makerChatStore.enterView(SID);
+    try {
+      makerChatStore.ensureInitialMessages(SID);
+      await vi.waitFor(() => expect(makerChatStore.getSnapshot(SID).historyReadSource).toBe('raw'));
+      const reconcile = makerChatStore.reconcileRemoteMessages(SID);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      leave();
+      expect(makerChatStore.getSnapshot(SID).historyReadSource).toMatchObject({ kind: 'retained' });
+      leave = makerChatStore.enterView(SID);
+      void makerChatStore.reconcileRemoteMessages(SID);
+      previous.resolve([cached]);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      expect(makerChatStore.getSnapshot(SID).historyReadSource).toMatchObject({ kind: 'retained' });
+      current.resolve([newer, cached]);
+      await reconcile;
+      expect(makerChatStore.getSnapshot(SID).historyReadSource).toBe('raw');
+      expect(makerChatStore.getSnapshot(SID).messages.at(-1)?.clientId).toBe(newer.clientId);
+    } finally {
+      previous.resolve([cached]);
+      current.resolve([newer, cached]);
+      leave();
+      vi.mocked(isRemoteSession).mockReturnValue(false);
+    }
   });
 
   it('A. 跳转到更早的消息时连续向上翻页,中间历史全部进入窗口', async () => {

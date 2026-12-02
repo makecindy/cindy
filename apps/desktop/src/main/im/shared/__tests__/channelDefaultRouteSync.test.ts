@@ -252,6 +252,18 @@ describe('syncUnderLock', () => {
     expect((await rowOf('dm')).model).toBe(NEW.model);
   });
 
+  // Unit, #14225: a changed channel default used to move the runtime before the
+  // send transaction saw the user's saved route. Exercise preview and locked delivery.
+  it('leaves the next turn to the saved user route when the channel default changed', async () => {
+    await insertTask('t1', OLD);
+    const choice = JSON.stringify({ schema: 1, revision: 'r1', kind: 'route', selection: { type: 'route', id: 'user-route' }, options: {} });
+    await db.update(sessions).set({ pendingModelChoice: choice }).where(eq(sessions.id, 't1'));
+    const follower = sync();
+    expect(await follower.previewSwitchTarget('t1')).toBeNull();
+    expect(await follower.syncUnderLock('t1')).toBe(false);
+    expect(await rowOf('t1')).toMatchObject({ model: OLD.model, pendingModelChoice: choice });
+  });
+
   // Same route key as task creation: receiving a message must keep following the configured group model.
   it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('uses the saved %s lane when choosing a follow-up model', async (source) => {
     await insertTask('group', OLD, { source });
