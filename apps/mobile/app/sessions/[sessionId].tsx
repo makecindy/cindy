@@ -12136,8 +12136,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
         ) : null
             }</MountOnFirstOpen>
-        <OrcaWorkerDirectoryPicker picker={collab.workerForm.directoryPicker}
-          deviceId={collab.workerForm.form.executionDeviceId} workingDir={collab.workerForm.form.remoteDir} mode={collab.workerForm.form.remoteDirMode} />
+        <MountOnFirstOpen open={collab.workerForm.directoryPicker.page !== null}>{() => (
+          <OrcaWorkerDirectoryPicker picker={collab.workerForm.directoryPicker}
+            deviceId={collab.workerForm.form.executionDeviceId} workingDir={collab.workerForm.form.remoteDir} mode={collab.workerForm.form.remoteDirMode} />
+        )}</MountOnFirstOpen>
         <MountOnFirstOpen open={collab.workerForm.modelPicker.open}>{() => currentSession && collab.eligible ? (
           // 协同 Worker 的模型选择:与会话模型浮窗同一套统一模型目录,但只回写 Worker 表单,
           // 不触碰当前任务的模型。iOS 原生 sheet 不能叠开:打开前先收起 + 面板,关闭后再展开。
