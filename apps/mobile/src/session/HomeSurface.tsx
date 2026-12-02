@@ -3766,21 +3766,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [runDisclosure, swipeRegistry]);
 
   const openProjectSessions = useCallback((project: MobileHomeProjectGroup, search = false) => {
-    if (!project.deviceId) return;
+    if (!project.deviceId || !project.workingDir) return;
     swipeRegistry.closeOpenRow();
     guardedPush({
       pathname: '/devices/[deviceId]',
       // 带上 workingDir + 项目名,让目标页只显示「这个项目」的会话(名副其实地"查看全部 N 条")。
-      // 未归类组(workingDir 为空)不传过滤参数,退化为整台设备的会话列表。
       // statusFilter 跟首页当前筛选走,归档/全部入口不能掉回默认 active。
       params: {
         deviceId: project.deviceId,
         name: project.deviceName,
         statusFilter,
         ...(search ? { search: '1' } : {}),
-        ...(project.workingDir
-          ? { workingDir: project.workingDir, projectName: project.title }
-          : {}),
+        workingDir: project.workingDir,
+        projectName: project.title,
       },
     });
   }, [guardedPush, statusFilter, swipeRegistry]);

@@ -1,15 +1,14 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
-import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import {
   Battery,
   Cloud,
   Laptop,
-  Layers,
   Monitor,
   Plug,
   Server,
@@ -17,7 +16,6 @@ import {
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
-import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
   DeviceAppVersionRow,
   DeviceLiveStatusSection,
@@ -31,8 +29,10 @@ import {
   formatPowerStatus,
   resolveLiveDeviceBusy,
 } from '@/device-link/machineStatusPresentation';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
@@ -40,6 +40,8 @@ import {
   type PeerUpdateConfirmTarget,
   type StartPeerUpdateResult,
 } from '@/device-link/peerAppUpdateStore';
+import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
+import { SessionImportSheet } from '@/session/SessionImportSheet';
 import { ActionInfoRow, SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { useRemoteCompanionQuery } from '@/session/useRemoteCompanionQuery';
 import {
@@ -125,7 +127,10 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused);
+  const { status: linkStatus } = useDeviceLink();
   const revoked = useRevokedDevices();
+  const unresponsiveDevices = useUnresponsiveDevices();
+  const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -157,6 +162,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
   const [updateModalError, setUpdateModalError] = useState<string | null>(null);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
+  const [sessionImportOpen, setSessionImportOpen] = useState(false);
 
   // 先拉取最新设备列表,再按最新在线态和版本号探测实时状态与更新;
   // Android RefreshControl 与 iOS refreshable 共用同一等待周期,直到两步全部结束才收起转圈。
@@ -312,15 +318,44 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       <View style={[styles.glyphStatusDot, { backgroundColor: statusRingColor }]} />
     </View>
   ) : null;
-  const openTasks = () => push({ pathname: '/devices/[deviceId]', params: { deviceId, name: device?.name ?? '' } });
-  const openRemoteDesktop = () => push({
+  const deviceName = device?.name ?? '';
+  const openRemoteDesktop = useCallback(() => push({
     pathname: '/devices/desktop/[deviceId]',
-    params: { deviceId, deviceName: device?.name ?? '' },
-  });
+    params: { deviceId, deviceName },
+  }), [deviceId, deviceName, push]);
+  const openImportSessions = () => {
+    if (!busy) setSessionImportOpen(true);
+  };
+  const openImportedSession = useCallback((sessionId: string) => {
+    push({
+      pathname: '/sessions/[sessionId]',
+      params: { sessionId, deviceId, deviceName },
+    });
+  }, [deviceId, deviceName, push]);
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
     void monitoring.checkUpdate();
   };
+
+  const remoteDesktopLabel = t('remoteDesktop.title');
+  const remoteDesktopAction = canOpen ? {
+    label: remoteDesktopLabel,
+    onPress: openRemoteDesktop,
+    testID: 'deviceInformation.remoteDesktopRow',
+  } : undefined;
+  // Stack.Toolbar 按子元素引用推导原生导航栏配置:稳定引用避免实时负载刷新时顶栏按钮闪烁。
+  const iosRightToolbar = useMemo(() => (
+    Platform.OS === 'ios' && canOpen ? (
+      <Stack.Toolbar placement="right">
+        <Stack.Toolbar.Button
+          onPress={openRemoteDesktop}
+          accessibilityLabel={remoteDesktopLabel}
+        >
+          {remoteDesktopLabel}
+        </Stack.Toolbar.Button>
+      </Stack.Toolbar>
+    ) : undefined
+  ), [canOpen, openRemoteDesktop, remoteDesktopLabel]);
 
   return (
     <SafeAreaView
@@ -332,6 +367,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
         title={t('devices.management.details')}
         backTestID="deviceInformation.back"
         onBack={back}
+        action={Platform.OS === 'ios' ? undefined : remoteDesktopAction}
+        rightToolbar={iosRightToolbar}
       />
       {manager.loading && !device ? (
         <ActivityIndicator color={colors.textSecondary} style={styles.loading} />
@@ -361,7 +398,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           subtitle={heroSubtitle}
           statusText={heroStatusText}
           power={powerLabel ? { label: powerLabel, onBattery: liveStatus?.onBattery === true } : null}
-          actions={canOpen ? { onOpenTasks: openTasks, onOpenRemoteDesktop: openRemoteDesktop } : null}
+          onImportSessions={canOpen ? openImportSessions : null}
           update={monitoring.updateEligible ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
@@ -417,87 +454,42 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           )}
           style={styles.scroll}
         >
-          {/* 1. Hero Device Identity + Primary Thumb-Reach Actions */}
-          <View style={styles.heroBlock} testID="deviceInformation.hero">
-            <View style={styles.heroTopRow}>
-              {heroGlyph}
-              <View style={styles.heroCopy}>
-                <Text numberOfLines={2} style={styles.heroTitle}>
-                  {device.name}
+          {/* 1. Hero Device Identity (Remote Desktop lives in the top header) */}
+          <View style={styles.heroTopRow} testID="deviceInformation.hero">
+            {heroGlyph}
+            <View style={styles.heroCopy}>
+              <Text numberOfLines={2} style={styles.heroTitle}>
+                {device.name}
+              </Text>
+              <Text numberOfLines={1} style={styles.heroSubtitle}>
+                {heroSubtitle}
+              </Text>
+              <View style={styles.heroMetaRow}>
+                <Text numberOfLines={1} style={styles.heroMetaText}>
+                  {heroStatusText}
                 </Text>
-                <Text numberOfLines={1} style={styles.heroSubtitle}>
-                  {heroSubtitle}
-                </Text>
-                <View style={styles.heroMetaRow}>
-                  <Text numberOfLines={1} style={styles.heroMetaText}>
-                    {heroStatusText}
-                  </Text>
-                  {powerLabel ? (
-                    <View style={styles.heroPowerBadge}>
-                      {liveStatus?.onBattery ? (
-                        <Battery
-                          color={colors.textTertiary}
-                          size={iconSize.xs}
-                          strokeWidth={iconStroke.regular}
-                        />
-                      ) : (
-                        <Plug
-                          color={colors.textTertiary}
-                          size={iconSize.xs}
-                          strokeWidth={iconStroke.regular}
-                        />
-                      )}
-                      <Text numberOfLines={1} style={styles.heroMetaText}>
-                        {powerLabel}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
+                {powerLabel ? (
+                  <View style={styles.heroPowerBadge}>
+                    {liveStatus?.onBattery ? (
+                      <Battery
+                        color={colors.textTertiary}
+                        size={iconSize.xs}
+                        strokeWidth={iconStroke.regular}
+                      />
+                    ) : (
+                      <Plug
+                        color={colors.textTertiary}
+                        size={iconSize.xs}
+                        strokeWidth={iconStroke.regular}
+                      />
+                    )}
+                    <Text numberOfLines={1} style={styles.heroMetaText}>
+                      {powerLabel}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             </View>
-
-            {canOpen ? (
-              <View style={styles.heroActions}>
-                <Pressable
-                  accessibilityLabel={t('devices.list.menu.showDeviceTasks')}
-                  accessibilityRole="button"
-                  onPress={openTasks}
-                  style={({ pressed }) => [
-                    styles.heroPrimaryButton,
-                    pressed && mobileInteractionStyles.pressed,
-                  ]}
-                  testID="deviceInformation.tasks"
-                >
-                  <Layers
-                    color={colors.ctaText}
-                    size={iconSize.md}
-                    strokeWidth={iconStroke.regular}
-                  />
-                  <Text numberOfLines={1} style={styles.heroPrimaryButtonText}>
-                    {t('devices.list.menu.showDeviceTasks')}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityLabel={t('remoteDesktop.title')}
-                  accessibilityRole="button"
-                  onPress={openRemoteDesktop}
-                  style={({ pressed }) => [
-                    styles.heroSecondaryButton,
-                    pressed && mobileInteractionStyles.pressed,
-                  ]}
-                  testID="deviceInformation.remoteDesktopRow"
-                >
-                  <Monitor
-                    color={colors.textPrimary}
-                    size={iconSize.md}
-                    strokeWidth={iconStroke.regular}
-                  />
-                  <Text numberOfLines={1} style={styles.heroSecondaryButtonText}>
-                    {t('remoteDesktop.title')}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
           </View>
 
           {/* 2. High-Signal Actionable Update Banner (only when available or updating) */}
@@ -554,6 +546,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {/* 5. Quiet Device Management Actions */}
           <SettingsGroup title={t('devices.management.manageSection')}>
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('devices.sessionImport.entry')}
+                chevron
+                disabled={busy}
+                label={t('devices.sessionImport.entry')}
+                onPress={openImportSessions}
+                testID="deviceInformation.sessionImport"
+              />
+            ) : null}
             <ActionInfoRow
               accessibilityLabel={t('devices.list.menu.renameDevice')}
               chevron={false}
@@ -579,6 +581,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
         </ScrollView>
       ) : null}
       <DeviceManagementDialogs manager={manager} onDeleted={back} />
+      <MountOnFirstOpen open={sessionImportOpen}>{() => (
+        <SessionImportSheet
+          deviceId={deviceId}
+          deviceName={device?.name ?? ''}
+          online={canOpen && linkStatus === 'online' && !deviceUnresponsive}
+          onClose={() => setSessionImportOpen(false)}
+          onOpenSession={openImportedSession}
+          visible={sessionImportOpen}
+        />
+      )}</MountOnFirstOpen>
       <PeerUpdateConfirmModal
         error={updateModalError}
         onCancel={() => {
@@ -612,9 +624,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   // 成句的说明文字:13/18 textSecondary。
   notFound: { color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption, padding: spacing.lg },
   // —— Hero Identity ——
-  heroBlock: {
-    gap: spacing.lg,
-  },
   heroTopRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -673,45 +682,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     flexDirection: 'row',
     gap: spacing.xs,
-  },
-  heroActions: {
-    flexDirection: 'row',
-    gap: spacing.md,
-  },
-  heroPrimaryButton: {
-    alignItems: 'center',
-    backgroundColor: colors.cta,
-    borderRadius: radius.pill,
-    flex: 1,
-    flexDirection: 'row',
-    gap: spacing.sm,
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: spacing.lg,
-  },
-  heroPrimaryButtonText: {
-    color: colors.ctaText,
-    fontSize: typeScale.bodySmall,
-    fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.bodySmall,
-  },
-  heroSecondaryButton: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    flex: 1,
-    flexDirection: 'row',
-    gap: spacing.sm,
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: spacing.lg,
-  },
-  heroSecondaryButtonText: {
-    color: colors.textPrimary,
-    fontSize: typeScale.bodySmall,
-    fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.bodySmall,
   },
 });

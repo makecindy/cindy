@@ -8,8 +8,8 @@ export interface DeviceInformationNativeListProps {
   subtitle: string;
   statusText: string;
   power: { label: string; onBattery: boolean } | null;
-  /** 可远程打开时的两个主操作;不可打开时为 null。 */
-  actions: { onOpenTasks(): void; onOpenRemoteDesktop(): void } | null;
+  /** 可远程打开时的「从其他工具导入」入口;不可打开时为 null。 */
+  onImportSessions: (() => void) | null;
   /** 远程更新;设备不支持远程更新时为 null。 */
   update: {
     entry: PeerUpdateEntry | undefined;
