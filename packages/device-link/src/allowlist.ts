@@ -30,6 +30,7 @@ import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
+import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
@@ -55,7 +56,13 @@ import {
   COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   COMPANION_CLOUD_TARGETS_CHANNEL,
 } from './companionCloud.js';
-import { TASK_ACTIVITY_SNAPSHOT, SESSION_ACTIVITY_CHANNEL, SESSION_SYNC_CHANNEL } from './topics.js';
+import {
+  TASK_ACTIVITY_SNAPSHOT,
+  SESSION_ACTIVITY_CHANNEL,
+  SESSION_SYNC_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+} from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -340,6 +347,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 无本机 UI 副作用)。老被控端无此 handler → 控制端收 CHANNEL_NOT_ALLOWED → 只显示内置角色、不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   // device-link 草稿「每个模型 effort/fast」写穿(控制端 → 被控端):控制端在远程项目草稿里改
   // 选中 / 非选中模型的 effort/fast 时通知被控端,被控端调它原来的本地 setter(setEffortForModel /
   // setFastModeForModel)写真实草稿;被控端 newMakerDraft 变更自动经既有 maker:sync-new-maker-draft
@@ -502,6 +510,11 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 手机编辑被控桌面的个人词典（增/改/删词条与别名），由桌面 CRDT 落盘并同步全端；
   // 仅同账号本人，老被控端回 CHANNEL_NOT_ALLOWED，手机降级为只读缓存视图。
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
+  // 手机端发起同账号电脑上伙伴的原生实时语音通话(被控端 dispatch 拦截执行，不落通用
+  // voice-conversation:* ipcMain；模型凭证与任务上下文始终留在被控电脑 Main)。
+  // 仅同账号本人；共享任务访客与供应商分享受邀者由 dispatch 拒绝；老被控端回
+  // CHANNEL_NOT_ALLOWED，手机据此提示升级电脑版。
+  DL_VOICE_CALL_CHANNEL,
 ];
 
 /**
@@ -903,6 +916,11 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:agents:changed',
   'maker:model-catalog:changed',
   PROVIDER_GROUP_CHANGED_CHANNEL,
+  // Empty invalidation push when this device's remote-visible plugin engine view changes.
+  // The full local `maker:plugin-engines-changed` broadcast carries icons and settings-only fields and stays local.
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  // Non-forwardable routed plugin-engine invalidation emitted by a task host for sibling source changes.
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',

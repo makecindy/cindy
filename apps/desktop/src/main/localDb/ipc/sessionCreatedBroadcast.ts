@@ -23,13 +23,27 @@ export function emitSessionListChangedLocally(sessionId: string): void {
   }
 }
 
-export function emitSessionCreated(sessionId: string): void {
+export interface SessionCreatedBroadcastOptions {
+  /**
+   * 为 true 时表示本次列表成员变化可能涉及已归档任务（如恢复显示已归档后台任务、
+   * 导入历史归档会话或迁移含归档子任务的团队），renderer 需同步重拉 `archived` 桶。
+   */
+  includeArchived?: boolean;
+}
+
+export function emitSessionCreated(
+  sessionId: string,
+  options?: SessionCreatedBroadcastOptions,
+): void {
+  const payload = options?.includeArchived
+    ? { sessionId, includeArchived: true }
+    : { sessionId };
   // 未发送任务只在本机可见；转正时会再通知一次。
-  if (!isProvisionalSession(sessionId)) tapWindowBroadcast('local-db:sessions:created', { sessionId });
+  if (!isProvisionalSession(sessionId)) tapWindowBroadcast('local-db:sessions:created', payload);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
-      win.webContents.send('local-db:sessions:created', { sessionId });
+      win.webContents.send('local-db:sessions:created', payload);
     } catch {
       // best-effort UI refresh, 失败不影响业务
     }

@@ -47,13 +47,15 @@ describe("cloud companion device-link contract", () => {
         { deviceId: "b" },
         // Older receivers are selectable with reduced project functionality.
         { deviceId: "c", name: "C", online: true, outdated: true },
-        { deviceId: "d", online: true, outdated: "yes" },
+        { deviceId: "d", online: true, outdated: "yes", projectAutomationNotice: "true" },
+        { deviceId: "e", online: true, projectAutomationNotice: true },
       ]),
     ).toEqual([
       { deviceId: "a", name: "A", online: true },
       { deviceId: "b", name: "", online: false },
       { deviceId: "c", name: "C", online: true, outdated: true },
       { deviceId: "d", name: "", online: true },
+      { deviceId: "e", name: "", online: true, projectAutomationNotice: true },
     ]);
     expect(parseCompanionCloudRemoteTargets({})).toEqual([]);
     expect(

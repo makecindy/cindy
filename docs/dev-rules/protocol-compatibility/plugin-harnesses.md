@@ -480,3 +480,33 @@ ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.ci
 每日小组件快照沿用版本 1 和原有三个金额槽、实际支出 `paid`。新增可选 `acpEstimate`
 （当前币种的已知 ACP 估值之和，含零）和 `acpMissingPrice`（有用量未计入估值）。
 旧读取方可以忽略两项，新读取方收到只有 ACP token 的旧快照时显示暂无估值。自建中转透明传递快照。
+
+## ACP 逐请求生成速度上报（2026-11-30）
+
+插件引擎无需新增扩展即可通过 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` / `tool_call_update` 与回合末 `PromptResponse.usage` 获得实时生成速度与轮次结束后的消息级速度曲线（口径见 [live-generation-speed.md](live-generation-speed.md)）。
+
+能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。
+
+- **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
+- **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。
+
+## 子代理对话
+
+Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
+`subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
+`session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
+同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
+## 远端插件引擎目录失效推送（`maker:plugin-engines:changed`，2026-11-30）
+
+此前插件执行引擎的新增、模型上报、账号登录完成、改名／停用／隐藏、模型开关或「允许被远程调用」变更仅向本机窗口广播完整列表 `maker:plugin-engines-changed`（含图标与仅本机设置页字段），不向同账号远端控制端推送失效信号，导致另一台电脑、手机、Web 控制端与 Orca Lead 需等待重新打开选择器或重连才感知变化。
+
+- **新增推送通道**：`@cindy/device-link` 导出 `PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed'`（本机源变更）与 `CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed'`（任务电脑转发的不可再转发路由失效），均加入 `PUSH_FORWARD_ALLOWLIST`、`ACCOUNT_CHANNELS`（归入 `sessions` topic）与 `BACKGROUND_CATALOG_CHANNELS`（仅用于后台链路投递与独立有界队列 `pendingPluginCatalog`，不驱逐内置共享供应商缓存，也不介入内置 Orca 审批证明队列 `pendingCatalog`）。任务电脑收到同账号来源电脑的 `maker:plugin-engines:changed` 后，在 `tapRemoteModelCatalogChange` 中沿 `maker:controlled-plugin-engines:changed` 向同账号路由控制端转发 `{ sourceDeviceId }`（仅携带同账号来源设备 ID，排除来源设备回声、禁止二次转发以防多桌面成环、也不放大为 `maker:model-catalog:changed` 以免误清内置供应商与能力快照；在背压队列键数达上限时退化为空 `{}`）。
+- **载荷与去重**：`maker:plugin-engines:changed` 固定空对象 `{}`，`maker:controlled-plugin-engines:changed` 仅含可选 `{ sourceDeviceId }`（绝不含图标、本地路径、分享对端 ID 或仅本机设置页字段）；本机完整广播 `maker:plugin-engines-changed` 继续留在本地、永不进入 `PUSH_FORWARD_ALLOWLIST`。`pluginEnginesIpc` 仅在 `remotePluginEngineViews(engines, true)` 相对上次发生变化时回调 `notifyRemoteChanged`（`reportedModelDetails` 等本地实时详情变化不触发），桌面（`register.ts`）与 Node Host（`apps/host/src/plugins/plugin-engines.ts` + `device-link.ts`）统一接线。
+- **控制端消费**：收到 `maker:plugin-engines:changed` 或 `maker:controlled-plugin-engines:changed` 后，桌面端全局立即标记对应直连／路由插件目录失效（带 `sourceDeviceId` 时仅失效该路由来源，含选择器关闭态；本机作为来源经远端任务电脑路由时同步按去除 `reportedModelDetails` 后的远端投影变化触发重读）并保留 60 秒刷新冷却；仅在窗口可见（同时尊重 `document.visibilityState` 与主进程 `onWindowHiddenChange`）且存在活跃消费方时按 250ms 首截止时间有界合并后单飞重读 `maker:list-plugin-engines`。手机端按来源与被控电脑精确分目标记录失效代次（带 `sourceDeviceId` 时仅失效该路由来源，保留旧主机空目录按需重试，250ms 合并窗口内累积全部受影响任务电脑）、保留 60 秒刷新冷却，并由所有插件引擎 hook 统一检查 `AppState === 'active'` 与页面焦点。
+- **兼容与中转**：
+  - 新被控端 → 旧控制端：旧控制端不认识 `maker:plugin-engines:changed` 时直接忽略，零回归，沿用既有的按需读取。
+  - 旧被控端 → 新控制端：收不到该推送，继续沿用既有的打开选择器重读与冷却刷新逻辑。
+  - 官方与自建中转：沿用既有 `push` 帧与 `sessions` topic，payload 为 `{}`，不改变 envelope、握手或中转路由协议，无需升级或修改 `packages/device-link-relay`。
+
+实现见 `packages/device-link/src/{topics,allowlist}.ts`、`apps/desktop/src/main/maker-ipc/{pluginEnginesIpc,register}.ts`、`apps/desktop/src/main/device-link/{dispatch,broadcastTapCore,orcaCatalogAuthority}.ts`、`apps/desktop/src/renderer/{hooks/usePluginEngines,hooks/useControlledModelLocations,features/device-link/useDeviceLinkRemoteProjects}.ts`、`apps/host/src/{plugins/plugin-engines,device-link}.ts` 与 `apps/mobile/src/{device-link/DeviceLinkContext,session/pluginEngines}.ts`。

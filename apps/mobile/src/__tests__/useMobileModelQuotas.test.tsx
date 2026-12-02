@@ -29,6 +29,11 @@ vi.mock("react-native", () => ({
 vi.mock("@/device-link/DeviceLinkContext", () => ({ useDeviceLink: () => h, subscribeRemoteSubscriptionAccountsChanged: (cb: (device: string) => void) => { h.changed.add(cb); return () => h.changed.delete(cb); } }));
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import type { MobilePluginEngine } from "@/session/pluginEngines";
+vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => null }));
+import type { RemoteSession } from '@/session/types';
+import { useSessionMixedBalance } from '@/session/useSessionMixedBalance';
+import { mixedBalanceKeyOfSourceRoute, routeQuotaReadingKey } from '@/session/mobileMixedBalance';
+import { useMixedBalanceSnapshot, useMobileMixedBalances } from '@/session/useMobileMixedBalances';
 import { useMobileModelQuotas } from "@/session/useMobileModelQuotas";
 import {
   mobileWeeklyQuota,
@@ -481,4 +486,108 @@ it("discovers reportsUsage directly for same-account remote plugin engines while
     windows: [{ label: "Weekly", remainingPercent: 64 }],
   });
   expect(view.pluginEngineQuotas["share:alice-1\nacp-plugin:dsh:dsh"]).toBeUndefined();
+});
+
+// Real shared hook for the picker and the task menu. A covered reading must survive the
+// shorter window's reset without another Device Link request or an unrelated UI update.
+it('expires fallback quotas while open and stops local expiry work while hidden', async () => {
+  const engine = 'acp-plugin:antigravity:agy';
+  const share = 'share:abc';
+  const key = routeQuotaReadingKey(share, engine, 'a', 'opus');
+  const providerKey = routeQuotaReadingKey(share, engine);
+  const otherKey = routeQuotaReadingKey(share, engine, 'b', 'gemini');
+  h.invoke.mockResolvedValue({ trace: [
+    { agentDeviceId: share, providerId: engine, accountId: 'a', model: 'opus', quota: { usedPercent: 100, resetAtMs: 1_000 } },
+    { agentDeviceId: share, providerId: engine, accountId: 'a', model: 'opus', quota: { usedPercent: 40, resetAtMs: 2_000 } },
+    { agentDeviceId: share, providerId: engine, accountId: 'b', model: 'gemini', quota: { usedPercent: 10 } },
+    { providerId: 'anthropic', model: 'sonnet', quota: { usedPercent: 20, resetAtMs: 3_000 } },
+  ] });
+  let readings: ReadonlyMap<string, number> = new Map();
+  function Fallback({ visible }: { visible: boolean }) {
+    readings = useMixedBalanceSnapshot('host', ['route:opus'], visible, (_now, value) => ({ value, nextResetAtMs: null })) ?? new Map();
+    return null;
+  }
+  await act(async () => root.render(createElement(Fallback, { visible: true })));
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([0, 0, 90]);
+  await advance(1_000);
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([60, 60, 90]);
+  await advance(1_000);
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([undefined, 90, 90]);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => root.render(createElement(Fallback, { visible: false })));
+  expect(readings.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(30_000);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+});
+
+// Regression: the task's readable accounts need to expire even without fallback probes;
+// the picker must use both sources' deadlines when a route combines those accounts with a share.
+it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an open %s without new host reads', async (surface) => {
+  const share = 'share:abc';
+  const routeId = 'auto:anthropic';
+  const pool = { providerId: 'anthropic', accounts: [
+    { id: 'a', usage: { claude: {
+      fiveHour: { utilization: 100, resetsAt: 1 },
+      sevenDay: { utilization: 20, resetsAt: 10 },
+      scoped: [{ modelId: 'claude-opus', utilization: 10, resetsAt: 2 }],
+    } } },
+    { id: 'b', usage: { claude: {
+      fiveHour: { utilization: 40, resetsAt: 10 },
+      sevenDay: { utilization: 40, resetsAt: 86_410 },
+    } } },
+  ] };
+  const payload = {
+    groups: [],
+    expandedRoutes: [{
+      id: 'expanded:opus', name: 'Opus', parent: { id: routeId, name: 'Claude' },
+      candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', agentDeviceId: share, model: 'claude-opus' }],
+    }],
+    sourceRoutes: [{ id: routeId, name: 'Claude', sources: [
+      { providerId: 'anthropic' }, { providerId: 'anthropic', agentDeviceId: share },
+    ] }],
+  };
+  const session = { deviceLinkDeviceId: 'host', providerId: 'anthropic', model: 'claude-opus', agentKind: 'cc' } as RemoteSession;
+  h.invoke.mockImplementation(async (_device, channel) => channel === 'maker:subscription-accounts' ? pool : { trace: [
+    { providerId: 'anthropic', agentDeviceId: share, quota: { usedPercent: 20, resetAtMs: 3_000 } },
+  ] });
+  let balance: ReturnType<typeof useSessionMixedBalance>;
+  const labels = { remoteProvider: (name: string) => name, account: String };
+  const poolOf = (deviceId: string | null) => deviceId ? undefined : pool;
+  function Task() {
+    balance = useSessionMixedBalance(session, true, labels);
+    return null;
+  }
+  function Picker() {
+    balance = useMobileMixedBalances({
+      deviceId: 'host', visible: true, payload, localProviderIds: ['anthropic'], poolsReady: true, poolOf,
+      memberName: (_, name) => name, candidateName: (candidate) => candidate.model, accountName: String,
+    }).get(mixedBalanceKeyOfSourceRoute(routeId)) ?? null;
+    return null;
+  }
+  const isTask = surface === 'task menu';
+  await act(async () => root.render(createElement(isTask ? Task : Picker)));
+  expect(balance!).toMatchObject({ left: isTask ? 30 : 55, expiring: [{ resetsAt: 2 }] });
+  expect(vi.getTimerCount()).toBe(1);
+  expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual([isTask ? 'maker:subscription-accounts' : 'model-groups:resolve']);
+  await advance(1_000);
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 2 }] });
+  await advance(1_000);
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 10 }] });
+  await advance(1_000);
+  expect(balance!.left).toBe(70);
+  await advance(7_000);
+  expect(balance!.expiring).toEqual([expect.objectContaining({ resetsAt: 86_410, level: 'warn' })]);
+  await advance(18 * 3_600_000);
+  expect(balance!.expiring).toEqual([expect.objectContaining({ resetsAt: 86_410, level: 'crit' })]);
+  h.app = 'background';
+  await act(async () => { for (const listener of h.listeners) listener(h.app); });
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(6 * 3_600_000);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.app = 'active';
+  await act(async () => { for (const listener of h.listeners) listener(h.app); });
+  expect(balance!).toBeNull();
 });

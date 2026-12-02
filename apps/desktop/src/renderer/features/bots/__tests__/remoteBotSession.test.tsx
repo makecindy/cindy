@@ -261,7 +261,8 @@ it('resolves the latest canonical task and passes its verified identity to writa
   const { rerender } = render(<RemoteBotSessionView />);
   expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   await screen.findByText('remote-conversation');
-  expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical');
+  // Passive focus effects can flush after the DOM commit observed by findByText.
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
   expect(h.merge).toHaveBeenCalledWith('home', 'Home', [
     expect.objectContaining({ id: 'new-canonical' }),
   ]);
@@ -293,7 +294,7 @@ it('resolves the latest canonical task and passes its verified identity to writa
 it('releases the verified remote task when its route unmounts', async () => {
   const view = render(<RemoteBotSessionView />);
   await screen.findByText('remote-conversation');
-  expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical');
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
   view.unmount();
   expect(h.noteFocus).toHaveBeenLastCalledWith(null);
 });

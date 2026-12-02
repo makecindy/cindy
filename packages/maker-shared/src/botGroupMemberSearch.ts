@@ -13,6 +13,7 @@ export function createBotGroupMemberSearch(
   const roster = members.map(member => ({
     member,
     name: normalize(directoryLabel ? directoryLabel(member) : member.name),
+    originalName: directoryLabel && member.displayName ? normalize(member.displayName) : '',
     // The directory also supports literal searches by original name and organization.
     details: directoryLabel
       ? [member.name, member.displayName, member.orgName, member.department, member.departmentPath]
@@ -47,13 +48,18 @@ export function createBotGroupMemberSearch(
     const inner: BotGroupMemberView[] = [];
     const phonetic: BotGroupMemberView[] = [];
     const directoryMatches: BotGroupMemberView[] = [];
-    for (const { member, name, details } of roster) {
+    const originalNamePhonetic: BotGroupMemberView[] = [];
+    for (const { member, name, originalName, details } of roster) {
       if (name === needle) exact.push(member);
       else if (name.startsWith(needle)) prefix.push(member);
       else if (name.includes(needle)) inner.push(member);
       else if (searchPinyin && matchesPinyin(name, phoneticNeedle)) phonetic.push(member);
       else if (details.some(value => value.includes(needle))) directoryMatches.push(member);
+      // Keep existing hits in their original order, including literal directory matches.
+      else if (searchPinyin && originalName && originalName !== name && matchesPinyin(originalName, phoneticNeedle)) {
+        originalNamePhonetic.push(member);
+      }
     }
-    return [...exact, ...prefix, ...inner, ...phonetic, ...directoryMatches];
+    return [...exact, ...prefix, ...inner, ...phonetic, ...directoryMatches, ...originalNamePhonetic];
   };
 }

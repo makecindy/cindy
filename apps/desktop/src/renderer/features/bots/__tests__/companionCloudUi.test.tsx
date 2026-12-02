@@ -494,6 +494,24 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
   });
 
+  // #14006 follow-up (unit): a cloud destination alone does not imply that its
+  // notification limit applies. The old confirmation always showed the caveat.
+  it.each([
+    { target: cloud, hasProjectAutomations: true, showNotice: true },
+    { target: cloud, hasProjectAutomations: false, showNotice: false },
+    { target: laptop, hasProjectAutomations: true, showNotice: false },
+  ])('shows the project notification caveat when applicable ($target.name, $hasProjectAutomations)', async ({ target, hasProjectAutomations, showNotice }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([
+      { ...target, ...(hasProjectAutomations ? { projectAutomationNotice: true } : {}) },
+    ]));
+    show(snapshot('desk'));
+    openMenu();
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${JSON.stringify({ device: target.name })}`));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent?.includes('bots.cloud.projectDesktopNotificationUnavailable')).toBe(showNotice);
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+  });
+
   it('explains a local Cindy conflict when changing the main computer', async () => {
     h.ensureLoaded.mockResolvedValue([{ id: 'local-orphan', status: 'active' }]);
     maker.getCompanionHomeChoices.mockResolvedValue(local());

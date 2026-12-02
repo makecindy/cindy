@@ -8,6 +8,7 @@ import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
@@ -22,11 +23,14 @@ import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
+import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
 
 export interface SchedulerHostStartDeps {
   /** Reconcile a timed PR check through this host’s status observer. */
-  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<void>;
+  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
+  /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
+  readPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -42,6 +46,8 @@ export interface SchedulerHostStartDeps {
   resolvePreRunPlugin?: (pluginId: string) => string;
   /** 检查脚本失败时识别「所属插件未安装或未启用」，让失败提示能指向安装。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标（目录 + 已确认实例注册表查找）；用于按同 owner 与已确认逻辑身份重映射跨实例缺失的插件技能 hook 路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
 }
 
 export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
@@ -66,7 +72,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
-  defaultProjectDesktopNotification?: boolean;
+  supportsProjectDesktopNotification?: boolean;
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
@@ -131,15 +137,37 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
-          // A timed reconciliation samples the same observer as App and foreground updates.
-          // GitHub follow scripts already do their own polling. MR timers sample status
-          // even with a pre-run hook; the hook runs when the observer dispatches work.
+          // Reconciliation and the merge decision share the same fresh response.
+          // GitHub follow scripts with an 'any' trigger still run their own gate.
           const trigger = schedule.prTrigger;
-          if (ctx.timed && trigger && (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook)) {
+          const reconciliation = ctx.timed && trigger &&
+            (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+          let refreshedMergedAt: number | null = null;
+          if (reconciliation) {
             if (!deps.refreshSchedulePr) throw new Error('PR status lookup is unavailable on this host');
-            await deps.refreshSchedulePr(trigger.url, schedule);
-            return { sessionId: '', skipped: true };
+            refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
           }
+          const readPrMergedAt = deps.readPrMergedAt;
+          if (ctx.timed && (reconciliation || readPrMergedAt)) {
+            const ended = await endMergedPrFollow(schedule, {
+              readPrMergedAt: (url) => reconciliation && url === trigger.url
+                ? Promise.resolve(refreshedMergedAt)
+                : readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null),
+              hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
+              get: (id) => storage.get(id),
+              expire: (id, expireAt, expected) => {
+                ctx.signal.throwIfAborted();
+                ctx.assertFireContext?.();
+                return storage.update(id, { expireAt }, expected, 'pr-follow-expiry');
+              },
+            });
+            if (ended) {
+              deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
+              return { sessionId: '', skipped: true, resultText: ended };
+            }
+            ctx.assertFireContext?.();
+          }
+          if (reconciliation) return { sessionId: '', skipped: true };
           // 所有定时任务(Agent / 脚本)的唯一入口：插件前置检查放在检查脚本、建任务之前。
           const stopped = deps.screenControlPoint
             ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx, (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg))
@@ -263,7 +291,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       getDb: deps.getDb,
       logger: deps.logger,
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
-      defaultDesktopNotification: runtime.defaultProjectDesktopNotification,
+      supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,
     });
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler

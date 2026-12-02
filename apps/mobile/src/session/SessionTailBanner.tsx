@@ -54,6 +54,7 @@ export function SessionTailBanner({
     ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
         providerId: state.providerId ?? providerId,
         providerName,
+        retry: state.retryable,
       })
     : null;
   const text =
