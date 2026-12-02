@@ -24,6 +24,7 @@ import {
 } from '../controller/poller';
 import { remoteAgentInvoker } from '../controller/runClient';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
+import { admitTaskAction, assertTaskActionCurrent, hasTaskActionAuthorization, TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization';
 import { EventLog } from '../eventLog';
 import { REMOTE_AGENT_HOST_IDLE_MS } from '../host/runHost';
 
@@ -795,5 +796,92 @@ describe('link errors', () => {
       'remote agent poller terminating runs after non-retryable poll failure',
       { reason: 'read-failed', code: 'REMOTE_AGENT_FORBIDDEN', runCount: 1 },
     );
+  });
+
+  // 2026-12-02 现场：5501da62 调 send_to_session 启动同对端远程任务时，共享 RemoteAgentPoller
+  // 继承了该工具调用的 AsyncLocalStorage 授权上下文；随后同一对端上 08156fc2 的反向请求与后台
+  // 唤醒全部落在该已过期上下文里，触发 TASK_ACTION_AUTHORIZATION_EXPIRED 静默丢弃唤醒。
+  it('clears ambient task-action authorization before running the shared poll loop and run callbacks', async () => {
+    // Use real timers so Node's AsyncLocalStorage propagates across timers/microtasks
+    // (fake timers drop ALS context on scheduled callbacks and would hide a missing exit).
+    let current = true;
+    const decision = await admitTaskAction(
+      { sessionId: 'session-sender', server: 'cindy_helper', tool: 'send_to_session', args: { targetSessionId: 'target' } },
+      {
+        key: 'turn-1',
+        ownerInput: true,
+        delegated: true,
+        assertCurrent: async () => {
+          if (!current) throw new TaskActionAuthorizationError('The active input changed.');
+        },
+      },
+    );
+    if (!decision.ok || !decision.run) throw new Error('expected send_to_session action to be admitted');
+
+    const seenInInvoke: boolean[] = [];
+    const seenInOnData: boolean[] = [];
+    let onDataChecked = 0;
+    let onLostSawAuth: boolean | undefined;
+    let timerSawStore: boolean | undefined;
+
+    const runAId = randomUUID();
+    const runBId = randomUUID();
+    const delivered = new Set<string>();
+    const poller = new RemoteAgentPoller(async (args) => {
+      seenInInvoke.push(hasTaskActionAuthorization());
+      await assertTaskActionCurrent();
+      const req = args[0] as { runs: Array<{ runId: string; cursor: number }> };
+      const fresh = req.runs.filter((r) => !delivered.has(r.runId));
+      if (fresh.length > 0) {
+        for (const r of fresh) delivered.add(r.runId);
+        return {
+          runs: fresh.map((r) => ({
+            runId: r.runId,
+            cursor: 1,
+            data: Buffer.from('x').toString('base64'),
+          })),
+        };
+      }
+      throw Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] stop'), { code: 'REMOTE_AGENT_FORBIDDEN' });
+    });
+
+    const runA: PolledRun = {
+      runId: runAId,
+      onData: () => {
+        seenInOnData.push(hasTaskActionAuthorization());
+        onDataChecked += 1;
+      },
+      onLost: () => {
+        onLostSawAuth = hasTaskActionAuthorization();
+      },
+    };
+    const runB: PolledRun = {
+      runId: runBId,
+      onData: () => {
+        seenInOnData.push(hasTaskActionAuthorization());
+        onDataChecked += 1;
+      },
+      onLost: () => {},
+    };
+
+    await decision.run(async () => {
+      setTimeout(() => {
+        timerSawStore = hasTaskActionAuthorization();
+      }, 0);
+      poller.register(runA);
+      poller.register(runB);
+    });
+    // Revoke the originating send_to_session action immediately after registration returns.
+    current = false;
+
+    await vi.waitFor(() => {
+      expect(timerSawStore).toBe(true);
+      expect(onDataChecked).toBe(2);
+      expect(onLostSawAuth).toBe(false);
+    });
+
+    expect(seenInInvoke.length).toBeGreaterThanOrEqual(2);
+    expect(seenInInvoke.every((flag) => flag === false)).toBe(true);
+    expect(seenInOnData).toEqual([false, false]);
   });
 });
