@@ -4681,6 +4681,40 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).toHaveBeenCalledTimes(2);
   });
 
+  // Unit regression: pre-warmed latest timeline must stay silent while reading unread backlog,
+  // then reveal the exact mounted tail row without remounting and acknowledge read once visible.
+  it('pre-warms the latest page in the background and reveals it without remounting on jump to bottom', async () => {
+    vi.useFakeTimers();
+    try {
+      const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+        message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+      const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+      const markRead = vi.fn();
+      const threadMeta = { shares: {}, readSeq: '200' };
+      Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta });
+      await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+      expect(byId('botGroup.row.msg1200')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(40); });
+      const warmedRow = byId('botGroup.row.msg1200');
+      expect(warmedRow).not.toBeNull();
+      // Background latest list settling at the tail must not mark the room read while the unread overlay is active.
+      const timelines = [...node.querySelectorAll('[data-testid="botGroup.timeline"]')];
+      expect(timelines).toHaveLength(2);
+      const latestScroll = h.scrolls['botGroup.timeline'];
+      expect(latestScroll).toBeDefined();
+      expect(markRead).not.toHaveBeenCalled();
+      const rendersBeforeJump = h.textRender.mock.calls.length;
+      await click('botGroup.jumpToLatest');
+      // Same DOM node proves the pre-warmed latest list was revealed in place instead of remounting.
+      expect(byId('botGroup.row.msg1200')).toBe(warmedRow);
+      expect(h.textRender.mock.calls.length).toBe(rendersBeforeJump);
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(byId('botGroup.row.msg201')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),
