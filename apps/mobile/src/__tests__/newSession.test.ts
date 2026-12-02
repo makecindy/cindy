@@ -2238,7 +2238,7 @@ describe('new session worktree wiring (source locks)', () => {
     expect(pipeline).toBeGreaterThan(preparation);
     const handoff = newSessionPageSource.slice(preparation, pipeline);
     expect(handoff).toContain('if (!prepared) return;');
-    expect(handoff).toContain('effectiveDraft = prepared.effectiveDraft;');
+    expect(handoff).toContain('if (precreatedWorktree) effectiveDraft = { ...effectiveDraft, workingDir: precreatedWorktree.path };');
     expect(handoff).toMatch(/const \{ sessionId,[\s\S]*?\} = prepared;/);
   });
 

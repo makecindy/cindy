@@ -689,5 +689,76 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
         expect.objectContaining({ cwd: expectedFallback }),
       );
     });
+
+    // 测试价值
+    // - 生产入口与可观察结果：MakerScheduleRunner.fire 执行定时任务前置检查前，将跨实例缺失的同 owner 插件技能路径重映射后交给 executePreRunHook。
+    // - Bug／规则依据：已落盘定时任务在切到同机正式版 CindyGlobal 后仍指向 CindyGlobal-dev2-personal/.../_root__cindy-github--pr，持续 MODULE_NOT_FOUND。
+    // - 现有覆盖缺口：hookScriptGenerator 仅单测纯函数，未覆盖 MakerScheduleRunner.fire 生产执行入口的接线。
+    // - 最小失败输入：schedule.preRunHook.command 指向另一实例缺失的 _root__cindy-github--pr 路径，而当前 owner 投影目录存在 cindy-github--pr。
+    // - tier：unit（临时目录真实文件 + mock executePreRunHook 观察最终执行命令）。
+    it('remaps a missing cross-instance plugin skill hook path to the active owner projection before running', async () => {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-runner-hook-remap-'));
+      try {
+        const owner = 'abae59844621cadf5062';
+        const skillsRoot = path.join(tempRoot, 'CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+        const installedScript = path.join(skillsRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+        await fs.mkdir(path.dirname(installedScript), { recursive: true });
+        await fs.writeFile(installedScript, '// ok\n', 'utf8');
+
+        const missingFromDev = path.join(
+          tempRoot,
+          'CindyGlobal-dev2-personal',
+          'owners',
+          owner,
+          'ghost-install-state',
+          'agent-skills',
+          'skills',
+          '_root__cindy-github--pr',
+          'scripts',
+          'pr-node.cjs',
+        );
+        const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+        const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+        const maker = {
+          createSession: vi.fn(),
+          getSessionMeta: vi.fn(async () => null),
+          isSessionAlive: vi.fn(() => false),
+          closeSession: vi.fn(async () => undefined),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        } as unknown as Maker;
+        const runner = new MakerScheduleRunner({
+          maker,
+          getDb: () => ({}) as never,
+          notifier,
+          logger,
+          resolvePluginSkillProjection: () => ({
+            skillsRoot,
+            resolveStoragePart: ({ namespace, ghostId }) =>
+              ghostId === 'cindy-github' && namespace === null ? 'cindy-github' : null,
+          }),
+        });
+
+        await expect(
+          runner.fire(
+            baseSchedule({
+              workingDir: tempRoot,
+              preRunHook: { command: `node "${missingFromDev}" pr-heartbeat-gate.mjs https://github.com/o/r/pull/84` },
+            }),
+            createFireContext(),
+          ),
+        ).resolves.toMatchObject({ skipped: true });
+
+        const expectedQuoted = process.platform === 'win32'
+          ? `"${installedScript}"`
+          : `'${installedScript.replace(/'/g, `'\\''`)}'`;
+        expect(mocks.executePreRunHook).toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: `node ${expectedQuoted} pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`,
+          }),
+        );
+      } finally {
+        await fs.rm(tempRoot, { recursive: true, force: true });
+      }
+    });
   });
 });

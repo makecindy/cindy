@@ -176,7 +176,6 @@ export async function reserveNewSessionCreation(
       throw new Error(t("session.outbox.taskAlreadyCreated"));
     }
   }
-  const agentKindSnapshot = effectiveDraft.agentKind;
   const deviceIdSnapshot = selectedDeviceId;
   const legacyPlanRestore =
     effectiveDraft.permissionMode === "plan"
@@ -287,7 +286,7 @@ export async function reserveNewSessionCreation(
         });
     } else if (!(await save(firstRecord))) return;
   }
-  return { sessionId, firstMessageClientId, agentKindSnapshot, deviceIdSnapshot, legacyPlanRestore,
+  return { sessionId, firstMessageClientId, deviceIdSnapshot, legacyPlanRestore,
     useDurableCreation, persistSubmittedDialogue };
 }
 

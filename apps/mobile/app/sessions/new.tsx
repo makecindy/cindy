@@ -802,8 +802,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 模型组(model-groups.md §6.3)：列出被控电脑的模式；选中后发送时由那台按它的规则选来源，草稿里的模型是
   // 沿用时的原模型。单独存、不进持久草稿；换了电脑或那台删了这个模式就不再生效。与插件引擎、另一台电脑的模型互斥；
   // 开启协同时同样给新建的 Lead 选路。旧电脑读不到模式时整段不出现。
-  const [modelGroupChoice, setModelGroupChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
+  const [modelGroupChoice, setModelGroupChoice] = useState<{ controlledDeviceId: string; id: string; effort?: string } | null>(null);
   const [attachedSourceRouteChoice, setAttachedSourceRouteChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
+  // 用户在某个供应商自己那一项里选的模型(「只用这一家」，2026-11-30 用户裁决，与 Desktop 草稿的 sourcePinned 同一件事)：
+  // 它已并进一条合并的供应商时也不交给那条路由。只管这一次的草稿；没有这个标记的(记住的旧选择)照旧算作交给路由。
+  const [pinnedSourceDeviceId, setPinnedSourceDeviceId] = useState<string | null>(null);
+  const sourcePinned = !!selectedDeviceId && pinnedSourceDeviceId === selectedDeviceId;
   const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
     useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
@@ -813,6 +817,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       : null),
     [modelGroupChoice, hostModelGroups, selectedDeviceId],
   );
+  const modelGroupDraftEffort = activeHostModelGroup && modelGroupChoice?.id === activeHostModelGroup.id
+    ? (modelGroupChoice.effort ?? null)
+    : null;
   const activeAttachedSourceRouteId = useMemo(
     () => (attachedSourceRouteChoice && attachedSourceRouteChoice.controlledDeviceId === selectedDeviceId
       ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === attachedSourceRouteChoice.id)?.id ?? null
@@ -820,14 +827,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId],
   );
   const activeImplicitSourceRouteId = useMemo(
-    () => (!activeHostModelGroup && !activeAttachedSourceRouteId && !pluginEnginePick
+    () => (!activeHostModelGroup && !activeAttachedSourceRouteId && !pluginEnginePick && !sourcePinned
       ? implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
           providerId: remoteAgentPick ? remoteAgentPick.providerId : draft.providerId,
           model: remoteAgentPick ? remoteAgentPick.model : draft.model,
           agentDeviceId: remoteAgentPick?.deviceId ?? null,
         })?.id ?? null
       : null),
-    [activeHostModelGroup, activeAttachedSourceRouteId, pluginEnginePick, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
+    [activeHostModelGroup, activeAttachedSourceRouteId, pluginEnginePick, sourcePinned, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
   );
   const activeDraftSourceRouteId = activeAttachedSourceRouteId ?? activeImplicitSourceRouteId;
   // 被控电脑支持给协同 Worker 单独选 Agent 所在电脑(远程供应商)时，Worker 与任务一样可以选其他
@@ -1581,8 +1588,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
-  // 选着模式时写模式名：用哪个来源由被控电脑在发送时决定。
-  const pillModelSummary = activeHostModelGroup?.name ?? basePillModelSummary;
+  // 选着模式时写模式名（若已设思考强度则附带档位）：用哪个来源由被控电脑在发送时决定，草稿阶段不带模型短名括号。
+  const activeDraftRouteEffort = activeHostModelGroup ? (modelGroupDraftEffort ?? activeHostModelGroup.effort ?? null) : null;
+  const pillModelSummary = activeHostModelGroup
+    ? [
+        activeHostModelGroup.name,
+        activeDraftRouteEffort
+          ? t(`models.options.effortLevels.${activeDraftRouteEffort}`, { defaultValue: activeDraftRouteEffort })
+          : null,
+      ].filter(Boolean).join(' · ')
+    : basePillModelSummary;
   const pillAccessibilityModel = activePluginEngine
     ? [
         activePluginEngine.engine.name,
@@ -2827,19 +2842,38 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setRemoteAgentChoice(null);
     setPluginEngineChoice(null);
     setAttachedSourceRouteChoice(null);
+    setPinnedSourceDeviceId(null);
     setModelGroupChoice({ controlledDeviceId: selectedDeviceId, id });
     return true;
   }, [creating, selectedDeviceId]);
+  // 选了合并后的供应商里的一行(routeId)：记下那条路由；选了普通的一行(null)：就是只用这一家。
   const attachSourceRouteForDraft = useCallback((routeId: string | null) => {
     if (!selectedDeviceId) return;
     setAttachedSourceRouteChoice(routeId ? { controlledDeviceId: selectedDeviceId, id: routeId } : null);
+    setPinnedSourceDeviceId(routeId ? null : selectedDeviceId);
   }, [selectedDeviceId]);
+  const draftModelGroupQuickEffort = useMemo(() => {
+    if (!activeHostModelGroup) return null;
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const effort = modelGroupDraftEffort ?? activeHostModelGroup.effort ?? 'medium';
+    return {
+      efforts,
+      effort,
+      effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+      ...(activeHostModelGroup.effort && (efforts as readonly string[]).includes(activeHostModelGroup.effort)
+        ? { recommendedEffort: activeHostModelGroup.effort }
+        : {}),
+      hint: t('models.modelGroups.picker.draftEffortHint'),
+      onChange: (next: string) => setModelGroupChoice((current) => (current ? { ...current, effort: next } : current)),
+    };
+  }, [activeHostModelGroup, modelGroupDraftEffort, t]);
   const draftModelGroupExtra = useMemo(() => ({
+    quickEffort: draftModelGroupQuickEffort,
     sourceRoutesPayload: hostModelGroupsPayload,
     unsupported: hostModelGroupsUnsupported,
     activeRouteId: activeDraftSourceRouteId,
     onAttach: attachSourceRouteForDraft,
-  }), [hostModelGroupsPayload, hostModelGroupsUnsupported, activeDraftSourceRouteId, attachSourceRouteForDraft]);
+  }), [draftModelGroupQuickEffort, hostModelGroupsPayload, hostModelGroupsUnsupported, activeDraftSourceRouteId, attachSourceRouteForDraft]);
   const draftModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroups, activeHostModelGroup?.id ?? null, selectModelGroupForDraft, t, draftModelGroupExtra,
   );
@@ -4730,26 +4764,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const prepareHostCreation = async (sendAttachments: RemoteSerializedAttachment[],
         accept: (params: NewSessionCreationParams) => void = () => undefined,
       ): Promise<NewSessionCreationParams | undefined> => {
-        effectiveDraft = originalDraft;
+        let effectiveDraft = originalDraft;
         // 模型组与供应商合并路由：建任务前请被控电脑按路由选一个现在能用的来源，只用于这次新建(记住的草稿与偏好不变)；
         // 那台没有能用的来源或路由已删除时沿用原来的模型。
         const explicitOrImplicitRouteId = effectiveDraft.pluginEngine
           ? null
           : (activeHostModelGroup?.id
             ?? activeAttachedSourceRouteId
-            ?? implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
+            ?? (sourcePinned ? null : implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
               providerId: effectiveDraft.providerId,
               model: effectiveDraft.model,
               agentDeviceId: effectiveDraft.agentDeviceId ?? null,
-            })?.id
+            })?.id)
             ?? null);
         const isSourceRouteAtSend = !activeHostModelGroup && Boolean(explicitOrImplicitRouteId);
+        const customRouteTaskEffortAtSend = activeHostModelGroup && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
         const keptModelNameAtSend = basePillModelSummary;
         let modelGroupResult: HostModelGroupResult | null = null;
         if (explicitOrImplicitRouteId) {
           modelGroupResult = await resolveHostModelGroup(submissionMaker, explicitOrImplicitRouteId, {
             hasImages: sendAttachments.some((attachment) => attachment.category === 'image'),
-            ...(isSourceRouteAtSend && effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+            ...(customRouteTaskEffortAtSend
+              ? { effort: customRouteTaskEffortAtSend, taskEffort: true as const }
+              : isSourceRouteAtSend && effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
             ...(isSourceRouteAtSend && effectiveDraft.fastMode ? { fastMode: effectiveDraft.fastMode } : {}),
           });
           if (!isCurrentOwner() || !ensureDeviceAlive()) return;
@@ -4763,6 +4800,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
                   ?? t('models.modelGroups.anotherDevice'),
               ),
+              customRouteTaskEffortAtSend
+                ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
+                : undefined,
             )
           : undefined;
         if (!preparedWorkspace && (creatingWorktree || editingRecovery)) {
@@ -4825,9 +4865,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         }, undefined, reservation);
         if (!prepared) return;
         if (reservation) preparedWorkspace = prepared;
-        effectiveDraft = prepared.effectiveDraft;
-        const { sessionId, agentKindSnapshot, deviceIdSnapshot, firstMessageClientId,
+        const { sessionId, deviceIdSnapshot, firstMessageClientId,
           legacyPlanRestore, useDurableCreation, precreatedWorktree, abortIfDeviceSwitched } = prepared;
+        if (precreatedWorktree) effectiveDraft = { ...effectiveDraft, workingDir: precreatedWorktree.path };
         // 提交点联合终检(Greptile/Codex review P1):目录就绪后的清理 effect 跑在渲染后,
         // 用户可能在清理生效前点创建——创建路径自身必须守卫;来源失效时 model 随之一并
         // 回退(其他来源顶替 / 首项 / 留空),并同步校准 effort、组合变化时 fastMode
@@ -4961,12 +5001,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           // 插件引擎自带登录(由引擎自己的配置管理)，不按内置 Harness 检查，也不按内置目录校准模型。
           confirmUnauthenticated: effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine
             ? async () => ({ unauthenticated: false, fresh: null })
-            : () => confirmAgentUnauthenticated(agentKindSnapshot, deviceIdSnapshot),
+            : () => confirmAgentUnauthenticated(effectiveDraft.agentKind, deviceIdSnapshot),
           // 鉴权 fresh 之后联合校验 (model, providerId)(codex review P2):建链/鉴权
           // 期间工作站可能已替换 provider——patch 覆盖本次创建,不再向已删除来源发。
           revalidateDraftAfterAuth: effectiveDraft.pluginEngine ? async () => null : async (fresh) => revalidateNewSessionDraftAfterAuth(effectiveDraft, fresh,
             () => targetAgentHasFast(selectedDeviceId, effectiveDraft.agentKind), t),
-          authGateHint: agentAuthGateHint(agentKindSnapshot),
+          authGateHint: agentAuthGateHint(effectiveDraft.agentKind),
           onUnauthenticated: () => evictDeviceProviders(deviceIdSnapshot),
           isCurrentOwner: () => isCurrentOwner() && selectedDeviceRef.current === deviceAtCreate
               && getSelfHostedRelayRouteGeneration() === relayGeneration,
@@ -5217,7 +5257,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     remoteAgentPick,
     pluginEnginePick,
     activeHostModelGroup,
+    modelGroupDraftEffort,
     activeAttachedSourceRouteId,
+    sourcePinned,
     hostModelGroupsPayload,
     basePillModelSummary,
     remoteAgentCatalogs,
@@ -5344,18 +5386,23 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ? null
         : (activeHostModelGroup?.id
           ?? activeAttachedSourceRouteId
-          ?? implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
+          ?? (sourcePinned ? null : implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
             providerId: remoteAgentPick ? remoteAgentPick.providerId : draft.providerId,
             model: remoteAgentPick ? remoteAgentPick.model : draft.model,
             agentDeviceId: remoteAgentPick?.deviceId ?? null,
-          })?.id
+          })?.id)
           ?? null);
       const goalIsSourceRoute = !activeHostModelGroup && Boolean(goalRouteId);
+      const goalCustomRouteTaskEffort = activeHostModelGroup && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
       const goalKeptModelName = basePillModelSummary;
       const goalModelGroupResult = goalRouteId
         ? await resolveHostModelGroup(maker, goalRouteId, {
             hasImages: false,
-            ...(goalIsSourceRoute && (remoteAgentPick?.effort ?? draft.effort) ? { effort: remoteAgentPick?.effort ?? draft.effort } : {}),
+            ...(goalCustomRouteTaskEffort
+              ? { effort: goalCustomRouteTaskEffort, taskEffort: true as const }
+              : goalIsSourceRoute && (remoteAgentPick?.effort ?? draft.effort)
+                ? { effort: remoteAgentPick?.effort ?? draft.effort }
+                : {}),
             ...(goalIsSourceRoute && (remoteAgentPick?.fastMode ?? draft.fastMode) ? { fastMode: remoteAgentPick?.fastMode ?? draft.fastMode } : {}),
           })
         : null;
@@ -5819,11 +5866,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       sessionClaimed = true;
       if (goalRouteId) {
-        await applyHostModelGroupResult(maker, result.sessionId, goalRouteId, goalModelGroupResult, buildHostModelGroupRouteNote(
-          goalModelGroupResult, goalKeptModelName, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
-          (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-            ?? t('models.modelGroups.anotherDevice'),
-        ));
+        await applyHostModelGroupResult(
+          maker, result.sessionId, goalRouteId, goalModelGroupResult,
+          buildHostModelGroupRouteNote(
+            goalModelGroupResult, goalKeptModelName, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
+            (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+              ?? t('models.modelGroups.anotherDevice'),
+          ),
+          goalCustomRouteTaskEffort
+            ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
+            : undefined,
+        );
       }
       // goal.set 前置(独立 review round-20 Spec P1-3):createSession 成功后立即完成
       // goal.set,不留「已创建但无目标」的远端会话;本地同步/UI 属 settle 段,排在其后。
@@ -6022,6 +6075,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     remoteAgentPick,
     pluginEnginePick,
     activeHostModelGroup,
+    modelGroupDraftEffort,
     activeAttachedSourceRouteId,
     hostModelGroupsPayload,
     basePillModelSummary,
@@ -7027,6 +7081,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       <ModelPickerSheet
         unified={{
           scope: JSON.stringify([auth.user?.id, selectedDeviceId]),
+          // 对话入口：打开时停在上次停的来源和厂商。
+          rememberView: true,
           agents: availableNewSessionAgentOptions(availableAgentKinds).map(
             (option) => option.kind),
           loadCapabilities: async (agent) => {
