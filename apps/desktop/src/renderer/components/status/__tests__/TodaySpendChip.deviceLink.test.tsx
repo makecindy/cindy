@@ -84,6 +84,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.sessionCostLabel': '本任务 {{cost}}',
+        'todaySpend.sessionEstimateLabel': '本任务估算费用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
         'todaySpend.codex.sessionTokensLine': '本任务已用 {{tokens}} token',
         'todaySpend.codex.noUsageLabel': '暂无用量',
@@ -821,7 +822,7 @@ describe('TodaySpendChip on a subscription account pool', () => {
     ['openai', null, 'apiKey', null, 'OpenAI API'],
     ['openai', null, 'apiKey', 500, 'OpenAI API本任务已用 500 token'],
     ['openai', null, 'apiKey', 500, 'OpenAI API本任务 $1.25', 1.25, 'actual-cost'],
-    ['openai', null, 'apiKey', 500, 'OpenAI API本任务价值 $16.31', 16.31, 'value-estimate'],
+    ['openai', null, 'apiKey', 500, 'OpenAI API本任务估算费用 $16.31', 16.31, 'value-estimate'],
     ['mixed-provider', 'peer', 'apiKey', null, 'OpenAI API'],
     ['mixed-provider', null, 'subscription', null, '5h 剩余 70%'],
     ['openai', null, undefined, null, '暂无用量'],
@@ -1181,7 +1182,7 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
 
     const { container } = renderSshCodexChip();
 
-    expect(container.textContent).toContain('本任务');
+    expect(container.textContent).toContain('本任务估算费用 $1.25');
     expect(container.textContent).not.toContain('本任务已用 500 token');
   });
 
