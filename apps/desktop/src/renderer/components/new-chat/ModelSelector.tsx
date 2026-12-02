@@ -5556,9 +5556,15 @@ export function ModelSelector({
     ? [shownModelGroupRow.name, deferredRouteEffortLabel,
         t('modelGroups.picker.routeDecides', { name: modelGroups.managedMeta.routeName })].filter(Boolean).join(' · ')
     : null;
+  const pluginEngineModelLabel = (knownName: string | null | undefined, pluginModelId: string): string =>
+    knownName ?? (!pluginModelId || pluginModelId === PLUGIN_ENGINE_DEFAULT_MODEL
+      ? t('newChat.pluginEngines.defaultModel')
+      // An unavailable engine or an undiscovered model must not expose an internal ID.
+      : t('newChat.modelSelector.trigger.unresolved'));
   const currentRouteDescription = !pendingRouteTitle ? null : pluginEngineSession
-    ? [pluginEngineSession.engineName, pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId)
-        ?? t('newChat.modelSelector.trigger.unresolved')].join(' · ')
+    ? [pluginEngineSession.engineName, pluginEngineModelLabel(
+        pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId), pluginEngineSession.modelId,
+      )].join(' · ')
     : currentSelection ? describeSelection(currentSelection) : null;
   const pendingSelectionTitle = pendingRouteTitle
     ? currentRouteDescription
@@ -5640,11 +5646,7 @@ export function ModelSelector({
     ? pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId) ?? null
     : null;
   const triggerEngineModelLabel = triggerEngine
-    ? triggerEngineKnownModelName
-      ?? (!triggerEngine.modelId || triggerEngine.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
-        ? t('newChat.pluginEngines.defaultModel')
-        // 引擎已不在或还没报告这个模型：不把内部 id 当名字显示。
-        : t('newChat.modelSelector.trigger.unresolved'))
+    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
     : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine

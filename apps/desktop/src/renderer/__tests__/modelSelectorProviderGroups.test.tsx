@@ -18,6 +18,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
@@ -42,6 +43,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.agent.codex': 'Codex',
         'newChat.modelSelector.trigger.currentAndNext': `${options?.current} → ${options?.next}`,
+        'newChat.pluginEngines.defaultModel': '默认模型',
         'effortLevels.high': '最高',
       };
       return translations[key] ?? options?.defaultValue ?? key;
@@ -512,6 +514,13 @@ describe('model selector display identity during switches', () => {
       expect(trigger().getAttribute(attribute)).toContain('Test Plugin Engine');
       expect(trigger().getAttribute(attribute)).toContain('→ GPT-6.1 Terra');
       expect(trigger().getAttribute(attribute)).not.toContain('Codex');
+    }
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      modelGroups={modelGroups}
+      pluginEngineSession={{ providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
+        modelId: PLUGIN_ENGINE_DEFAULT_MODEL, onSelectModel: vi.fn() }} />);
+    for (const attribute of ['title', 'aria-label']) {
+      expect(trigger().getAttribute(attribute)).toContain('Test Plugin Engine · 默认模型 → GPT-6.1 Terra');
     }
     const routeWithEffort = { ...modelGroups, managedMeta: { ...modelGroups.managedMeta, deferredEffort: 'high' } };
     view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
