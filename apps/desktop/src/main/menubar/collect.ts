@@ -243,7 +243,9 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
   }
-  const focusDays = days.slice(-PLUGIN_FOCUS_DAYS);
+  // All-device model rows lose their device identity in aggregation. They can inform the
+  // usage chart, but cannot identify the quota group of an account on this computer.
+  const focusDays = localUsage ? dayKeysEndingAt(localUsage.todayKey, PLUGIN_FOCUS_DAYS) : [];
   const modelOwners = new Map<string, string | null>();
   for (const engine of pluginEngines) {
     // A currently disabled model may still account for historical usage on that provider.
@@ -267,7 +269,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       : undefined);
     if (!focusSource) continue;
     const focusModels = pluginQuotaFocusModels(
-      engine, tasks, soleSource ? allUsage ?? localUsage : null, focusDays, modelOwners,
+      engine, tasks, soleSource ? localUsage : null, focusDays, modelOwners,
     );
     if (focusModels) focusSource.focusModels = focusModels;
   }

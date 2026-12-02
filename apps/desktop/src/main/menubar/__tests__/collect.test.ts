@@ -1096,6 +1096,7 @@ describe('plugin engine quota collection', () => {
   // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
   //   #14837 回归：任务已切到 Claude 但历史仍是 Gemini → 读 21；两个独立供应商共用模型且
   //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
+  //   本机只有 Claude、全设备合计 Gemini 更多，或本机历史不可读 → 不能拿远端历史选本机账号的组。
   // - tier：unit，纯函数投影，无 I/O。
   describe('multi-group plugin account reads the group in use', () => {
     const DAY_MS = 86_400_000;
@@ -1131,6 +1132,7 @@ describe('plugin engine quota collection', () => {
 
     async function view(options: {
       usage?: UsageHistoryPayload;
+      allUsage?: UsageHistoryPayload;
       runningModel?: string;
       cachedTaskModel?: string;
       pools?: Record<string, SubscriptionPoolView['accounts']>;
@@ -1149,7 +1151,8 @@ describe('plugin engine quota collection', () => {
         readClaude: async () => null,
         readXai: async () => null,
         readBalance: async () => null,
-        readUsage: async () => options.usage && options.cachedTaskModel
+        readUsage: async (scope) => scope === 'all' && options.allUsage ? options.allUsage
+          : options.usage && options.cachedTaskModel
           ? { ...options.usage, tasks: [{
               taskKey: 'local:agy-run', deviceId: 'local', sessionId: 'agy-run', title: 'Antigravity task',
               providerId: agy.providerId, model: options.cachedTaskModel,
@@ -1182,6 +1185,14 @@ describe('plugin engine quota collection', () => {
         usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
         runningModel: 'claude-sonnet-5-5', cachedTaskModel: 'gemini-4-neon',
         pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['local Claude despite heavier Gemini usage on a peer', {
+        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500)]),
+        allUsage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 500), acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
+        pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['no local history despite available aggregate usage', {
+        allUsage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       // Other engines' rows and usage older than a week say nothing about this account.
       ['no recent use of its models', { usage: history([acpRow('2026-10-11', 'deepseek-v4', 500), acpRow('2026-10-01', 'gemini-4-neon', 500)]) }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
