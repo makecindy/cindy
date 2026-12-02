@@ -212,7 +212,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const ordinaryReply = !run.plan || run.plan.kind === 'talk';
           const validateUpload = async () => {
             assertCurrent();
-            if (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles
+            if (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles || pending.fileReply?.unavailableFiles
               || pending.reply?.attachments.some(attachment => attachment.mimeType === 'video/mp4')) {
               try { await validateExecutionAuthority(run); }
               catch (error) {
@@ -233,7 +233,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, !run.execution.mask_owner_id);
                 // Shared reference classification reads file bytes before image import.
                 // Retain the later upload/seal checks and authorize this read as well.
-                if (!pending.reply && (pending.fileReply.attachments.length || pending.fileReply.omittedFiles)) await validateUpload();
+                if (!pending.reply && (pending.fileReply.attachments.length || pending.fileReply.omittedFiles || pending.fileReply.unavailableFiles)) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
                   pending.fileReply.attachments) };
                 contentText = pending.reply.text;
@@ -245,8 +245,14 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 if (produced.length > BOT_GROUP_ATTACHMENTS_MAX) throw new Error('ATTACHMENT_UNAVAILABLE');
               }
               if (ordinaryReply) await validateUpload();
+              let fileOmitted = !!pending.fileReply?.unavailableFiles;
               files = await media.upload(run.execution.conversation_id, `step:${run.execution.id}:${run.execution.epoch}`,
-                produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined);
+                produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined,
+                ordinaryReply ? () => { fileOmitted = true; } : undefined);
+              if (fileOmitted) {
+                await validateUpload();
+                contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
+              }
               assertCurrent();
             }
           } catch (error) {

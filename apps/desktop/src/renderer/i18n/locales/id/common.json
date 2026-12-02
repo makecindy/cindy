@@ -13185,6 +13185,7 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",

@@ -1,4 +1,5 @@
 import { chatErrorDiagnostic, chatRetryDeadline, rememberUploadRetryDeadline } from './chatServerErrors.js';
+import { ReplyFileUnavailable } from './chatServerReplyAttachments.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -20,6 +21,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   sourceUrl?: string;
   readBytes?: () => Promise<Buffer>;
   assertCurrent?: () => void;
+  omitIfUnavailable?: boolean;
 };
 
 const MAX_SIZE = 100 * 1024 * 1024;
@@ -86,10 +88,10 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
      * blocks in the files' order. Every file settles before a failure is reported, so no
      * upload keeps running after the send has given up; the first failure in order wins.
      */
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
-      const results: Array<PromiseSettledResult<ChatContentBlock>> = new Array(attachments.length);
+      const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
       let next = 0;
       const worker = async () => {
         while (next < attachments.length) {
@@ -111,9 +113,9 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         throw failed.reason;
       }
-      return results.map(result => (result as PromiseFulfilledResult<ChatContentBlock>).value);
+      return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
 
-      async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock> {
+      async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
         let stage = 'read';
         const started = Date.now();
         const checkFile = async () => { await checkUpload(); attachment.assertCurrent?.(); };
@@ -186,6 +188,11 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           }
           return { type: 'media', mediaId: upload.id, caption: metadata.name };
         } catch (error) {
+          if (stage === 'read' && attachment.omitIfUnavailable && onFileOmitted && error instanceof ReplyFileUnavailable) {
+            await checkFile();
+            onFileOmitted();
+            return null;
+          }
           log?.warn('Chat media upload failed', { stage, groupId: roomId,
             trace: createHash('sha256').update(source).digest('hex').slice(0, 16), durationMs: Date.now() - started, ...chatErrorDiagnostic(error) });
           throw error;

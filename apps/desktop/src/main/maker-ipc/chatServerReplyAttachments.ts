@@ -1,5 +1,10 @@
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
+// Only ordinary Markdown files that disappeared, became directories or became empty.
+export class ReplyFileUnavailable extends Error {
+  constructor() { super('ATTACHMENT_UNAVAILABLE'); }
+}
+
 /** Check decoded paths before any filesystem lookup can contact a remote share. */
 export function isNetworkOrDevicePath(value: string): boolean {
   return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(value);

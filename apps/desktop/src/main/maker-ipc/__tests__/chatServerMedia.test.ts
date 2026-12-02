@@ -1,3 +1,4 @@
+import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 const f = vi.hoisted(() => ({ fetch: vi.fn(), read: vi.fn(), ingest: vi.fn() }));
@@ -48,6 +49,19 @@ function uploadServer() {
 }
 
 describe('media prepare conflict recovery', () => {
+  // #14954, unit: concurrent upload still seals the valid sibling and propagates permission failures.
+  it('omits an unavailable reply file while preserving valid uploads and permission errors', async () => {
+    const t = uploadServer();
+    const omitted = vi.fn();
+    const missing = { ...t.file, omitIfUnavailable: true, readBytes: async () => { throw new ReplyFileUnavailable(); } };
+    const upload = () => t.media().upload('room', 'reply', [missing, t.file], 'actor', undefined, omitted);
+    expect(await upload()).toEqual([{ type: 'media', mediaId: 'file-0', caption: t.file.name }]);
+    expect(omitted).toHaveBeenCalledOnce();
+    missing.readBytes = async () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
+    await expect(upload()).rejects.toMatchObject({ code: 'EACCES' });
+    expect(omitted).toHaveBeenCalledOnce();
+  });
+
   // #7401 / unit: the signed PUT uses a separate HTTP client from prepare and seal.
   // A 503 with Retry-After must carry its deadline to the caller and skip sealing.
   it.each([429, 503])('preserves a signed PUT retry deadline on %s', async status => {

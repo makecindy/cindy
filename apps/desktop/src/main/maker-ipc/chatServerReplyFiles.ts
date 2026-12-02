@@ -14,7 +14,7 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { safeDecodeHrefForLookup } from '../pathResolver.js';
 import { isPathWithin, localTaskImagePath, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
-import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
+import { isNetworkOrDevicePath, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
@@ -150,6 +150,24 @@ function localPath(url: string, workDir: string): string {
   return path.resolve(workDir, value);
 }
 
+// For missing descendants, the nearest existing ancestor must still resolve in scope.
+async function verifyUnavailablePath(source: string, root: string) {
+  let entry = source;
+  while (isPathWithin(root, entry)) {
+    try {
+      const stat = await fs.lstat(entry);
+      if (entry === source && stat.isSymbolicLink()) throw unavailable();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || entry === root) throw error;
+      entry = path.dirname(entry);
+      continue;
+    }
+    if (!isPathWithin(root, await fs.realpath(entry))) throw unavailable();
+    return;
+  }
+  throw unavailable();
+}
+
 /** One descriptor, bounded reads and inode checks keep a symlink swap from exporting another file. */
 export async function readReplyFile(source: string, root: string, assertCurrent: () => void): Promise<Buffer> {
   assertCurrent();
@@ -159,6 +177,7 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   const expected = await fs.stat(real, { bigint: true });
   // A hard link can point to an inode also named outside this task directory.
   // realpath cannot prove that all of its other names are in scope.
+  if (expected.isDirectory() || (expected.isFile() && expected.nlink === 1n && expected.size === 0n)) throw new ReplyFileUnavailable();
   if (expected.nlink !== 1n) throw unavailable();
   const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -230,6 +249,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   }
   let fileCount = 0;
   let omittedFiles = 0;
+  let unavailableFiles = 0;
   for (const link of parsed.links) {
     const source = localPath(link.url, scope.workingDir!);
     // /tmp can alias /private/tmp; normalize the trusted workdir prefix without following the file.
@@ -257,16 +277,25 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     let identity = canonicalSource;
     let singleFile = false;
     let symbolic = false;
+    let unusable = false;
     try {
       const stat = await fs.lstat(canonicalSource, { bigint: true });
       if (stat.isFile() && stat.ino !== 0n) identity = `${stat.dev}:${stat.ino}`;
       singleFile = stat.isFile() && stat.nlink === 1n && stat.ino !== 0n;
       symbolic = stat.isSymbolicLink();
+      unusable = stat.isDirectory() || (singleFile && stat.size === 0n);
     } catch (error) {
       // Preserve deferred missing-file failure and the shared count limit.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      unusable = true;
     }
     assertCurrent();
+    if (omitOutsideWorkingDir && unusable) {
+      await verifyUnavailablePath(canonicalSource, root);
+      assertCurrent();
+      unavailableFiles++;
+      continue;
+    }
     if (!symbolic && seen.has(identity)) continue;
     // Metadata only: bytes still require the live authority and descriptor checks below.
     const candidate = singleFile || symbolic ? await fs.realpath(canonicalSource).catch(() => undefined) : undefined;
@@ -290,7 +319,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     seen.add(identity);
     let digest: string | undefined;
     attachments.push({ id: canonicalSource, sourceOffset: link.outputStart, name: path.basename(source), category: 'file',
-      sourceUrl: link.url,
+      sourceUrl: link.url, omitIfUnavailable: omitOutsideWorkingDir && !symbolic && !!realSource,
       sourcePaths: realSource ? [realSource] : [],
       mimeType: path.extname(source).toLowerCase() === '.pdf' ? 'application/pdf' : 'application/octet-stream',
       size: 0, path: null, url: null, assertCurrent,
@@ -298,12 +327,18 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
         const current = await readSession();
         if (current.workingDir !== scope.workingDir || current.clearedAt !== scope.clearedAt
           || await fs.realpath(current.workingDir!) !== root) throw unavailable();
-        const bytes = await readReplyFile(canonicalSource, root, assertCurrent);
+        const bytes = await readReplyFile(canonicalSource, root, assertCurrent).catch(async error => {
+          if (!omitOutsideWorkingDir || symbolic || !realSource) throw error;
+          if (!(error instanceof ReplyFileUnavailable) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          await verifyUnavailablePath(canonicalSource, root);
+          assertCurrent();
+          throw new ReplyFileUnavailable();
+        });
         const next = createHash('sha256').update(bytes).digest('hex');
         if (digest && digest !== next) throw unavailable();
         digest = next;
         return bytes;
       } });
   }
-  return { text: parsed.text, attachments, ...(omittedFiles ? { omittedFiles } : {}) };
+  return { text: parsed.text, attachments, ...(omittedFiles ? { omittedFiles } : {}), ...(unavailableFiles ? { unavailableFiles } : {}) };
 }

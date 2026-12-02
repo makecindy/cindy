@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 const scope = vi.hoisted(() => ({ snapshot: null as unknown, row: {} as Record<string, unknown>, reply: null as { content: string } | null }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => scope.snapshot }));
+import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { messages } from '../../localDb/schema.js';
 import { prepareChatReplyFiles, readReplyFile } from '../chatServerReplyFiles.js';
 
@@ -35,6 +36,18 @@ describe('group reply file delivery', () => {
     expect(result.attachments).toHaveLength(1);
     expect(result.attachments[0]).toMatchObject({ name: path.basename(pdf), mimeType: 'application/pdf', path: null, url: null });
     expect((await result.attachments[0]!.readBytes!()).toString()).toBe('%PDF-1.4\nreport');
+  });
+
+  // #14954, unit: a file can disappear between Markdown preparation and upload.
+  it('distinguishes a late missing file from a revoked execution', async () => {
+    let revoked = false;
+    const result = await prepareChatReplyFiles(`[report](${pathToFileURL(pdf).href})`, 'lane', () => {
+      if (revoked) throw new Error('STALE_EXECUTOR');
+    }, undefined, true);
+    await fs.unlink(pdf);
+    await expect(result.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable);
+    revoked = true;
+    await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('STALE_EXECUTOR');
   });
 
   it('supports angle-bracket paths, relative and reference links without consuming images or examples', async () => {
