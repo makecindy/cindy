@@ -3232,8 +3232,10 @@ describe('BotGroupChatView', () => {
           </FeatureSidebarSlotProvider>
         </Tooltip.Provider>,
       );
-      await waitFor(() => expect(screen.getAllByText('离开前发的')).toHaveLength(1));
-      expect(outboxItems()).toHaveLength(0);
+      await waitFor(() => {
+        expect(screen.getAllByText('离开前发的')).toHaveLength(1);
+        expect(outboxItems()).toHaveLength(0);
+      });
     });
   });
 

@@ -40,7 +40,13 @@ function applyChange(payload: BotGroupChangedPayload) {
       const messages = patchBotGroupMessageAttachments(group.messages, updates);
       if (messages !== group.messages) entry.group = { ...group, messages };
     } else if (group && payload.messages?.length && payload.historyRevision && payload.historyRevision === group.historyRevision) {
-      const delta = payload.messages.filter(item => !item.threadRootId && item.kind !== 'plan');
+      const floor = group.hasMoreBefore ? (group.pageOldestSequence ?? group.messages[0]?.sequence) : undefined;
+      const existingIds = new Set(group.messages.map(item => item.id));
+      const delta = payload.messages.filter(item =>
+        !item.threadRootId && item.kind !== 'plan'
+        && (floor === undefined || item.sequence >= floor || existingIds.has(item.id)),
+      );
+      if (!delta.length) continue;
       const ceiling = group.pageNewestSequence ?? group.messages.at(-1)?.sequence ?? 0;
       const messages = mergeBotGroupMessages(group.messages, delta);
       const added = messages.filter(item => item.sequence > ceiling);
