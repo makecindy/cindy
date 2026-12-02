@@ -859,7 +859,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const savedDraft = useNewMakerDraft();
-  const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel] = useAlternateDraftModel(
+  const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
   );
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
@@ -3050,8 +3050,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
           },
           // 供应商路由下的模型在面板里是普通模型行：选中后只补记这条路由，不动刚选的模型、思考深度与 Fast(SSH 不合并跨机供应商路由)。
+          // 若刚刚落进临时替代模型分支(localModelIssue)，挂接到该临时替代模型本身，避免被 applyAlternateDraftModel 吞掉。
           ...(effectiveRemoteHostId ? {} : {
-            onAttach: (selection: ModelGroupSelection) => patchDraft({ modelGroup: selection, sourcePinned: false }),
+            onAttach: (selection: ModelGroupSelection) => {
+              const currentDraft = getDraft();
+              if (
+                !currentDraft.deviceLinkDeviceId
+                && !currentDraft.remoteHostId
+                && !currentDraft.agentDeviceId
+                && attachAlternateModelGroup(selection)
+              ) {
+                return;
+              }
+              patchDraft({ modelGroup: selection, sourcePinned: false });
+            },
           }),
           // 这份草稿是在某一家自己那一格里选的：面板不再把它算进合并后的供应商。
           memberPinned: draft.sourcePinned,
@@ -3066,7 +3078,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
