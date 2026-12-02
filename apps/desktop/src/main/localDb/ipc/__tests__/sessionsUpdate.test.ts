@@ -699,7 +699,7 @@ describe('local-db:sessions:update handler wiring', () => {
     const meta = { name, path: checkout, baseRepo: h.userDataDir!, sessionId: 'codex-local',
       branch: `cindy/${name}`, sourceBranch: 'main', createdAt: new Date().toISOString(), generation: 'before-restore' };
     const record = await newRecycleRecord(meta);
-    const ref = `refs/cindy/worktree-recovery/${record.id}/original`;
+    const ref = `refs/cindy/worktree-recovery/${record.id}/e8052c23-607d-4a59-a02e-5e97b0a6319c`;
     const head = '1'.repeat(40);
     await writeRecycleRecord({ ...record, phase: 'restored', restoredGeneration: 'after-restore',
       discardedSnapshot: { ref, commit: '2'.repeat(40) },
@@ -713,11 +713,18 @@ describe('local-db:sessions:update handler wiring', () => {
       const damaged = JSON.parse(valid);
       delete damaged.snapshot.commit;
       delete damaged.snapshot.head;
-      const bytes = JSON.stringify(damaged);
-      await writeFile(journal, bytes);
-      await expect(invokeUpdate(meta.sessionId, { status })).rejects.toThrow();
-      expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get(meta.sessionId)).toEqual({ status: 'active' });
-      expect(await readFile(journal, 'utf8')).toBe(bytes);
+      const badCommit = JSON.parse(valid);
+      badCommit.discardedSnapshot.commit = 'invalid';
+      const badRef = JSON.parse(valid);
+      badRef.discardedSnapshot.ref = 'refs/heads/main';
+      badRef.snapshot.ref = 'refs/heads/main-head';
+      for (const invalid of [damaged, badCommit, badRef]) {
+        const bytes = JSON.stringify(invalid);
+        await writeFile(journal, bytes);
+        await expect(invokeUpdate(meta.sessionId, { status })).rejects.toThrow();
+        expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get(meta.sessionId)).toEqual({ status: 'active' });
+        expect(await readFile(journal, 'utf8')).toBe(bytes);
+      }
       await writeFile(journal, valid);
     }
     await invokeUpdate(meta.sessionId, { status });
