@@ -292,7 +292,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck mobile
-        run: pnpm --filter mobile typecheck
+        run: pnpm mobile:typecheck
 
   # Linux Desktop 单测使用与 Windows 相同的确定性按耗时 8 分片；Mobile 与轻量 packages
   # 拆到独立并行 job，避免压在 8 片关键路径上，也避免小包在 16 个分片里反复冷启动 Vitest。
