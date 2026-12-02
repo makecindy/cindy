@@ -922,6 +922,9 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
       base.fastMode = form.fastMode;
     }
     // Preserve installed script gates when editing; hidden controls must not erase them.
+    if (form.scriptCapabilities?.includes('sessions.dispatch') && form.modelGroup) {
+      base.modelGroup = form.modelGroup;
+    }
     return base;
   }
 

@@ -1,5 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -32,7 +32,6 @@ import { refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
 import { BotGroupComposer, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { focusBotGroupComposer } from './botGroupTextInput';
-import { recordBotGroupMentionTimes } from './botGroupMentionRecency';
 import { BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
 import {
@@ -193,12 +192,11 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, mainMentionRecency, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
+export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
-  mainMentionRecency?: BotGroupMentionRecency;
   /** A reply to bring into view; a new nonce repeats the jump. */
   focus?: { messageId: string; nonce: number } | null;
   sharedReplies?: BotGroupSharedReplies;
@@ -243,20 +241,6 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const [root, setRoot] = useState<BotGroupMessageView | null>(initial?.root ?? null);
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
-  const topicMentionRecency = useMemo(
-    () => extractOwnRecentBotGroupMentions(root ? [root, ...replies] : replies, group.members),
-    [root, replies, group.members],
-  );
-  useEffect(() => {
-    if (isDataOwnerGenerationCurrent(windowOwner.current)) recordBotGroupMentionTimes(group.id, topicMentionRecency);
-  }, [group.id, topicMentionRecency]);
-  const recentMentionedAt = useMemo(
-    () => mergeBotGroupMentionRecency(
-      mainMentionRecency ?? extractOwnRecentBotGroupMentions(group.messages, group.members),
-      topicMentionRecency,
-    ),
-    [mainMentionRecency, group.messages, group.members, topicMentionRecency],
-  );
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');
   // Off by default: a reply stays in the thread unless the user asks for both.
@@ -561,7 +545,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
 
   const members = group.members;
   const mentionLabels = useMemo(
-    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name])],
+    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])],
     [members, t],
   );
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
@@ -715,22 +699,23 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   };
 
   // Follow new replies while the reader is at the bottom, including content that grows later.
+  const { pinToBottom } = processScroll;
   const lastKey = replyRows[replyRows.length - 1]?.id ?? '';
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (element && stickToBottomRef.current) element.scrollTop = element.scrollHeight;
-  }, [lastKey, replyRows.length, root]);
+    if (element && stickToBottomRef.current) pinToBottom(element);
+  }, [lastKey, replyRows.length, root, pinToBottom]);
   useEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (stickToBottomRef.current) pinToBottom(scroller);
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, []);
+  }, [pinToBottom]);
 
   const renderRow = (message: BotGroupTimelineMessage, continued: boolean) => {
     const member = message.authorBotId ? memberById.get(message.authorBotId) : undefined;
@@ -860,8 +845,15 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               }} />
           </div>
         </div>
-        {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="100%"
-          getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 400} /> : <>
+        {sharing ? (
+          <div className="shrink-0 pb-5">
+            <ShareSelectionBar sessionId={shareScope} barWidth="100%"
+              getContentWidth={() => {
+                const article = contentRef.current?.querySelector('article');
+                return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 400;
+              }} />
+          </div>
+        ) : <>
           {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
             <span className="min-w-0 flex-1">{error}</span>
             <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>
@@ -879,7 +871,6 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               attachmentScope={attachmentScope}
               attachments={attachmentState}
               members={members}
-              recentMentionedAt={recentMentionedAt}
               running={false}
               disabled={readOnly}
               footerStart={sending => (

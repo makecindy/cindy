@@ -33,7 +33,9 @@ import {
   type GhostInstallConsentRequest,
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { countRunningPluginEngineTurns } from './pluginHarnesses.js';
 
 /** 向用户展示确认并等待回答；true = 用户确认安装。 */
 export type GhostInstallConsentPrompt = ((
@@ -51,9 +53,22 @@ export type GhostInstallConsentPolicy =
       origin: GhostInstallConsentOrigin;
       communityMarket?: GhostInstallConsentRequest['communityMarket'];
       originLabel?: string;
+      /** 仅 custom-market 生效；必须由打包所用的那份来源配置生成（见 PluginMarketService.customInstall）。 */
+      originSource?: GhostInstallConsentRequest['originSource'];
+      originSourceChanged?: GhostInstallConsentRequest['originSourceChanged'];
+      /**
+       * 换源（契约 V2.4b）：旧实例的批准随旧来源归档、不继承。按首装计事实——确认展示新来源的完整权限，
+       * 锁内复核与新 receipt 的各项授予用同一份事实；确认键仍绑定实际的受体实例。
+       */
+      freshGrant?: boolean;
       trust?: GhostInstallConsentRequest['trust'];
       target?: GhostInstallConsentRequest['target'];
       force?: boolean;
+      /**
+       * Host-measured active task turns running on the installed plugin's execution engine.
+       * When omitted on an update, Main reads the live count from `countRunningPluginEngineTurns`.
+       */
+      runningEngineTurnCount?: number;
     }
   /** 后台自动更新：不能弹窗，需要确认时抛 `GhostInstallConsentRequiredError`。 */
   | { mode: 'automatic' }
@@ -62,19 +77,27 @@ export type GhostInstallConsentPolicy =
 
 /** 求得的确认结论；随安装请求一路交到安装锁内复核。 */
 export type GhostInstallConsentDecision =
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number }
   /** 求确认时判定无需确认；落位前必须仍然无需确认。 */
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' };
 
 const pendingPromptAborts = new Set<AbortController>();
 
+/** 事实的基线：换源确认（freshGrant）按首装计，旧批准不继承；其余相对已装实例计。 */
+function consentBaseline(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+): InstalledGhost | null | undefined {
+  return decision.mode === 'confirmed' && decision.freshGrant ? null : installed;
+}
+
 /** Follow the control-point consent path: unknown declarations never become grants on upgrade. */
 export function confirmedCindyModelActions(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest): GhostCindyModelsAction[] {
   const declared = declaredGhostCindyModelActions(next);
   if (decision.mode === 'exempt') return declared;
   if (decision.mode !== 'confirmed') return [];
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return declared.filter(action => shown?.some(item => item.key === `cindy:models.${action}`));
 }
@@ -86,7 +109,7 @@ export function confirmedTaskCapability(
   capability: PluginTaskCapability = 'tasks',
 ): true | undefined {
   if (decision.mode !== 'confirmed') return undefined;
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === `agent:${capability}`) ? true : undefined;
 }
@@ -103,7 +126,7 @@ export function confirmedControlPoints(
   const declared = declaredGhostControlPoints(next);
   if (decision.mode === 'exempt') return declared;
   if (decision.mode !== 'confirmed') return [];
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
   return declared.filter(point => shown.has(GHOST_CONTROL_POINTS[point].permissionKey));
 }
@@ -121,7 +144,7 @@ export function confirmedHarnesses(
   const declared = declaredGhostHarnesses(next).map((harness) => harness.id);
   if (decision.mode === 'exempt') return declared;
   if (decision.mode !== 'confirmed') return [];
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'harnesses') ? declared : [];
 }
@@ -135,7 +158,7 @@ export function confirmedFileOpenerExtensions(
   const declared = next.fileOpener?.extensions ?? [];
   if (decision.mode === 'exempt') return declared;
   if (decision.mode !== 'confirmed') return [];
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'file-opener') ? declared : [];
 }
@@ -152,7 +175,7 @@ export function confirmedAutoTools(
   const declared = declaredAutoApproveTools(next);
   if (decision.mode === 'exempt') return declared;
   if (decision.mode !== 'confirmed') return [];
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
   return declared.filter(tool => shown.has(`tool-auto:${tool}`));
 }
@@ -232,8 +255,15 @@ export async function obtainGhostInstallConsent(
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
   if (policy.mode === 'exempt') return { mode: 'exempt', reason: policy.reason };
-  const forced = policy.mode === 'prompt' && policy.force === true;
-  const facts = evaluateGhostInstallConsent(installed, manifest, forced);
+  const rawRunningEngineTurnCount = policy.mode === 'prompt' && installed
+    ? (policy.runningEngineTurnCount ?? countRunningPluginEngineTurns(installedGhostStoragePart(installed)))
+    : 0;
+  const runningEngineTurnCount = Number.isFinite(rawRunningEngineTurnCount) && rawRunningEngineTurnCount > 0
+    ? Math.floor(rawRunningEngineTurnCount)
+    : 0;
+  const forced = policy.mode === 'prompt' && (policy.force === true || runningEngineTurnCount > 0);
+  const freshGrant = policy.mode === 'prompt' && policy.freshGrant === true;
+  const facts = evaluateGhostInstallConsent(freshGrant ? null : installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };
   if (policy.mode === 'automatic') throw new GhostInstallConsentRequiredError(facts);
   const nextUi = describeConsentUi(manifest);
@@ -251,7 +281,11 @@ export async function obtainGhostInstallConsent(
         : { kind: policy.trust === 'cindy-official' ? 'official' : 'market' },
       ...(policy.trust ? { trust: policy.trust } : {}),
       ...(policy.originLabel ? { originLabel: policy.originLabel } : {}),
+      ...(policy.origin === 'custom-market' && policy.originSource ? { originSource: policy.originSource } : {}),
+      ...((policy.origin === 'custom-market' || policy.origin === 'market') && policy.originSourceChanged
+        ? { originSourceChanged: true as const } : {}),
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
+      ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       facts: {
         ...facts,
         ...(summary ? { summary } : {}),
@@ -271,6 +305,8 @@ export async function obtainGhostInstallConsent(
     mode: 'confirmed',
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
+    ...(freshGrant ? { freshGrant: true as const } : {}),
+    ...(runningEngineTurnCount > 0 ? { confirmedEngineTurnCount: runningEngineTurnCount } : {}),
     key: ghostInstallConsentKey(
       facts,
       packageSha256,
@@ -290,7 +326,11 @@ export function assertGhostInstallConsent(
   packageSha256: string,
 ): void {
   if (decision.mode === 'exempt') return;
-  const facts = evaluateGhostInstallConsent(installedNow, manifest, decision.mode === 'confirmed' && decision.forced === true);
+  const facts = evaluateGhostInstallConsent(
+    consentBaseline(decision, installedNow),
+    manifest,
+    decision.mode === 'confirmed' && decision.forced === true,
+  );
   if (!facts) {
     // 只有原本判定无需确认的决策，才能在落位时仍然无需确认。用户确认过的更新
     // 若受体已被换成权限已覆盖候选包的版本，必须按过期拒绝，不能沿用这次确认。
@@ -312,13 +352,24 @@ export function assertGhostInstallConsent(
   throwIpcError('PRECONDITION_FAILED', '插件内容在确认后发生了变化，请重新安装');
 }
 
+export function assertGhostEngineInterruptionConsent(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost,
+): void {
+  if (decision.mode === 'exempt') return;
+  const confirmedCount = decision.mode === 'confirmed' ? decision.confirmedEngineTurnCount ?? 0 : 0;
+  if (countRunningPluginEngineTurns(installedGhostStoragePart(installed)) > confirmedCount) {
+    throwIpcError('PRECONDITION_FAILED', '插件有未经确认的运行中任务，请重新发起更新并确认中断，或等任务结束后再更新');
+  }
+}
+
 /** Main-confirmed facts or the verified server default-delivery policy grant pages. */
 export function confirmedUiCapability(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest): boolean | undefined {
   if (decision.mode === 'exempt' && decision.reason === 'server-default-install') {
     return pluginHasToolUi(next) ? true : undefined;
   }
   if (decision.mode !== 'confirmed') return undefined;
-  const facts = evaluateGhostInstallConsent(installed, next);
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'ui:pages') ? decision.uiCapabilityUnsupported !== true : undefined;
 }

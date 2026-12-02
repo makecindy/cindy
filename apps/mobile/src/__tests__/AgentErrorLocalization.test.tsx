@@ -2,7 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
-import { localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
+import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
@@ -221,12 +221,14 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     const quotaRaw =
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
     const verifyRaw = 'Google account verification is required.';
-    const [quotaByReason, quotaByText, overloaded, authRequired, verification] = normalizeRemoteMessages([
+    const licenseRaw = 'The Google account has no valid license for this product.';
+    const [quotaByReason, quotaByText, overloaded, authRequired, verification, license] = normalizeRemoteMessages([
       { ...row(quotaRaw), id: 'acp-limit', clientId: 'acp-limit', content: JSON.stringify({ message: quotaRaw, reason: 'acp-usage-limit' }) },
       { ...row(quotaRaw), id: 'acp-text', clientId: 'acp-text' },
       { ...row('Upstream busy'), id: 'acp-busy', clientId: 'acp-busy', content: JSON.stringify({ message: 'Upstream busy', reason: 'acp-overloaded' }) },
       { ...row('Sign in again'), id: 'acp-auth', clientId: 'acp-auth', content: JSON.stringify({ message: 'Sign in again', reason: 'acp-auth-required' }) },
       { ...row(verifyRaw), id: 'acp-verify', clientId: 'acp-verify', content: JSON.stringify({ message: verifyRaw, reason: 'acp-auth-required' }) },
+      { ...row(licenseRaw), id: 'acp-license', clientId: 'acp-license', content: JSON.stringify({ message: licenseRaw, reason: 'acp-auth-required' }) },
     ]);
     expect(quotaByReason.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
@@ -234,6 +236,8 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
     // Antigravity's Google account check needs verification guidance, not "sign in again".
     expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
+    // Google #3501 (no product license) explains the license instead of a bare "sign in again".
+    expect(license.body).toBe(i18n.t('chat.subscriptionAccountError.licenseRequired'));
     await act(async () => root.render(<InlineQueueSection
       projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
       readOnlyReason={null} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
@@ -380,6 +384,17 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     }
     expect(unclassifiedAgentErrorI18nKey('[REMOTE_FUTURE] private diagnostic')).toBe('session.tail.replyFailed');
     expect(unclassifiedAgentErrorI18nKey('[CUSTOM_ERROR] private diagnostic')).toBe('session.tail.replyFailed');
+  });
+
+  // #14699, unit: a missing expanded route has no display name. Keep a route
+  // explanation in live and restored errors instead of a provider/model error.
+  it('explains a blocked selected route even when its name is unavailable', async () => {
+    await i18n.changeLanguage(locale);
+    const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":[]}';
+    const expected = i18n.t('models.modelGroups.picker.selectedRouteUnavailable');
+    expect(expected).not.toBe('models.modelGroups.picker.selectedRouteUnavailable');
+    expect(localizeUnclassifiedAgentError(message)).toBe(expected);
+    expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
   });
 
   it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
@@ -587,4 +602,32 @@ it.each(['live', 'tail'] as const)('renders quota guidance in the mobile %s surf
   expect(host.textContent).toContain(i18n.t('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA'));
   expect(host.textContent).not.toMatch(/PRIVATE_PROVIDER_BODY|完全访问/);
   expect(normalizeRemoteMessages([row(message)])[0].body).toBe(i18n.t('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA'));
+});
+
+it.each(['live', 'tail'] as const)('classifies Codex premature SSE close as streamInterrupted with explain on mobile %s', async surface => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'stream disconnected before completion: stream closed before response.completed';
+  const state = resolveSessionTailBanner({
+    messages: [row(error)], session: null, projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set(),
+  });
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection projection={{ error, errorRetryText: 'original' } as InputProjection}
+        onRecoverHistory={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
+    : <SessionTailBanner state={state!} onRecoverHistory={vi.fn()} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(
+    i18n.t(surface === 'live' ? 'session.tail.streamInterrupted' : 'session.tail.streamInterruptedRetry'),
+  );
+  expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
+  expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
+  expect(host.querySelector('[data-testid="agentError.explain"]')).not.toBeNull();
+  expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.streamInterrupted'));
+});
+
+it.each([502, 503, 504])('keeps Codex premature close with HTTP %i on the mobile network path', async status => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'stream disconnected before completion: stream closed before response.completed';
+  expect(localizeAgentError(undefined, null, `  ${message}  \n`)).toBe(i18n.t('session.tail.streamInterrupted'));
+  expect(localizeAgentError(undefined, null, `${message} (HTTP ${status})`)).toBe(i18n.t('session.tail.networkUnreachable'));
 });

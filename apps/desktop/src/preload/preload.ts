@@ -319,6 +319,18 @@ import {
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_TAB_HANDOFF_CHANNEL,
 } from '../shared/rightSidebarWindow';
+import {
+  SECONDARY_WINDOW_ASSIGN_CHANNEL,
+  SECONDARY_WINDOW_CLAIM_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_PRESENTATION_READY_CHANNEL,
+  SECONDARY_WINDOW_RENDERER_READY_CHANNEL,
+  SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+  type SecondaryWindowAssignment,
+  type SecondaryWindowRightSidebarClaimResult,
+  type SecondaryWindowRightSidebarHandoffPayload,
+  type SecondaryWindowYieldRightSidebarPayload,
+} from '../shared/secondaryWindow';
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowOpenRequest,
@@ -687,6 +699,7 @@ const fanOutAppUpdateProgress = createIpcFanOut('app-update-progress');
 // 否则徽标会停在回收前的旧条目上。只在本机窗口内广播。
 const fanOutWorktreeChanged = createIpcFanOut('worktree:changed');
 const fanOutWorktreeProvisioningChanged = createIpcFanOut('worktree:provisioning:changed');
+const fanOutWorktreeCreateProgress = createIpcFanOut('worktree:create-progress');
 const fanOutAuthStateChange = createIpcFanOut('auth:state-change');
 const fanOutAuthSessionExpired = createIpcFanOut('auth:session-expired');
 // 使用统计(TapDB)的同意状态 / 开关变化;renderer 据此即时 init 或 opt-out
@@ -1817,8 +1830,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onModelPickerDismissed: fanOutGhostModelPickerDismissed,
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) =>
       ipcRenderer.invoke('device-link:plugin-settings:answer-model-picker', { viewId, requestId, route }),
-    resolveModelPicker: (requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) =>
-      ipcRenderer.invoke('ghosts:model-picker:resolve', { requestId, route }),
+    resolveModelPicker: (
+      requestId: string,
+      route: import('../shared/pluginTasks').PluginTaskRoute | null,
+      options?: { cleared?: true },
+    ) =>
+      ipcRenderer.invoke('ghosts:model-picker:resolve', {
+        requestId,
+        route,
+        ...(options?.cleared ? { cleared: true } : {}),
+      }),
     // 确认弹窗回包(confirm 槽):renderer 把用户的点击送回 main 结算那条挂起的
     // 管子请求。requestId 是 main 铸的,陌生/重复 id 由桥忽略。
     resolveConfirm: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
@@ -6146,6 +6167,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     message?: string;
   }> => ipcRenderer.invoke('worktree:provisioning:retry', sessionId),
   onWorktreeProvisioningChanged: fanOutWorktreeProvisioningChanged,
+  onWorktreeCreateProgress: fanOutWorktreeCreateProgress,
 
   // ── Slack Hook(公司中心 slack-hook-server 接入, 单内置连接) ─────────────
   // 通道名与 shared/hookControlIpc.ts 保持一致(preload 因 vite chunking 不
@@ -7903,7 +7925,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<import('../shared/modelContextLimit').ModelContextLimitView> =>
       ipcRenderer.invoke('maker:model-context-limit:reset', target, owner),
 
-    // 「在新窗口打开」会话多开 —— 新建一个完整窗口定位到该 session。
+    // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session。
     openSessionInNewWindow: (
       sessionId: string, deviceId?: string | null, messageClientId?: string | null,
     ): Promise<void> =>
@@ -7917,6 +7939,50 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId,
         deviceId,
       ),
+    notifySecondaryWindowRendererReady: (): void =>
+      ipcRenderer.send(SECONDARY_WINDOW_RENDERER_READY_CHANNEL),
+    notifySecondaryWindowPresentationReady: (assignmentId: number): void =>
+      ipcRenderer.send(SECONDARY_WINDOW_PRESENTATION_READY_CHANNEL, assignmentId),
+    onSecondaryWindowAssign: (
+      callback: (assignment: SecondaryWindowAssignment) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        assignment: SecondaryWindowAssignment,
+      ) => callback(assignment);
+      ipcRenderer.on(SECONDARY_WINDOW_ASSIGN_CHANNEL, handler);
+      return () => ipcRenderer.removeListener(SECONDARY_WINDOW_ASSIGN_CHANNEL, handler);
+    },
+    claimSecondaryWindowRightSidebar: (
+      sessionId: string,
+    ): Promise<SecondaryWindowRightSidebarClaimResult> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_CLAIM_RIGHT_SIDEBAR_CHANNEL, sessionId),
+    handoffSecondaryWindowRightSidebar: (
+      payload: SecondaryWindowRightSidebarHandoffPayload,
+    ): Promise<boolean> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload),
+    onSecondaryWindowYieldRightSidebar: (
+      callback: (payload: SecondaryWindowYieldRightSidebarPayload) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: SecondaryWindowYieldRightSidebarPayload,
+      ) => callback(payload);
+      ipcRenderer.on(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, handler);
+      return () =>
+        ipcRenderer.removeListener(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, handler);
+    },
+    onSecondaryWindowRightSidebarHandoff: (
+      callback: (payload: SecondaryWindowRightSidebarHandoffPayload) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: SecondaryWindowRightSidebarHandoffPayload,
+      ) => callback(payload);
+      ipcRenderer.on(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, handler);
+      return () =>
+        ipcRenderer.removeListener(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, handler);
+    },
     beginSessionDragPreview: (
       label: string,
       sessionId: string,
@@ -8433,7 +8499,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       model: string,
       providerId?: string | null,
       expectedAgentSwitchRevision?: number,
-      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean },
+      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },
     ): Promise<{ deferred: boolean; superseded?: boolean } | undefined> =>
       ipcRenderer.invoke(
         'maker:set-model',

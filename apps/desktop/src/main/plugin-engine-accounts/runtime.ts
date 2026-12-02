@@ -243,6 +243,76 @@ export function resolvePluginEngineProvider(providerId: string | null | undefine
   return readPluginEnginePool(ref.engineKey)?.providers?.[ref.suffix] ? ref : null;
 }
 
+export interface LocalPluginEngineAccountSource {
+  id: string;
+  label: string;
+  accountKey?: string;
+  paused: boolean;
+  usable: boolean;
+  running: number;
+  supportedModelIds?: ReadonlySet<string>;
+}
+
+/**
+ * Synchronous, side-effect-free projection of a local plugin engine account pool's individual
+ * accounts for Smart Routing flat source expansion (2026-12-02 user decision: multi-account
+ * plugin engines like Antigravity flatten into Smart Routing the same way as Anthropic/OpenAI).
+ */
+export function listPluginEnginePoolSources(providerId: string, model?: string): LocalPluginEngineAccountSource[] | null {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
+  const state = currentRuntime();
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const raw = providerAccounts(pool, ref.suffix);
+  if (raw.length === 0) return null;
+  return raw.map((account) => {
+    const key = accountKey(ref.engineKey, account.id);
+    const snapshot = state.status.get(key);
+    const label = displayIdentity(snapshot?.status)?.trim() || account.lastConfirmedIdentity?.trim() || '';
+    const fingerprint = snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
+      ? snapshot.status.fingerprint
+      : undefined;
+    const models = snapshot?.status?.state === 'signed-in' && snapshot.status.models?.length
+      ? new Set(snapshot.status.models)
+      : undefined;
+    return {
+      id: account.id,
+      label,
+      ...(fingerprint ? { accountKey: fingerprint } : {}),
+      paused: account.paused,
+      usable: !account.paused && admissibleFor(snapshot, account)
+        && (model === undefined || (offersModel(snapshot, model) && !accountBlocked(state, ref.engineKey, account, model))),
+      running: state.running.get(key)?.size ?? 0,
+      ...(models ? { supportedModelIds: models } : {}),
+    };
+  });
+}
+
+/** Pins a session to a specific plugin engine account picked by Smart Routing. */
+export async function bindSessionPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+  accountId: string,
+  options?: { replace?: boolean },
+): Promise<boolean> {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  if (!providerAccounts(pool, ref.suffix).some((account) => account.id === accountId)) return false;
+  const key = `task:${sessionId}`;
+  const existing = readPluginEngineBinding(ref.engineKey, key);
+  if (existing && !options?.replace) return existing.accountId === accountId;
+  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId);
+  return true;
+}
+
+/** Reads the plugin engine account slot currently bound to a session, if any. */
+export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return undefined;
+  return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
+}
+
 function dirOf(ref: { ghostId: string; harnessId: string }, accountId: string): string | undefined {
   return accountId === 'default' ? undefined : pluginEngineAccountDir(ref.ghostId, ref.harnessId, accountId);
 }
@@ -449,11 +519,15 @@ export function readPluginEngineAccountBlocked(engineKey: string, accountId: str
   const state = currentRuntime();
   const account = readPluginEnginePool(engineKey)?.accounts.find(entry => entry.id === accountId)
     ?? (accountId === 'default' ? DEFAULT_PLUGIN_ENGINE_ACCOUNT : undefined);
-  if (!account) return true;
-  if (accountCooling(state, engineKey, accountId, model)) return true;
-  const snapshot = state.status.get(accountKey(engineKey, accountId));
+  return !account || accountBlocked(state, engineKey, account, model);
+}
+
+function accountBlocked(state: RuntimeState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+  if (accountCooling(state, engineKey, account.id, model)) return true;
+  const key = accountKey(engineKey, account.id);
+  const snapshot = state.status.get(key);
   if (snapshot && !snapshot.failed && (!signedInFor(snapshot, account) || needsVerification(snapshot))) return true;
-  return pluginUsageState(state.usage.get(accountKey(engineKey, accountId))?.usage, model, Date.now()).limited;
+  return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
 /**
@@ -509,6 +583,8 @@ function expirePendingStarts(state: RuntimeState): void {
 interface AcquireOptions {
   /** Resuming a native session: only its own account. */
   resuming?: boolean;
+  /** The local account chosen by Smart Routing; no account-pool fallback is allowed. */
+  routedAccountId?: string;
   /** Accounts already tried in this start (each at most once). */
   exclude?: ReadonlySet<string>;
   /** Check that the policy can select an account, reserving nothing. */
@@ -526,12 +602,24 @@ export async function acquirePluginEngineAccount(
   options: AcquireOptions = {},
 ): Promise<PluginEngineAccountLease | null> {
   const ref = parsePluginEngineProviderId(providerId);
-  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
+  const { routedAccountId } = options;
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) {
+    if (routedAccountId) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The routed plugin account is unavailable');
+    return null;
+  }
   const state = currentRuntime();
   const { engineKey } = ref;
   const bindings = keys.map(key => readPluginEngineBinding(engineKey, key)).filter(Boolean);
   let binding = bindings[0];
-  if (bindings.some(entry => entry?.accountId !== binding?.accountId)) throw new Error('The task subscription account changed');
+  if (routedAccountId) {
+    // A cold start can repair an absent or stale task binding. A native history cannot change accounts.
+    const nativeKey = options.resuming && keys.find(key => key.startsWith('native:'));
+    if (nativeKey && (readPluginEngineBinding(engineKey, nativeKey)?.accountId ?? 'default') !== routedAccountId)
+      throw new Error('The task subscription account changed');
+    binding = undefined;
+  } else if (bindings.some(entry => entry?.accountId !== binding?.accountId)) {
+    throw new Error('The task subscription account changed');
+  }
   const pool = effectivePluginEnginePool(engineKey);
   // A task the user moved to another provider of this engine picks there (a resume stays put).
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
@@ -547,7 +635,7 @@ export async function acquirePluginEngineAccount(
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
-  const pinnedTarget = binding && !rebind ? binding.accountId : undefined;
+  const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
 
   // Each candidate completes its own sign-in read; one slow plugin call does not stop the others.
   const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
@@ -580,12 +668,18 @@ export async function acquirePluginEngineAccount(
     const now = Date.now();
     const exclude = rebind && binding
       ? new Set([...(options.exclude ?? []), binding.accountId]) : options.exclude;
+    // Count distinct unpaused accounts so cooling only diverts when another active account exists.
+    const distinctActiveAccounts = new Set(group.filter(account => !account.paused).map(account => {
+      const snap = state.status.get(accountKey(engineKey, account.id));
+      return snap?.status?.state === 'signed-in' && snap.status.fingerprint
+        ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
+    })).size;
     const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean } => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
-      const cooling = !pinnedTarget && group.length >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       return {
         id: account.id,
         key: account.id,
@@ -643,7 +737,9 @@ export async function acquirePluginEngineAccount(
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
-      if (!account) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (!account || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
+        || readPluginEngineAccountBlocked(engineKey, choice, model))))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       if (member.snapshot && !member.snapshot.failed && !signedInFor(member.snapshot, account))

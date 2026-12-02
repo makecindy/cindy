@@ -81,6 +81,17 @@ describe('isInterruptedTurnError', () => {
     expect(classifyTurnUsageLimit(data)).toBe(false);
   });
 
+  it('keeps Codex premature SSE close presentation-only and out of host auto-resume', () => {
+    const data = classifyCodexError({
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    }).data;
+    expect(data.reason).toBe('upstream-stream-interrupted');
+    expect(isInterruptedTurnError(data)).toBe(false);
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
   // #11484 unit: a definitive account denial must not replay the same input even
   // if the preserved upstream explanation also contains transport vocabulary.
   it('does not retry an explicitly denied upstream account', () => {
@@ -214,10 +225,21 @@ describe('isInterruptedTurnError', () => {
     expect(isInterruptedTurnError({ reason: 'upstream_response_idle_timeout' })).toBe(true);
   });
 
-  it('marks accepted-turn timeouts as continuation-only', () => {
+  // 生产入口与可观察结果：isAcceptedTurnContinuationOnlyReason / isContinuationOnlyAutoResumeReason / isInterruptedTurnError
+  // 将 acp-agent-exited 纳入已接受回合的 CONTINUE-only 自动续跑，跨过 250ms terminal-error drain 的 unexpected close。
+  // Bug／规则依据：2026-12-02 实机故障（插件热更新重启引擎进程导致活跃 ACP 任务收 acp-agent-exited 后无法自动续跑）。
+  // 现有覆盖缺口：此前仅覆盖 timeout / codex_reconnect_stalled，未覆盖 acp-agent-exited。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }。
+  it('marks accepted-turn timeouts and ACP agent exits as continuation-only', () => {
     expect(isAcceptedTurnContinuationOnlyReason('turn_no_event_timeout')).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('upstream_response_idle_timeout')).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('codex_reconnect_stalled')).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('acp-agent-exited')).toBe(true);
+    expect(isContinuationOnlyAutoResumeReason('acp-agent-exited')).toBe(true);
+    expect(isInterruptedTurnError({
+      reason: 'acp-agent-exited',
+      message: 'The agent process ended unexpectedly.',
+    })).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('empty-response')).toBe(false);
     expect(isAcceptedTurnContinuationOnlyReason('upstream-overload')).toBe(false);
     expect(isAcceptedTurnContinuationOnlyReason('turn-failed')).toBe(false);

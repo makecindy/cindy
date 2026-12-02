@@ -10,7 +10,12 @@ import {
   type UserMessageDurableWritePorts,
 } from '../../../desktop/src/main/maker-ipc/userMessageDurableWrite.ts';
 import type { RuntimeFallbackResult } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.ts';
-import type { SuppressedTurnError } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.ts';
+import type { OrcaSuppressedTerminal, SuppressedTurnError } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.ts';
+import {
+  rebaseRestoredWorkerTerminal,
+  type OrcaTeamService,
+  type WorkerTerminalTurnCapture,
+} from '../../../desktop/src/main/maker-ipc/orcaTeamService.ts';
 import { readInterruptedTurnAutoResumeSettingsFrom } from '../../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.ts';
 import { readSilentStopAutoResumeSettingsFrom } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.ts';
@@ -45,6 +50,10 @@ export interface HostAutoResumePorts {
   createDbMessage: CreateDbMessage;
   /** The product-turn failure gate and finalizer of this runtime (product-turn.ts); read when used. */
   productTurn?(): HostProductTurn | null;
+  /** The Orca team service of this runtime (orca.ts); settles L3 suppressed Worker failures. */
+  getOrcaTeam?(): OrcaTeamService | undefined;
+  /** Host-verified Worker inputs eligible for unexpected stream EOF recovery. */
+  workerInputs?: { has(createOpts: object): boolean };
   /**
    * The automatic route change an auto-resume tries first (sessionRuntimeFallback.ts). Without it the
    * resume stays on the task's route, as the desktop does when there is no other route.
@@ -97,20 +106,44 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     bookkeeping: explicitPorts<AutoResumeRuntimePorts['bookkeeping']>({
       // As register.ts (agentMeta null): the held error row, written once the takeover gives up.
       persistSuppressedError: (sessionId, detail) => {
-        ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
+        const persisted = ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
+        const persistId = typeof persisted === 'string' && persisted ? persisted : undefined;
+        if (persistId && typeof detail.message === 'string' && detail.message) {
+          ports.coordinator().bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
+        }
         ports.onTakeoverReleased?.(sessionId, 'error-surfaced');
+        return persistId;
       },
       // As register.ts: once the held error row is written (persistSuppressedError, just before this,
       // exactly once), the deferred product-turn failure is settled (settleDeferredProductTurnFailure):
       // the held activity of the turn that failed is committed if that turn is still the current one
       // (product-turn.ts). The desktop also shows the error in its Agent Island, which the Host has not.
       surfaceSuppressedError: (sessionId, detail) => { ports.productTurn?.()?.settleDeferred(sessionId); ports.onSuppressedErrorSurfaced?.(sessionId, detail); },
-      // Orca and Teammate tasks are refused at Host admission: nothing is held for them.
-      finalizeOrcaSuppressedTerminal: undefined,
+      // L3: settle a held Orca Worker terminal once auto-resume gives up, including after unexpected runtime close
+      // or a pre-dispatch rollback on a replacement runtime (as register.ts settleDeferredOrcaWorkerTerminal).
+      finalizeOrcaSuppressedTerminal: (sessionId, payload: OrcaSuppressedTerminal, restoredRecovery = false) => {
+        const team = ports.getOrcaTeam?.();
+        if (!team) return;
+        const original = payload.capture as WorkerTerminalTurnCapture | undefined;
+        const capture = restoredRecovery ? rebaseRestoredWorkerTerminal(original, ports.getSession(sessionId)) : original;
+        // The assignment still belongs to the failed vendor turn. Rebase only the
+        // runtime fence for its status update, not which turn may submit its report.
+        team.noteWorkerProductTerminal(original);
+        void team.handleWorkerTerminalTurn({
+          sessionId,
+          status: payload.status,
+          finalText: payload.finalText,
+          diagnostic: payload.diagnostic,
+          capture,
+        }).catch(error => ports.log.warn('finalize suppressed orca terminal failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      },
       finalizeBotGroupSuppressedTerminal: undefined,
       markOutcome: (sessionId, clientId, outcome) => { void ports.history(sessionId).markAutoResumeOutcome(sessionId, clientId, outcome); },
-      abandonTakeover: (sessionId, message, attemptToken) => {
-        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken);
+      abandonTakeover: (sessionId, message, attemptToken, persistId) => {
+        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId);
         ports.onTakeoverReleased?.(sessionId, 'abandoned');
       },
       // Scheduler (see above): no run is waiting on this attempt.
@@ -132,9 +165,9 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
       // As the desktop (register.ts): a retry of a proven-stopped startup admission runs only while its
       // attempt is still the coordinator's current one.
       isAutoResumeAttemptCurrent: (sessionId, attemptToken) => ports.coordinator().isAutoResumeAttemptCurrent(sessionId, attemptToken),
-      autoRetryLastError: (sessionId, attemptToken) => ports.isProfileHeld()
+      autoRetryLastError: (sessionId, attemptToken, resumeExtra) => ports.isProfileHeld()
         ? Promise.resolve('superseded' as const)
-        : ports.coordinator().autoRetryLastError(sessionId, attemptToken),
+        : ports.coordinator().autoRetryLastError(sessionId, attemptToken, resumeExtra),
     },
     interruptedTurnAutoResumeGuard,
     settlePausedResumeIntoHistory: true,
@@ -148,8 +181,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         }
       : undefined,
     resumeQuotaWait: undefined,
-    // The Host has no Orca worker dispatch or scheduled remote teammate quota waits.
-    workerInputs: undefined,
+    workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
     // The Node Host does not manage local subscription-account pools.
     canSwitchAccountNow: undefined,
