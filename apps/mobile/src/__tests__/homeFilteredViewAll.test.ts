@@ -5,7 +5,7 @@ import { act, createElement, Fragment, useEffect, useState, type Dispatch, type 
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { getRemoteSessionPreviewCollapse } from '@cindy/maker-shared/session-list';
+import { getRemoteSessionPreviewCollapse, type RemoteAutomationSessionGroup } from '@cindy/maker-shared/session-list';
 import { createHomeSearchSessionFilter } from '@/session/conversationSearch';
 import { buildMobileHomePresentation, type MobileHomeProjectGroup, type MobileHomeSessionLike } from '@/session/mobileHome';
 import { getHomeViewSession, useRetainedHomeState } from '@/session/homeViewSession';
@@ -178,4 +178,71 @@ it('keeps project navigation for an unfiltered list and for project search', () 
   const search = openProjectAction(true, project);
   search.action(project, true);
   expect(search.guardedPush).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ search: '1' }) }));
+});
+
+// #4605 review / unit: View all must keep an automation group's filtered runs.
+// Minimal failure: six matching runs and one older run with the same group key.
+it('expands filtered automation runs in place without adding excluded runs', () => {
+  const now = Date.now();
+  const make = (id: string, daysAgo: number): MobileHomeSessionLike => {
+    const date = new Date(now - daysAgo * 86400000).toISOString();
+    return {
+      id, title: '[Schedule] Daily', source: 'scheduler', agentKind: 'codex', model: 'x', status: 'active',
+      createdAt: date, updatedAt: date, userSendAt: date, deviceLinkDeviceId: 'dev-a',
+      deviceLinkDeviceName: 'Studio', workingDir: '/repo', workspaceKind: 'project',
+    };
+  };
+  const sessions = [...Array.from({ length: 6 }, (_, index) => make(`match-${index}`, 2)), make('too-old', 10)];
+  const project = buildMobileHomePresentation({
+    sessions, searchQuery: '', statusFilter: 'active', now,
+    sessionFilter: createHomeSearchSessionFilter([{ deviceId: 'dev-a', deviceName: 'Studio', reachable: false }],
+      { agentKind: 'codex', lastActivity: '3d', status: 'active' }, now, { projects: 'all' }),
+  }).projects[0]!;
+  const group = project.sessions[0]!.automationGroup!;
+  expect(group.items.map(item => item.session.id).sort()).toEqual(
+    Array.from({ length: 6 }, (_, index) => `match-${index}`).sort(),
+  );
+  expect(getRemoteSessionPreviewCollapse(group.items, { limit: 5, nowMs: now }).hiddenCount).toBe(1);
+
+  const guardedPush = vi.fn();
+  let expanded: string[] = [];
+  const setExpandedSearchAutomationGroups = (update: (current: string[]) => string[]) => { expanded = update(expanded); };
+  const code = ts.transpileModule(`const action = ${initializer('openAutomationGroup')};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const createAction = (filtered: boolean) => new Function('useCallback', 'guardedPush', 't', 'filterWithoutQuery', 'runDisclosure',
+    'setExpandedSearchAutomationGroups', 'remoteSessionStore', 'deviceDisplayName', 'setError', `${code}\nreturn action;`)(
+    (callback: unknown) => callback, guardedPush, (key: string) => key, filtered, (apply: () => void) => apply(),
+    setExpandedSearchAutomationGroups, { getSessionDeviceId: () => 'dev-a' }, () => 'Studio', vi.fn(),
+  ) as (group: RemoteAutomationSessionGroup) => void;
+  createAction(true)(group);
+  expect(guardedPush).not.toHaveBeenCalled();
+  expect(expanded).toEqual([group.key]);
+
+  const children = source.statements.find((node): node is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'AutomationGroupChildren');
+  let limitExpression = '';
+  function visit(node: ts.Node) {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'limit') limitExpression = node.initializer.getText(source);
+    ts.forEachChild(node, visit);
+  }
+  if (children) visit(children);
+  const limit = new Function('expandedFilteredAutomationGroups', 'group', 'PROJECT_PREVIEW_LIMIT',
+    `return (${limitExpression});`)(new Set(expanded), group, 5);
+  const visible = getRemoteSessionPreviewCollapse(group.items, { limit, nowMs: now });
+  expect(visible.hiddenCount).toBe(0);
+  expect(visible.visibleItems.map(item => item.session.id).sort()).toEqual(group.items.map(item => item.session.id).sort());
+
+  const estimate = source.statements.find((node): node is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'estimateHomeProjectChildHeight');
+  limitExpression = '';
+  if (estimate) visit(estimate);
+  const estimatedLimit = new Function('expandedFilteredAutomationGroups', 'group', 'PROJECT_PREVIEW_LIMIT',
+    `return (${limitExpression});`)(new Set(expanded), group, 5);
+  expect(estimatedLimit).toBe(limit);
+
+  createAction(false)(group);
+  expect(guardedPush).toHaveBeenCalledWith(expect.objectContaining({
+    pathname: '/devices/[deviceId]', params: expect.objectContaining({ automationGroupKey: group.baseKey }),
+  }));
 });

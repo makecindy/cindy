@@ -235,10 +235,12 @@ import {
 } from '@/scheduler/remoteScheduleEvents';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
 import {
+  cachedHomeSearchOrigins,
   conversationSearchAllowsLocalWrites,
   conversationSearchOriginsFromDeviceModels,
   createHomeSearchSessionFilter,
   listConversationSearchProjects,
+  scopedConversationSearchOrigins,
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch, useConversationSearchStatusFilter } from '@/session/useConversationSearch';
@@ -457,12 +459,13 @@ function estimateHomeProjectChildHeight(
   item: RemoteSessionListItem,
   expandedAutomationGroups: ReadonlySet<string>,
   textMode: boolean,
+  expandedFilteredAutomationGroups: ReadonlySet<string>,
 ): number {
   const rowHeight = estimateHomeSessionRowHeight(item, textMode);
   const group = item.automationGroup;
   if (!group || !expandedAutomationGroups.has(group.key)) return rowHeight;
   const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
-    limit: PROJECT_PREVIEW_LIMIT,
+    limit: expandedFilteredAutomationGroups.has(group.key) ? group.items.length : PROJECT_PREVIEW_LIMIT,
     isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
   });
   const childrenHeight = visibleItems.reduce(
@@ -549,6 +552,8 @@ export interface MobileHomeProps {
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
+const EMPTY_AUTOMATION_EXPANSION: ReadonlySet<string> = new Set();
+const FilteredAutomationExpansionContext = createContext<ReadonlySet<string>>(EMPTY_AUTOMATION_EXPANSION);
 /** Nested automation rows share their owning list's scroll invalidation. */
 export const HomeListViewportContext = createContext<{
   scrollY: SharedValue<number>;
@@ -982,6 +987,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [collapsedProjectKeys, setCollapsedProjectKeys] = useRetainedHomeState<string[]>(viewSession, 'collapsedProjectKeys', [],
     (next) => saveHomeCollapse({ collapsedProjectKeys: next }));
   const [expandedSearchProjects, setExpandedSearchProjects] = useRetainedHomeState<string[]>(viewSession, 'expandedSearchProjects', []);
+  const [expandedSearchAutomationGroups, setExpandedSearchAutomationGroups] = useRetainedHomeState<string[]>(viewSession, 'expandedSearchAutomationGroups', []);
   const [pinnedCollapsed, setPinnedCollapsed] = useRetainedHomeState(viewSession, 'pinnedCollapsed', false,
     (next) => saveHomeCollapse({ pinnedCollapsed: next }));
   // 已展开的自动化组 key(页面级 state:SectionList 虚拟化回收行组件时展开态不丢)。
@@ -2456,28 +2462,47 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       unresponsiveDeviceIds: unresponsiveDevices,
     },
   ), [deviceModels, selectedDeviceId, unresponsiveDevices]);
+  const cachedSearchOrigins = useMemo(() => cachedHomeSearchOrigins(
+    excludeOrcaWorkerSessions(sessions), deviceModels, {
+      directoryPending: !hasSyncedOnce && !directoryBudgetObservedExpired,
+      selectedDeviceId,
+      revokedDeviceIds: revokedDevices,
+    },
+  ), [sessions, deviceModels, hasSyncedOnce, directoryBudgetObservedExpired, selectedDeviceId, revokedDevices]);
+  const homeSearchOrigins = useMemo(() => [...searchOrigins, ...cachedSearchOrigins], [searchOrigins, cachedSearchOrigins]);
   const searchProjects = useMemo(
     () => listConversationSearchProjects(
       excludeOrcaWorkerSessions(sessions),
-      new Set(searchOrigins.map((origin) => origin.deviceId)),
+      new Set(homeSearchOrigins.map((origin) => origin.deviceId)),
       projectAliases,
     ),
-    [searchOrigins, sessions, projectAliases],
+    [homeSearchOrigins, sessions, projectAliases],
   );
   const indexedSearch = useConversationSearch({
     enabled: true,
     retainedState: viewSession,
     origins: searchOrigins,
-    projects: deviceIdentityCacheReady ? searchProjects : undefined,
+    projects: searchProjects,
+    projectsReady: deviceIdentityCacheReady && hasSyncedOnce,
     projectAliases,
     pluginSources: pluginFilter,
   });
   const searchQuery = indexedSearch.query;
   const normalizedSearchQuery = searchQuery.trim();
+  const scopedCachedOrigins = useMemo(() => scopedConversationSearchOrigins(
+    cachedSearchOrigins, indexedSearch.projectSelection, searchProjects,
+  ), [cachedSearchOrigins, indexedSearch.projectSelection, searchProjects]);
   const filterWithoutQuery = !normalizedSearchQuery && indexedSearch.activeFilterCount > 0;
   useEffect(() => {
     if (!filterWithoutQuery) setExpandedSearchProjects(current => current.length ? [] : current);
   }, [filterWithoutQuery, setExpandedSearchProjects]);
+  useEffect(() => {
+    if (!filterWithoutQuery) setExpandedSearchAutomationGroups(current => current.length ? [] : current);
+  }, [filterWithoutQuery, setExpandedSearchAutomationGroups]);
+  const expandedFilteredAutomationGroups = useMemo(
+    () => filterWithoutQuery ? new Set(expandedSearchAutomationGroups) : EMPTY_AUTOMATION_EXPANSION,
+    [filterWithoutQuery, expandedSearchAutomationGroups],
+  );
   const searchFilterTick = useHomeFilterClock(
     filterWithoutQuery && indexedSearch.lastActivityFilter !== 'all' && screenFocused && active,
   );
@@ -2487,10 +2512,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       agentKind: indexedSearch.agentFilter,
       lastActivity: indexedSearch.lastActivityFilter,
       status: searchStatusFilter,
-    }, searchFilterTick || Date.now(), { owned: sharedSearchOwners, projects: indexedSearch.projectSelection })
+    }, searchFilterTick || Date.now(), {
+      owned: sharedSearchOwners, projects: indexedSearch.projectSelection, cachedOrigins: scopedCachedOrigins,
+    })
     : undefined,
   [filterWithoutQuery, indexedSearch.scopedOrigins, indexedSearch.agentFilter,
-    indexedSearch.lastActivityFilter, indexedSearch.projectSelection, sharedSearchOwners, searchStatusFilter, searchFilterTick]);
+    indexedSearch.lastActivityFilter, indexedSearch.projectSelection, sharedSearchOwners, scopedCachedOrigins, searchStatusFilter, searchFilterTick]);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const homeStatusVersion = useRemoteHomeStatusVersion();
   const searchFilterA11y = t('devices.list.search.filterAria', {
@@ -3779,11 +3806,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       current.includes(key) ? current.filter((item) => item !== key) : [...current, key]), { nested: true });
   }, [runDisclosure]);
 
-  // 自动化组「查看全部 N 次运行」:与项目组「查看全部」一致,进入该任务的专属列表页
-  // (设备详情页的自动化任务作用域模式),不在列表里原地铺开。
+  // With active search filters, keep the filtered Home projection when expanding runs.
   const openAutomationGroup = useCallback((group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }) => {
     const session = group.items[0]?.session as RemoteSession | undefined;
     if (!session) return;
+    if (filterWithoutQuery) {
+      runDisclosure(() => setExpandedSearchAutomationGroups(current =>
+        current.includes(group.key) ? current : [...current, group.key]), { nested: true });
+      return;
+    }
     // 设备解析与 openSession 同口径:可达优先(canonicalDeviceId),回退物理 id / store 索引。
     const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? remoteSessionStore.getSessionDeviceId(session.id);
     if (!deviceId) {
@@ -3807,7 +3838,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         automationSessionIds: JSON.stringify(group.sessionIds),
       },
     });
-  }, [guardedPush, t]);
+  }, [filterWithoutQuery, guardedPush, runDisclosure, setExpandedSearchAutomationGroups, t]);
 
   // 置顶组与项目组一致:点表头收起/展开,共用同一条收起动画。
   const togglePinned = useCallback(() => {
@@ -4174,6 +4205,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   })).values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId)), [homeSessions, selectedDeviceId]);
   const homeListContent = (
     <HomeRowDisplayContext.Provider value={rowDisplay}>
+    <FilteredAutomationExpansionContext.Provider value={expandedFilteredAutomationGroups}>
     <HomeListViewportContext.Provider value={childViewport}>
     <ListDisclosureScope controller={disclosure.controller}>
       <SectionList
@@ -4489,6 +4521,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       />
     </ListDisclosureScope>
     </HomeListViewportContext.Provider>
+    </FilteredAutomationExpansionContext.Provider>
     </HomeRowDisplayContext.Provider>
   );
   const homeListNode = <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>;
@@ -5439,10 +5472,11 @@ function ProjectRow({
   const prepareDisclosure = useDisclosurePrepare();
   const [windowAnchor, setWindowAnchor] = useState(0);
   const projectLayoutRevision = useSharedValue(0);
+  const expandedFilteredAutomationGroups = useContext(FilteredAutomationExpansionContext);
   const estimatedChildHeights = useMemo(() => {
     const expandedKeys = new Set(expandedAutomationGroups);
-    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode));
-  }, [expandedAutomationGroups, homeStatusVersion, textMode, visibleSessions]);
+    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, expandedFilteredAutomationGroups));
+  }, [expandedAutomationGroups, expandedFilteredAutomationGroups, homeStatusVersion, textMode, visibleSessions]);
   const estimatedChildOffsets = useMemo(
     () => buildHomeProjectChildOffsets(estimatedChildHeights),
     [estimatedChildHeights],
@@ -6464,8 +6498,7 @@ function HomeSessionRowShell({ children, group, style }: { children: ReactNode; 
 /**
  * 自动化组展开后的子运行列表:与项目组同一交互模式 —— 默认只显示前 N 条
  * (限量与 PROJECT_PREVIEW_LIMIT 一致,24h 活动 / 需关注 / 运行中的条目豁免不折叠),
- * 有隐藏行时显示「查看全部 N 次运行」,点击进入该任务的专属列表页
- * (设备详情页的自动化任务作用域模式)。
+ * 有隐藏行时显示「查看全部 N 次运行」;筛选时在首页展开,否则进入任务专属列表页。
  */
 function AutomationGroupChildren({
   childTestID,
@@ -6500,9 +6533,10 @@ function AutomationGroupChildren({
   // 折叠豁免要命令式读子会话运行态,而父行(HomeSessionRow)已 memo 化、不再逐 emit
   // 重渲染——只订阅首页状态版本感知运行态变化,普通文本 token 不再惊动整组。
   useRemoteHomeStatusVersion();
+  const expandedFilteredAutomationGroups = useContext(FilteredAutomationExpansionContext);
   // 与项目组同一套折叠豁免(24h 活动 / 需关注 / 运行中),见共享层注释。
   const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
-    limit: PROJECT_PREVIEW_LIMIT,
+    limit: expandedFilteredAutomationGroups.has(group.key) ? group.items.length : PROJECT_PREVIEW_LIMIT,
     isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
   });
   const hasViewAllRow = hiddenCount > 0 && !!onOpenGroup;

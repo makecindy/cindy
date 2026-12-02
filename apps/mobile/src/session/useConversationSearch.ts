@@ -45,6 +45,7 @@ export function useConversationSearch({
   retainedState,
   lockedWorkingDirs,
   projects,
+  projectsReady = true,
   projectAliases,
   pluginSources,
 }: {
@@ -53,6 +54,7 @@ export function useConversationSearch({
   retainedState?: HomeViewSession;
   lockedWorkingDirs?: string[] | null;
   projects?: readonly ConversationSearchProjectOption[];
+  projectsReady?: boolean;
   projectAliases?: ProjectAliasDisplayIndex;
   pluginSources?: PluginSessionFilter;
 }): {
@@ -118,9 +120,9 @@ export function useConversationSearch({
   );
 
   useEffect(() => {
-    if (!projects) return;
+    if (!projects || !projectsReady) return;
     setProjectSelection((current) => reconcileConversationSearchProjectSelection(current, visibleProjectKeys));
-  }, [projects, visibleKey, visibleProjectKeys]);
+  }, [projects, projectsReady, visibleKey, visibleProjectKeys]);
 
   const workingDirs = useMemo(
     () => conversationSearchWorkingDirs({ lockedWorkingDirs: lockedDirs }),

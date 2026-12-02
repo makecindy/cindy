@@ -92,6 +92,30 @@ export function conversationSearchOriginsFromDeviceModels(
   }));
 }
 
+/** Local-only origins for rows already in Home while its device directory is pending. */
+export function cachedHomeSearchOrigins(
+  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>[],
+  devices: readonly ConversationSearchDeviceModel[],
+  options: { directoryPending: boolean; selectedDeviceId?: string | null; revokedDeviceIds: ReadonlySet<string> },
+): ConversationSearchDeviceOrigin[] {
+  if (!options.directoryPending) return [];
+  const knownDevices = new Set(devices.map(device => device.deviceId));
+  const origins = new Map<string, ConversationSearchDeviceOrigin>();
+  for (const session of sessions) {
+    const physicalId = session.deviceLinkDeviceId;
+    const deviceId = session.canonicalDeviceId ?? physicalId;
+    if (!deviceId || isSharedTaskPeer(physicalId)) continue;
+    if (options.selectedDeviceId && options.selectedDeviceId !== deviceId) continue;
+    // A known but excluded device may have been revoked or had remote control disabled.
+    if (knownDevices.has(deviceId) || options.revokedDeviceIds.has(deviceId)
+      || (physicalId && (knownDevices.has(physicalId) || options.revokedDeviceIds.has(physicalId)))) continue;
+    if (!origins.has(deviceId)) origins.set(deviceId, {
+      deviceId, deviceName: session.deviceLinkDeviceName ?? null, reachable: false,
+    });
+  }
+  return [...origins.values()];
+}
+
 export interface SearchConversationsAcrossDevicesDeps {
   projectAliases?: ProjectAliasDisplayIndex;
   invoke: ConversationSearchInvoke;
@@ -515,9 +539,14 @@ export function createHomeSearchSessionFilter(
   origins: readonly ConversationSearchDeviceOrigin[],
   filters: Pick<NonNullable<ConversationSearchRequest['filters']>, 'agentKind' | 'lastActivity' | 'status'>,
   now: number,
-  sharing: { owned?: readonly SharedTaskListItem[]; projects: ConversationSearchProjectSelection },
+  sharing: {
+    owned?: readonly SharedTaskListItem[];
+    projects: ConversationSearchProjectSelection;
+    /** Already project-scoped and local only; never used for remote search. */
+    cachedOrigins?: readonly ConversationSearchDeviceOrigin[];
+  },
 ): (session: MobileHomeSessionLike) => boolean {
-  const filtersByDevice = new Map(origins.map(({ deviceId, workingDirs }) => [
+  const filtersByDevice = new Map([...origins, ...(sharing.cachedOrigins ?? [])].map(({ deviceId, workingDirs }) => [
     deviceId, createConversationSearchSessionFilter({ ...filters, workingDirs }, now),
   ]));
   const sharedFilter = sharing.projects === 'all'

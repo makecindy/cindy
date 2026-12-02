@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cachedHomeSearchOrigins,
   cachedSessionForSearchResult,
   conversationSearchActiveFilterCount,
   conversationSearchAllowsLocalWrites,
@@ -151,6 +152,68 @@ it('keeps only the matching sessions in grouped Home with an empty search field'
     query: 'needle', filters: { ...filters, workingDirs: origin.workingDirs },
   }, sessions).results.map((item) => item.session.id)).toEqual(['match']);
   expect(buildMobileHomePresentation(options).overview.all).toBe(sessions.length);
+});
+
+// #4605 review / unit: Home may show account-scoped cached sessions before the
+// device directory has returned. Existing origin tests start with a device list.
+// Minimal failure: a cached matching row, no live origin, and an active filter.
+it('filters visible cached Home sessions while the device directory is pending', () => {
+  const now = Date.UTC(2026, 11, 2);
+  const recent = new Date(now - 2 * 86_400_000).toISOString();
+  const old = new Date(now - 10 * 86_400_000).toISOString();
+  const sessions = [
+    session({ id: 'match', title: 'match', agentKind: 'codex', updatedAt: recent, userSendAt: recent }),
+    session({ id: 'engine', title: 'engine', agentKind: 'cc', updatedAt: recent, userSendAt: recent }),
+    session({ id: 'archived', title: 'archived', agentKind: 'codex', status: 'archived', updatedAt: recent, userSendAt: recent }),
+    session({ id: 'old', title: 'old', agentKind: 'codex', updatedAt: old, userSendAt: old }),
+  ];
+  const result = buildMobileHomePresentation({
+    sessions,
+    selectedDeviceId: 'dev-a',
+    searchQuery: '',
+    statusFilter: 'all',
+    sessionFilter: createHomeSearchSessionFilter([], { agentKind: 'codex', status: 'active', lastActivity: '3d' }, now, {
+      projects: 'all',
+      cachedOrigins: [{ deviceId: 'dev-a', deviceName: 'Studio', reachable: false }],
+    }),
+  });
+  expect(result.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(['match']);
+});
+
+// #4605 review / unit: local cache fallback must preserve device and project
+// scope and must not turn known revoked/disabled peers into search origins.
+it('scopes pending cached devices without reviving known hard-cleared devices', () => {
+  const sessions = [
+    session({ id: 'a', title: 'A', agentKind: 'codex' }),
+    session({ id: 'other-project', title: 'Other project', agentKind: 'codex', workingDir: '/other' }),
+    session({ id: 'b', title: 'B', agentKind: 'codex', deviceLinkDeviceId: 'dev-b' }),
+    session({ id: 'disabled', title: 'Disabled', agentKind: 'codex', deviceLinkDeviceId: 'disabled' }),
+    session({ id: 'revoked', title: 'Revoked', agentKind: 'codex', deviceLinkDeviceId: 'revoked' }),
+    session({ id: 'marked', title: 'Marked', agentKind: 'codex', deviceLinkDeviceId: 'marked' }),
+    session({ id: 'offline', title: 'Offline', agentKind: 'codex', deviceLinkDeviceId: 'offline' }),
+  ];
+  const devices = [
+    { deviceId: 'disabled', name: 'Disabled', canOpen: false, state: 'remote_disabled' as const },
+    { deviceId: 'revoked', name: 'Revoked', canOpen: false, state: 'access_revoked' as const },
+    { deviceId: 'offline', name: 'Offline', canOpen: false, state: 'offline' as const },
+  ];
+  const cacheOptions = { directoryPending: true, revokedDeviceIds: new Set(['marked']) };
+  const cached = cachedHomeSearchOrigins(sessions, devices, cacheOptions);
+  expect(cached.map(origin => origin.deviceId).sort()).toEqual(['dev-a', 'dev-b']);
+  expect(cachedHomeSearchOrigins(sessions, devices, { ...cacheOptions, selectedDeviceId: 'dev-a' })
+    .map(origin => origin.deviceId)).toEqual(['dev-a']);
+  expect(cachedHomeSearchOrigins(sessions, devices, { ...cacheOptions, directoryPending: false })).toEqual([]);
+
+  const liveOrigins = conversationSearchOriginsFromDeviceModels(devices);
+  expect(liveOrigins.map(origin => origin.deviceId)).toEqual(['offline']);
+  const projects = listConversationSearchProjects(sessions, new Set([...liveOrigins, ...cached].map(origin => origin.deviceId)));
+  const selection = ['dev-a:/repo'];
+  const filtered = createHomeSearchSessionFilter(scopedConversationSearchOrigins(liveOrigins, selection, projects),
+    { agentKind: 'codex', status: 'active' }, Date.now(), {
+      projects: selection, cachedOrigins: scopedConversationSearchOrigins(cached, selection, projects),
+    });
+  const home = buildMobileHomePresentation({ sessions, searchQuery: '', statusFilter: 'all', sessionFilter: filtered });
+  expect(home.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(['a']);
 });
 
 describe('searchConversationsAcrossDevices', () => {
