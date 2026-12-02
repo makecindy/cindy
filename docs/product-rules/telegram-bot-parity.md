@@ -8,6 +8,22 @@
 > `apps/desktop/src/main/mcp-integrations/**/groupHistoryMcpServer*`、
 > `apps/desktop/src/main/hook-control/manager.ts`
 
+2026-11-28 个人 Telegram 旧 Pi 任务模型失配回执（#2141，PR #13781）：个人 bot 已建立的任务在下一条消息
+派发前按任务实际持久化路由查授权（`im/shared/turnRunner.ts` 的派发前检查、冷接线补查与队列派发三处）。
+当任务记录的供应商已连接、仍服务该任务的 agent，但不再提供该任务保存的模型（`im/shared/authCheck.ts`
+显式路由的 `explicit-invalid` 判定）时，本轮照旧拒绝、不调用模型，但保留原任务：模型、来源、权限档与
+SDK 上下文原样不动，任务仍为 active，不自动换模型、不建新任务。个人 Telegram 对 Pi 任务的这类拒绝改用
+新回执 `imBot.text.telegram.agent.authMissing.modelUnavailable`，点名供应商与任务模型，指引两条既有
+显式操作：`/model` 为本任务重选受支持模型（模型选择卡照旧），或 `/new` 按渠道当前默认另起新任务（沿用
+本表 `/new` 共同不变量；旧任务归档保留原模型与上下文，新任务不带旧 SDK 上下文）。回执只发给可自行换
+上下文的轮次：发送者须是经 main 核验的主人本人（`requesterIsOwner === true`），且该轮不是接管
+（attached）、不是伙伴专线（bot-owned）、不是通知回复；这些轮次与其余个人 IM 渠道沿用既有缺授权提示。
+跟随渠道默认的任务按切换后的新默认路由查授权（跟随没生效时按实际路由补查），新默认可用时不触发本回执。
+文案分支只在个人 Telegram 的 `im/telegram/uiText.ts`；官方 hook 的文案与既有裁决（2026-09-09 /
+2026-10-13 条）不变，其它个人渠道的文案包不消费新字段。回归：
+`im/telegram/__tests__/legacyPiRecovery.test.ts`（合成会话、内存 SQLite、stub Telegram 传输：失配拒绝
+保留原任务 → `/model` 出卡 → `/new` 归档旧任务并按渠道默认建新任务）。
+
 2026-11-13 统一提问：普通中断式与 `delivery: async` 共用 Telegram inline keyboard 卡片。
 群里发起的问题留在原群/话题，只接受该轮原提问者点选或引用回复；不转私聊，不允许其他
 成员或个人 bot 账号本人代答。单题单选/文字直接提交，多题/多选填好后提交；不预选，不提交
