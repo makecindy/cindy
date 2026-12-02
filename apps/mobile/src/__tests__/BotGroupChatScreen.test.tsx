@@ -50,6 +50,7 @@ const h = vi.hoisted(() => ({
   }>(),
   inputFocus: vi.fn(),
   inputBlur: vi.fn(),
+  keyboardDismiss: vi.fn(),
   inputFocused: false,
   keyboardVisible: false,
   inputs: {} as Record<string, any>,
@@ -190,7 +191,7 @@ vi.mock('react-native', () => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
     BackHandler: { addEventListener: (_event: string, fn: () => boolean) => { h.hardwareBack = fn; return { remove() {} }; } },
-    Keyboard: { dismiss: () => {}, isVisible: () => h.keyboardVisible },
+    Keyboard: { dismiss: h.keyboardDismiss, isVisible: () => h.keyboardVisible },
     AccessibilityInfo: {
       isScreenReaderEnabled: () => Promise.resolve(h.screenReader),
       addEventListener: (_event: string, listener: (enabled: boolean) => void) => {
@@ -482,7 +483,6 @@ import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
-import { resetMobileBotGroupMentionRecencyForTests } from '@/session/botGroupMentionRecency';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
@@ -573,7 +573,6 @@ beforeEach(() => {
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
-  resetMobileBotGroupMentionRecencyForTests();
   h.management = null;
   h.cloudRows = null;
   h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
@@ -1035,6 +1034,23 @@ describe('group timeline', () => {
     expect(byId('botGroup.jumpToLatest')).toBeNull();
     h.scrollToEnd.mockClear();
     await act(async () => h.scroll.onContentSizeChange(400, 2100));
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  });
+
+  it('keeps following initial content growth across intermediate layout scroll events on open', async () => {
+    await render();
+    h.scrollToEnd.mockClear();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(400, 2000);
+    });
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    // An intermediate native scroll sample before scrollToEnd settles must not unpin initial tail follow.
+    await act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: 0 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } }));
+    h.scrollToEnd.mockClear();
+    await act(async () => h.scroll.onContentSizeChange(400, 2600));
     expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
   });
 
@@ -1865,11 +1881,11 @@ describe('group composer', () => {
     expect(node.textContent).toContain('好的，我看看');
   });
 
-  it('offers 所有人 first, inserts a picked teammate and sends the resolved mentions', async () => {
-    await render(group({ openPlan: null }));
+  it('lists legacy local buddies before 所有人 and sends the picked buddy', async () => {
+    await render(parseBotGroupChatData(group({ openPlan: null }))!);
     await type('请 @');
     const options = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map((entry) => entry.getAttribute('data-testid'));
-    expect(options).toEqual(['botGroup.mention.all', 'botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman']);
+    expect(options).toEqual(['botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
     await click('botGroup.mention.abu');
     expect(h.row.value).toBe('请 @阿布 ');
     await type('请 @阿布 写代码');
@@ -2200,15 +2216,14 @@ describe('group composer', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
   });
 
-  // Unit UI regression (bot-group-chat.md): mobile `@` picker ranks recent own mentions first
-  // (seeded from loaded own messages and updated on send), then managers with trailing role tags,
-  // companions, other humans, and sinks self. Enabled group Cindy leads all members.
-  it('orders mobile @ mention candidates by own recency, managers with role tags, companions, and sinks self', async () => {
+  it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {
     h.chat.server = true;
     const data = group({
       openPlan: null,
       serverBacked: true,
       assistantEnabled: true,
+      supportsMentionAudiences: true,
+      allowMentionAllBots: true,
       members: [
         { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
         { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
@@ -2227,48 +2242,46 @@ describe('group composer', () => {
     await render(data, 'ready', undefined, '');
     await type('@');
     const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
-    expect(optionIds()).toEqual([
-      'botGroup.mention.all',
+    const expectedOrder = [
+      'botGroup.mention.allBots',
       'botGroup.mention.cindy',
-      'botGroup.mention.h-alice',
-      'botGroup.mention.owner-chris',
-      'botGroup.mention.admin-timon',
       'botGroup.mention.bot-mine',
       'botGroup.mention.bot-other',
-      'botGroup.mention.h-bob',
+      'botGroup.mention.all',
       'botGroup.mention.self-me',
-    ]);
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.h-alice',
+    ];
+    expect(optionIds()).toEqual(expectedOrder);
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
-    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.cindy')?.getAttribute('aria-label')).toBe('Cindy, groupChat.mention.groupBuddyTag');
+    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.mention.groupBuddyTag');
     expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
-    // Queue admission alone leaves the order intact; confirmed history promotes Bob.
     await type('@Bob 看看');
     await click('botGroup.composer.send');
     await type('@');
-    expect(optionIds().slice(1, 4)).toEqual(['botGroup.mention.cindy', 'botGroup.mention.h-alice', 'botGroup.mention.owner-chris']);
+    expect(optionIds()).toEqual(expectedOrder);
     await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
       createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
-    expect(optionIds().slice(0, 5)).toEqual([
-      'botGroup.mention.all',
-      'botGroup.mention.cindy',
-      'botGroup.mention.h-bob',
-      'botGroup.mention.h-alice',
-      'botGroup.mention.owner-chris',
-    ]);
+    expect(optionIds()).toEqual(expectedOrder);
     // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
     await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
     expect(optionIds()).not.toContain('botGroup.mention.cindy');
     await type('@Cindy');
     expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
+    expect(byId('botGroup.mentionDivider')).toBeNull();
   });
 
   // §9, unit: the server returns separate main and topic pages. No local send
   // has populated the picker when the user's first mention came from another device.
-  it('keeps main and topic mentions in timestamp order when switching mobile pages', async () => {
+  it('keeps roster order when main and topic messages mention different members', async () => {
     const data = group({ serverBacked: true, openPlan: null });
     const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
     const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
@@ -2280,7 +2293,7 @@ describe('group composer', () => {
     const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
       .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
       .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
-    expect(order()).toEqual(['abu', 'xiaoman', 'mimi']);
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
     await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
     await type('@');
     expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
@@ -2448,18 +2461,31 @@ describe('group attachments', () => {
     await focusComposer();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
     expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
-    // Sending waits for the upload and carries it.
+    // Sending dismisses the keyboard immediately while waiting for the upload, keeps the upload tray visible, then folds once sent.
     const photo = uploaded('att-1', 'a.jpg');
-    h.local.wait.mockImplementationOnce(async () => { await finishUpload(photo); return { failedCount: 0 }; });
+    let finishPendingUpload!: () => void;
+    h.local.wait.mockImplementationOnce(() => new Promise<{ failedCount: number }>((resolve) => {
+      finishPendingUpload = () => {
+        void finishUpload(photo).then(() => resolve({ failedCount: 0 }));
+      };
+    }));
     await act(async () => { h.row.onChangeText('看看这张'); });
-    await click('botGroup.composer.send');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    let sendPromise!: Promise<void>;
+    await act(async () => {
+      sendPromise = Promise.resolve((byId('botGroup.composer.send') as HTMLButtonElement).click());
+    });
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+    expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
+    await act(async () => { finishPendingUpload(); await sendPromise; });
     expect(h.chat.act).toHaveBeenLastCalledWith('send', {
       text: '看看这张', mentions: { all: false, botIds: [] }, clientId: 'uuid-1', attachments: [photo],
     });
     // Sent attachments leave the tray and are not reclaimed by the phone (the computer took them).
     expect(byId('botGroup.attachmentTray')).toBeNull();
-    // A delivered message folds the composer and keyboard away; a failed one keeps them (below).
-    expect(h.inputBlur).toHaveBeenCalled();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
     expect(h.local.release).toHaveBeenCalledWith(['att-1']);
     expect(h.discarded).toEqual([]);
@@ -2476,16 +2502,24 @@ describe('group attachments', () => {
     expect(byId('tray.attachment.att-2')).not.toBeNull();
     // With only an attachment the button sends, even while a round runs.
     expect(byId('botGroup.composer.stop')).toBeNull();
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
     h.chat.act.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: '', clientId: 'uuid-1', attachments: [file] }));
     expect(h.chat.act.mock.calls.at(-1)?.[1].alsoSendToMain).toBe(topic ? true : undefined);
     expect(h.alert).toHaveBeenCalledWith('groupChat.composer.sendFailed');
+    // Tapping send dismisses the keyboard immediately; the failed attachment stays on the collapsed badge and expands when refocused.
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentTray')).toBeNull();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     expect(byId('tray.attachment.att-2')).not.toBeNull();
-    // The retry is the same message.
     await act(async () => h.row.onBlur());
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    // The retry is the same message.
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1', attachments: [file] }));
     expect(byId('tray.attachment.att-2')).toBeNull();
@@ -2503,6 +2537,9 @@ describe('group attachments', () => {
     await click('botGroup.composer.send');
     expect(h.chat.act).not.toHaveBeenCalled();
     expect(h.row.value).toBe('配图');
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     await click('tray.attachment.att-3');
     expect(h.discarded).toEqual([photo]);
     expect(byId('botGroup.attachmentTray')).toBeNull();

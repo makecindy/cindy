@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
+import { createCipheriv, createHmac } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { CodexAgent } from '../../../../../../packages/maker-core/src/agents/codex/index.js';
 import { AppServerHost } from '../../../../../../packages/maker-core/src/agents/codex/app-server/host.js';
@@ -17,20 +18,67 @@ vi.mock('electron', () => ({ app: {
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 
 const binary = process.env.CINDY_TEST_CODEX_BINARY;
+// dirs::home_dir() in native Codex uses the Windows Known Folder API, so
+// HOME/USERPROFILE below cannot isolate its ~/.agents/skills discovery. Run the
+// whole test process in a disposable Windows OS profile and attest that setup;
+// never opt in from a developer profile just to bypass this precondition.
+if (binary && process.platform === 'win32' && process.env.CINDY_TEST_CODEX_ISOLATED_WINDOWS_PROFILE !== '1') {
+  throw new Error('Native Codex tests require a disposable Windows OS profile. Set CINDY_TEST_CODEX_ISOLATED_WINDOWS_PROFILE=1 only in that isolated runner.');
+}
 const diagnostics: string[] = [];
 const log: Logger['debug'] = (message, details) => {
   if (message === 'stderr' && typeof details?.line === 'string') diagnostics.push(details.line);
 };
 const logger: Logger = { trace: log, debug: log, info: log, warn: log, error: log, fatal: log, child: () => logger };
 
-// #9183: the existing v1 route smoke did not check v2 message classification.
+// Load the real host graph once during file initialization, like the static
+// CodexAgent import above. Isolate import-time storage/home access too. Each
+// native turn still has its original 60s execution budget; module compilation
+// is measured separately as collection cost, not a completed test or turn.
+const importRoot = fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-smart-import-'));
+const importHome = path.join(importRoot, 'home');
+fs.mkdirSync(importHome);
+const importHomeSpy = vi.spyOn(os, 'homedir').mockReturnValue(importHome);
+try {
+  await import('../active-catalog.js');
+  await import('../provider-route.js');
+  await import('../codex-proxy-host.desktop.js');
+  await import('../session-provider-store.js');
+} catch (error) {
+  fs.rmSync(importRoot, { recursive: true, force: true });
+  throw error;
+} finally { importHomeSpy.mockRestore(); }
+afterAll(() => { fs.rmSync(importRoot, { recursive: true, force: true }); });
+
+// Valid Fernet framing/MAC under synthetic fixed keys, never a captured session.
+// Native Codex forwards this opaquely; only the backend could decrypt it. This
+// fixture checks classification and exact forwarding, not backend decryption.
+function syntheticCiphertext(message: string): string {
+  const iv = Buffer.alloc(16, 1);
+  const cipher = createCipheriv('aes-128-cbc', Buffer.alloc(16, 2), iv);
+  const timestamp = Buffer.alloc(8);
+  timestamp.writeBigUInt64BE(1_796_198_400n);
+  const payload = Buffer.concat([Buffer.from([0x80]), timestamp, iv, cipher.update(message), cipher.final()]);
+  return Buffer.concat([payload, createHmac('sha256', Buffer.alloc(16, 3)).update(payload).digest()])
+    .toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+// #9183 / #11584: native v2 absence means encrypted, explicit [] means plaintext.
+// Previously missing-marker fixtures returned plaintext despite the actual
+// encrypted:true schema and incorrectly treated all Responses as plaintext.
 // Integration tier: real CodexAgent/app-server/catalog/proxy, synthetic loopback SSE
 // and credentials. Missing marker is the failure input; explicit [] is the control.
 // Explicit runtime opt-in; no installed binary discovery or real account access.
-describe.skipIf(!binary)('9183 original plaintext misclassification in real native smart collaboration', () => {
+describe.skipIf(!binary)('native smart collaboration preserves response encryption semantics', () => {
   it.each([{ child: 'gpt-6-astra', explicit: false, smart: false },
     ...['gpt-6-astra', 'qwen-synthetic-child'].flatMap(child => [false, true].map(explicit => ({ child, explicit, smart: true })))])('native child $child smart=$smart plaintext marker=$explicit', async ({ child: childModel, explicit, smart: smartEnabled }) => {
     diagnostics.length = 0;
+    const encryptedDelivery = smartEnabled && !explicit;
+    const portable = !encryptedDelivery || childModel === 'gpt-6-astra';
+    const task = (name: string) => {
+      const plaintext = `synthetic-9183-${name}-unique`;
+      return encryptedDelivery ? syntheticCiphertext(plaintext) : plaintext;
+    };
     fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-smart-native-'));
     const home = path.join(fixture.root, 'home');
     const codex = path.join(fixture.root, 'codex');
@@ -76,11 +124,12 @@ describe.skipIf(!binary)('9183 original plaintext misclassification in real nati
         let item: unknown;
         if (!issued.has(thread) && thread === rootThread) {
           expect(spawn).toBeTruthy();
+          if (smartEnabled) expect(spawn.parameters.properties.message.encrypted).toBe(true);
           if (thread === rootThread) expect(spawn.parameters.properties.model).toBeTruthy();
           issued.add(thread);
           item = { id: `fc-${wires.length}`, type: 'function_call', call_id: `call-${wires.length}`,
             namespace: namespace.name, name: spawn.name, ...(explicit ? { encrypted_function_args: [] } : {}), arguments: JSON.stringify({
-              message: 'synthetic-9183-first-assignment-unique',
+              message: task('first-assignment'),
               ...(spawn.parameters.properties.task_name ? { task_name: 'probe' } : {}),
               ...(spawn.parameters.properties.fork_turns ? { fork_turns: 'none' } : { fork_context: false }),
               ...(spawn.parameters.properties.model ? { model: childModel } : {}),
@@ -94,7 +143,7 @@ describe.skipIf(!binary)('9183 original plaintext misclassification in real nati
           const target = props.target ? { target: '/root/probe' } : { id: registrations[0]!.childThreadId };
           item = { id: `fc-${wires.length}`, type: 'function_call', call_id: `call-${wires.length}`,
             namespace: namespace.name, name, ...(explicit ? { encrypted_function_args: [] } : {}),
-            arguments: JSON.stringify({ ...target, message: `synthetic-9183-${name}-unique` }) };
+            arguments: JSON.stringify({ ...target, message: task(name) }) };
         } else {
           item = { id: `m-${wires.length}`, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'synthetic complete' }] };
         }
@@ -206,23 +255,37 @@ describe.skipIf(!binary)('9183 original plaintext misclassification in real nati
       expect(wires.filter(wire => wire.parent).every(wire => wire.path === '/child/responses' && wire.model === childModel && wire.effort === 'high')).toBe(true);
       const childWire = captured[0];
       expect(childWire).toBeDefined();
-      expect(JSON.stringify(childWire.input)).toContain('synthetic-9183-first-assignment-unique');
+      if (portable) expect(JSON.stringify(childWire.input)).toContain(task('first-assignment'));
+      else expect(JSON.stringify(childWire.input)).not.toContain(task('first-assignment'));
       const encrypted = (childWire.input ?? []).flatMap((x: any) => x.type === 'agent_message' ? x.content ?? [] : []).filter((x: any) => x.type === 'encrypted_content');
-      expect(encrypted).toHaveLength(0);
+      expect(encrypted).toHaveLength(encryptedDelivery && portable ? 1 : 0);
+      if (encryptedDelivery && portable) expect(encrypted[0].encrypted_content).toBe(task('first-assignment'));
       for (const name of smartEnabled ? ['send_message', 'followup_task'] as const : []) {
         nextMessage = name;
         await send();
       }
       if (smartEnabled) await vi.waitFor(() => {
         expect(failures).toEqual([]);
+        // send_message may queue while the child is idle; followup_task wakes
+        // it and can deliver both messages in one request.
+        expect(captured.length).toBeGreaterThanOrEqual(2);
         const messages = JSON.stringify(captured.map(body => body.input));
-        expect(messages).toContain('synthetic-9183-send_message-unique');
-        expect(messages).toContain('synthetic-9183-followup_task-unique');
+        for (const name of ['send_message', 'followup_task']) {
+          if (portable) expect(messages).toContain(task(name));
+          else expect(messages).not.toContain(task(name));
+        }
         expect(completions.get(registrations[0]!.childThreadId)).toBe('completed');
       }, { timeout: 20_000 });
       for (const body of captured) {
-        expect((body.input ?? []).flatMap((item: any) => item.type === 'agent_message' ? item.content ?? [] : [])
-          .filter((part: any) => part.type === 'encrypted_content')).toHaveLength(0);
+        const encryptedParts = (body.input ?? []).flatMap((item: any) => item.type === 'agent_message' ? item.content ?? [] : [])
+          .filter((part: any) => part.type === 'encrypted_content');
+        if (encryptedDelivery) {
+          // Existing non-GPT portability policy cannot decrypt native tasks and
+          // omits encrypted parts. It must never turn their bytes into plaintext.
+          if (portable) expect(encryptedParts.length).toBeGreaterThan(0);
+          else expect(encryptedParts).toHaveLength(0);
+          expect(JSON.stringify(body.input)).not.toContain('synthetic-9183-first-assignment-unique');
+        } else expect(encryptedParts).toHaveLength(0);
       }
       const before = wires.length;
       await send();
@@ -262,7 +325,9 @@ describe('9183 local bridge final delivery', () => {
         const tools = names.map(name => {
           const tool = body.tools?.find((tool: any) => (tool.function?.name ?? tool.name ?? '').endsWith(name));
           expect(tool).toBeDefined();
-          return { id: `call-${name}`, name: tool.function?.name ?? tool.name, arguments: JSON.stringify({ message: `bridge-${name}` }) };
+          const schema = tool.function?.parameters ?? tool.input_schema;
+          expect(schema.properties.message).not.toHaveProperty('encrypted');
+          return { id: `call-${name}`, name: tool.function?.name ?? tool.name, arguments: JSON.stringify({ message: `gAAAA-literal-bridge-${name}` }) };
         });
         let events: unknown[];
         if (wireProtocol === 'openai-chat') {
@@ -295,7 +360,7 @@ describe('9183 local bridge final delivery', () => {
       proxy.setCodexProxyAuthInjection('provider-oauth');
       await proxy.ensureCodexProxyReady();
       const response = await fetch(`${proxy.getCodexProxyEndpoint()}/responses`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer synthetic-placeholder', 'thread-id': 'bridge-thread' }, body: JSON.stringify({
-        model: 'gpt-6-astra', stream: true, input: [{ role: 'user', content: 'Synthetic collaboration' }], tools: [{ type: 'namespace', name: 'collaboration', tools: names.map(name => ({ type: 'function', name, parameters: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } })) }],
+        model: 'gpt-6-astra', stream: true, input: [{ role: 'user', content: 'Synthetic collaboration' }], tools: [{ type: 'namespace', name: 'collaboration', tools: names.map(name => ({ type: 'function', name, parameters: { type: 'object', properties: { message: { type: 'string', encrypted: true } }, required: ['message'] } })) }],
       }) });
       expect(response.ok).toBe(true);
       const wire = await response.text();
@@ -306,7 +371,7 @@ describe('9183 local bridge final delivery', () => {
       expect(calls.length).toBeGreaterThanOrEqual(9);
       for (const call of calls) expect(call).toMatchObject({ namespace: 'collaboration', name: expect.stringMatching(/^(spawn_agent|send_message|followup_task)$/), encrypted_function_args: [] });
       const done = events.filter(event => event.type === 'response.output_item.done').map(event => event.item);
-      expect(done.map(item => JSON.parse(item.arguments).message).sort()).toEqual(names.map(name => `bridge-${name}`).sort());
+      expect(done.map(item => JSON.parse(item.arguments).message).sort()).toEqual(names.map(name => `gAAAA-literal-bridge-${name}`).sort());
     } finally {
       proxy.unregister('bridge-task'); sessions.clearSessionProvider('bridge-task');
       await proxy.disposeCodexProxy();

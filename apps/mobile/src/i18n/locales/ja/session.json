@@ -325,6 +325,7 @@
     "nextAgentSwitch": "次から {{agent}} · {{model}} に切り替え",
     "nextModelSelection": "次のメッセージ · {{model}}",
     "createFailedTitle": "セッションの作成に失敗しました",
+    "fileUploadFailed": "「{{name}}」をアップロードできませんでした。{{reason}}",
     "createFailedDefault": "セッションの作成に失敗しました。",
     "createFailedNotice": "セッションの作成に失敗しました：{{message}}",
     "backToEdit": "編集に戻る",
@@ -403,7 +404,6 @@
     "forkConfirm": "新しいセッションを始める",
     "forkCancel": "キャンセル",
     "modelSwitchPreparation": {
-      "pending": "次のメッセージ",
       "preparing": "準備中…",
       "failed": "切り替えに失敗",
       "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"

@@ -1,4 +1,5 @@
 import { useReducer, useRef } from 'react';
+import { useModelGroupFavorites } from '@/features/model-groups/modelGroupFavorites';
 import { getModelEngineOverride, type ModelEngine } from '@/state/modelEnginePrefs';
 import { useModelFavorites, type ModelFavoriteItem } from '@/state/modelFavorites';
 import { normalizeModelConfigCopy, modelConfigCopyIdentity } from '@/state/modelConfigCopy';
@@ -13,9 +14,16 @@ export interface ModelPickerPreferenceStore {
   };
   enginesForLocation?: (agentDeviceId: string | null) => ModelPickerPreferenceStore['engines'];
   favorites: { items: readonly ModelFavoriteItem[]; store: FavoriteStore };
+  /** 仅留在本弹窗/选模草稿里的智能路由收藏副本；不写入全局 localStorage。 */
+  modelGroupFavorites?: {
+    items: readonly string[];
+    toggle(id: string): void;
+  };
   memory: ModelMemoryAccessors;
   memoryForLocation?: (agentDeviceId: string | null) => ModelMemoryAccessors;
 }
+
+const MAX_TRANSIENT_MODEL_GROUP_FAVORITES = 64;
 
 /** A picker request may read favorites, but every edit stays in its own draft. */
 export function useTransientModelPickerPreferences(
@@ -24,17 +32,27 @@ export function useTransientModelPickerPreferences(
   const localFavorites = useModelFavorites();
   const remoteFavorites = useRemoteModelFavorites(deviceId);
   const sourceFavorites = deviceId ? remoteFavorites.items : localFavorites;
+  const sourceModelGroupFavorites = useModelGroupFavorites();
   const [, refresh] = useReducer((value: number) => value + 1, 0);
   const draft = useRef({
     engines: new Map<string, ModelEngine | undefined>(),
     efforts: new Map<string, ReturnType<ModelMemoryAccessors['getEffort']>>(),
     fast: new Map<string, ReturnType<ModelMemoryAccessors['getFast']>>(),
     favorites: null as ModelFavoriteItem[] | null,
+    modelGroupFavorites: null as string[] | null,
   }).current;
   const key = (...parts: string[]) => JSON.stringify(parts);
   const favorites = () => draft.favorites ?? sourceFavorites;
+  const modelGroupFavorites = () => draft.modelGroupFavorites ?? sourceModelGroupFavorites;
   const editFavorites = (items: ModelFavoriteItem[]) => {
     draft.favorites = items;
+    refresh();
+  };
+  const toggleTransientModelGroupFavorite = (id: string) => {
+    const current = modelGroupFavorites();
+    draft.modelGroupFavorites = current.includes(id)
+      ? current.filter((item) => item !== id)
+      : [...current, id].slice(-MAX_TRANSIENT_MODEL_GROUP_FAVORITES);
     refresh();
   };
   const memoryForLocation = (agentDeviceId: string | null): ModelMemoryAccessors => ({
@@ -78,6 +96,10 @@ export function useTransientModelPickerPreferences(
     enginesForLocation,
     memory: memoryForLocation(null),
     memoryForLocation,
+    modelGroupFavorites: {
+      items: modelGroupFavorites(),
+      toggle: toggleTransientModelGroupFavorite,
+    },
     favorites: {
       items: favorites(),
       store: {

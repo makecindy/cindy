@@ -27,6 +27,7 @@ import {
   replaceChannelWorkspacePrefs,
   resolveWorkspacePrefOverrides,
   setWorkspacePref,
+  setWorkspacePrefsBatch,
   getHostWorkspacePrefsStore,
   commitHostWorkspacePrefs,
 } from '../workspacePrefsStore';
@@ -692,6 +693,40 @@ describe('workspacePrefsStore', () => {
     }
     expect(moveWorkspacePrefsToRenamed([{ from: 'p0', to: 'renamed' }])).toEqual(['feishu']);
     expect(getWorkspacePref('feishu', null, 'renamed').model).toBe('m');
+
+    // 批量投影仍逐行检查容量: 一行超限不妨碍后续清理和替换, 成功部分真实落盘。
+    expect(setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+      { teamId: null, workspace: 'p1', patch: { model: null } },
+      { teamId: null, workspace: 'replacement', patch: { model: 'm' } },
+    ])).toBe(true);
+    expect(getWorkspacePref('feishu', null, 'overflow').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'p1').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'replacement').model).toBe('m');
+    const before = fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8');
+    expect(() => setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+    ])).toThrow('too many workspace prefs entries');
+    expect(fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8')).toBe(before);
+  });
+
+  // 批量投影的整批落盘失败必须报错且保留原文件, 不能把内存中的成功误报为已提交。
+  // 最小输入: 两行变更, 原子替换失败。tier: unit, 真实临时文件, 只注入 rename 故障。
+  it('批量偏好原子替换失败时不发布任何一行', () => {
+    setWorkspacePref('telegram', null, 'repo', { model: 'old' });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('injected rename failure');
+    });
+    try {
+      expect(() => setWorkspacePrefsBatch('telegram', [
+        { teamId: null, workspace: 'repo', patch: { model: 'new' } },
+        { teamId: null, workspace: 'another', patch: { model: 'm' } },
+      ])).toThrow('injected rename failure');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(getWorkspacePref('telegram', null, 'repo').model).toBe('old');
+    expect(getWorkspacePref('telegram', null, 'another').model).toBeNull();
   });
 
   it('项目改名: 新名称下已有偏好时不覆盖; 来源偏好一并挪过去', () => {

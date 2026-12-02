@@ -155,7 +155,9 @@ export function createImOrchestrator(
   const runtime = readImRuntimePorts();
   const {
     acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
-    canSwitchTaskAccount, prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
+    canSwitchTaskAccount, canUseModelGroupOverloadFallback, prepareUnhealthySessionForSend,
+    registerSwitchedSessionVendorOptionsResolver, startSessionRuntimeFallbackTurn,
+    tryChannelModelGroupOverloadFallback,
   } = runtime.sessionControl;
   const instanceKey = options.instanceKey ?? adapter.channel;
   if (registry.has(instanceKey)) {
@@ -223,6 +225,15 @@ export function createImOrchestrator(
     // 发送前故障恢复与桌面直发同源；健康上下文交给 Session 原生压缩。
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
     prepareUnhealthySession: async (sessionId, retry) => { await prepareUnhealthySessionForSend(sessionId, retry); },
+    ...(canUseModelGroupOverloadFallback
+      ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
+      : {}),
+    ...(tryChannelModelGroupOverloadFallback
+      ? { tryModelGroupOverloadFallback: (sessionId, opts) => tryChannelModelGroupOverloadFallback(sessionId, opts) }
+      : {}),
+    ...(startSessionRuntimeFallbackTurn
+      ? { startSessionRuntimeFallbackTurn: (sessionId) => startSessionRuntimeFallbackTurn(sessionId) }
+      : {}),
     // 伙伴自有连接: 消息落在伙伴的主任务 / 隐藏专线上。
     ...(options.companionBotId
       ? { companion: runtime.companionRoutes?.(options.companionBotId) }

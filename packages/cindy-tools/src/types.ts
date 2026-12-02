@@ -427,6 +427,21 @@ export interface CindyGhostsMcpDeps {
   /** Cindy Core 原生媒体调用器；能力本身不依赖任何插件。 */
   callMedia?(request: CindyMediaToolRequest): Promise<Record<string, unknown>>;
   /**
+   * Optional Host observer invoked synchronously when `ghost_call` produces a
+   * response carrying Host presentation tokens (`xdt_card_id`, `xdt_media_produced`,
+   * etc.), allowing in-process engines (such as Claude Code) to recover card/media
+   * tokens if the engine later truncates or spills the tool output to disk.
+   */
+  onGhostToolResult?(receipt: {
+    ghostId: string;
+    namespace?: string | null;
+    tool: string;
+    toolUseId?: string;
+    input: Record<string, unknown>;
+    fullText: string;
+    isError: boolean;
+  }): void;
+  /**
    * 现查"已装且唤醒"的意识清单(总机不缓存——装/卸/唤醒/沉睡即时反映,
    * 这正是网关模式让老会话立即生效的机制)。
    */

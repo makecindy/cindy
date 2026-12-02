@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from '../operations.js';
 import type { McpAppsHost } from '../host.js';
+import { MCP_APPS_MAX_BYTES } from '../protocol.js';
 function fixture() {
   const document = { viewId: 'view', html: '<!doctype html><p>Private App content</p>',
     csp: "default-src 'none'; connect-src https://private-app.example.invalid", prefersBorder: true,
@@ -30,6 +31,19 @@ function fixture() {
   return { host, api, local, document };
 }
 describe('task-bound MCP App operations', () => {
+  // MCP Apps unit regression: support for Cindy links must leave the existing
+  // HTTPS envelope valid at the established Host size limit.
+  it('keeps the full HTTPS message budget for a Cindy-capable local frame', async () => {
+    const f = fixture();
+    const viewId = '00000000-0000-4000-8000-000000000000';
+    const message = { jsonrpc: '2.0', id: 1, method: 'ui/open-link',
+      params: { url: 'https://example.invalid/', _meta: { padding: '' } } };
+    const envelope = { op: 'message', viewId, message };
+    message.params._meta.padding = 'x'.repeat(MCP_APPS_MAX_BYTES - Buffer.byteLength(JSON.stringify(envelope)));
+    await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', viewId, { op: 'message', message },
+      f.local.openLink, { parse: () => null, open: vi.fn() })).resolves.toEqual({});
+    expect(f.api.dispatch).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', viewId, message);
+  });
   it('binds every operation to the verified caller and exact task', async () => {
     const f = fixture();
     expect(
