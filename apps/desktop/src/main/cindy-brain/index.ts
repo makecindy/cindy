@@ -631,6 +631,7 @@ import {
 } from './forgeOidcInstallConfirmBridge.js';
 import {
   abortAllGhostInstallConsentPrompts,
+  assertGhostEngineInterruptionConsent,
   obtainGhostInstallConsent,
   verifyGhostPackageApproval,
   type GhostInstallConsentDecision,
@@ -8787,11 +8788,17 @@ async function updateLocalGhostPackageLocked(
     const recheckOwner = beginGhostMutation(mutationOwner);
     recheckOwner();
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
+    assertGhostEngineInterruptionConsent(consent, previousGhost);
     runtime.stop(instanceId);
     // 等待失败表示旧进程仍可能存活；此时不能立即恢复 resident，否则会产生
     // 两份后台进程。待全部旧进程真实 exit 且本插件未再被停用/变更时自动解除启动闸。
-    await stopPluginAppInstance(instanceId);
     await stopGhostNodeRuntimeForUpdate(previousGhost);
+    try {
+      await stopPluginAppInstance(instanceId);
+    } catch (error) {
+      spawnIfResident(previousGhost);
+      throw error;
+    }
     // 用户已明确选择了这份本地真实包：同 id 可以原位替换，市场来源不是永久所有权。
     // 替换前先切断旧市场更新路由；用户状态由安装事务隔离归档，落位失败再恢复。
     const previousPageSourceKey = getPluginSessionCleanupKey(previousGhost);
@@ -9427,6 +9434,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     // No await between this last activity check and stopping the engine. A turn
     // accepted while prepareUpdate waited must defer an automatic update.
     expected.beforeRuntimeStopInLock?.();
+    assertGhostEngineInterruptionConsent(expected.consent, installed);
     runtime.stop(installedGhostStoragePart(installed));
     await stopGhostNodeRuntimeForUpdate(installed);
     // 无法确认旧进程已退出时保持停止态，不能启动第二份 resident。只有旧进程

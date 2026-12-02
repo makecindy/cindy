@@ -9279,7 +9279,9 @@
         "originLocalFolder": "로컬 폴더",
         "originSourceChanged": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요. 위에 표시된 저장소를 신뢰하는 경우에만 계속하세요.",
         "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
-        "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요."
+        "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
+        "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
+        "confirmUpdateRunningEngine": "작업 중단 후 업데이트"
       },
       "trust": {
         "official": "Cindy 공식 플러그인",
@@ -12871,6 +12873,7 @@
         "allHint": "사람만",
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
+        "groupBuddyTag": "그룹 동반자",
         "allBotsHint": "동반자만"
       },
       "composer": {

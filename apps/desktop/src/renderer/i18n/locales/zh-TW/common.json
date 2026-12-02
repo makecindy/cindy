@@ -9279,7 +9279,9 @@
         "originLocalFolder": "本機資料夾",
         "originSourceChanged": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。請確認你信任上面顯示的儲存庫後再繼續。",
         "sourceChangedIsolated": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。",
-        "marketSourceChanged": "這次更新會改為插件市場裡的版本。舊帳號和資料會隔離保留，需要重新連接帳號。"
+        "marketSourceChanged": "這次更新會改為插件市場裡的版本。舊帳號和資料會隔離保留，需要重新連接帳號。",
+        "runningEngineTasksWarning": "目前有 {{count}} 個任務正在使用此插件的引擎。更新會重啟引擎並中斷這些任務。",
+        "confirmUpdateRunningEngine": "中斷任務並更新"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -12871,6 +12873,7 @@
         "allHint": "僅真人",
         "label": "點名夥伴",
         "allBots": "所有夥伴",
+        "groupBuddyTag": "群夥伴",
         "allBotsHint": "僅夥伴"
       },
       "composer": {

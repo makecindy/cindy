@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { DeviceLinkError, REMOTE_RESOURCE_INVOKE_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import { isGhostInstallApprovalToken } from '../../shared/ghost.js';
+import { validRunningEngineTurnCount } from '../../shared/ghostInstallConsent.js';
 import type { PluginMarketDetail, PluginMarketPage } from '../../shared/pluginMarket.js';
 import { AGENT_PLUGIN_OPERATION_TIMEOUT_MS, type PluginManagementReceipt } from '../../shared/pluginManagement.js';
 import { extractIpcError } from '../../shared/ipcError.js';
@@ -203,8 +204,12 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
           }
           if (receipt.phase === 'confirmation' && receipt.consent) {
             const { requestId, ...request } = receipt.consent;
+            const warnedAboutInterruption = validRunningEngineTurnCount(request.runningEngineTurnCount) > 0;
             const confirmed = await consent({ ...request, initiator: 'agent' });
-            receipt = await receive('answer', { requestId, confirmed });
+            receipt = await receive('answer', {
+              requestId, confirmed,
+              ...(confirmed && warnedAboutInterruption ? { interruptEngineTurns: true } : {}),
+            });
           } else if (receipt.phase === 'running') {
             await setTimeout(1_000, undefined, { signal });
             receipt = await receive('operation');
