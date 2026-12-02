@@ -2658,16 +2658,46 @@ describe('GhostLibrarySlot', () => {
   it('LIBRARY_UNAVAILABLE 原样透传 retryable: true 与 reason: usage-checkpoint-io，且 writeCommit 可重试不丢 epoch', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    const driveTimers = async <T>(p: Promise<T>): Promise<T> => {
+    const driveTimers = async <T>(start: () => Promise<T>): Promise<T> => {
       let settled = false;
-      const tracked = p.finally(() => { settled = true; });
-      let ticks = 0;
-      while (!settled) {
-        if (++ticks > 1000) throw new Error('driveTimers exceeded tick budget');
-        if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
-        else await new Promise<void>((resolve) => setImmediate(resolve));
+      let wake: (() => void) | null = null;
+      const notify = () => {
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        notify();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      try {
+        const pending = start().finally(() => {
+          settled = true;
+          notify();
+        });
+        pending.catch(() => {});
+        while (!settled) {
+          if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+          else {
+            await new Promise<void>((resolve) => {
+              if (settled || vi.getTimerCount() > 0) {
+                resolve();
+                return;
+              }
+              wake = resolve;
+            });
+          }
+        }
+        return await pending;
+      } finally {
+        timeoutSpy.mockRestore();
       }
-      return tracked;
     };
     try {
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'ok' }))
@@ -2691,7 +2721,7 @@ describe('GhostLibrarySlot', () => {
       });
       try {
         // 1) write 触发 usage-checkpoint-io 透传
-        const res = await driveTimers(
+        const res = await driveTimers(() =>
           slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'x' }),
         );
         expect(res).toMatchObject({
@@ -2710,7 +2740,7 @@ describe('GhostLibrarySlot', () => {
         expect(await slot.handleLibraryRequest(GHOST_ID, {
           op: 'writeChunk', streamId: began.streamId, seq: 1, content: 'data',
         })).toMatchObject({ ok: true, accepted: 4 });
-        const commitFail = await driveTimers(
+        const commitFail = await driveTimers(() =>
           slot.handleLibraryRequest(GHOST_ID, { op: 'writeCommit', streamId: began.streamId }),
         );
         expect(commitFail).toMatchObject({
@@ -2726,7 +2756,7 @@ describe('GhostLibrarySlot', () => {
         expect(commitRetry).toMatchObject({ ok: true, op: 'writeCommit', path: 'stream-retry.txt', bytes: 4 });
 
         // 3) 目标文件自身重试耗尽（INTERNAL）同样透传 retryable: true
-        const writeExhausted = await driveTimers(
+        const writeExhausted = await driveTimers(() =>
           slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'always-locked.txt', content: 'x' }),
         );
         expect(writeExhausted).toMatchObject({
@@ -2775,18 +2805,27 @@ describe('GhostLibrarySlot', () => {
         }
         await realRename(src, dst);
       });
+      let resolveTimer!: () => void;
+      const timerScheduled = new Promise<void>((resolve) => { resolveTimer = resolve; });
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        resolveTimer();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      const pending = slot.handleLibraryRequest(GHOST_ID, {
+        op: 'write', path: 'stale-retry.txt', content: 'late',
+      });
       try {
-        let settled = false;
-        const pending = slot.handleLibraryRequest(GHOST_ID, {
-          op: 'write', path: 'stale-retry.txt', content: 'late',
-        }).finally(() => { settled = true; });
         await hitPromise;
-        let ticks = 0;
-        while (vi.getTimerCount() === 0) {
-          if (settled) throw new Error('request settled before scheduling retry timer');
-          if (++ticks > 1000) throw new Error('exceeded tick budget');
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
+        await Promise.race([
+          timerScheduled,
+          pending.then(() => { throw new Error('request settled before scheduling retry timer'); }),
+        ]);
         slot.setRelocating(GHOST_ID, true);
         await vi.advanceTimersToNextTimerAsync();
         const res = await pending;
@@ -2799,8 +2838,10 @@ describe('GhostLibrarySlot', () => {
         expect(res.ok === false && res.retryable).toBeUndefined();
         expect(fs.existsSync(target)).toBe(false);
       } finally {
+        timeoutSpy.mockRestore();
         slot.setRelocating(GHOST_ID, false);
         renameSpy.mockRestore();
+        await pending.catch(() => {});
       }
       await slot.disposeAll();
       expect(await slot.readOverviewSnapshot(GHOST_ID, root)).toBeNull();

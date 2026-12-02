@@ -1609,28 +1609,64 @@ describe('LibraryVault', () => {
     const errno = (code: string, message = code): NodeJS.ErrnoException =>
       Object.assign(new Error(message), { code });
 
-    async function driveFakeRetryTimers<T>(pending: Promise<T>): Promise<T> {
+    async function driveFakeRetryTimers<T>(start: () => Promise<T>): Promise<T> {
       let settled = false;
-      const tracked = pending.finally(() => { settled = true; });
-      let ticks = 0;
-      while (!settled) {
-        if (++ticks > 1000) throw new Error('driveFakeRetryTimers exceeded tick budget');
-        if (vi.getTimerCount() > 0) {
-          await vi.advanceTimersToNextTimerAsync();
-        } else {
-          await new Promise<void>((resolve) => setImmediate(resolve));
+      let wake: (() => void) | null = null;
+      const notify = () => {
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        notify();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+
+      try {
+        const pending = start().finally(() => {
+          settled = true;
+          notify();
+        });
+        pending.catch(() => {});
+        while (!settled) {
+          if (vi.getTimerCount() > 0) {
+            await vi.advanceTimersToNextTimerAsync();
+          } else {
+            await new Promise<void>((resolve) => {
+              if (settled || vi.getTimerCount() > 0) {
+                resolve();
+                return;
+              }
+              wake = resolve;
+            });
+          }
         }
+        return await pending;
+      } finally {
+        timeoutSpy.mockRestore();
       }
-      return tracked;
     }
 
-    async function waitForPendingTimer(isSettled: () => boolean): Promise<void> {
-      let ticks = 0;
-      while (vi.getTimerCount() === 0) {
-        if (isSettled()) throw new Error('operation settled before scheduling retry timer');
-        if (++ticks > 1000) throw new Error('waitForPendingTimer exceeded tick budget');
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
+    function watchNextFakeTimer(): { timerScheduled: Promise<void>; dispose: () => void } {
+      let resolveTimer!: () => void;
+      const timerScheduled = new Promise<void>((resolve) => { resolveTimer = resolve; });
+      const fakeSetTimeout = globalThis.setTimeout;
+      const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        resolveTimer();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      return { timerScheduled, dispose: () => spy.mockRestore() };
     }
 
     afterEach(() => {
@@ -1659,7 +1695,7 @@ describe('LibraryVault', () => {
           await realRename(src, dst);
         });
 
-        const res = await driveFakeRetryTimers(vault.write({ path: 'docs/retry.txt', content: 'recovered' }));
+        const res = await driveFakeRetryTimers(() => vault.write({ path: 'docs/retry.txt', content: 'recovered' }));
         expect(res).toMatchObject({ ok: true, path: 'docs/retry.txt', bytes: 9 });
         expect(targetAttempts).toBe(failures + 1);
         expect(assertCurrent).toHaveBeenCalledTimes(failures);
@@ -1685,7 +1721,7 @@ describe('LibraryVault', () => {
         await realRename(src, dst);
       });
 
-      const exhausted = await driveFakeRetryTimers(vault.write({ path: 'exhaust.txt', content: 'x' }));
+      const exhausted = await driveFakeRetryTimers(() => vault.write({ path: 'exhaust.txt', content: 'x' }));
       expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
       expect(attempts).toBe(7);
       expect(assertCurrent).toHaveBeenCalledTimes(6);
@@ -1743,7 +1779,7 @@ describe('LibraryVault', () => {
         await realRename(src, dst);
       });
 
-      const committed = await driveFakeRetryTimers(vault.writeCommit({ streamId: begin.streamId }));
+      const committed = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
       expect(committed).toMatchObject({ ok: true, path: 'stream/item.bin', bytes: 5 });
       expect(stageAttempts).toBe(3);
       expect(publishAttempts).toBe(3);
@@ -1774,7 +1810,7 @@ describe('LibraryVault', () => {
             }
             await realUnlink(p);
           });
-          const r = await driveFakeRetryTimers(vault.delete({ path: 'dir/a.txt' }));
+          const r = await driveFakeRetryTimers(() => vault.delete({ path: 'dir/a.txt' }));
           expect(r).toEqual({ ok: true, path: 'dir/a.txt', existed: true });
           expect(attempts).toBe(3);
           expect(assertCurrent).toHaveBeenCalledTimes(2);
@@ -1789,7 +1825,7 @@ describe('LibraryVault', () => {
             }
             await realRm(p, opts);
           });
-          const r = await driveFakeRetryTimers(vault.delete({ path: 'dir', recursive: true }));
+          const r = await driveFakeRetryTimers(() => vault.delete({ path: 'dir', recursive: true }));
           expect(r).toEqual({ ok: true, path: 'dir', existed: true });
           expect(attempts).toBe(3);
           expect(assertCurrent).toHaveBeenCalledTimes(2);
@@ -1804,7 +1840,7 @@ describe('LibraryVault', () => {
             }
             await realRename(src, dst);
           });
-          const r = await driveFakeRetryTimers(vault.rename({ from: 'dir/a.txt', to: 'dir/b.txt', overwrite: true }));
+          const r = await driveFakeRetryTimers(() => vault.rename({ from: 'dir/a.txt', to: 'dir/b.txt', overwrite: true }));
           expect(r).toEqual({ ok: true, from: 'dir/a.txt', to: 'dir/b.txt' });
           expect(attempts).toBe(3);
           expect(assertCurrent).toHaveBeenCalledTimes(2);
@@ -1830,7 +1866,7 @@ describe('LibraryVault', () => {
             }
             await realUnlink(p);
           });
-          const r = await driveFakeRetryTimers(vault.rename({ from: 'dir/a.txt', to: 'dir/c.txt' }));
+          const r = await driveFakeRetryTimers(() => vault.rename({ from: 'dir/a.txt', to: 'dir/c.txt' }));
           expect(r).toEqual({ ok: true, from: 'dir/a.txt', to: 'dir/c.txt' });
           expect(linkAttempts).toBe(3);
           expect(unlinkAttempts).toBe(3);
@@ -1860,21 +1896,27 @@ describe('LibraryVault', () => {
         await realRename(src, dst);
       });
 
-      let writeSettled = false;
-      const pendingWrite = vault.write({ path: 'aborted.txt', content: 'should-not-land' }).finally(() => {
-        writeSettled = true;
-      });
-      await firstFailure;
-      await waitForPendingTimer(() => writeSettled);
-      const pendingInvalidate = vault.invalidate(false);
-      await vi.advanceTimersToNextTimerAsync();
-      const res = await pendingWrite;
-      await pendingInvalidate;
+      const timerWatch = watchNextFakeTimer();
+      const pendingWrite = vault.write({ path: 'aborted.txt', content: 'should-not-land' });
+      try {
+        await firstFailure;
+        await Promise.race([
+          timerWatch.timerScheduled,
+          pendingWrite.then(() => { throw new Error('write settled before scheduling retry timer'); }),
+        ]);
+        const pendingInvalidate = vault.invalidate(false);
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pendingWrite;
+        await pendingInvalidate;
 
-      expect(attempts).toBe(1);
-      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
-      expect(res.ok === false && res.retryable).toBeUndefined();
-      expect(fs.existsSync(target)).toBe(false);
+        expect(attempts).toBe(1);
+        expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+        expect(res.ok === false && res.retryable).toBeUndefined();
+        expect(fs.existsSync(target)).toBe(false);
+      } finally {
+        timerWatch.dispose();
+        await pendingWrite.catch(() => {});
+      }
     });
 
     it('win32 writeCommit replaceFile 命中 native helper (os error 32) 重试恢复，且 finally 清理受锁时不吞掉 retryable: true', async () => {
@@ -1906,7 +1948,7 @@ describe('LibraryVault', () => {
         if (String(dst) === target1) throw errno('EPERM', 'cannot overwrite');
         await realRename(src, dst);
       });
-      const okRes = await driveFakeRetryTimers(vault.writeCommit({ streamId: begin1.streamId }));
+      const okRes = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin1.streamId }));
       expect(okRes).toMatchObject({ ok: true, path: 'native/a.bin', bytes: 3 });
       expect(nativeAttempts).toBe(3);
       // 3 次发布阶段前闸 + 2 次 native helper 重试前校验
@@ -1928,7 +1970,7 @@ describe('LibraryVault', () => {
         if (String(p).includes('.cindy-library-publish-')) throw errno('EPERM', 'cleanup locked');
         await realRm(p, opts);
       });
-      const exhausted = await driveFakeRetryTimers(vault.writeCommit({ streamId: begin2.streamId }));
+      const exhausted = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin2.streamId }));
       expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
       rmSpy.mockRestore();
       renameSpy.mockRestore();
@@ -1951,7 +1993,7 @@ describe('LibraryVault', () => {
         }
         await realLink(src, dst);
       });
-      const w = await driveFakeRetryTimers(
+      const w = await driveFakeRetryTimers(() =>
         vault.write({ path: 'only-once.txt', content: 'once', ifNotExists: true }),
       );
       expect(w).toMatchObject({ ok: true, path: 'only-once.txt', bytes: 4 });
@@ -1968,7 +2010,7 @@ describe('LibraryVault', () => {
         }
         await realRmdir(p);
       });
-      const d = await driveFakeRetryTimers(vault.delete({ path: 'empty-dir' }));
+      const d = await driveFakeRetryTimers(() => vault.delete({ path: 'empty-dir' }));
       expect(d).toEqual({ ok: true, path: 'empty-dir', existed: true });
       expect(rmdirAttempts).toBe(3);
       expect(assertCurrent).toHaveBeenCalledTimes(4);
@@ -1996,7 +2038,7 @@ describe('LibraryVault', () => {
         }
         await realRename(src, dst);
       });
-      const res = await driveFakeRetryTimers(winVault.write({ path: 'blocked.txt', content: 'no' }));
+      const res = await driveFakeRetryTimers(() => winVault.write({ path: 'blocked.txt', content: 'no' }));
       expect(res).toMatchObject({
         ok: false,
         errorCode: 'LIBRARY_UNAVAILABLE',
@@ -2106,12 +2148,12 @@ describe('LibraryVault', () => {
         }
         return realReadFile(p, opts as Parameters<typeof realReadFile>[1]);
       });
-      const recovered = await driveFakeRetryTimers(readLibraryOverviewCold(libraryRoot, 'plugin-a'));
+      const recovered = await driveFakeRetryTimers(() => readLibraryOverviewCold(libraryRoot, 'plugin-a'));
       expect(recovered).toMatchObject({ state: 'ready', reason: null, orphaned: false });
       expect(transientReads).toBe(2);
 
       coldSpy.mockRejectedValue(errno('EBUSY', 'meta locked'));
-      const degraded = await driveFakeRetryTimers(readLibraryOverviewCold(libraryRoot, 'plugin-a'));
+      const degraded = await driveFakeRetryTimers(() => readLibraryOverviewCold(libraryRoot, 'plugin-a'));
       expect(degraded).toEqual({
         state: 'readonly',
         reason: 'temporarily-unavailable',
