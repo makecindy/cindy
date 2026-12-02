@@ -92,7 +92,7 @@ describe('readSshDraftGitHead', () => {
   function setup(stdout = 'branch:feature/remote\n') {
     const { host, exec } = makeHost(stdout);
     const deps = {
-      findProject: vi.fn().mockResolvedValue(project),
+      findProjects: vi.fn().mockResolvedValue([project]),
       isCurrentOwner: vi.fn().mockReturnValue(true),
       getHost: vi.fn().mockReturnValue(host),
     };
@@ -106,7 +106,7 @@ describe('readSshDraftGitHead', () => {
   ])('projects a fixed HEAD read for the exact saved directory (%j)', async (stdout, expected) => {
     const { deps, exec } = setup(stdout);
     await expect(readSshDraftGitHead(project, deps)).resolves.toEqual(expected);
-    expect(deps.findProject).toHaveBeenCalledExactlyOnceWith('ssh-1', '/srv/project');
+    expect(deps.findProjects).toHaveBeenCalledExactlyOnceWith('ssh-1', '/srv/project');
     expect(exec).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("git -C '/srv/project' symbolic-ref --short HEAD"),
       expect.objectContaining({ timeoutMs: 5_000, maxOutputBytes: 1_024 }),
@@ -121,6 +121,20 @@ describe('readSshDraftGitHead', () => {
     await expect(readSshDraftGitHead(input, deps)).resolves.toBeNull();
     expect(deps.getHost).not.toHaveBeenCalled();
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...project, workingDir: '/srv/project/.worktrees/topic' },
+    { ...project, workingDir: '/srv/sibling', projectDir: '/srv/project' },
+  ])('verifies the selected project against Git metadata from the saved worktree (%j)', async (saved) => {
+    const { deps, exec } = setup();
+    deps.findProjects.mockResolvedValue([saved]);
+    await expect(readSshDraftGitHead(project, deps)).resolves.toMatchObject({ branch: 'feature/remote' });
+    const command = exec.mock.calls[0][0];
+    expect(command).toContain(`'${saved.workingDir}'`);
+    expect(command).toContain('rev-parse --path-format=absolute --git-common-dir');
+    expect(command).toContain("'/srv/project/.git'");
+    expect(command).toContain('git --git-dir=');
   });
 
   it('drops the in-flight result after an account switch', async () => {
