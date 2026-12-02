@@ -86,7 +86,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../scripts/run-ts7-typecheck.mjs --mem-limit-mb 8192 --label mobile -- --noEmit",
     "test": "vitest run",
     "test:scope": "node scripts/mobile-scope-guard.mjs",
     "test:smoke": "vitest run src/__tests__/remoteControlSmoke.test.ts src/__tests__/mobileRemoteFlowSmoke.test.ts",
