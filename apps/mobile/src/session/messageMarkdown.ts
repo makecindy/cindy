@@ -16,7 +16,7 @@ import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session
 // App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
-import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, markdownCodeSpanEnds, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
+import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, inlineMarkdownDestinationRanges, markdownCodeSpanEnds, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
 
 // 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
 // 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
@@ -356,6 +356,7 @@ export function parseMobileMarkdownDocument(
   let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
   let listReferenceCodeColumn: number | undefined;
   let closedListChild: { nextLine: number; column: number } | undefined;
+  let rootHtmlBlockStart = -1;
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
@@ -712,7 +713,8 @@ export function parseMobileMarkdownDocument(
       const followsOpenListItem = owner !== undefined && owner === referenceListColumns.at(-1)
         && index > 0 && Boolean(lines[index - 1].trim()) && blocks.at(-1)?.type === 'list_item';
       rawHtmlEnd = referenceRawHtmlEnd(htmlLine);
-      referenceHtmlBlock = !rawHtmlEnd && startsReferenceHtmlBlock(htmlLine, paragraph.length === 0 && !followsOpenListItem);
+      const startsBlock = (paragraph.length === 0 && !followsOpenListItem) || (owner === undefined && index === rootHtmlBlockStart);
+      referenceHtmlBlock = !rawHtmlEnd && startsReferenceHtmlBlock(htmlLine, startsBlock);
       referenceBlockComment = !referenceHtmlBlock && /^ {0,3}<!--/.test(htmlLine);
       if (rawHtmlEnd || referenceHtmlBlock || referenceBlockComment) listHtmlIndent = owner;
     }
@@ -726,14 +728,18 @@ export function parseMobileMarkdownDocument(
     // before a valid root definition on the next physical line.
     let endsAtReferenceBlock = false;
     const nextLine = lines[index + 1] ?? '';
+    const nextMayBeHtml = hasReferenceContext && /^[\t ]*</.test(nextLine);
     if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && readMarkdownReferenceDefinition(nextLine)) {
+      && (nextMayBeHtml || readMarkdownReferenceDefinition(nextLine))) {
       const indent = leadingIndentColumns(line);
       const owner = referenceListColumns.filter(column => column <= indent).at(-1);
       const relativeLine = owner === undefined ? line : stripReferenceListIndent(line, owner) ?? line;
       const nextIsRoot = owner === undefined || leadingIndentColumns(nextLine) < referenceListColumns[0];
       const hasOpenParagraph = paragraph.length > 0 || (owner !== undefined && blocks.at(-1)?.type === 'list_item');
-      endsAtReferenceBlock = nextIsRoot && isReferenceBlockBoundary(relativeLine, hasOpenParagraph);
+      if (isReferenceBlockBoundary(relativeLine, hasOpenParagraph)) {
+        if (nextMayBeHtml && owner === undefined && !isIndentedReferenceCodeLine) rootHtmlBlockStart = index + 1;
+        else endsAtReferenceBlock = !nextMayBeHtml && nextIsRoot;
+      }
     }
 
     const heading = line.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
@@ -898,13 +904,13 @@ export function parseMobileMarkdownDocument(
       }
       if (opensListCode) listReferenceCodeColumn = literalColumn + 4;
       const canOpenListMarkup = canOpenListLiteral && !opensListCode;
-      // A marker-line heading or separator cannot have a lazy paragraph
-      // continuation. Remember its content column for the next physical line.
-      if (canOpenListMarkup && !listQuoteSeed && isReferenceBlockBoundary(literalContent, false)) {
-        closedListChild = { nextLine: index + 1, column: literalColumn };
-      }
       const opensListComment = canOpenListMarkup && /^ {0,3}<!--/.test(literalContent);
       const listRawEnd = opensListComment ? /-->/ : canOpenListMarkup ? referenceRawHtmlEnd(literalContent) : undefined;
+      const listRawClosesHere = listRawEnd?.test(literalContent);
+      // A closed marker-line child cannot have a lazy paragraph continuation.
+      if (canOpenListMarkup && !listQuoteSeed && (listRawClosesHere || isReferenceBlockBoundary(literalContent, false))) {
+        closedListChild = { nextLine: index + 1, column: literalColumn };
+      }
       // Container-owned comments must not also live in the document's inline
       // state. The direct marker uses a list terminator and the seed uses the
       // existing quote-local literal scanner.
@@ -915,7 +921,7 @@ export function parseMobileMarkdownDocument(
       if (itemMath === 'open' || (itemFence && itemFence.markerLength >= 3)) {
         listReferenceFence = { column: literalColumn, fence: itemMath === 'open' ? '$$' : itemFence! };
       }
-      if (listRawEnd && !listRawEnd.test(literalContent)) referenceHtmlEnd = listRawEnd;
+      if (listRawEnd && !listRawClosesHere) referenceHtmlEnd = listRawEnd;
       if (opensListHtml) referenceHtmlBlock = true;
       if ((listRawEnd && referenceHtmlEnd === listRawEnd) || opensListHtml) listHtmlIndent = literalColumn;
       const opensListLiteral = Boolean(opensListCode || listRawEnd || opensListHtml || listReferenceFence || itemMath || listQuoteSeed?.hasLiteral);
@@ -1847,7 +1853,9 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
         // run. Reference eligibility follows the actual equal-length span.
         for (const [start, end] of runs) literalSpans.push([start + referenceStart, end + referenceStart]);
         if (quoteHtmlSpans?.length) literalSpans.push(...quoteHtmlSpans);
-        if (runs.size || quoteHtmlSpans?.length) {
+        const destinations = input.includes('](') ? inlineMarkdownDestinationRanges(input, getLinkLabelStarts()) : [];
+        literalSpans.push(...destinations);
+        if (runs.size || quoteHtmlSpans?.length || destinations.length) {
           literalSpans.sort(([a], [b]) => a - b);
           // The binary lookup needs disjoint ranges (e.g. code inside a tag).
           let count = 0;

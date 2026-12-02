@@ -2588,6 +2588,8 @@ describe('root reference links and images', () => {
     ['- item\n\n      [hidden][s] ![hidden][p]\n\n[outside][s]', ['outside']],
     ['- [item][s] > no quote\n      [prose][s]\n\n[outside][s]', ['item', 'prose', 'outside']],
     ['- # heading\n      [hidden][s] ![hidden][p]\n\n[outside][s]', ['outside']],
+    ['- <pre></pre>\n      [hidden][s] ![hidden][p]\n\n[outside][s]', ['outside']],
+    ['- <!-- closed -->\n      [hidden][s]\n\n[outside][s]', ['outside']],
     ['- #not a heading\n      [prose][s]\n\n[outside][s]', ['prose', 'outside']],
     ['- - # heading\n        [hidden][s]\n\n[outside][s]', ['outside']],
     ['100. item\n    [inside][s]\n\n[outside][s]', ['inside', 'outside']],
@@ -2595,6 +2597,9 @@ describe('root reference links and images', () => {
     ['- > [seed][s]\n  >     [inside][s]\n  > [outside][s]', ['seed', 'inside', 'outside']],
     ['> a | b\n> --- | ---\n> x | y\n> <span>\n> [hidden][s] ![hidden][p]\n>\n> [outside][s]', ['outside']],
     ['> a | b\n> <span>\n> [prose][s]\n>\n> [outside][s]', ['prose', 'outside']],
+    ['---\n<span>\n[hidden][s] ![hidden][p]\n\n[outside][s]', ['outside']],
+    ['Title\n===\n<span>\n[hidden][s]\n\n[outside][s]', ['outside']],
+    ['  # Title\n<span>\n[hidden][s]\n\n[outside][s]', ['outside']],
   ] as const)('uses the actual container paragraph boundary for references: %s', (body, expected) => {
     const source = definitions.trimStart() + '\n\n' + body;
     const full = parseMobileMarkdownDocument(source);
@@ -2605,6 +2610,31 @@ describe('root reference links and images', () => {
     const streamed = parseMobileMarkdownIncremental(source, prior);
     expect(streamed.blocks).toEqual(full.blocks);
     expect(streamed.ranges).toEqual(full.ranges);
+  });
+
+  // A syntactically complete inline destination is opaque to reference
+  // scanning even when its scheme is deliberately not rendered as a link.
+  it.each([
+    '[outer](mailto:a[hidden][s])',
+    '![outer](mailto:a![hidden][p])',
+    '[outer](mailto:a "literal ) *[hidden][s]*")',
+    '[outer](<mailto:a[hidden][s]>)',
+  ])('preserves reference-looking text in unsupported inline destinations (%s)', inline => {
+    const before = inline + ' [outside][s]';
+    const source = before + definitions;
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: expect.arrayContaining([{ type: 'link', text: 'outside', url: 'https://example.com/' }]) });
+    expect(full.blocks.flatMap(block => 'inlines' in block ? block.inlines : []).filter(inline => inline.type === 'link').map(inline => inline.text)).toEqual(['outside']);
+    expect(collectMobileMarkdownImages(source)).toEqual([]);
+    const next = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(before));
+    expect(next.blocks).toEqual(full.blocks);
+    expect(next.ranges).toEqual(full.ranges);
+  });
+
+  it('does not hide ordinary references after an unclosed inline destination', () => {
+    expect(parseMobileMarkdown('[outer](mailto:a [outside][s]' + definitions)[0]).toMatchObject({ inlines: [
+      { type: 'text', text: '[outer](mailto:a ' }, { type: 'link', text: 'outside', url: 'https://example.com/' },
+    ] });
   });
 
   it.each(['-', '*', '1.'])('collects a root definition after an empty supported list marker (%s)', marker => {

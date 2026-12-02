@@ -192,6 +192,52 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
   return { label: normalizedLabel, url: unescapeDestination(destination) };
 }
 
+// Protect destination and title syntax even when the target is unsupported.
+// Use the renderer's existing bracket pairs, so escaped/code labels are ignored.
+export function inlineMarkdownDestinationRanges(input: string, labelStarts: ReadonlyMap<number, number>): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  const space = /[ \t]/;
+  for (let close = input.indexOf(']('); close >= 0; close = input.indexOf('](', close + 2)) {
+    if (!labelStarts.has(close)) continue;
+    const start = close + 1;
+    let at = start + 1;
+    while (space.test(input[at] ?? '')) at++;
+    if (input[at] === '<') {
+      for (at++; at < input.length && !/[\n\r<>]/.test(input[at]); at++) {
+        if (input[at] === '\\' && DESTINATION_ESCAPE_PUNCTUATION.test(input[at + 1] ?? '')) at++;
+      }
+      if (input[at] !== '>') continue;
+      at++;
+    } else {
+      let depth = 0;
+      for (; at < input.length && !/\s/.test(input[at]); at++) {
+        if (input[at] === '\\' && DESTINATION_ESCAPE_PUNCTUATION.test(input[at + 1] ?? '')) { at++; continue; }
+        if (input[at] === '(' && ++depth > 32) break;
+        if (input[at] === ')' && depth-- === 0) break;
+      }
+      if (depth > 0) continue;
+    }
+    if (space.test(input[at] ?? '')) {
+      while (space.test(input[at] ?? '')) at++;
+      const delimiter = input[at];
+      if (delimiter === '"' || delimiter === "'" || delimiter === '(') {
+        const end = delimiter === '(' ? ')' : delimiter;
+        for (at++; at < input.length && !/[\r\n]/.test(input[at]) && input[at] !== end; at++) {
+          if (input[at] === '\\' && DESTINATION_ESCAPE_PUNCTUATION.test(input[at + 1] ?? '')) at++;
+          else if (delimiter === '(' && input[at] === '(') break;
+        }
+        if (input[at] !== end) continue;
+        at++;
+        while (space.test(input[at] ?? '')) at++;
+      }
+    }
+    if (input[at] !== ')') continue;
+    ranges.push([start, at + 1]);
+    close = at - 1;
+  }
+  return ranges;
+}
+
 export function nextMarkdownReference(
   input: string, from: number, definitions: MarkdownReferenceDefinitions,
   exec: (regex: RegExp) => RegExpExecArray | null,
