@@ -16230,6 +16230,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Le moteur a été changé, mais le nouveau moteur n'a pas pu démarrer ; une nouvelle tentative aura lieu à l'envoi d'un message",
+        "waitingForCompaction": "En attente de la fin de la compression du contexte pour changer de modèle…",
         "failed": "Échec du changement de moteur ; non appliqué",
         "deferred": "Changement programmé : passage à {{agent}} · {{model}} à l'envoi de votre prochain message"
       }

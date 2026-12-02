@@ -16103,6 +16103,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Engine gewechselt, aber die neue Engine konnte nicht starten; beim Senden einer Nachricht wird es erneut versucht",
+        "waitingForCompaction": "Kontext wird komprimiert. Danach wird der Modellwechsel vorgemerkt…",
         "failed": "Engine-Wechsel fehlgeschlagen; nicht angewendet",
         "deferred": "Wechsel vorgemerkt: Beim Senden deiner nächsten Nachricht wird zu {{agent}} · {{model}} gewechselt"
       }
