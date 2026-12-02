@@ -3151,6 +3151,7 @@ function CCAgentSessionContent({
   // 右下角用量指示器的混合余额(features/model-groups/TaskMixedBalance.tsx)：任务在本机运行、账号也读本机的时才给；绑着本机的路由按路由查，
   // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号；同时带上当前模型，按该模型筛成员与配额窗口。看不见的任务视图不读。
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
+  const allowManagedSourceSwitch = effectiveManagedBinding?.autoSwitch === true && !usageSwitchPending;
   const taskMixedRouteId = !usageSwitchPending && effectiveManagedBinding && !effectiveManagedBinding.selection.deviceId
     ? effectiveManagedBinding.selection.id : null;
   const taskMixedModelId = pluginUsageKey
@@ -4959,6 +4960,7 @@ function CCAgentSessionContent({
       deliveryMode?: MessageDeliveryMode;
       providerId?: string | null;
       baselineRecovery?: boolean;
+      managedSourceRecovery?: boolean;
       literalText?: boolean;
       independent?: boolean;
       beforeEnqueue?: () => Promise<boolean>;
@@ -5024,6 +5026,7 @@ function CCAgentSessionContent({
         deliveryMode?: MessageDeliveryMode;
         providerId?: string | null;
         baselineRecovery?: boolean;
+        managedSourceRecovery?: boolean;
         literalText?: boolean;
         independent?: boolean;
         beforeEnqueue?: () => Promise<boolean>;
@@ -5273,6 +5276,13 @@ function CCAgentSessionContent({
         (opts.providerId ?? null) === (session.runtimeEffective.providerId ?? null) &&
         ((session.source === 'bot' && session.runtimeBaselineRecoveryPending === true) ||
           (allowGatewaySilentSwitch && deliveryMode !== 'steer' && !isRunningRef.current));
+      // A managed next turn may choose a different vendor. Checking the previous
+      // vendor here would reject the message before the host can evaluate that route.
+      const managedNextTurn = opts?.managedSourceRecovery === true && allowManagedSourceSwitch && deliveryMode !== 'steer' && !!session &&
+        !session.runtimePending && model === (session.runtimeEffective?.model ?? session.model) &&
+        displayAgentKind === (session.runtimeEffective?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
+        (opts?.providerId ?? null) === (session.runtimeEffective
+          ? session.runtimeEffective.providerId ?? null : session.providerId ?? null);
       const authAgentKind = deliveryMode === 'steer' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
       // Steer joins the current turn; only the next send applies a location switch.
@@ -5285,7 +5295,7 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
-      const passesVendorAuthGate = async () => pluginEngineRoute || (await vendorAuthGate.checkAndConfirm(authVendor, {
+      const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         // 已建会话:suspended 来源计入(停用不打断运行中会话,门禁只看凭证连接态,
         // PR #744 review 第十七轮)。
@@ -5517,6 +5527,7 @@ function CCAgentSessionContent({
       catalogDeviceId,
       controlledModelRoute.catalogHostDeviceId,
       allowGatewaySilentSwitch,
+      allowManagedSourceSwitch,
       sessionHandoffPreparing,
       cindyMakeInputLocked,
       botChatIdentity,
@@ -7521,6 +7532,7 @@ function CCAgentSessionContent({
                   {...(pluginEngineSessionPicker ? { pluginEngineSession: pluginEngineSessionPicker } : {})}
                   {...(pluginEngineSwitchPicker ? { pluginEngines: pluginEngineSwitchPicker } : {})}
                   runtimeEffective={session?.runtimeEffective}
+                  allowManagedSourceSwitch={allowManagedSourceSwitch}
                   allowBaselineRecovery={allowGatewaySilentSwitch ||
                     (session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true)}
                   silentSwitchTarget={silentSwitchTarget || undefined}
