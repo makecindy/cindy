@@ -9,6 +9,7 @@ import type {
   SessionTurnControlSnapshot,
 } from '@cindy/maker-core';
 import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
+import type { SessionCompactReceipt } from './deferredSessionCompact.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
@@ -81,6 +82,7 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   fallbackEnabled: boolean;
   routeSource?: SessionRuntimeRouteSource;
   lastRouteChange?: SessionRuntimeRouteChange | null;
+  manualCompact?: SessionCompactReceipt;
 }
 
 export type SessionRuntimeResult =
@@ -147,6 +149,14 @@ export interface SessionControlServiceDeps {
     beforeMutation: () => Promise<void>;
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
+  deferSelfPiCompact?(params: {
+    targetSessionId: string;
+    instanceId: string;
+    signal?: AbortSignal;
+    instructions?: string;
+    beforeMutation: () => Promise<void>;
+    beforeDelivery: () => Promise<void>;
+  }): Promise<SessionCompactReceipt | null>;
   sessionExists(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
@@ -223,6 +233,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       action: 'pause' | 'resume' | 'retry' | 'compact';
       instructions?: string;
+      selfPiCaller?: { instanceId: string; signal?: AbortSignal };
       /** Host-only authorization check after async reads, immediately before mutation. */
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
@@ -242,6 +253,13 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       await deps.assertExternalInputAllowed(params.targetSessionId);
       await beforeMutation();
       try {
+        if (params.action === 'compact' && params.selfPiCaller && !plugin && deliveryGuard) {
+          const result = await deps.deferSelfPiCompact?.({
+            targetSessionId: params.targetSessionId, instructions: params.instructions,
+            ...params.selfPiCaller, beforeMutation, beforeDelivery,
+          });
+          if (result) return { ok: true, result };
+        }
         return await deps.runSessionAction({
           targetSessionId: params.targetSessionId,
           action: params.action,

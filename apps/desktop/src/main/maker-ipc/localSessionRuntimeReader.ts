@@ -15,9 +15,9 @@ export function createLocalSessionRuntimeReader(deps: {
   readControl(id: string): Promise<Pick<SessionRuntimeSnapshot,
     'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource'>>;
   ownerGuard(): () => boolean;
-  readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;
+  readOther(params: { targetSessionId: string; includeManualCompact?: boolean }): Promise<SessionRuntimeResult>;
 }) {
-  return async (params: { targetSessionId: string }): Promise<
+  return async (params: { targetSessionId: string; includeManualCompact?: boolean }): Promise<
     { ok: true; runtime: SessionRuntimeSnapshot<EngineKind> } | Extract<SessionRuntimeResult, { ok: false }>
   > => {
     const id = params.targetSessionId;

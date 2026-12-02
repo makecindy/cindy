@@ -555,6 +555,7 @@ import {
   createSessionControlService,
   sessionQueueOriginForDispatcher,
 } from './sessionControlService.js';
+import { createDeferredSessionCompact } from './deferredSessionCompact.js';
 import { runSessionExecutionAction } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
@@ -3094,6 +3095,7 @@ interface OrcaCollabService {
   getLocalSessionRuntime: ReturnType<typeof createLocalSessionRuntimeReader>;
   getSessionRuntime: (params: {
     targetSessionId: string;
+    includeManualCompact?: boolean;
   }) => Promise<
     | { ok: true; runtime: import('./sessionControlService.js').SessionRuntimeDetails }
     | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
@@ -19510,6 +19512,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { pluginId, ...(name ? { name } : {}) };
   }
 
+  const deferredCompact = createDeferredSessionCompact();
   const ordinaryFallbackEnabled = (binding: ReturnType<typeof readModelGroupSessionBinding>) =>
     binding ? modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)
       : readSessionRuntimeFallbackSettings().enabled;
@@ -19527,6 +19530,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   });
   const sessionControlService = createSessionControlService({
+    deferSelfPiCompact: async ({ targetSessionId: id, instanceId, signal, instructions, beforeMutation, beforeDelivery }) => {
+      const sess = maker.getSession(id);
+      if (!sess || sess.instanceId !== instanceId || !sess.isTurnRunning() || sess.agentKind !== 'pi') return null;
+      const turnGeneration = sess.getTurnGeneration();
+      const companion = await readCompanionFailoverSnapshot(id);
+      if (companion?.role !== 'canonical' && companion?.role !== 'thread') return null;
+      await beforeMutation();
+      if (!sess.capabilities.manualCompact?.supported) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
+      }
+      if (signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Request cancelled before compact was scheduled');
+      const result = deferredCompact.request(sess, {
+        turnGeneration, signal, isCurrent: () => maker.getSession(id) === sess,
+        dispatch: (checkBoundary, signal) => withSendToSessionLock(id, () => sess.compactSession(instructions, async () => {
+          signal.throwIfAborted();
+          await beforeDelivery();
+          // Recheck in the native RPC lane. A newer turn must never be interrupted.
+          await checkBoundary();
+        }), () => 'self-pi-compact', signal),
+      });
+      if (!result) throwIpcError('SESSION_RUNNING', 'The turn changed or a compaction is already pending');
+      return result;
+    },
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
       interactions: {
@@ -19742,11 +19768,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     }
   };
-  const getSessionRuntimeForControl = async (params: { targetSessionId: string }) => {
+  const getSessionRuntimeForControl = async (params: { targetSessionId: string; includeManualCompact?: boolean }) => {
     const result = await sessionControlService.getSessionRuntime(params);
+    if (!result.ok) return result;
+    const liveSession = params.includeManualCompact ? maker.getSession(params.targetSessionId) : undefined;
+    const manualCompact = liveSession && deferredCompact.get(liveSession);
+    if (manualCompact) result.runtime = { ...result.runtime, manualCompact };
     // Agent reads also see a picker choice staged for the next send, as the task's own
     // composer does; host callers keep reading sessionControlService directly.
-    if (!result.ok || result.runtime.pendingMutation) return result;
+    if (result.runtime.pendingMutation) return result;
     const staged = userStagedSelectionProjection(agentSwitchPending.get(params.targetSessionId),
       result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
     return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;

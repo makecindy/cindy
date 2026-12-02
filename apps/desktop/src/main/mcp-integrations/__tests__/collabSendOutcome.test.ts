@@ -358,6 +358,7 @@ function createCollabService(overrides: Record<string, ReturnType<typeof vi.fn>>
     steerSession: vi.fn(),
     stopSessionTurn: vi.fn(),
     getSessionRuntime: vi.fn(),
+    getLocalSessionRuntime: vi.fn(),
     ...overrides,
   };
 }
@@ -380,6 +381,37 @@ describe('collab send outcome semantics', () => {
     mockState.invitationInput = null;
     mockState.invitationOwner = true;
     vi.clearAllMocks();
+  });
+
+  // #12170, unit: the Desktop provider must preserve the attested local Pi
+  // instance and the receipt query. Service tests bypass this routing layer.
+  it('keeps the local Pi self-compaction receipt available across provider routing', async () => {
+    const receipt = { operationId: 'fixture-compact', status: 'requested' };
+    const signal = new AbortController().signal;
+    mockState.collabService = {
+      controlSession: vi.fn(async ({ selfPiCaller }) => ({
+        ok: true, result: selfPiCaller?.instanceId === 'fixture-instance' && selfPiCaller.signal === signal ? receipt : {},
+      })),
+      getLocalSessionRuntime: vi.fn(async ({ includeManualCompact }) => ({
+        ok: true, runtime: includeManualCompact ? { manualCompact: receipt } : {},
+      })),
+    };
+    const invokeRemote = vi.fn();
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote,
+    });
+    const control = (mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps).sessionControl!;
+    expect(await control.controlSession!({
+      targetSessionId: 'fixture-task', action: 'compact', selfPiCaller: { instanceId: 'fixture-instance', signal },
+    })).toEqual({ ok: true, result: receipt });
+    expect(await control.getSessionRuntime({ targetSessionId: 'fixture-task', includeManualCompact: true }))
+      .toEqual({ ok: true, runtime: { manualCompact: receipt } });
+    expect(await control.getSessionRuntime({ targetSessionId: 'fixture-task' })).toEqual({ ok: true, runtime: {} });
+    expect(invokeRemote).not.toHaveBeenCalled();
   });
 
   // #12112, unit: a move requested in chat must surface the same skill and upgrade action as the settings UI.
@@ -1075,7 +1107,7 @@ describe('collab send outcome semantics', () => {
         code: 'HOST_NOT_READY',
         message: 'database owner unavailable',
       }),
-      getSessionRuntime: vi.fn().mockRejectedValue(new Error('storage read failed')),
+      getLocalSessionRuntime: vi.fn().mockRejectedValue(new Error('storage read failed')),
     });
 
     createDesktopMcpProviders({

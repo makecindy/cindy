@@ -1246,8 +1246,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 instructions: params.instructions,
               }), 'REMOTE_RESULT_UNKNOWN');
           }
-          return wrap((service, p: { targetSessionId: string; action: 'pause' | 'resume' | 'retry' | 'compact'; instructions?: string }) =>
-            service.controlSession(p))({ targetSessionId: target.sessionId, action: params.action, ...(params.instructions !== undefined ? { instructions: params.instructions } : {}) });
+          return wrap((service, p: typeof params) => service.controlSession(p))({
+            targetSessionId: target.sessionId,
+            action: params.action,
+            ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
+            ...(params.selfPiCaller ? { selfPiCaller: params.selfPiCaller } : {}),
+          });
         },
         updateQueuedMessage: async (params) => {
           const target = splitControlTarget(params.targetSessionId);
@@ -1337,7 +1341,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return runRemoteControl(params.callerSessionId, (remote) =>
               remote.getSessionRuntime(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['getSessionRuntime']>;
           }
-          return wrap((service, p: { targetSessionId: string }) => service.getLocalSessionRuntime(p))({ targetSessionId: target.sessionId });
+          return wrap((service, p: typeof params) => service.getLocalSessionRuntime(p))({
+            targetSessionId: target.sessionId,
+            ...(params.includeManualCompact ? { includeManualCompact: true } : {}),
+          });
         },
         setSessionRuntime: async (params) => {
           const target = splitControlTarget(params.targetSessionId);
