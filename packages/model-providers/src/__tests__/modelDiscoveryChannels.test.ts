@@ -2,9 +2,33 @@ import { describe, expect, it } from 'vitest';
 import { parseModelsListResponse } from '../modelDiscovery.js';
 import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
 import { buildUserProvider } from '../user-provider.js';
+import { deriveModelList } from '../modelList.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  // #14663 (unit): ID-only discovery on a custom Pi connection. A generic
+  // registry alias can describe the 1017 revision; the picker needs this route's row.
+  it.each([
+    ['https://opencode.ai/zen/go', ['high', 'max']],
+    ['https://opencode.ai/zen/go/v1', ['high', 'max']],
+    ['https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', ['low', 'high', 'max']],
+  ] as const)('retains provider-specific Flash metadata after discovery and refresh on %s', (baseUrl, efforts) => {
+    const id = 'deepseek-v4.1-flash';
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const modelRegistry: typeof registry = { ...registry, baseModels: [...registry.baseModels!, {
+      id: 'deepseek/deepseek-v4.1-flash-1017', aliases: [id],
+      defaults: { name: 'DeepSeek V4.1 Flash 1017', efforts: ['low', 'high', 'max'] },
+    }] };
+    const discovered = parseModelsListResponse({ data: [{ id }] }, baseUrl.replace(/(?:\/v1)?$/, '/v1/models'))!;
+    const added = mergeDiscoveredRuntimeModels([], discovered);
+    for (const models of [added, mergeDiscoveredRuntimeModels(JSON.parse(JSON.stringify(added)), discovered)]) {
+      const provider = buildUserProvider({ id: 'custom', name: 'Custom', runtimes: { pi: { baseUrl, models } } },
+        { modelRegistry });
+      const [row] = deriveModelList({ providers: [{ ...provider, connected: true }], agent: 'pi' });
+      expect(row).toMatchObject({ id, name: 'DeepSeek V4.1 Flash', efforts });
+    }
+  });
+
   // #11446 / #8311, unit: real discovery -> refresh -> JSON save -> three engines.
   // Previous coverage only exercised Go; Zen's image/jpeg persisted false.
   it.each([

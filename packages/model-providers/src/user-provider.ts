@@ -642,9 +642,16 @@ export function buildUserProvider(
       const baseDefaults = (imported || catalogDefaults)
         ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
         : undefined;
-      const defaults = imported || catalogDefaults || presetDefaults
+      // The Go connection root also serves Messages. For Chat metadata use its
+      // versioned catalog address, while keeping the configured transport intact.
+      const goChatDefaults = !m.route?.requestPath && !rt.requestPath &&
+        withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) === 'https://opencode.ai/zen/go' &&
+        protocol === 'openai-completions'
+        ? providerModelRecord(m.id, 'https://opencode.ai/zen/go/v1', protocol) : undefined;
+      const defaults = imported || catalogDefaults || presetDefaults || goChatDefaults
         ? mergeModelMetadata(
             imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults,
+            goChatDefaults ? providerModelMetadata(goChatDefaults) : undefined,
             catalogDefaults,
             baseDefaults?.mode === 'realtime' ? { modalities: baseDefaults.modalities } : undefined,
             presetDefaults,
