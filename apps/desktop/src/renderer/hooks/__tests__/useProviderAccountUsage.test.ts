@@ -281,10 +281,14 @@ it.each(['native', 'document'] as const)(
       snapshot: {
         kind: 'github-copilot-quota',
         planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: false,
+        resetsAt: null,
         fetchedAt: 10,
         windows: [
           {
             id: 'premium_interactions',
+            unit: 'requests',
             usedPercent,
             remaining: 300 - usedPercent * 3,
             entitlement: 300,
@@ -293,6 +297,7 @@ it.each(['native', 'document'] as const)(
             resetsAt: null,
           },
         ],
+        pooledQuota: null,
         included: ['chat', 'completions'],
       },
     });

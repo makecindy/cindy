@@ -137,6 +137,7 @@ import {
   buildCodexUsageCard,
   buildDeepSeekUsageCard,
   buildGithubCopilotUsageCard,
+  githubCopilotWindowLabel,
   buildXaiUsageCard,
   buildZhipuUsageCard,
   buildKimiUsageCard,
@@ -1617,7 +1618,7 @@ export function TodaySpendChip({
     ? (providerAccountSnapshot?.kind === 'github-copilot-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.slice(0, 2).map(w => ({
         key: w.id,
-        label: t(`providerAccountUsage.githubCopilot.window.${w.id}`),
+        label: githubCopilotWindowLabel(w, t),
         remainingPercent: 100 - w.usedPercent,
         resetsAtMs: w.resetsAt,
         resetPending: isResetPending(w.resetsAt, windowLabelNowMs),
@@ -1860,6 +1861,29 @@ export function TodaySpendChip({
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
       ...windowSegments,
     ];
+    if (
+      usesGithubCopilotForm
+      && providerAccountSnapshot?.kind === 'github-copilot-quota'
+      && providerAccountUsage.result?.status === 'ready'
+      && !providerAccountUsage.result.stale
+      && windowSegments.length === 0
+    ) {
+      if (providerAccountSnapshot.pooledQuota?.depleted) {
+        chipSegments.push(
+          <span key="copilot-pooled-limit" className="text-[var(--error-fg)]">
+            {t('providerAccountUsage.githubCopilot.chipPooledLimitReached')}
+          </span>,
+        );
+      } else if (providerAccountSnapshot.pooledQuota) {
+        chipSegments.push(
+          providerAccountSnapshot.planLabel
+            ? t('providerAccountUsage.githubCopilot.chipPooled', { plan: providerAccountSnapshot.planLabel })
+            : t('providerAccountUsage.githubCopilot.chipPooledNoPlan'),
+        );
+      } else if (providerAccountSnapshot.planLabel) {
+        chipSegments.push(providerAccountSnapshot.planLabel);
+      }
+    }
     if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
       chipSegments.push(
         <span key="claude-rejected" className="text-[var(--error-fg)]">
@@ -1908,7 +1932,7 @@ export function TodaySpendChip({
       account = usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
         : usesGithubCopilotForm
-        ? buildGithubCopilotUsageCard(providerAccountSnapshot?.kind === 'github-copilot-quota' ? providerAccountSnapshot : null, t, formatterLocale)
+        ? buildGithubCopilotUsageCard(providerAccountSnapshot?.kind === 'github-copilot-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
         : usesCodexQuotaForm
@@ -1935,7 +1959,7 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesKimiCodingForm || usesGithubCopilotForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesKimiCodingForm || usesGithubCopilotForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [...(account.notices ?? []), { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const errorPrefix = usesKimiCodingForm ? 'kimi.' : usesGithubCopilotForm ? 'githubCopilot.' : '';
         account.emptyText = t(`providerAccountUsage.${errorPrefix}error.${providerAccountUsage.result.error}`);

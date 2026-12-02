@@ -1,6 +1,6 @@
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
-import type { GithubCopilotUsageSnapshot } from '../../../shared/githubCopilotUsage';
+import type { GithubCopilotUsageSnapshot, GithubCopilotUsageWindow } from '../../../shared/githubCopilotUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
@@ -484,16 +484,27 @@ export function buildCommandCodeUsageCard(
   };
 }
 
-/** GitHub Copilot exposes monthly allowances (for example Premium Requests on Business/Pro) and unlimited included buckets. */
+/** Shared label resolver so Settings and the local session chip agree on AI Credits vs requests. */
+export function githubCopilotWindowLabel(
+  window: Pick<GithubCopilotUsageWindow, 'id' | 'unit'>,
+  t: TFunction,
+): string {
+  return window.unit === 'ai-credits'
+    ? t('providerAccountUsage.githubCopilot.window.ai_credits')
+    : t(`providerAccountUsage.githubCopilot.window.${window.id}`);
+}
+
+/** GitHub Copilot exposes monthly allowances (AI Credits or legacy Premium Requests), organization shared pools, and unlimited included buckets. */
 export function buildGithubCopilotUsageCard(
   snapshot: GithubCopilotUsageSnapshot | null,
   t: TFunction,
   locale?: string,
+  nowMs: number = Date.now(),
 ): UsageCardAccount {
   const numberFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const windows: UsageCardWindow[] = snapshot?.windows.map((window) => ({
     key: window.id,
-    title: t(`providerAccountUsage.githubCopilot.window.${window.id}`),
+    title: githubCopilotWindowLabel(window, t),
     showRemaining: true,
     window: {
       utilization: window.usedPercent,
@@ -501,12 +512,16 @@ export function buildGithubCopilotUsageCard(
     },
   })) ?? [];
   const details: string[] = [];
+  const notices: Array<{ text: string; tone: 'warn' | 'crit' }> = [];
   if (snapshot) {
+    if (snapshot.planScope === 'organization' && snapshot.windows.length > 0) {
+      details.push(t('providerAccountUsage.githubCopilot.scope.individualBudget'));
+    }
     for (const window of snapshot.windows) {
       if (window.remaining !== null && window.entitlement !== null) {
         details.push(
           t('providerAccountUsage.githubCopilot.remainingCount', {
-            label: t(`providerAccountUsage.githubCopilot.window.${window.id}`),
+            label: githubCopilotWindowLabel(window, t),
             remaining: numberFormat.format(window.remaining),
             total: numberFormat.format(window.entitlement),
           }),
@@ -514,18 +529,57 @@ export function buildGithubCopilotUsageCard(
       }
       if (window.overagePermitted && window.overageCount > 0) {
         details.push(
-          t('providerAccountUsage.githubCopilot.overageCount', {
-            count: numberFormat.format(window.overageCount),
-          }),
+          t(
+            window.unit === 'ai-credits'
+              ? 'providerAccountUsage.githubCopilot.overageCredits'
+              : 'providerAccountUsage.githubCopilot.overageCount',
+            { count: numberFormat.format(window.overageCount) },
+          ),
         );
       }
     }
+    if (snapshot.pooledQuota) {
+      const pooledLabel =
+        snapshot.pooledQuota.unit === 'ai-credits'
+          ? t('providerAccountUsage.githubCopilot.window.ai_credits')
+          : t('providerAccountUsage.githubCopilot.window.premium_interactions');
+      if (snapshot.pooledQuota.creditsUsed !== null) {
+        details.push(
+          t('providerAccountUsage.githubCopilot.pooledCreditsUsed', {
+            count: numberFormat.format(snapshot.pooledQuota.creditsUsed),
+          }),
+        );
+      } else {
+        details.push(
+          t('providerAccountUsage.githubCopilot.pooledSummary', { label: pooledLabel }),
+        );
+      }
+      if (snapshot.pooledQuota.depleted) {
+        notices.push({
+          text: t('providerAccountUsage.githubCopilot.pooledLimitReached'),
+          tone: 'crit',
+        });
+      }
+    }
+    if (snapshot.windows.length === 0) {
+      const resetMs = snapshot.pooledQuota?.resetsAt ?? snapshot.resetsAt;
+      const resetCountdown =
+        resetMs !== null ? formatQuotaResetCountdown(resetMs / 1000, nowMs, t) : null;
+      if (resetCountdown) details.push(resetCountdown);
+    }
     for (const id of snapshot.included) {
+      const includedLabel =
+        id === 'premium_interactions' && snapshot.tokenBasedBilling
+          ? t('providerAccountUsage.githubCopilot.window.ai_credits')
+          : t(`providerAccountUsage.githubCopilot.window.${id}`);
       details.push(
         t('providerAccountUsage.githubCopilot.includedItem', {
-          label: t(`providerAccountUsage.githubCopilot.window.${id}`),
+          label: includedLabel,
         }),
       );
+    }
+    if (snapshot.windows.length === 0 && !snapshot.pooledQuota && details.length > 0) {
+      details.push(t('providerAccountUsage.githubCopilot.personalQuotaUnavailable'));
     }
   }
   return {
@@ -533,10 +587,11 @@ export function buildGithubCopilotUsageCard(
     planLabel: snapshot?.planLabel ?? undefined,
     windows,
     details: details.length ? details : undefined,
+    notices: notices.length ? notices : undefined,
     updatedAt: snapshot?.fetchedAt,
     emptyText:
       windows.length || details.length
         ? undefined
-        : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+        : t(snapshot ? 'providerAccountUsage.githubCopilot.personalQuotaUnavailable' : 'quotaCard.waiting'),
   };
 }

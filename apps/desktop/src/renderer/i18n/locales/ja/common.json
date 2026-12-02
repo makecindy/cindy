@@ -87,12 +87,24 @@
     "githubCopilot": {
       "usage": "GitHub Copilot の使用量を表示",
       "window": {
+        "ai_credits": "AI Credits",
         "premium_interactions": "プレミアムリクエスト",
         "chat": "チャット",
         "completions": "コード補完"
       },
+      "scope": {
+        "individualBudget": "枠の区分: 個人予算"
+      },
       "remainingCount": "{{label}}: 残り {{remaining}} / {{total}}",
       "overageCount": "超過リクエスト: {{count}}",
+      "overageCredits": "超過 AI Credits: {{count}}",
+      "pooledSummary": "{{label}}: 組織共有プール（個人の残りクォータは未返却）",
+      "pooledCreditsUsed": "組織共有プール: {{count}} AI Credits 使用済み（個人の残りクォータは未返却）",
+      "pooledLimitReached": "組織共有プールの上限に達しました。管理者に連絡するか、GitHub Copilot の使用量を確認してください。",
+      "personalQuotaUnavailable": "このエンドポイントでは個人の残りクォータが返されません。詳細は GitHub Copilot の使用量を確認してください。",
+      "chipPooled": "{{plan}} · 組織共有プール",
+      "chipPooledNoPlan": "組織共有プール",
+      "chipPooledLimitReached": "組織プール上限",
       "includedItem": "{{label}}: プラン内",
       "error": {
         "no-credentials": "GitHub Copilot の認証情報がありません。先にこのプロバイダーを接続してください。",

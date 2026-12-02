@@ -815,11 +815,13 @@ async function readResolvedAccountUsage(
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
-    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'github-copilot-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
-      ? snapshot.windows.map(window => window.resetsAt)
-      : snapshot.kind === 'zhipu-coding-plan-quota'
-        ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
-        : [];
+    const resetTimes = snapshot.kind === 'github-copilot-quota'
+      ? [...snapshot.windows.map(window => window.resetsAt), snapshot.pooledQuota?.resetsAt, snapshot.resetsAt]
+      : snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
+        ? snapshot.windows.map(window => window.resetsAt)
+        : snapshot.kind === 'zhipu-coding-plan-quota'
+          ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
+          : [];
     setCacheRecord(cacheKey, {
       snapshot,
       checkedAfterGoLimit: afterGoLimit,

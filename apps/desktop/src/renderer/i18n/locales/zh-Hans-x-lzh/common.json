@@ -87,12 +87,24 @@
     "githubCopilot": {
       "usage": "察 GitHub Copilot 耗用",
       "window": {
+        "ai_credits": "AI Credits",
         "premium_interactions": "高阶请求",
         "chat": "言谈",
         "completions": "程序补全"
       },
-      "remainingCount": "{{label}}余 {{remaining}} / {{total}}",
+      "scope": {
+        "individualBudget": "限额所归：个人预算"
+      },
+      "remainingCount": "{{label}}：余 {{remaining}} / {{total}}",
       "overageCount": "逾额请求 {{count}}",
+      "overageCredits": "逾额 AI Credits {{count}}",
+      "pooledSummary": "{{label}}：组织共池（未报个人余额）",
+      "pooledCreditsUsed": "组织共池：已用 {{count}} AI Credits（未报个人余额）",
+      "pooledLimitReached": "组织共池限额已满，请询主事者或往 GitHub 察耗用。",
+      "personalQuotaUnavailable": "此接口未报个人余额，请往 GitHub 察耗用。",
+      "chipPooled": "{{plan}} · 组织共池",
+      "chipPooledNoPlan": "组织共池",
+      "chipPooledLimitReached": "共池已满",
       "includedItem": "{{label}}：在列",
       "error": {
         "no-credentials": "无可用之 GitHub Copilot 凭证，请先连此供方。",

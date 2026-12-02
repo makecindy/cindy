@@ -73,7 +73,7 @@ export function ProviderAccountUsageModule({
   }
 
   if ((kimi || githubCopilot || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
-    account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+    account.notices = [...(account.notices ?? []), { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 
   return (

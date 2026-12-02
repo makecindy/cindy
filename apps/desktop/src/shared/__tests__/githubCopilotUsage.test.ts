@@ -62,7 +62,7 @@ describe('githubCopilotUsage', () => {
     ).toBe(false);
   });
 
-  it('parses Business quota_snapshots with finite Premium Requests and unlimited Included buckets', () => {
+  it('parses legacy Business quota_snapshots with finite Premium Requests and unlimited Included buckets', () => {
     const resetIso = '2026-12-01T00:00:00.000Z';
     const snapshot = parseGithubCopilotUsage(
       {
@@ -89,9 +89,13 @@ describe('githubCopilotUsage', () => {
     expect(snapshot).toEqual({
       kind: 'github-copilot-quota',
       planLabel: 'Business',
+      planScope: 'organization',
+      tokenBasedBilling: false,
+      resetsAt: Date.parse(resetIso),
       windows: [
         {
           id: 'premium_interactions',
+          unit: 'requests',
           usedPercent: 18,
           remaining: 246,
           entitlement: 300,
@@ -100,13 +104,248 @@ describe('githubCopilotUsage', () => {
           resetsAt: Date.parse(resetIso),
         },
       ],
+      pooledQuota: null,
       included: ['chat', 'completions'],
       fetchedAt: 1_700_000_000_000,
     });
   });
 
-  it('treats zero-entitlement non-unlimited buckets as 100% used and supports Free limited_user_quotas', () => {
-    const disabledPremium = parseGithubCopilotUsage(
+  it('distinguishes token_based_billing AI Credits, per-bucket resets, omitted remaining counts, and Free TBB zero-entitlement buckets', () => {
+    const accountResetIso = '2026-12-01T00:00:00.000Z';
+    const bucketResetSec = 1_796_256_000;
+    const businessCredits = parseGithubCopilotUsage(
+      {
+        copilot_plan: 'business',
+        token_based_billing: true,
+        quota_reset_date_utc: accountResetIso,
+        quota_snapshots: {
+          chat: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+          completions: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+          premium_interactions: {
+            entitlement: '1900',
+            quota_remaining: 1500,
+            percent_remaining: 78.9,
+            unlimited: false,
+            overage_permitted: true,
+            overage_count: 12,
+            quota_reset_at: bucketResetSec,
+          },
+        },
+      },
+      100,
+    );
+
+    expect(businessCredits).toEqual({
+      kind: 'github-copilot-quota',
+      planLabel: 'Business',
+      planScope: 'organization',
+      tokenBasedBilling: true,
+      resetsAt: Date.parse(accountResetIso),
+      windows: [
+        {
+          id: 'premium_interactions',
+          unit: 'ai-credits',
+          usedPercent: 21.1,
+          remaining: 1500,
+          entitlement: 1900,
+          overagePermitted: true,
+          overageCount: 12,
+          resetsAt: bucketResetSec * 1000,
+        },
+      ],
+      pooledQuota: null,
+      included: ['chat', 'completions'],
+      fetchedAt: 100,
+    });
+
+    // When upstream omits remaining/quota_remaining, never extrapolate counts from entitlement * percent_remaining.
+    const percentOnly = parseGithubCopilotUsage(
+      {
+        copilot_plan: 'individual',
+        quota_snapshots: {
+          premium_interactions: {
+            token_based_billing: true,
+            entitlement: '1000',
+            percent_remaining: 82,
+            unlimited: false,
+          },
+        },
+      },
+      101,
+    );
+    expect(percentOnly).toMatchObject({
+      planLabel: 'Pro',
+      planScope: 'individual',
+      tokenBasedBilling: true,
+      windows: [
+        {
+          id: 'premium_interactions',
+          unit: 'ai-credits',
+          usedPercent: 18,
+          remaining: null,
+          entitlement: 1000,
+        },
+      ],
+    });
+
+    // Free TBB: chat is AI Credits, completions stay request/completion-based, and entitlement=0 premium_interactions is skipped (never 0% remaining).
+    const freeTbb = parseGithubCopilotUsage(
+      {
+        access_type_sku: 'free_limited_copilot',
+        copilot_plan: 'free',
+        token_based_billing: true,
+        quota_reset_date_utc: accountResetIso,
+        quota_snapshots: {
+          chat: { entitlement: '200', percent_remaining: 98.7, unlimited: false, has_quota: false },
+          completions: { entitlement: '4000', percent_remaining: 100, unlimited: false, has_quota: false },
+          premium_interactions: { entitlement: '0', percent_remaining: 0, unlimited: false, has_quota: false },
+        },
+      },
+      102,
+    );
+    expect(freeTbb).toEqual({
+      kind: 'github-copilot-quota',
+      planLabel: 'Free',
+      planScope: 'individual',
+      tokenBasedBilling: true,
+      resetsAt: Date.parse(accountResetIso),
+      windows: [
+        {
+          id: 'chat',
+          unit: 'ai-credits',
+          usedPercent: 1.3,
+          remaining: null,
+          entitlement: 200,
+          overagePermitted: false,
+          overageCount: 0,
+          resetsAt: Date.parse(accountResetIso),
+        },
+        {
+          id: 'completions',
+          unit: 'requests',
+          usedPercent: 0,
+          remaining: null,
+          entitlement: 4000,
+          overagePermitted: false,
+          overageCount: 0,
+          resetsAt: Date.parse(accountResetIso),
+        },
+      ],
+      pooledQuota: null,
+      included: [],
+      fetchedAt: 102,
+    });
+  });
+
+  it('models Business/Enterprise organization shared pools and skips zero-entitlement buckets without fabricating 0%', () => {
+    const resetIso = '2026-12-01T00:00:00.000Z';
+
+    // Org shared pool without personal budget (TBB sets has_quota:false alongside percent_remaining:100).
+    const pooledNormal = parseGithubCopilotUsage(
+      {
+        access_type_sku: 'copilot_enterprise_seat_multi_quota',
+        copilot_plan: 'enterprise',
+        token_based_billing: true,
+        quota_reset_date_utc: resetIso,
+        quota_snapshots: {
+          chat: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+          completions: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+          premium_interactions: {
+            entitlement: '0',
+            percent_remaining: 100,
+            unlimited: true,
+            has_quota: false,
+            overage_permitted: false,
+            overage_count: 0,
+          },
+        },
+      },
+      10,
+    );
+    expect(pooledNormal).toEqual({
+      kind: 'github-copilot-quota',
+      planLabel: 'Enterprise',
+      planScope: 'organization',
+      tokenBasedBilling: true,
+      resetsAt: Date.parse(resetIso),
+      windows: [],
+      pooledQuota: {
+        unit: 'ai-credits',
+        creditsUsed: null,
+        depleted: false,
+        resetsAt: Date.parse(resetIso),
+      },
+      included: ['chat', 'completions'],
+      fetchedAt: 10,
+    });
+
+    // Org shared pool reporting aggregate credits_used with no denominator.
+    const pooledWithCreditsUsed = parseGithubCopilotUsage(
+      {
+        copilot_plan: 'business',
+        token_based_billing: true,
+        quota_reset_date_utc: resetIso,
+        quota_snapshots: {
+          premium_interactions: {
+            entitlement: '0',
+            percent_remaining: 100,
+            unlimited: true,
+            has_quota: true,
+            credits_used: 206141,
+          },
+        },
+      },
+      11,
+    );
+    expect(pooledWithCreditsUsed.windows).toEqual([]);
+    expect(pooledWithCreditsUsed.pooledQuota).toEqual({
+      unit: 'ai-credits',
+      creditsUsed: 206141,
+      depleted: false,
+      resetsAt: Date.parse(resetIso),
+    });
+
+    // Org shared pool exhausted: depleted=true only when has_quota=false, percent_remaining<=0, and overage not permitted.
+    const pooledDepleted = parseGithubCopilotUsage(
+      {
+        copilot_plan: 'enterprise',
+        token_based_billing: true,
+        quota_reset_date_utc: resetIso,
+        quota_snapshots: {
+          premium_interactions: {
+            entitlement: '0',
+            percent_remaining: 0,
+            unlimited: true,
+            has_quota: false,
+            overage_permitted: false,
+          },
+        },
+      },
+      12,
+    );
+    expect(pooledDepleted.windows).toEqual([]);
+    expect(pooledDepleted.pooledQuota?.depleted).toBe(true);
+
+    const pooledOverageAllowed = parseGithubCopilotUsage(
+      {
+        copilot_plan: 'enterprise',
+        token_based_billing: true,
+        quota_snapshots: {
+          premium_interactions: {
+            entitlement: '0',
+            percent_remaining: 0,
+            unlimited: true,
+            has_quota: false,
+            overage_permitted: true,
+          },
+        },
+      },
+      13,
+    );
+    expect(pooledOverageAllowed.pooledQuota?.depleted).toBe(false);
+
+    // Zero-entitlement non-unlimited bucket is skipped instead of claiming 0% remaining.
+    const zeroEntitlementOrg = parseGithubCopilotUsage(
       {
         copilot_plan: 'enterprise',
         quota_reset_date: '2026-12-01',
@@ -119,16 +358,18 @@ describe('githubCopilotUsage', () => {
           },
         },
       },
-      10,
+      14,
     );
-    expect(disabledPremium.planLabel).toBe('Enterprise');
-    expect(disabledPremium.windows[0]).toMatchObject({
-      id: 'premium_interactions',
-      usedPercent: 100,
-      remaining: 0,
-      entitlement: 0,
+    expect(zeroEntitlementOrg).toMatchObject({
+      planLabel: 'Enterprise',
+      planScope: 'organization',
+      windows: [],
+      pooledQuota: null,
+      resetsAt: Date.parse('2026-12-01'),
     });
+  });
 
+  it('retains Free limited_user_quotas fallback and plan label formatting', () => {
     const freeTier = parseGithubCopilotUsage(
       {
         copilot_plan: 'individual',
@@ -142,9 +383,13 @@ describe('githubCopilotUsage', () => {
     expect(freeTier).toEqual({
       kind: 'github-copilot-quota',
       planLabel: 'Free',
+      planScope: 'individual',
+      tokenBasedBilling: false,
+      resetsAt: Date.parse('2026-12-15T00:00:00Z'),
       windows: [
         {
           id: 'chat',
+          unit: 'requests',
           usedPercent: 30,
           remaining: 35,
           entitlement: 50,
@@ -154,6 +399,7 @@ describe('githubCopilotUsage', () => {
         },
         {
           id: 'completions',
+          unit: 'requests',
           usedPercent: 25,
           remaining: 1500,
           entitlement: 2000,
@@ -162,12 +408,14 @@ describe('githubCopilotUsage', () => {
           resetsAt: Date.parse('2026-12-15T00:00:00Z'),
         },
       ],
+      pooledQuota: null,
       included: [],
       fetchedAt: 20,
     });
 
     expect(formatGithubCopilotPlanLabel('individual')).toBe('Pro');
     expect(formatGithubCopilotPlanLabel('individual_pro')).toBe('Pro+');
+    expect(formatGithubCopilotPlanLabel('individual_edu')).toBe('Education');
 
     const emptySnapshotsFree = parseGithubCopilotUsage(
       {
@@ -180,7 +428,7 @@ describe('githubCopilotUsage', () => {
     );
     expect(emptySnapshotsFree).toMatchObject({
       planLabel: 'Free',
-      windows: [{ id: 'chat', usedPercent: 50, remaining: 25, entitlement: 50 }],
+      windows: [{ id: 'chat', unit: 'requests', usedPercent: 50, remaining: 25, entitlement: 50 }],
     });
   });
 

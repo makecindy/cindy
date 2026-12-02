@@ -49,14 +49,31 @@ vi.mock('react-i18next', () => ({
       if (key === 'quotaCard.latestMessageTitle') return '最近一轮';
       if (key === 'chat.messageActionBar.userTurnCostDetailsTitle') return '本轮明细';
       if (key === 'quotaCard.staleData') return `quotaCard.staleData:${options.minutes}`;
+      if (key === 'providerAccountUsage.githubCopilot.window.ai_credits') return 'AI Credits';
       if (key === 'providerAccountUsage.githubCopilot.window.premium_interactions') return '高级请求';
       if (key === 'providerAccountUsage.githubCopilot.window.chat') return '对话';
       if (key === 'providerAccountUsage.githubCopilot.window.completions') return '代码补全';
+      if (key === 'providerAccountUsage.githubCopilot.scope.individualBudget') return '额度范围：个人预算';
       if (key === 'providerAccountUsage.githubCopilot.remainingCount') {
-        return `${options.label}剩余 ${options.remaining} / ${options.total}`;
+        return `${options.label}：剩余 ${options.remaining} / ${options.total}`;
       }
       if (key === 'providerAccountUsage.githubCopilot.overageCount') {
         return `超额请求 ${options.count}`;
+      }
+      if (key === 'providerAccountUsage.githubCopilot.overageCredits') {
+        return `超额 AI Credits ${options.count}`;
+      }
+      if (key === 'providerAccountUsage.githubCopilot.pooledSummary') {
+        return `${options.label}：组织共享池（接口未提供个人余量）`;
+      }
+      if (key === 'providerAccountUsage.githubCopilot.pooledCreditsUsed') {
+        return `组织共享池：已用 ${options.count} AI Credits（接口未提供个人余量）`;
+      }
+      if (key === 'providerAccountUsage.githubCopilot.pooledLimitReached') {
+        return '组织共享池额度已达上限，请联系管理员或前往 GitHub 查看用量。';
+      }
+      if (key === 'providerAccountUsage.githubCopilot.personalQuotaUnavailable') {
+        return '当前接口未返回个人余量，请前往 GitHub 查看用量。';
       }
       if (key === 'providerAccountUsage.githubCopilot.includedItem') {
         return `${options.label}：已包含`;
@@ -1096,8 +1113,8 @@ it('renders returned Kimi windows without a fabricated empty state or token tota
   expect(screen.getAllByRole('progressbar')).toHaveLength(2);
 });
 
-it('renders GitHub Copilot Business plan badge, remaining requests and Included buckets', () => {
-  function CopilotCard() {
+it('renders GitHub Copilot Business legacy Premium Requests, AI Credits personal budget, and organization shared pool boundaries', () => {
+  function LegacyBusinessCard() {
     const { t } = useTranslation();
     return (
       <UsageCard
@@ -1105,10 +1122,14 @@ it('renders GitHub Copilot Business plan badge, remaining requests and Included 
           {
             kind: 'github-copilot-quota',
             planLabel: 'Business',
+            planScope: 'organization',
+            tokenBasedBilling: false,
+            resetsAt: null,
             fetchedAt: NOW_MS,
             windows: [
               {
                 id: 'premium_interactions',
+                unit: 'requests',
                 usedPercent: 18,
                 remaining: 246,
                 entitlement: 300,
@@ -1117,22 +1138,141 @@ it('renders GitHub Copilot Business plan badge, remaining requests and Included 
                 resetsAt: null,
               },
             ],
+            pooledQuota: null,
             included: ['chat', 'completions'],
           },
           t,
           'zh-CN',
+          NOW_MS,
         )}
         nowMs={NOW_MS}
       />
     );
   }
-  render(<CopilotCard />);
+  const legacyView = render(<LegacyBusinessCard />);
   expect(screen.getByText('Business')).toBeTruthy();
   expect(screen.getByText('剩余 82%')).toBeTruthy();
-  expect(screen.getByText('高级请求剩余 246 / 300')).toBeTruthy();
+  expect(screen.getByText('额度范围：个人预算')).toBeTruthy();
+  expect(screen.getByText('高级请求：剩余 246 / 300')).toBeTruthy();
   expect(screen.getByText('超额请求 3')).toBeTruthy();
   expect(screen.getByText('对话：已包含')).toBeTruthy();
   expect(screen.getByText('代码补全：已包含')).toBeTruthy();
   expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+  legacyView.unmount();
+
+  function CreditsBusinessCard() {
+    const { t } = useTranslation();
+    return (
+      <UsageCard
+        account={buildGithubCopilotUsageCard(
+          {
+            kind: 'github-copilot-quota',
+            planLabel: 'Business',
+            planScope: 'organization',
+            tokenBasedBilling: true,
+            resetsAt: NOW_MS + 3_600_000,
+            fetchedAt: NOW_MS,
+            windows: [
+              {
+                id: 'premium_interactions',
+                unit: 'ai-credits',
+                usedPercent: 18,
+                remaining: 1558,
+                entitlement: 1900,
+                overagePermitted: true,
+                overageCount: 4,
+                resetsAt: NOW_MS + 3_600_000,
+              },
+            ],
+            pooledQuota: null,
+            included: ['chat', 'completions'],
+          },
+          t,
+          'zh-CN',
+          NOW_MS,
+        )}
+        nowMs={NOW_MS}
+      />
+    );
+  }
+  const creditsView = render(<CreditsBusinessCard />);
+  expect(screen.getByText('AI Credits')).toBeTruthy();
+  expect(screen.getByText('剩余 82%')).toBeTruthy();
+  expect(screen.getByText('额度范围：个人预算')).toBeTruthy();
+  expect(screen.getByText('AI Credits：剩余 1,558 / 1,900')).toBeTruthy();
+  expect(screen.getByText('超额 AI Credits 4')).toBeTruthy();
+  expect(screen.queryByText(/高级请求/)).toBeNull();
+  creditsView.unmount();
+
+  // Organization shared pool: no fabricated personal meter or 0%, retains plan, credits_used, reset countdown and exhaustion notice.
+  function PooledEnterpriseCard() {
+    const { t } = useTranslation();
+    return (
+      <UsageCard
+        account={buildGithubCopilotUsageCard(
+          {
+            kind: 'github-copilot-quota',
+            planLabel: 'Enterprise',
+            planScope: 'organization',
+            tokenBasedBilling: true,
+            resetsAt: NOW_MS + 7_200_000,
+            fetchedAt: NOW_MS,
+            windows: [],
+            pooledQuota: {
+              unit: 'ai-credits',
+              creditsUsed: 206141,
+              depleted: true,
+              resetsAt: NOW_MS + 7_200_000,
+            },
+            included: ['chat', 'completions'],
+          },
+          t,
+          'zh-CN',
+          NOW_MS,
+        )}
+        nowMs={NOW_MS}
+      />
+    );
+  }
+  const pooledView = render(<PooledEnterpriseCard />);
+  expect(screen.getByText('Enterprise')).toBeTruthy();
+  expect(screen.getByText('组织共享池：已用 206,141 AI Credits（接口未提供个人余量）')).toBeTruthy();
+  expect(screen.getByText('组织共享池额度已达上限，请联系管理员或前往 GitHub 查看用量。')).toBeTruthy();
+  expect(screen.getByText('2小时后重置')).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.queryByText(/0%/)).toBeNull();
+  pooledView.unmount();
+
+  // Indeterminate personal quota (empty windows & no pooledQuota): shows confirmed plan and explanation, never 0%.
+  function IndeterminateBusinessCard() {
+    const { t } = useTranslation();
+    return (
+      <UsageCard
+        account={buildGithubCopilotUsageCard(
+          {
+            kind: 'github-copilot-quota',
+            planLabel: 'Business',
+            planScope: 'organization',
+            tokenBasedBilling: true,
+            resetsAt: null,
+            fetchedAt: NOW_MS,
+            windows: [],
+            pooledQuota: null,
+            included: [],
+          },
+          t,
+          'zh-CN',
+          NOW_MS,
+        )}
+        nowMs={NOW_MS}
+      />
+    );
+  }
+  const indeterminateView = render(<IndeterminateBusinessCard />);
+  expect(screen.getByText('Business')).toBeTruthy();
+  expect(screen.getByText('当前接口未返回个人余量，请前往 GitHub 查看用量。')).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.queryByText(/0%/)).toBeNull();
+  indeterminateView.unmount();
 });

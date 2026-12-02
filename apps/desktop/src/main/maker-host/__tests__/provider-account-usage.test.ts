@@ -1233,9 +1233,13 @@ describe('GitHub Copilot OAuth account quota', () => {
       snapshot: {
         kind: 'github-copilot-quota',
         planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: false,
+        resetsAt: Date.parse('2026-12-01T00:00:00.000Z'),
         windows: [
           {
             id: 'premium_interactions',
+            unit: 'requests',
             usedPercent: 20,
             remaining: 240,
             entitlement: 300,
@@ -1244,6 +1248,7 @@ describe('GitHub Copilot OAuth account quota', () => {
             resetsAt: Date.parse('2026-12-01T00:00:00.000Z'),
           },
         ],
+        pooledQuota: null,
         included: ['chat', 'completions'],
         fetchedAt: nowMs,
       },
@@ -1369,4 +1374,49 @@ describe('GitHub Copilot OAuth account quota', () => {
       });
     },
   );
+
+  it('tracks pooled quota reset boundaries for adaptive refresh even when windows is empty', async () => {
+    const resetAtMs = nowMs + 60_000;
+    const pooledBody = {
+      copilot_plan: 'business',
+      token_based_billing: true,
+      quota_reset_date_utc: new Date(resetAtMs).toISOString(),
+      quota_snapshots: {
+        chat: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+        completions: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+        premium_interactions: {
+          entitlement: '0',
+          percent_remaining: 100,
+          unlimited: true,
+          has_quota: true,
+          credits_used: 420,
+        },
+      },
+    };
+    fetcher.mockImplementation(async () => jsonRes(pooledBody));
+
+    const first = await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(first).toMatchObject({
+      status: 'ready',
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: true,
+        windows: [],
+        pooledQuota: { unit: 'ai-credits', creditsUsed: 420, depleted: false, resetsAt: resetAtMs },
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Before reset boundary: cache stays fresh.
+    nowMs += 30_000;
+    await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Crossing the pooled reset boundary triggers an adaptive refresh despite idle TTL.
+    nowMs = resetAtMs + 1_000;
+    await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });

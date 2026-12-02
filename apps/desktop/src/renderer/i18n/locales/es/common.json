@@ -87,12 +87,24 @@
     "githubCopilot": {
       "usage": "Ver el uso de GitHub Copilot",
       "window": {
+        "ai_credits": "AI Credits",
         "premium_interactions": "Solicitudes prémium",
         "chat": "Conversación",
         "completions": "Completaciones"
       },
+      "scope": {
+        "individualBudget": "Alcance de la cuota: Presupuesto individual"
+      },
       "remainingCount": "{{label}}: {{remaining}} / {{total}} restantes",
       "overageCount": "Solicitudes adicionales: {{count}}",
+      "overageCredits": "AI Credits adicionales: {{count}}",
+      "pooledSummary": "{{label}}: Fondo compartido de la organización (no se informa el saldo individual restante)",
+      "pooledCreditsUsed": "Fondo compartido de la organización: {{count}} AI Credits usados (no se informa el saldo individual restante)",
+      "pooledLimitReached": "Se alcanzó el límite del fondo compartido de la organización. Contacta a tu administrador o consulta el uso de GitHub Copilot.",
+      "personalQuotaUnavailable": "Este punto de conexión no informa la cuota individual restante. Consulta el uso de GitHub Copilot para más detalles.",
+      "chipPooled": "{{plan}} · Fondo org.",
+      "chipPooledNoPlan": "Fondo org.",
+      "chipPooledLimitReached": "Límite del fondo",
       "includedItem": "{{label}}: Incluido",
       "error": {
         "no-credentials": "No hay credenciales de GitHub Copilot disponibles. Conecta primero este proveedor.",

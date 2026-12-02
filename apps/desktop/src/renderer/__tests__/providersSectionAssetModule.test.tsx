@@ -335,18 +335,23 @@ it('renders GitHub Copilot Business quota without engine identity or API-key err
         snapshot: {
           kind: 'github-copilot-quota',
           planLabel: 'Business',
+          planScope: 'organization',
+          tokenBasedBilling: true,
+          resetsAt: null,
           fetchedAt: Date.now(),
           windows: [
             {
               id: 'premium_interactions',
+              unit: 'ai-credits',
               usedPercent: 20,
-              remaining: 240,
-              entitlement: 300,
+              remaining: 1520,
+              entitlement: 1900,
               overagePermitted: false,
               overageCount: 0,
               resetsAt: null,
             },
           ],
+          pooledQuota: null,
           included: ['chat', 'completions'],
         },
       })

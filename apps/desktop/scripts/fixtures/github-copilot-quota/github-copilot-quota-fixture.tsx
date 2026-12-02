@@ -31,10 +31,14 @@ void mountPage({
                 ? {
                     kind: 'github-copilot-quota',
                     planLabel: 'Free',
+                    planScope: 'individual',
+                    tokenBasedBilling: false,
+                    resetsAt: Date.now() + 10 * 86_400_000,
                     fetchedAt: Date.now(),
                     windows: [
                       {
                         id: 'chat',
+                        unit: 'requests',
                         usedPercent: 30,
                         remaining: 35,
                         entitlement: 50,
@@ -44,6 +48,7 @@ void mountPage({
                       },
                       {
                         id: 'completions',
+                        unit: 'requests',
                         usedPercent: 25,
                         remaining: 1500,
                         entitlement: 2000,
@@ -52,27 +57,50 @@ void mountPage({
                         resetsAt: Date.now() + 10 * 86_400_000,
                       },
                     ],
+                    pooledQuota: null,
                     included: [],
                   }
-                : {
-                    kind: 'github-copilot-quota',
-                    planLabel: 'Business',
-                    fetchedAt: Date.now(),
-                    windows: ctx.data.includedOnly
-                      ? []
-                      : [
-                          {
-                            id: 'premium_interactions',
-                            usedPercent: 18,
-                            remaining: 246,
-                            entitlement: 300,
-                            overagePermitted: false,
-                            overageCount: 0,
-                            resetsAt: Date.now() + 14 * 86_400_000,
-                          },
-                        ],
-                    included: ['chat', 'completions'],
-                  },
+                : ctx.data.pooled
+                  ? {
+                      kind: 'github-copilot-quota',
+                      planLabel: 'Business',
+                      planScope: 'organization',
+                      tokenBasedBilling: true,
+                      resetsAt: Date.now() + 14 * 86_400_000,
+                      fetchedAt: Date.now(),
+                      windows: [],
+                      pooledQuota: {
+                        unit: 'ai-credits',
+                        creditsUsed: null,
+                        depleted: false,
+                        resetsAt: Date.now() + 14 * 86_400_000,
+                      },
+                      included: ['chat', 'completions'],
+                    }
+                  : {
+                      kind: 'github-copilot-quota',
+                      planLabel: 'Business',
+                      planScope: 'organization',
+                      tokenBasedBilling: ctx.data.aiCredits === true,
+                      resetsAt: Date.now() + 14 * 86_400_000,
+                      fetchedAt: Date.now(),
+                      windows: ctx.data.includedOnly
+                        ? []
+                        : [
+                            {
+                              id: 'premium_interactions',
+                              unit: ctx.data.aiCredits === true ? 'ai-credits' : 'requests',
+                              usedPercent: 18,
+                              remaining: ctx.data.aiCredits === true ? 1558 : 246,
+                              entitlement: ctx.data.aiCredits === true ? 1900 : 300,
+                              overagePermitted: false,
+                              overageCount: 0,
+                              resetsAt: Date.now() + 14 * 86_400_000,
+                            },
+                          ],
+                      pooledQuota: null,
+                      included: ['chat', 'completions'],
+                    },
             },
     },
     openExternal: async () => {},

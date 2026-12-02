@@ -17,7 +17,7 @@ import type { XaiSubscriptionUsageSnapshot } from '../../../../shared/xaiSubscri
 import type { ClaudeAccountUsageSnapshot } from '@/hooks/useClaudeAccountUsage';
 import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../../shared/regionalMoney';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
-import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth, type ProviderView } from '@cindy/model-providers';
 import type { ModelAccessCreditUsage } from '../../../../shared/modelAccess';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 
@@ -110,6 +110,19 @@ vi.mock('react-i18next', () => ({
         'usageDetails.cacheLineNoRate': '缓存拆分：读取 {{read}} · 写入 {{create}}',
         'usageDetails.multipleModels': '{{count}} 个模型',
         'usageDetails.suggestion.lowCache': '缓存命中率偏低，本轮较多上下文重新计费',
+        'providerAccountUsage.githubCopilot.usage': '查看 GitHub Copilot 用量',
+        'providerAccountUsage.githubCopilot.window.ai_credits': 'AI Credits',
+        'providerAccountUsage.githubCopilot.window.premium_interactions': '高级请求',
+        'providerAccountUsage.githubCopilot.window.chat': '对话',
+        'providerAccountUsage.githubCopilot.window.completions': '代码补全',
+        'providerAccountUsage.githubCopilot.scope.individualBudget': '额度范围：个人预算',
+        'providerAccountUsage.githubCopilot.remainingCount': '{{label}}：剩余 {{remaining}} / {{total}}',
+        'providerAccountUsage.githubCopilot.pooledSummary': '{{label}}：组织共享池（接口未提供个人余量）',
+        'providerAccountUsage.githubCopilot.pooledCreditsUsed': '组织共享池：已用 {{count}} AI Credits（接口未提供个人余量）',
+        'providerAccountUsage.githubCopilot.pooledLimitReached': '组织共享池额度已达上限，请联系管理员或前往 GitHub 查看用量。',
+        'providerAccountUsage.githubCopilot.chipPooled': '{{plan}} · 组织共享池',
+        'providerAccountUsage.githubCopilot.chipPooledLimitReached': '组织共享池上限',
+        'providerAccountUsage.githubCopilot.includedItem': '{{label}}：已包含',
       };
       return (templates[key] ?? key).replace(/{{(\w+)}}/g, (_, name: string) =>
         String(options[name] ?? ''),
@@ -1656,5 +1669,106 @@ describe('TodaySpendChip mixed balance', () => {
     expect(screen.queryByTestId('task-usage-mixed')).toBeNull();
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
     expect(openCardFromHover().card.querySelector('[data-testid="mixed-balance-header"]')).toBeNull();
+  });
+});
+
+// 真实入口：TodaySpendChip（本机会话状态栏与悬浮卡）读取 GitHub Copilot OAuth 配额。
+// 规则依据：#14578 要求设置页与本机会话表达同一计费单位（AI Credits vs 高级请求）与共享池边界，不推算次数或填成 0%。
+// 覆盖缺口：QuotaHoverCard 单测只验证卡片模型，未验证会话底部胶囊文案与悬停卡同步。
+// 最小失败输入：token_based_billing=true 的 Business 个人预算快照与组织共享池快照。Tier: unit。
+describe('TodaySpendChip GitHub Copilot quota alignment', () => {
+  const copilotProvider = {
+    id: 'github-copilot',
+    name: 'GitHub Copilot',
+    source: 'user',
+    connected: true,
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com' } },
+  } as ProviderView;
+
+  it('displays AI Credits on both the session chip and hover card instead of Premium Requests', async () => {
+    mocks.providers = [copilotProvider];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'ready',
+      stale: false,
+      dashboardUrl: 'https://github.com/settings/copilot',
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: true,
+        resetsAt: null,
+        fetchedAt: Date.now(),
+        windows: [
+          {
+            id: 'premium_interactions',
+            unit: 'ai-credits',
+            usedPercent: 18,
+            remaining: 1558,
+            entitlement: 1900,
+            overagePermitted: false,
+            overageCount: 0,
+            resetsAt: null,
+          },
+        ],
+        pooledQuota: null,
+        included: ['chat', 'completions'],
+      },
+    });
+
+    render(<TodaySpendChip vendorKey="pi" providerId="github-copilot" sessionId="session-copilot-1" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('AI Credits 剩余 82%');
+    expect(trigger.textContent).not.toContain('高级请求');
+
+    const { card } = openCardFromHover();
+    expect(card.textContent).toContain('Business');
+    expect(card.textContent).toContain('额度范围：个人预算');
+    expect(card.textContent).toContain('AI Credits：剩余 1,558 / 1,900');
+    expect(card.textContent).not.toContain('高级请求');
+  });
+
+  it('shows organization shared pool state without fabricating 0% on the session chip or hover card', async () => {
+    mocks.providers = [copilotProvider];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'ready',
+      stale: false,
+      dashboardUrl: 'https://github.com/settings/copilot',
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: true,
+        resetsAt: Date.now() + 7_200_000,
+        fetchedAt: Date.now(),
+        windows: [],
+        pooledQuota: {
+          unit: 'ai-credits',
+          creditsUsed: null,
+          depleted: false,
+          resetsAt: Date.now() + 7_200_000,
+        },
+        included: ['chat', 'completions'],
+      },
+    });
+
+    render(<TodaySpendChip vendorKey="pi" providerId="github-copilot" sessionId="session-copilot-2" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('Business · 组织共享池');
+    expect(trigger.textContent).not.toContain('0%');
+
+    const { card } = openCardFromHover();
+    expect(card.textContent).toContain('AI Credits：组织共享池（接口未提供个人余量）');
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+    expect(card.textContent).not.toContain('剩余 0%');
+    expect(card.textContent).not.toContain('已用 100%');
   });
 });

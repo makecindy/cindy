@@ -22,10 +22,15 @@ export const GITHUB_COPILOT_ACCOUNT_ORIGINS = [
 export const GITHUB_COPILOT_USAGE_ENDPOINT = 'https://api.github.com/copilot_internal/user';
 export const GITHUB_COPILOT_DASHBOARD_URL = 'https://github.com/settings/copilot';
 
+export type GithubCopilotBillingUnit = 'ai-credits' | 'requests';
+export type GithubCopilotPlanScope = 'individual' | 'organization';
+
 export interface GithubCopilotUsageWindow {
   id: GithubCopilotQuotaId;
+  /** Billing unit for this bucket: AI Credits when token_based_billing applies, otherwise requests/messages. */
+  unit: GithubCopilotBillingUnit;
   usedPercent: number;
-  /** Remaining allowance when reported by upstream; null when omitted. */
+  /** Remaining allowance when reported by upstream; null when omitted (never extrapolated). */
   remaining: number | null;
   /** Monthly allowance when reported by upstream; null when omitted. */
   entitlement: number | null;
@@ -35,10 +40,28 @@ export interface GithubCopilotUsageWindow {
   resetsAt: number | null;
 }
 
+export interface GithubCopilotPooledQuota {
+  unit: GithubCopilotBillingUnit;
+  /** Aggregate credits consumed when reported for an unmetered org shared pool; null when omitted. */
+  creditsUsed: number | null;
+  /** True only when upstream signals the pooled quota is exhausted and overage is not permitted. */
+  depleted: boolean;
+  /** Epoch milliseconds; per-bucket quota_reset_at preferred over account-level reset date. */
+  resetsAt: number | null;
+}
+
 export interface GithubCopilotUsageSnapshot {
   kind: 'github-copilot-quota';
   planLabel: string | null;
+  /** Individual subscription vs organization/enterprise managed seat. */
+  planScope: GithubCopilotPlanScope;
+  /** True when upstream declares token_based_billing (AI Credits). */
+  tokenBasedBilling: boolean;
+  /** Account-level reset epoch ms, retained even when no finite window is returned. */
+  resetsAt: number | null;
   windows: GithubCopilotUsageWindow[];
+  /** Organization shared pool state when premium_interactions has no individual numeric cap. */
+  pooledQuota: GithubCopilotPooledQuota | null;
   /** Unlimited buckets included in the plan (for example chat / completions on Business & Pro). */
   included: GithubCopilotQuotaId[];
   fetchedAt: number;
@@ -122,11 +145,16 @@ export function formatGithubCopilotPlanLabel(
   const plan = typeof rawPlan === 'string' ? rawPlan.trim().toLowerCase() : '';
   const sku = typeof accessTypeSku === 'string' ? accessTypeSku.trim().toLowerCase() : '';
   if (sku.includes('free_limited') || plan === 'free') return 'Free';
+  if (sku === 'free_educational_quota' || plan === 'individual_edu') return 'Education';
   if (plan === 'business') return 'Business';
   if (plan === 'enterprise') return 'Enterprise';
   if (plan === 'individual_pro') return 'Pro+';
   if (plan === 'individual') return limitedUserOnly ? 'Free' : 'Pro';
-  if (!plan) return limitedUserOnly ? 'Free' : null;
+  if (!plan) {
+    if (sku.includes('enterprise')) return 'Enterprise';
+    if (sku.includes('business')) return 'Business';
+    return limitedUserOnly ? 'Free' : null;
+  }
   return plan
     .split(/[_\s-]+/)
     .filter(Boolean)
@@ -134,36 +162,107 @@ export function formatGithubCopilotPlanLabel(
     .join(' ');
 }
 
+function resolvePlanScope(value: Record<string, unknown>): GithubCopilotPlanScope {
+  const plan = typeof value.copilot_plan === 'string' ? value.copilot_plan.trim().toLowerCase() : '';
+  const sku = typeof (value.access_type_sku ?? value.sku) === 'string'
+    ? String(value.access_type_sku ?? value.sku).trim().toLowerCase()
+    : '';
+  const billableOwnerType = isRecord(value.billable_owner) && typeof value.billable_owner.account_type === 'string'
+    ? value.billable_owner.account_type.trim().toLowerCase()
+    : '';
+  if (
+    plan === 'business'
+    || plan === 'enterprise'
+    || sku.includes('business')
+    || sku.includes('enterprise')
+    || billableOwnerType === 'organization'
+    || billableOwnerType === 'enterprise'
+  ) {
+    return 'organization';
+  }
+  return 'individual';
+}
+
+function resolveBucketUnit(
+  id: GithubCopilotQuotaId,
+  bucketTbb: boolean,
+  explicitBucketTbb: boolean | undefined,
+  isFreePlan: boolean,
+): GithubCopilotBillingUnit {
+  if (id === 'premium_interactions') return bucketTbb ? 'ai-credits' : 'requests';
+  if (id === 'chat') return explicitBucketTbb === true || (bucketTbb && isFreePlan) ? 'ai-credits' : 'requests';
+  // Inline code completions remain request/completion-based, not AI Credits.
+  return 'requests';
+}
+
+type ParsedSnapshotBucket =
+  | { kind: 'included' }
+  | { kind: 'skipped' }
+  | { kind: 'pooled'; pooledQuota: GithubCopilotPooledQuota; bucketTbb: boolean }
+  | { kind: 'window'; window: GithubCopilotUsageWindow; bucketTbb: boolean };
+
 function parseSnapshotBucket(
   id: GithubCopilotQuotaId,
   value: unknown,
-  resetsAt: number | null,
-): { included: true } | { included: false; window: GithubCopilotUsageWindow } {
+  accountResetsAt: number | null,
+  accountTbb: boolean | undefined,
+  planScope: GithubCopilotPlanScope,
+  isFreePlan: boolean,
+): ParsedSnapshotBucket {
   if (!isRecord(value)) throw new Error('invalid GitHub Copilot quota snapshot');
-  if (value.unlimited === true) return { included: true };
+  const explicitBucketTbb = typeof value.token_based_billing === 'boolean' ? value.token_based_billing : undefined;
+  const bucketTbb = explicitBucketTbb ?? (accountTbb === true);
+  const unit = resolveBucketUnit(id, bucketTbb, explicitBucketTbb, isFreePlan);
+  const resetsAt = parseResetTimestamp(value.quota_reset_at) ?? accountResetsAt;
+
+  if (value.unlimited === true) {
+    if (id === 'premium_interactions') {
+      const creditsUsedRaw = parseFiniteNumber(value.credits_used);
+      const creditsUsed = creditsUsedRaw !== null && creditsUsedRaw >= 0 ? creditsUsedRaw : null;
+      const percentRemaining = parseFiniteNumber(value.percent_remaining);
+      const overagePermitted = value.overage_permitted === true;
+      const depleted =
+        value.has_quota === false
+        && !overagePermitted
+        && (percentRemaining === null || percentRemaining <= 0);
+      if (planScope === 'organization' || creditsUsed !== null || depleted) {
+        return {
+          kind: 'pooled',
+          pooledQuota: { unit, creditsUsed, depleted, resetsAt },
+          bucketTbb,
+        };
+      }
+    }
+    return { kind: 'included' };
+  }
 
   const entitlementRaw = parseFiniteNumber(value.entitlement);
   const entitlement = entitlementRaw !== null && entitlementRaw >= 0 ? entitlementRaw : null;
+  // Skip buckets with no allocated personal entitlement (e.g. Free TBB
+  // premium_interactions=0 or org seats without a personal numeric cap) instead
+  // of fabricating 0% remaining.
+  if (entitlement === 0) return { kind: 'skipped' };
+
   const remainingRaw = parseFiniteNumber(value.remaining) ?? parseFiniteNumber(value.quota_remaining);
   const remaining = remainingRaw !== null ? Math.max(0, remainingRaw) : null;
   const percentRemaining = parseFiniteNumber(value.percent_remaining);
 
   let usedPercent: number;
-  if (entitlement === 0 && (remaining === null || remaining <= 0)) {
-    usedPercent = 100;
-  } else if (percentRemaining !== null) {
-    usedPercent = clampPercent(100 - percentRemaining);
+  if (percentRemaining !== null) {
+    usedPercent = clampPercent(Math.round((100 - percentRemaining) * 100) / 100);
   } else if (entitlement !== null && entitlement > 0 && remainingRaw !== null) {
-    usedPercent = clampPercent(((entitlement - remainingRaw) / entitlement) * 100);
+    usedPercent = clampPercent(Math.round((((entitlement - remainingRaw) / entitlement) * 100) * 100) / 100);
   } else {
     throw new Error('invalid GitHub Copilot quota meter');
   }
 
   const overageRaw = parseFiniteNumber(value.overage_count);
   return {
-    included: false,
+    kind: 'window',
+    bucketTbb,
     window: {
       id,
+      unit,
       usedPercent,
       remaining,
       entitlement,
@@ -176,7 +275,8 @@ function parseSnapshotBucket(
 
 /**
  * Parse GitHub Copilot `/copilot_internal/user` quota response across Business,
- * Enterprise, Pro / Pro+, and Free (`limited_user_quotas`) accounts.
+ * Enterprise, Pro / Pro+, and Free (`limited_user_quotas`) accounts, respecting
+ * `token_based_billing` (AI Credits vs legacy requests) and organization shared pools.
  */
 export function parseGithubCopilotUsage(
   value: unknown,
@@ -201,26 +301,44 @@ export function parseGithubCopilotUsage(
     throw new Error('invalid GitHub Copilot usage response');
   }
 
+  const planScope = resolvePlanScope(value);
+  const rawPlan = typeof value.copilot_plan === 'string' ? value.copilot_plan.trim().toLowerCase() : '';
+  const rawSku = typeof (value.access_type_sku ?? value.sku) === 'string'
+    ? String(value.access_type_sku ?? value.sku).trim().toLowerCase()
+    : '';
+  const isFreePlan = rawSku.includes('free_limited') || rawPlan === 'free';
+  const accountTbb = typeof value.token_based_billing === 'boolean' ? value.token_based_billing : undefined;
+  let tokenBasedBilling = accountTbb === true;
+
+  const accountResetsAt = parseResetTimestamp(
+    value.quota_reset_date_utc,
+    value.quota_reset_date,
+    value.limited_user_reset_date_utc,
+    value.limited_user_reset_date,
+  );
+
   const windows: GithubCopilotUsageWindow[] = [];
   const included: GithubCopilotQuotaId[] = [];
+  let pooledQuota: GithubCopilotPooledQuota | null = null;
   let usedLimitedFallback = false;
 
   if (hasSnapshots) {
-    const resetsAt = parseResetTimestamp(
-      value.quota_reset_date_utc,
-      value.quota_reset_date,
-      value.limited_user_reset_date_utc,
-      value.limited_user_reset_date,
-    );
     for (const id of GITHUB_COPILOT_QUOTA_IDS) {
       const bucket = snapshots[id];
       if (bucket == null) continue;
-      const parsed = parseSnapshotBucket(id, bucket, resetsAt);
-      if (parsed.included) included.push(id);
-      else windows.push(parsed.window);
+      const parsed = parseSnapshotBucket(id, bucket, accountResetsAt, accountTbb, planScope, isFreePlan);
+      if (parsed.kind === 'included') {
+        included.push(id);
+      } else if (parsed.kind === 'pooled') {
+        pooledQuota = parsed.pooledQuota;
+        if (parsed.bucketTbb) tokenBasedBilling = true;
+      } else if (parsed.kind === 'window') {
+        windows.push(parsed.window);
+        if (parsed.bucketTbb) tokenBasedBilling = true;
+      }
     }
   }
-  if (windows.length === 0 && included.length === 0 && hasLimitedQuotas) {
+  if (windows.length === 0 && included.length === 0 && pooledQuota === null && hasLimitedQuotas) {
     usedLimitedFallback = true;
     const resetsAt = parseResetTimestamp(
       value.limited_user_reset_date_utc,
@@ -238,6 +356,7 @@ export function parseGithubCopilotUsage(
       }
       windows.push({
         id,
+        unit: 'requests',
         usedPercent: clampPercent(((entitlementVal - remainingVal) / entitlementVal) * 100),
         remaining: Math.max(0, remainingVal),
         entitlement: entitlementVal,
@@ -255,7 +374,11 @@ export function parseGithubCopilotUsage(
       value.access_type_sku ?? value.sku,
       usedLimitedFallback,
     ),
+    planScope,
+    tokenBasedBilling,
+    resetsAt: usedLimitedFallback ? (windows[0]?.resetsAt ?? accountResetsAt) : (pooledQuota?.resetsAt ?? accountResetsAt),
     windows,
+    pooledQuota,
     included,
     fetchedAt,
   };

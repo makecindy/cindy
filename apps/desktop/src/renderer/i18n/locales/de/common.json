@@ -87,12 +87,24 @@
     "githubCopilot": {
       "usage": "GitHub Copilot-Nutzung anzeigen",
       "window": {
+        "ai_credits": "AI Credits",
         "premium_interactions": "Premium-Anfragen",
         "chat": "Chat",
         "completions": "Vervollständigungen"
       },
+      "scope": {
+        "individualBudget": "Kontingentbereich: Persönliches Budget"
+      },
       "remainingCount": "{{label}}: {{remaining}} / {{total}} verbleibend",
       "overageCount": "Zusatzanfragen: {{count}}",
+      "overageCredits": "Zusätzliche AI Credits: {{count}}",
+      "pooledSummary": "{{label}}: Gemeinsamer Organisationspool (persönliches Restkontingent nicht gemeldet)",
+      "pooledCreditsUsed": "Gemeinsamer Organisationspool: {{count}} AI Credits verbraucht (persönliches Restkontingent nicht gemeldet)",
+      "pooledLimitReached": "Limit des gemeinsamen Organisationspools erreicht. Wende dich an deinen Administrator oder prüfe die GitHub Copilot-Nutzung.",
+      "personalQuotaUnavailable": "Dieser Endpunkt meldet kein persönliches Restkontingent. Prüfe die GitHub Copilot-Nutzung für Details.",
+      "chipPooled": "{{plan}} · Org-Pool",
+      "chipPooledNoPlan": "Org-Pool",
+      "chipPooledLimitReached": "Org-Pool-Limit",
       "includedItem": "{{label}}: Inbegriffen",
       "error": {
         "no-credentials": "Keine GitHub Copilot-Zugangsdaten verfügbar. Verbinde zuerst diesen Anbieter.",
