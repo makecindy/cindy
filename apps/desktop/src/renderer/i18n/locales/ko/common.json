@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "바이롄 사용량 페이지 열기",
+      "title": "바이롄 계정 잔여 한도",
+      "connect": "바이롄 연결",
+      "disconnect": "바이롄 연결 해제",
+      "cliMissing": "연결하려면 공식 바이롄 CLI(bl)를 설치하세요.",
+      "note": "로그인한 바이롄 계정의 한도를 표시합니다. 모델 키 소유자는 확인하지 않으며, 인증은 현재 앱 세션에만 적용됩니다."
+    },
     "kimi": {
       "refresh": "할당량 새로고침",
       "usage": "Kimi Code 사용량 보기",

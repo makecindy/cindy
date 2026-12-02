@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Ouvrir le tableau de bord Bailian",
+      "title": "Quota du compte Bailian",
+      "connect": "Connecter Bailian",
+      "disconnect": "Déconnecter Bailian",
+      "cliMissing": "Installez la CLI officielle Bailian (bl) pour vous connecter.",
+      "note": "Affiche le quota du compte Bailian connecté. La correspondance avec la clé du modèle n’est pas vérifiée. L’autorisation ne vaut que pour cette session."
+    },
     "kimi": {
       "refresh": "Actualiser le quota",
       "usage": "Voir la consommation Kimi Code",

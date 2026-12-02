@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Bailian-Kontingent öffnen",
+      "title": "Bailian-Kontingent",
+      "connect": "Bailian verbinden",
+      "disconnect": "Bailian trennen",
+      "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
+      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung."
+    },
     "kimi": {
       "refresh": "Kontingent aktualisieren",
       "usage": "Kimi Code-Nutzung anzeigen",

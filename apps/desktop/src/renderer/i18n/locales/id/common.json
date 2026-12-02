@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Buka dasbor kuota Bailian",
+      "title": "Kuota akun Bailian",
+      "connect": "Hubungkan Bailian",
+      "disconnect": "Putuskan Bailian",
+      "cliMissing": "Instal CLI Bailian resmi (bl) untuk menghubungkan akun.",
+      "note": "Menampilkan kuota akun Bailian yang masuk. Kecocokan dengan kunci model tidak diperiksa. Otorisasi hanya berlaku untuk sesi aplikasi ini."
+    },
     "kimi": {
       "refresh": "Segarkan kuota",
       "usage": "Lihat penggunaan Kimi Code",

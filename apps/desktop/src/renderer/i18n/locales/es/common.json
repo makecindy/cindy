@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir el panel de uso de Bailian",
+      "title": "Cuota de la cuenta de Bailian",
+      "connect": "Conectar Bailian",
+      "disconnect": "Desconectar Bailian",
+      "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
+      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión."
+    },
     "kimi": {
       "refresh": "Actualizar cuota",
       "usage": "Ver el uso de Kimi Code",

@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Open Bailian quota dashboard",
+      "title": "Bailian account quota",
+      "connect": "Connect Bailian",
+      "disconnect": "Disconnect Bailian",
+      "cliMissing": "Install the official Bailian CLI (bl) to connect.",
+      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session."
+    },
     "kimi": {
       "refresh": "Refresh quota",
       "usage": "View Kimi Code usage",

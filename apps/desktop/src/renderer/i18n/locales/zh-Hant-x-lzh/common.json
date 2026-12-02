@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "啟百煉用量頁",
+      "title": "百煉帳戶餘量",
+      "connect": "連百煉",
+      "disconnect": "斷百煉之連",
+      "cliMissing": "請先裝百煉官方命令列（bl），乃可連。",
+      "note": "示所登入百煉之餘量，不驗模型密鑰之所歸。閉應用則須再授權。"
+    },
     "kimi": {
       "refresh": "重察限額",
       "usage": "察 Kimi Code 耗用",

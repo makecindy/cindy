@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "启百炼用量页",
+      "title": "百炼账户余量",
+      "connect": "连百炼",
+      "disconnect": "断百炼之连",
+      "cliMissing": "请先装百炼官方命令行（bl），乃可连。",
+      "note": "示所登入百炼之余量，不验模型密钥之所归。闭应用则须再授权。"
+    },
     "kimi": {
       "refresh": "重察限额",
       "usage": "察 Kimi Code 耗用",

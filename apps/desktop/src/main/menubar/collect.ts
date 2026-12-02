@@ -1,3 +1,4 @@
+import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
@@ -86,6 +87,7 @@ export interface MenubarCollectDeps {
   listProviders(): Promise<ProviderView[]>;
   /** Null means the provider still uses the original single-account reader. */
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
+  readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string): Promise<ProviderAccountUsageResult>;
   readOpenCodeGo?(providerId: string): Promise<ProviderAccountUsageResult>;
   readZhipu?(providerId: string): Promise<ProviderAccountUsageResult>;
@@ -140,6 +142,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const modelNames = modelDisplayNames(providers);
   const sources: MenubarSourceInput[] = [];
   if (balance) sources.push(balanceSource(balance));
+  let hasBailianPersonalSource = false;
   const subscriptionReads = providers.map(async (provider): Promise<MenubarSourceInput | MenubarSourceInput[] | null> => {
     if (!provider.connected || provider.suspended || provider.removed) return null;
     // Migrated routes remain addressable for old tasks, but are now displayed by the pool.
@@ -161,6 +164,13 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         }
         return accounts;
       }
+    }
+    if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
+      && Object.values(provider.routing).some(isBailianPersonalUsageRoute)) {
+      if (hasBailianPersonalSource) return null;
+      hasBailianPersonalSource = true;
+      const result = await safe('bailian-personal', () => deps.readBailianPersonal!(provider.id), null);
+      return bailianPersonalSource(provider, result, deps.nowMs);
     }
     const kind = providerUsageReaderSource(provider);
     // A Codex account waiting to be reconnected stays in the list without numbers instead
@@ -1100,5 +1110,17 @@ export function pluginEngineSource(
     prepaidUsd: null,
     updatedAtMs: windows.length > 0 || balances.length > 0 ? usage?.updatedAt ?? null : null,
     accountKeys: [`plugin:engine:${scopeKey}:${engine.key}`],
+  };
+}
+
+export function bailianPersonalSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput | null {
+  if (result?.status !== 'ready' || result.stale || result.snapshot.kind !== 'bailian-personal-quota') return null;
+  const quota = result.snapshot;
+  if (quota.resetsAt !== null && quota.resetsAt <= nowMs) return null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'bailian-personal',
+    logoSvg: familyLogo('bailian-personal'), brand: 'Bailian Token Plan', account: null, plan: null,
+    windows: [{ kind: 'period', label: 'monthly', usedPercent: quota.usedPercent, resetsAtMs: quota.resetsAt, windowMinutes: 0 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
   };
 }

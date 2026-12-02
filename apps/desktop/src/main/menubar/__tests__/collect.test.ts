@@ -370,6 +370,27 @@ describe('collectMenubarInputs', () => {
     }
   });
 
+  // #13056: the widget and desktop panel share the projected personal account.
+  it('projects a single Bailian monthly quota to the panel and widget', async () => {
+    const route = { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header' as const };
+    const personal = (id: string, catalogPresetId = 'aliyun-bailian-token-plan-cn') =>
+      provider({ id, source: 'user', auth: { method: 'apiKey' }, routing: { pi: { ...route, catalogPresetId } } });
+    const resetsAt = NOW + 10_000;
+    const read = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota', usedPercent: 20, resetsAt, fetchedAt: NOW },
+    }));
+    const view = await panel(deps({
+      listProviders: async () => [personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
+      readBailianPersonal: read,
+    }));
+    expect(read.mock.calls).toEqual([['personal']]);
+    expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt });
+    expect(view.sources.some(s => s.id === 'alias')).toBe(false);
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
+      expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
+    ]);
+  });
+
   it('includes auxiliary task tokens without charging them at the conversation model rate', async () => {
     const input = usage([task('mixed')]);
     input.taskDaily![0].tokens = 10100;

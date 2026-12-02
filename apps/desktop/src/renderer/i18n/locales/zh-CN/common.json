@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "打开百炼用量页",
+      "title": "百炼账号余量",
+      "connect": "连接百炼",
+      "disconnect": "断开百炼",
+      "cliMissing": "请先安装百炼官方 CLI（bl），再连接。",
+      "note": "显示已登录的百炼账号余量，不校验模型 Key 归属。退出应用后需要重新授权。"
+    },
     "kimi": {
       "refresh": "刷新配额",
       "usage": "查看 Kimi Code 用量",

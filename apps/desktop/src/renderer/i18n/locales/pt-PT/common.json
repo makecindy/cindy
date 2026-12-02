@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir o painel de utilização do Bailian",
+      "title": "Quota da conta do Bailian",
+      "connect": "Ligar ao Bailian",
+      "disconnect": "Desligar do Bailian",
+      "cliMissing": "Instale a CLI oficial do Bailian (bl) para estabelecer ligação.",
+      "note": "Mostra a quota da conta do Bailian com sessão iniciada. A correspondência com a chave do modelo não é verificada. A autorização só se aplica a esta sessão."
+    },
     "kimi": {
       "refresh": "Atualizar quota",
       "usage": "Ver utilização do Kimi Code",

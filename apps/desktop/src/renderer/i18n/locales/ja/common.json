@@ -44,6 +44,14 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "百煉の使用量ページを開く",
+      "title": "百煉アカウントの残り使用枠",
+      "connect": "百煉に接続",
+      "disconnect": "百煉との接続を解除",
+      "cliMissing": "接続するには公式の百煉 CLI（bl）をインストールしてください。",
+      "note": "ログインした百煉アカウントの使用枠です。モデルキーとの一致は確認していません。認証は今回のアプリセッションに限られます。"
+    },
     "kimi": {
       "refresh": "クォータを更新",
       "usage": "Kimi Code の使用量を表示",
