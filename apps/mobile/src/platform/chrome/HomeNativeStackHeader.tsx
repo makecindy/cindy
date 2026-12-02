@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { Stack } from "expo-router";
 import { centeredHomeTitleWidth, HomeStackHeader } from "./HomeStackHeader";
 import { homeDisplayIcon } from "./homeDisplayIcon";
@@ -42,6 +42,7 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   displayA11y,
   displayActions,
   menuA11y,
+  menuAvatar,
   onDisplayAction,
   onOpenDeviceMenu,
   onOpenMenu,
@@ -59,6 +60,7 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   displayA11y: string;
   displayActions: readonly NativePullDownAction[];
   menuA11y: string;
+  menuAvatar?: { artwork: ReactNode; value: string };
   onDisplayAction(id: string): void;
   onOpenDeviceMenu(): void;
   onOpenMenu(): void;
@@ -216,7 +218,7 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   );
 
   return (
-    <HomeStackHeader menuA11y={menuA11y} menuTestID="home.chromeMenu" onOpenMenu={onOpenMenu}
+    <HomeStackHeader menuA11y={menuA11y} menuAvatar={menuAvatar} menuTestID="home.chromeMenu" onOpenMenu={onOpenMenu}
       keepMenuTopLeft={keepMenuTopLeft}
       onMenuFrame={sideTitle ? onMenuFrame : undefined}
       title={sideTitle ? null : <View style={[styles.titleFrame, { width: titleWidth }]}>{titleMeasure}{titleNode}</View>}>
