@@ -1274,6 +1274,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       } else {
         WKInterfaceDevice.current().play(.failure)
       }
+    case "session_message_result":
+      if (payload["ok"] as? Bool) == false {
+        WKInterfaceDevice.current().play(.failure)
+      }
     case "approval_update":
       if let rawApprovals = payload["approvals"] as? [[String: Any]] {
         applyApprovalsArray(rawApprovals)

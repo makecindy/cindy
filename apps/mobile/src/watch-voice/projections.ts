@@ -122,23 +122,6 @@ export function projectWatchApprovalItem(
   };
 }
 
-/**
- * Builds a plain text message payload compatible with Desktop Main's `maker:input:enqueue`
- * without pulling Mobile's full composer / i18n dependency graph into the Watch bridge.
- */
-export function buildWatchQueuedTextMessage(
-  text: string,
-  clientId: string,
-  now = new Date(),
-): Record<string, unknown> {
-  return {
-    clientId,
-    text,
-    createdAt: now.toISOString(),
-    attachments: [],
-  };
-}
-
 function isRetryableWatchResolveError(error: unknown): boolean {
   const code =
     error && typeof error === 'object' && 'code' in error

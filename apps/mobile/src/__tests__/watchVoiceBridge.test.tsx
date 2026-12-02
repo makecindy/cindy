@@ -657,9 +657,29 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
         return { accepted: true };
       }
       if (channel === 'maker:create-session') {
-        return { id: (args?.[0] as any)?.id ?? 'sess-new', title: (args?.[0] as any)?.title ?? 'Watch Note' };
+        const opts = args?.[0];
+        if (opts?.agentKind !== 'codex' || opts.model !== 'host-default-model') {
+          throw new Error('Host requires a valid engine and model');
+        }
+        return { sessionId: opts.id, workDir: '/new-task' };
+      }
+      if (channel === 'maker:get-new-maker-defaults') {
+        return args?.[0] === 'codex'
+          ? { selectedAgentKind: 'codex', model: 'host-default-model', providerId: 'host-provider' }
+          : { selectedAgentKind: 'codex', model: 'unselected-model' };
+      }
+      if (channel === 'local-db:sessions:get') {
+        return {
+          id: args?.[0], agentKind: 'codex', model: 'host-task-model',
+          workingDir: '/repo', providerId: 'host-provider', sdkSessionId: 'sdk-thread',
+        };
       }
       if (channel === 'maker:input:enqueue') {
+        const item = args?.[1];
+        if (typeof item?.persistedContent !== 'string' || !item.chatMessage || item.createOpts?.agentKind !== 'codex') {
+          throw new Error('Host rejected incomplete queue payload');
+        }
+        if (item.clientId === 'watch-init-cr-rejected') throw new Error('Host refused the input');
         return { ok: true };
       }
       if (channel === 'local-db:messages:list') {
@@ -780,11 +800,36 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       await Promise.resolve();
     });
     await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.length).toBe(2));
+    await vi.waitFor(() => expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
+      title: 'Quick Note', preview: 'Hello from wrist', status: 'running',
+    })));
+    expect(h.invoke).toHaveBeenCalledWith('pc', 'maker:input:enqueue', ['sess-task-1', expect.objectContaining({
+      clientId: 'msg-1',
+      chatMessage: expect.objectContaining({ role: 'user', content: 'Ship it' }),
+      createOpts: expect.objectContaining({
+        agentKind: 'codex', model: 'host-task-model', providerId: 'host-provider', resumeSessionId: 'sdk-thread',
+      }),
+    })], { background: true });
     expect(
       h.invoke.mock.calls.filter(
         ([, ch, args]) => ch === 'maker:input:enqueue' && (args?.[1] as any)?.clientId === 'msg-1',
       ),
     ).toHaveLength(1);
+
+    const observeMessageResult = vi.fn();
+    const unsubscribe = bus.onWatchEvent((event) => {
+      if (event.type === 'session_message_result') observeMessageResult(event);
+    });
+    await act(async () => {
+      watch.createSession({ clientRequestId: 'cr-rejected', title: 'Unsent Note', initialMessage: 'Not accepted' });
+    });
+    await vi.waitFor(() => expect(observeMessageResult).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'watch-init-cr-rejected', ok: false,
+    })));
+    expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
+      title: 'Unsent Note', preview: '', status: 'idle',
+    }));
+    unsubscribe();
 
     // Voice settings read & update (model + voice + speed).
     await act(async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { randomUUID } from 'expo-crypto';
 import {
   DL_VOICE_CALL_CHANNEL,
   type RemoteVoiceCallSelection,
@@ -17,6 +18,7 @@ import type { ChatActor } from '@/chat/chatServerClient';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
+import { buildQueuedTextMessage } from '@/session/inputProjection';
 import { isMobileVoiceCallAudioSupported } from '@/session/mobileRealtimeAudio';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
@@ -36,7 +38,6 @@ import { native as defaultNative, type NativeWatchVoice, type WatchReachabilityS
 import {
   buildAuthoritativeWatchApprovalDecision,
   buildWatchApprovalsAndSessions,
-  buildWatchQueuedTextMessage,
   projectWatchApprovalItem,
   projectWatchSessionMessages,
   projectWatchVoiceSettings,
@@ -74,6 +75,14 @@ type RemoteBotProfile = {
 } | null;
 
 type HostMeta = { name?: string; online?: boolean | null };
+type HostTaskAgent = 'claude-code' | 'codex' | 'pi';
+type HostTaskDefaults = {
+  selectedAgentKind?: HostTaskAgent;
+  model?: string;
+  providerId?: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+};
 
 let watchPreferenceWrite: Promise<unknown> = Promise.resolve();
 
@@ -977,6 +986,18 @@ export function WatchVoiceBridge({
       }
     };
 
+    const enqueueWatchText = async (deviceId: string, sessionId: string, text: string, clientId: string) => {
+      const session = await latestLink.current.invoke<RemoteSession | null>(
+        deviceId, 'local-db:sessions:get', [sessionId], { background: true, noResultCache: true },
+      );
+      if (!ownerCurrent() || !reachable || session?.id !== sessionId || !session.workingDir || !session.model ||
+        (session.agentKind !== 'cc' && session.agentKind !== 'codex' && session.agentKind !== 'pi')) {
+        throw new Error('session_unavailable');
+      }
+      const queued = buildQueuedTextMessage(session, text, new Date(), clientId);
+      await latestLink.current.invoke(deviceId, 'maker:input:enqueue', [sessionId, queued], { background: true });
+    };
+
     const handleCreateSessionFromWatch = async (cmd: {
       clientRequestId: string;
       deviceId?: string;
@@ -985,7 +1006,6 @@ export function WatchVoiceBridge({
     }) => {
       if (!ownerCurrent() || !reachable) return;
       if (createdSessionRequests.has(cmd.clientRequestId)) return;
-      createdSessionRequests.add(cmd.clientRequestId);
       const targetDeviceId =
         cmd.deviceId ||
         selected?.homeDeviceId ||
@@ -1000,9 +1020,23 @@ export function WatchVoiceBridge({
         });
         return;
       }
+      createdSessionRequests.add(cmd.clientRequestId);
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
       try {
-        const sessionId = `watch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const readDefaults = (agentKind: HostTaskAgent) => latestLink.current.invoke<HostTaskDefaults>(
+          targetDeviceId, 'maker:get-new-maker-defaults', [agentKind], { background: true, noResultCache: true },
+        );
+        const defaults = await readDefaults('claude-code');
+        if (!ownerCurrent()) return;
+        const agentKind = defaults?.selectedAgentKind ?? 'claude-code';
+        if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+          throw new Error('model_unavailable');
+        }
+        const route = agentKind === 'claude-code' ? defaults : await readDefaults(agentKind);
+        if (!ownerCurrent()) return;
+        if (!reachable || typeof route?.model !== 'string' || !route.model.trim() ||
+          (route.selectedAgentKind && route.selectedAgentKind !== agentKind)) throw new Error('model_unavailable');
+        const sessionId = 'watch-' + randomUUID();
         const created = await latestLink.current.invoke<{ id?: string; sessionId?: string; title?: string }>(
           targetDeviceId,
           'maker:create-session',
@@ -1010,40 +1044,51 @@ export function WatchVoiceBridge({
             {
               id: sessionId,
               workspaceKind: 'dialogue',
+              agentKind,
+              model: route.model,
+              ...(route.providerId ? { providerId: route.providerId } : {}),
+              ...(route.effort ? { effort: route.effort } : {}),
+              ...(route.fastMode === undefined ? {} : { fastMode: route.fastMode }),
               ...(cmd.title ? { title: cmd.title } : {}),
             },
           ],
           { background: true },
         );
         if (!ownerCurrent()) return;
-        const resolvedId = created?.sessionId || created?.id || sessionId;
+        const resolvedId = created?.sessionId || created?.id;
+        if (resolvedId !== sessionId) throw new Error('create_failed');
         const resolvedTitle = (created?.title || cmd.title || 'New session').slice(0, 160);
+        let firstMessageError: string | undefined;
+        const clientId = 'watch-init-' + cmd.clientRequestId;
         if (cmd.initialMessage) {
-          const queued = buildWatchQueuedTextMessage(
-            cmd.initialMessage,
-            `watch-init-${cmd.clientRequestId}`,
-          );
-          await latestLink.current
-            .invoke(targetDeviceId, 'maker:input:enqueue', [resolvedId, queued], { background: true })
-            .catch(() => undefined);
+          try {
+            await enqueueWatchText(targetDeviceId, resolvedId, cmd.initialMessage, clientId);
+          } catch (error) {
+            firstMessageError = error instanceof Error ? error.message.slice(0, 160) || 'send_failed' : 'send_failed';
+          }
         }
+        if (!ownerCurrent()) return;
+        const messageAccepted = Boolean(cmd.initialMessage && !firstMessageError);
         const hostName = hostMetaForDevice(targetDeviceId)?.name;
         const summary: WatchSessionSummary = {
           id: resolvedId,
           deviceId: targetDeviceId,
           ...(hostName ? { hostName } : {}),
           title: resolvedTitle,
-          preview: cmd.initialMessage?.slice(0, 240) ?? '',
-          status: cmd.initialMessage ? 'running' : 'idle',
+          preview: messageAccepted ? cmd.initialMessage?.slice(0, 240) ?? '' : '',
+          status: messageAccepted ? 'running' : 'idle',
           updatedAtMs: Date.now(),
           pendingApprovalCount: 0,
         };
-        void sendEvent({
+        await sendEvent({
           type: 'session_created',
           clientRequestId: cmd.clientRequestId,
           ok: true,
           session: summary,
         });
+        if (firstMessageError && ownerCurrent()) {
+          void sendEvent({ type: 'session_message_result', clientId, sessionId: resolvedId, ok: false, error: firstMessageError });
+        }
       } catch (err) {
         createdSessionRequests.delete(cmd.clientRequestId);
         if (!ownerCurrent()) return;
@@ -1129,25 +1174,11 @@ export function WatchVoiceBridge({
       clientId: string;
     }) => {
       if (!ownerCurrent() || !reachable) return;
-      if (submittedMessageClientIds.has(cmd.clientId)) {
-        void sendEvent({
-          type: 'session_message_result',
-          clientId: cmd.clientId,
-          sessionId: cmd.sessionId,
-          ok: true,
-        });
-        return;
-      }
+      if (submittedMessageClientIds.has(cmd.clientId)) return;
       submittedMessageClientIds.add(cmd.clientId);
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
       try {
-        const queued = buildWatchQueuedTextMessage(cmd.text, cmd.clientId);
-        await latestLink.current.invoke(
-          cmd.deviceId,
-          'maker:input:enqueue',
-          [cmd.sessionId, queued],
-          { background: true },
-        );
+        await enqueueWatchText(cmd.deviceId, cmd.sessionId, cmd.text, cmd.clientId);
         if (!ownerCurrent()) return;
         void sendEvent({
           type: 'session_message_result',
