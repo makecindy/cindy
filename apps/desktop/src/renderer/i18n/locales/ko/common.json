@@ -5783,7 +5783,45 @@
       "title": "답변 애니메이션",
       "label": "글자 서서히 표시",
       "hint": "새 답변 글자를 서서히 표시합니다. 끄면 바로 표시합니다. 시스템에서 동작 줄이기를 켜면 사용하지 않습니다.",
-      "toggleAria": "답변 글자 서서히 표시 전환"
+      "toggleAria": "답변 글자 서서히 표시 전환",
+      "runningIndicator": {
+        "label": "상태 애니메이션",
+        "hint": "답변하는 동안 입력창 위 상태 옆에 표시되는 애니메이션입니다. 단계마다 동작이 바뀝니다. 시스템에서 동작 줄이기를 켜면 정지 화면을 표시합니다.",
+        "aria": "상태 애니메이션 선택",
+        "options": {
+          "sparkle": "반짝임",
+          "orb": "오브",
+          "cat": "픽셀 고양이"
+        }
+      },
+      "sparkleColor": {
+        "label": "반짝임 색상",
+        "presets": {
+          "orange": "웜 오렌지",
+          "crimson": "크림슨",
+          "ocean": "오션",
+          "aurora": "오로라",
+          "violet": "바이올렛",
+          "silver": "실버"
+        }
+      },
+      "orbColor": {
+        "label": "오브 색상",
+        "presets": {
+          "crimson": "크림슨",
+          "aurora": "오로라",
+          "ocean": "오션",
+          "sunset": "선셋",
+          "mint": "민트",
+          "silver": "실버"
+        }
+      },
+      "colorPicker": {
+        "hue": "색조",
+        "hex": "색상 코드",
+        "custom": "사용자 지정 색상",
+        "customSelected": "사용자 지정 색상: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9241,7 +9279,9 @@
         "originLocalFolder": "로컬 폴더",
         "originSourceChanged": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요. 위에 표시된 저장소를 신뢰하는 경우에만 계속하세요.",
         "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
-        "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요."
+        "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
+        "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
+        "confirmUpdateRunningEngine": "작업 중단 후 업데이트"
       },
       "trust": {
         "official": "Cindy 공식 플러그인",
@@ -9355,6 +9395,8 @@
         "agentModelPreferencesDetail": "이 컴퓨터의 모델 즐겨찾기와 최근 사용한 모델(추론 강도와 Fast 설정 포함)을 읽고, 즐겨찾기를 추가·변경·삭제할 수 있습니다. 변경 사항은 Cindy의 모델 선택기에도 표시됩니다. 플러그인에서 고른 모델은 최근 사용에 기록되지 않습니다. 다른 컴퓨터의 모델이나 공유받은 모델은 포함되지 않으며, 자격 증명도 제공되지 않습니다.",
         "harnesses": "실행 엔진 제공: {{names}}",
         "harnessesDetail": "작업에서 작업 디렉터리를 읽고 쓰고 명령을 실행하며, 기본 제공 Pi와 같은 범위의 Cindy 도구를 사용할 수 있습니다.",
+        "runtimeDefaultOn": "이 컴퓨터의 모든 작업에 기본으로 적용",
+        "runtimeDefaultOnDetail": "이 컴퓨터의 모든 작업에서 모델로 보내는 내용(시스템 프롬프트와 대화 기록 포함)을 읽고 조정할 수 있습니다. 오류나 시간 초과 시 요청은 그대로 전송됩니다. 플러그인을 사용 중지하거나 제거하면 더 이상 적용되지 않습니다.",
         "agentErrand": "작업을 만들고 실행하며 결과를 읽을 수 있습니다",
         "agentErrandDetail": "생성된 작업은 Cindy 작업 목록에 표시되며 진행 상황을 확인하고 대화를 이어갈 수 있습니다.",
         "agentSchedule": "자동화 새로 만들기를 요청할 수 있음",
@@ -9805,12 +9847,12 @@
         "cancel": "취소"
       },
       "library": {
-        "title": "영구 라이브러리",
+        "title": "플러그인 저장 공간",
         "loading": "라이브러리 정보를 불러오는 중…",
         "loadFailed": "라이브러리 정보를 불러오지 못했습니다",
         "refresh": "새로고침",
         "locationLabel": "저장 위치",
-        "locationDefault": "Cindy 관리 위치(시스템 데이터 폴더)",
+        "locationDefault": "Cindy 기본 저장 위치",
         "locationCustomPrefix": "사용자 지정:",
         "usageLabel": "사용량",
         "filesUnit": "개 파일",
@@ -9837,7 +9879,7 @@
         "cloudWarningTitle": "클라우드 동기화 폴더 알림",
         "cloudWarningProceed": "그래도 이 위치 사용",
         "cloudWarningToast": "클라우드 동기화 폴더를 사용 중입니다. 동기화로 데이터베이스 파일이 손상될 수 있으니 조속히 위치를 변경하세요.",
-        "deleteData": "작업 데이터 삭제…",
+        "deleteData": "저장된 데이터 삭제…",
         "deleteBusy": "삭제 중…",
         "deleteConfirmTitle": "이 플러그인의 모든 작업 데이터를 삭제할까요?",
         "deleteConfirmDescription": "이 작업은 플러그인 제거와 별개의 작업입니다. 삭제된 데이터는 휴지통으로 옮겨져 30일간 보관된 후 완전히 삭제됩니다. 제거 또는 재설치로는 이 데이터가 영향을 받지 않습니다.",
@@ -12831,6 +12873,7 @@
         "allHint": "사람만",
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
+        "groupBuddyTag": "그룹 동반자",
         "allBotsHint": "동반자만"
       },
       "composer": {
@@ -15821,7 +15864,11 @@
     "worktreeCreatingOverlay": {
       "heading": "worktree 생성 중 · 입력이 비활성화되었습니다",
       "subtitle": "대상 브랜치 {{branch}} · 완료 후 자동 잠금 해제",
-      "elapsed": "{{duration}} 대기 중"
+      "elapsed": "{{duration}} 대기 중",
+      "progressCloningFiles": "파일 {{count}}개 복제 중",
+      "progressCloning": "파일 복제 중",
+      "progressCheckout": "체크아웃 중",
+      "progressRefreshingIndex": "인덱스 새로고침 중"
     },
     "worktree": {
       "detecting": "환경 감지 중…",
@@ -17562,6 +17609,7 @@
       "editStopTimeout": "작업 중지 대기 시간이 초과되었습니다. 다시 시도하세요",
       "editQueueNotEmpty": "이 세션에 대기 중인 메시지가 있습니다. 먼저 전송하거나 제거한 후 편집하세요",
       "editNotLast": "세션에 더 새로운 메시지가 있어 이 메시지는 더 이상 최신이 아니므로 편집하여 재전송할 수 없습니다",
+      "editPendingPersist": "이 메시지는 아직 전송되지 않아 편집하여 재전송할 수 없습니다",
       "editFailed": "편집 재전송에 실패했습니다. 다시 시도하세요",
       "editCancel": "취소",
       "editSend": "전송",
@@ -17941,6 +17989,7 @@
       "limitedUntil": "이 작업에서 사용하는 구독 계정의 사용 한도에 도달했습니다. 초기화 예정: {{resetAt}}. 초기화 후 다시 시도하거나 다른 모델 연결을 선택하세요.",
       "loginRequired": "이 작업에서 사용하는 구독 계정에 다시 로그인해야 합니다. 작업을 실행하는 컴퓨터에서 해당 계정에 다시 로그인한 후 다시 시도하세요.",
       "verificationRequired": "이 작업에서 사용하는 Google 계정의 인증이 필요합니다. 브라우저에서 해당 계정으로 Google에 로그인해 인증을 완료한 후 다시 시도하세요. 모델 제공자 설정에서 다른 계정으로 바꿀 수도 있습니다.",
+      "licenseRequired": "이 작업에서 사용하는 Google 계정에 이 서비스의 라이선스가 없습니다. 회사 또는 학교 계정이라면 관리자에게 라이선스 할당을 요청하세요. 개인 계정이라면 Antigravity를 최신 버전으로 업데이트하고 다시 로그인한 후 다시 시도하세요. 모델 제공자 설정에서 다른 계정으로 바꿀 수도 있습니다.",
       "signingIn": "이 작업에서 사용하는 구독 계정에 로그인 중입니다. 로그인이 완료된 후 다시 시도하세요.",
       "unavailable": "이 작업에 지정된 구독 계정을 이번 요청에 사용할 수 없습니다. 작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정을 확인하거나 다른 모델 연결을 선택하세요.",
       "legacy": "이 작업에 지정된 구독 계정을 사용할 수 없습니다. 작업을 실행하는 컴퓨터에서 계정의 로그인 및 사용 상태를 확인하거나 다른 모델 연결을 선택하세요. 계정은 자동으로 변경되지 않습니다."

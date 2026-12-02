@@ -5884,7 +5884,45 @@
       "title": "Animación de respuesta",
       "label": "Aparición gradual",
       "hint": "Si está activado, el texto nuevo de la respuesta aparece gradualmente; si está desactivado, aparece al instante. Este efecto permanece desactivado cuando el sistema tiene activada la reducción de movimiento.",
-      "toggleAria": "Alternar la aparición gradual del texto de respuesta"
+      "toggleAria": "Alternar la aparición gradual del texto de respuesta",
+      "runningIndicator": {
+        "label": "Animación de estado",
+        "hint": "La animación junto al estado, sobre el cuadro de entrada, mientras Cindy responde. Cambia en cada paso. Se muestra una imagen fija cuando el sistema tiene activada la reducción de movimiento.",
+        "aria": "Elegir la animación de estado",
+        "options": {
+          "sparkle": "Destello",
+          "orb": "Orbe",
+          "cat": "Gato pixelado"
+        }
+      },
+      "sparkleColor": {
+        "label": "Color del destello",
+        "presets": {
+          "orange": "Naranja cálido",
+          "crimson": "Carmesí",
+          "ocean": "Océano",
+          "aurora": "Aurora",
+          "violet": "Violeta",
+          "silver": "Plata"
+        }
+      },
+      "orbColor": {
+        "label": "Color del orbe",
+        "presets": {
+          "crimson": "Carmesí",
+          "aurora": "Aurora",
+          "ocean": "Océano",
+          "sunset": "Atardecer",
+          "mint": "Menta",
+          "silver": "Plata"
+        }
+      },
+      "colorPicker": {
+        "hue": "Tono",
+        "hex": "Código de color",
+        "custom": "Color personalizado",
+        "customSelected": "Color personalizado: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9361,7 +9399,9 @@
         "originLocalFolder": "Carpeta local",
         "originSourceChanged": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar. Continúa solo si confías en el repositorio que se muestra arriba.",
         "sourceChangedIsolated": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar.",
-        "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar."
+        "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar.",
+        "runningEngineTasksWarning": "Tareas activas usando el motor de este complemento: {{count}}. Al actualizar se reiniciará el motor y se interrumpirán esas tareas.",
+        "confirmUpdateRunningEngine": "Interrumpir y actualizar"
       },
       "trust": {
         "official": "Complemento oficial de Cindy",
@@ -9475,6 +9515,8 @@
         "agentModelPreferencesDetail": "Puede leer los modelos favoritos y los usados recientemente en esta computadora, incluida la intensidad de razonamiento y Fast, y añadir, cambiar o quitar favoritos. Los cambios también aparecen en el selector de modelo de Cindy. Los modelos elegidos en el complemento no se añaden a los recientes. No incluye modelos de tus otras computadoras ni compartidos contigo, y no comparte credenciales.",
         "harnesses": "Proporciona motores de ejecución: {{names}}",
         "harnessesDetail": "En tus tareas, puede leer y escribir en el directorio de trabajo, ejecutar comandos y usar las mismas herramientas de Cindy que el Pi integrado.",
+        "runtimeDefaultOn": "Activado por defecto en todas las tareas de este equipo",
+        "runtimeDefaultOnDetail": "En todas las tareas de este equipo puede leer y ajustar lo que se envía al modelo, incluidos el prompt del sistema y el historial de la conversación. Si falla o agota el tiempo, la solicitud se envía sin cambios. Deja de aplicarse cuando desactivas o desinstalas el complemento.",
         "agentErrand": "Crear tareas, realizar trabajos y leer resultados",
         "agentErrandDetail": "Las tareas creadas aparecen en la lista de tareas de Cindy, donde puedes ver el progreso y continuar la conversación.",
         "agentSchedule": "Puede pedirte que crees una automatización",
@@ -9927,12 +9969,12 @@
         "cancel": "Cancelar"
       },
       "library": {
-        "title": "Biblioteca persistente",
+        "title": "Almacenamiento del complemento",
         "loading": "Cargando información de la biblioteca…",
         "loadFailed": "No se pudo cargar la información de la biblioteca",
         "refresh": "Actualizar",
         "locationLabel": "Ubicación de almacenamiento",
-        "locationDefault": "Ubicación administrada por Cindy (carpeta de datos del sistema)",
+        "locationDefault": "Ubicación predeterminada de Cindy",
         "locationCustomPrefix": "Personalizada:",
         "usageLabel": "Uso",
         "filesUnit": "archivos",
@@ -9959,7 +10001,7 @@
         "cloudWarningTitle": "Aviso sobre carpetas sincronizadas en la nube",
         "cloudWarningProceed": "Usar esta ubicación de todos modos",
         "cloudWarningToast": "Se está usando una carpeta sincronizada en la nube; la sincronización puede dañar los archivos de base de datos. Considera cambiar la ubicación pronto.",
-        "deleteData": "Eliminar datos de trabajo…",
+        "deleteData": "Eliminar datos almacenados…",
         "deleteBusy": "Eliminando…",
         "deleteConfirmTitle": "¿Eliminar todos los datos de trabajo de este complemento?",
         "deleteConfirmDescription": "Esto es independiente de la desinstalación del complemento. Los datos eliminados se mueven a una carpeta de papelera y se conservan durante 30 días; luego se eliminan permanentemente. Desinstalar o reinstalar el complemento no afecta estos datos.",
@@ -12980,6 +13022,7 @@
         "allHint": "Solo personas",
         "label": "Menciona a un amigo",
         "allBots": "Todos los amigos",
+        "groupBuddyTag": "Amigo del grupo",
         "allBotsHint": "Solo amigos"
       },
       "composer": {
@@ -16006,7 +16049,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Creando worktree · entrada deshabilitada",
       "subtitle": "Rama de destino {{branch}} · se desbloqueará automáticamente",
-      "elapsed": "Esperando desde hace {{duration}}"
+      "elapsed": "Esperando desde hace {{duration}}",
+      "progressCloningFiles": "Clonando {{count}} archivos",
+      "progressCloning": "Clonando archivos",
+      "progressCheckout": "Extrayendo archivos",
+      "progressRefreshingIndex": "Actualizando índice"
     },
     "worktree": {
       "detecting": "Detectando entorno…",
@@ -17759,6 +17806,7 @@
       "editStopTimeout": "Se agotó el tiempo de espera para detener la tarea. Vuelve a intentarlo",
       "editQueueNotEmpty": "Esta sesión tiene mensajes en cola. Envíalos o elimínalos antes de editar",
       "editNotLast": "Hay un mensaje más reciente en esta sesión. Este ya no es el último y no se puede editar",
+      "editPendingPersist": "Este mensaje todavía no se ha enviado y no se puede editar",
       "editFailed": "No se pudo editar y reenviar. Vuelve a intentarlo",
       "editCancel": "Cancelar",
       "editSend": "Enviar",
@@ -18194,6 +18242,7 @@
       "limitedUntil": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Restablecimiento previsto: {{resetAt}}. Espera hasta entonces o elige otra fuente de modelos.",
       "loginRequired": "La cuenta de suscripción de esta tarea requiere iniciar sesión de nuevo. Hazlo en el ordenador que ejecuta la tarea y vuelve a intentarlo.",
       "verificationRequired": "La cuenta de Google de esta tarea necesita verificación. Inicia sesión con esa cuenta en Google desde un navegador, completa la verificación y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
+      "licenseRequired": "La cuenta de Google de esta tarea no tiene licencia para este servicio. Si es una cuenta de trabajo o de centro educativo, pide a tu administrador que te asigne una licencia. Si es una cuenta personal, actualiza Antigravity a la última versión, vuelve a iniciar sesión y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
       "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
       "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",
       "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."

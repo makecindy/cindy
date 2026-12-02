@@ -550,6 +550,41 @@ describe('provider routes in the model picker', () => {
 //   onAttach 无 onUnifiedSelect；active 带 deviceId；sroute: 仅含远端候选。
 // - tier：unit（纯函数，Node 环境）。
 describe('modelSelectorSmartRouting', () => {
+  // #14535, unit: runtimePending is absent for a deferred route. The trigger must use
+  // the accepted binding, including another computer's config, not the old runtime model.
+  // Existing tests cover draft routes only; one pending binding is the minimal failure input.
+  it.each([false, true])('projects a pending route from its owning catalog (remote=%s)', (remote) => {
+    const selection = { type: 'route' as const, id: 'src:luna', ...(remote ? { deviceId: 'mac-b' } : {}) };
+    const input = {
+      modelGroups: {
+        config: config(), active: selection, onSelect: vi.fn(), onPickMerged: vi.fn(),
+        managedMeta: { selection, routeName: 'OpenAI', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+        devices: [{ deviceId: 'mac-b', name: 'Mac B', config: { routes: [
+          { id: 'src:luna', name: 'Remote Mode', strategy: 'order' as const, candidates: [] },
+        ] } }],
+      },
+      hasUnifiedSelect: true, providersOverride: false, sshCatalog: false, checkSavedSource: false,
+      currentProviderId: 'xd', modelId: 'gpt-5.5', agentDeviceId: null,
+      t: ((key: string) => key) as unknown as import('i18next').TFunction,
+    };
+    const pending = resolveModelSelectorTriggerRouting(input);
+    expect(pending.shownModelGroupRow?.name).toBe(remote ? 'Remote Mode · Mac B' : 'GPT-6-LUNA');
+    expect(pending.activeManagedRouteName).toBeNull();
+    expect(pending.activeRouteBadgeName).toBe('OpenAI');
+    const newerManual = resolveModelSelectorTriggerRouting({ ...input, pendingSelection: true });
+    expect(newerManual.shownModelGroupRow).toBeNull();
+    expect(newerManual.activeRouteBadgeName).toBeNull();
+    const missingCatalog = resolveModelSelectorTriggerRouting({ ...input, modelGroups: {
+      ...input.modelGroups, config: remote ? config() : { routes: [] }, devices: [],
+    } });
+    expect(missingCatalog.shownModelGroupRow?.name).toBe('OpenAI');
+    const settled = resolveModelSelectorTriggerRouting({ ...input, modelGroups: {
+      ...input.modelGroups, managedMeta: { ...input.modelGroups.managedMeta, pendingSwitch: false },
+    } });
+    expect(settled.shownModelGroupRow).toBeNull();
+    expect(settled.activeManagedRouteName).toBe('OpenAI');
+  });
+
   it('filters remote device routes to user-defined remote-invocable modes while keeping hours targets and active selection', () => {
     const remoteConfig: ModelGroupsConfig = {
       sourceRoutes: [{

@@ -45,7 +45,6 @@ import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
-import { readMobileBotGroupMentionRecency, resetMobileBotGroupMentionRecencyForTests } from '@/session/botGroupMentionRecency';
 import { enqueueChatMessage } from '@/chat/chatOutbox';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
 import { createChatServerClient } from '@/chat/chatServerClient';
@@ -77,7 +76,6 @@ async function send(input: Record<string, unknown>) {
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(async () => {
-  resetMobileBotGroupMentionRecencyForTests();
   h.historyWriteFails = false;
   h.focused = true;
   setMobileAuthOwner(null); peekChatMessages(id); await clearHistoryDisk();
@@ -891,7 +889,6 @@ it.each(['group', 'direct'])('preserves explicit self only in groups and exclude
   showChat = true; await render();
   for (const all of [false, true]) {
     await act(async () => { await send({ text: 'hello', clientId: `fixture-${all}`, mentions: { all, botIds: [self, other] } }); });
-    expect(Object.keys(readMobileBotGroupMentionRecency(self, id)).sort()).toEqual(kind === 'direct' ? [other] : [self, other]);
     expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: `fixture-${all}`, content: [{ type: 'text', text: 'hello' }], mentions: kind === 'direct' ? [other] : [self, other] } }));
   }
   await act(async () => { await send({ text: 'hello', clientId: 'broadcast-only', mentions: { all: true, botIds: [] } }); });
