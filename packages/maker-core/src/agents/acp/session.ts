@@ -888,6 +888,7 @@ export class AcpSession {
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
   private turnSeq = 0;
+  private readonly interactionNamespace = randomUUID();
   private permissionSeq = 0;
   private elicitationSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
@@ -2761,7 +2762,7 @@ export class AcpSession {
     this.interactionControllers.add(controller);
     const baseRequest: InteractionRequest = {
       kind: 'permission',
-      requestId: `acp-permission-${++this.permissionSeq}`,
+      requestId: `acp-permission-${this.interactionNamespace}-${++this.permissionSeq}`,
       toolUseId: toolCall.toolCallId,
       // A gated turn's confirmation goes through the channel's checks, which know tools by these names.
       toolName,
@@ -2822,7 +2823,7 @@ export class AcpSession {
     const toolCallId = asNonEmptyString(params.toolCallId);
     const request: InteractionRequest = {
       kind: 'ask_user_question',
-      requestId: `acp-elicitation-${++this.elicitationSeq}`,
+      requestId: `acp-elicitation-${this.interactionNamespace}-${++this.elicitationSeq}`,
       ...(toolCallId ? { toolUseId: toolCallId } : {}),
       questions: form.questions,
     };

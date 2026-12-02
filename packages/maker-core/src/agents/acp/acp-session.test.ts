@@ -4137,6 +4137,35 @@ describe('AcpSession turnChangeCapture', () => {
 });
 
 describe('AcpSession form elicitation, plans, additionalDirectories, planMode and context usage', () => {
+  // #14791 (unit): single-session fixtures cannot detect the same first card id in two sessions.
+  it('assigns distinct card ids to parallel sessions for both interaction kinds', async () => {
+    const ids = await Promise.all([0, 1].map(async () => {
+      const agent = createFakeAgent();
+      const { session } = await open(agent);
+      const requests: string[] = [];
+      session.setInteractionResolver(async request => {
+        requests.push(request.requestId);
+        return request.kind === 'permission'
+          ? { kind: 'permission', behavior: 'deny' }
+          : { kind: 'ask_user_question', answers: {} };
+      });
+      try {
+        await session.send({ type: 'user', content: 'test' });
+        await agent.requestElicitation({
+          mode: 'form', message: 'Choose', requestedSchema: { type: 'object', properties: { q: { type: 'string' } } },
+        });
+        await agent.requestPermission({
+          toolCall: { toolCallId: 'edit', title: 'Edit file', kind: 'edit' }, options: PERMISSION_OPTIONS,
+        });
+        return requests;
+      } finally {
+        await session.close();
+      }
+    }));
+    expect(ids.map(group => group.length)).toEqual([2, 2]);
+    expect(new Set(ids.flat()).size).toBe(4);
+  });
+
   // Rule: ACP `elicitation/create` (form mode) maps into Cindy's `ask_user_question` interaction card,
   // collapsing companion `*_other` write-in fields into the single question's custom-answer slot.
   // Minimal failing input: Antigravity-shaped `q1` (oneOf) + `q1_other` and `q2` (array/anyOf) + `q2_other`.
@@ -4200,7 +4229,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(seen).toEqual([
       {
         kind: 'ask_user_question',
-        requestId: 'acp-elicitation-1',
+        requestId: expect.stringMatching(/^acp-elicitation-[\da-f-]+-1$/),
         toolUseId: 'call_ask_1',
         questions: [
           {
@@ -4866,10 +4895,9 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const writableDir = join(root, 'writable');
       mkdirSync(workDir);
       mkdirSync(writableDir);
-      const link = join(workDir, 'linked');
-      symlinkSync(writableDir, link);
-      const target = join(link, 'race.ts');
-      writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
+      const target = join(workDir, 'race.ts');
+      const resolvedTarget = join(writableDir, 'race.ts');
+      writeFileSync(resolvedTarget, 'initial\n');
       const agent = createFakeAgent({ configOptions: modeConfigOptions });
       const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
       const { session } = await open(agent, {
@@ -4885,7 +4913,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const realRealpath = fsPromises.realpath.bind(fsPromises);
       let revoked = false;
       const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
-        const resolved = await realRealpath(path, ...rest);
+        const resolved = await realRealpath(String(path) === target ? resolvedTarget : path, ...rest);
         if (String(path) === target && !revoked) {
           revoked = true;
           await session.setWritableDirs([]);

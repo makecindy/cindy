@@ -6238,6 +6238,10 @@ export function installDesktopInteractionListener(session: {
   ) => void;
 }): void {
   installDesktopInteractionHandler(session, (req: InteractionRequest, sharedPermission) => {
+    // Older clients resolve by requestId alone. Never publish two live cards with the same id.
+    if (pendingInteractionResolvers.has(req.requestId)) {
+      return Promise.resolve(defaultDecisionForPending(req.kind, 'duplicate_interaction_id'));
+    }
     const agentIslandInteractionEpoch = shouldNotifyAgentIslandForSession(session.id)
       ? (getAgentIslandService()?.captureInteractionEpoch(session.id) ?? null)
       : null;
@@ -6306,6 +6310,7 @@ export function installDesktopInteractionListener(session: {
       );
     });
   }, (requestId, decision) => {
+    if (pendingInteractionResolvers.get(requestId)?.sessionId !== session.id) return;
     cancelPendingInteraction(requestId, decision);
   }, (requestId, decision) => {
     const entry = pendingInteractionResolvers.get(requestId);

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { normalizeAndStampAskUserDecision } from '@cindy/maker-shared/interaction';
 import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
@@ -61,6 +62,7 @@ function harness() {
   const entries = new Map();
   const dismiss = vi.fn();
   const deps = {
+    normalizeAndStampAskUserDecision, isSessionSharedTaskActive: () => Boolean(sharedTask),
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
     createSharedPermission, guardSharedPermissionAnswer,
     getDeviceLinkInvokeContext: () => ({ sharedTask }),
@@ -111,6 +113,32 @@ function harness() {
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
+
+// #14791 (unit): a second producer supplying an already-live id must leave the first card answerable.
+it('preserves the original permission when another task supplies a duplicate id', async () => {
+  const h = harness();
+  const first = h.request('same', 'first');
+  const second = h.request('same', 'second');
+  await expect(second.promise).resolves.toMatchObject({ kind: 'permission', behavior: 'deny' });
+  expect(first.settled).not.toHaveBeenCalled();
+  const decision = { kind: 'permission', behavior: 'allow' } as const;
+  await expect(h.resolveFromIpc({}, 'same', decision)).resolves.toEqual({ accepted: true });
+  await expect(first.promise).resolves.toEqual(decision);
+});
+
+// #14791 (unit): stopping one of two pending tasks leaves the other card live in the IPC handler.
+it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s cards during stop and reply', async kind => {
+  const h = harness();
+  const first = h.request('a', 'first', kind);
+  const second = h.request('b', 'second', kind);
+  h.cleanup('first', 'session_aborted');
+  await expect(first.promise).resolves.toMatchObject(kind === 'permission' ? { behavior: 'deny' } : { dismissed: true });
+  expect(second.settled).not.toHaveBeenCalled();
+  const decision: InteractionDecision = kind === 'permission'
+    ? { kind, behavior: 'allow' } : { kind, answers: { choice: 'yes' } };
+  await expect(h.resolveFromIpc({}, 'b', decision)).resolves.toEqual({ accepted: true });
+  await expect(second.promise).resolves.toEqual(decision);
+});
 
 it('publishes the Worker list badge with Island disabled until its last question is answered', async () => {
   const h = harness();
