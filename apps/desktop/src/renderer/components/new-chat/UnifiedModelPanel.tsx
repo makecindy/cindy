@@ -513,7 +513,7 @@ export interface UnifiedModelPanelProps {
    * 见 model-selector-unified §1.2 行规则。定宽测量仍按宽排法量。
    */
   narrowRows?: boolean;
-  /** Keep intrinsic sizing independent of responsive row layout in route fields. */
+  /** Keep intrinsic sizing independent of responsive row layout in content-sized (`w-max`) panels. */
   keepWidthSizer?: boolean;
   /** 窄排法的档位缩写(英文用 compactEnglishEffortLabel,如 Extra High → Extra;其它语言与全称相同)。 */
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;

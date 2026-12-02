@@ -4214,7 +4214,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
-            keepWidthSizer={purpose === 'route-source' && !quickConfig}
+            keepWidthSizer={!quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             // 选中插件模型或自定义智能路由(含进行中任务持续托管，非合并供应商路由)时，普通模型行不再同时显示选中底色。
             // 首行「跟随…」选中时，模型行(哪怕是解析出的同一个模型)不同时显示选中底色。

@@ -64,8 +64,17 @@ export default {
         assert.ok(overflow <= 1, `${entry.id}: row ${index} overflows by ${overflow}px`);
       }
       const secondLinePrices = await page.locator('[data-unified-model-panel] [data-model-row-second-line]').count();
-      if (narrowExpected) assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
-      else assert.equal(secondLinePrices, 0, `${entry.id}: wide panel keeps prices on the first line`);
+      if (narrowExpected) {
+        assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
+        const sourceDetails = page.locator('[data-unified-model-panel] [data-model-row-second-line] [data-model-source-details]');
+        const sourceCount = await sourceDetails.count();
+        for (let index = 0; index < sourceCount; index += 1) {
+          const box = await sourceDetails.nth(index).boundingBox();
+          assert.ok(box && box.width > 1, `${entry.id}: narrow row ${index} source details collapsed to ${box?.width ?? 0}px`);
+        }
+      } else {
+        assert.equal(secondLinePrices, 0, `${entry.id}: wide panel keeps prices on the first line`);
+      }
 
       // Follow-default is the first list row; while following it carries 「现在是 X」 when a model resolves.
       if (entry.follow) {
