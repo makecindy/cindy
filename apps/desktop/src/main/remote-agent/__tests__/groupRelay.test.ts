@@ -3859,9 +3859,11 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     await firstRenameReady;
     // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
     const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
-    await new Promise<void>((resolve) => { setTimeout(resolve, 25); });
-    holdFirstRename!();
     await Promise.all([batch1, batch2]);
+    // Drain the microtask queue so batch2's background startRun calls reach recordGuestSession
+    // while write #1 is still held at the rename barrier.
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    holdFirstRename!();
     await waitFor(() => started.length === 9);
     await waitFor(() => {
       if (!fs.existsSync(file)) return false;
