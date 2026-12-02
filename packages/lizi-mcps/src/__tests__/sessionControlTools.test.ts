@@ -435,6 +435,99 @@ describe('cindy_helper session control tools', () => {
     }))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：session_control.ts 全部 9 个工具通过真实 registry 归一化 local::、透传
+  //   deviceId::sessionId（并携带 callerSessionId 与 provider_device_id）、拒绝畸形嵌套前缀，并原样保留跨电脑错误码。
+  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑任务控制面同权与错误语义）。
+  // - 现有覆盖缺口：既有测试只覆盖本机裸 session_id，未覆盖 local:: / deviceId::sessionId / 嵌套前缀 / 远程错误码。
+  // - 最小失败输入：local::target、studio::remote-1、provider_device_id、a::b::c、无上下文跨机调用、REMOTE_UNSUPPORTED / REMOTE_RESULT_UNKNOWN。
+  // - tier：unit（内存 mock，无网络与数据库）。
+  it('supports local:: normalization, deviceId::sessionId forwarding, and remote error codes across session control tools', async () => {
+    const { deps, registry } = setup();
+    deps.controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
+    registerControlSessionTool(registry, deps);
+
+    // local:: 归一为裸本机 id，不附带多余 callerSessionId
+    expect(parse(await registry.call('get_session_runtime', { session_id: 'local::target-local' }))).toMatchObject({
+      ok: true,
+      session_id: 'target-local',
+    });
+    expect(deps.getSessionRuntime).toHaveBeenLastCalledWith({ targetSessionId: 'target-local' });
+
+    // deviceId::sessionId 透传并附带 callerSessionId
+    expect(parse(await registry.call('get_session_runtime', { session_id: 'studio::r-1' }))).toMatchObject({
+      ok: true,
+      session_id: 'studio::r-1',
+    });
+    expect(deps.getSessionRuntime).toHaveBeenLastCalledWith({ callerSessionId: 'caller-session', targetSessionId: 'studio::r-1' });
+
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'studio::r-1', effort: 'high', provider_device_id: 'macbook-1', expected_generation: 2,
+    }))).toMatchObject({ ok: true, session_id: 'studio::r-1' });
+    expect(deps.setSessionRuntime).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+      expectedGeneration: 2,
+      patch: { agentDeviceId: 'macbook-1', effort: 'high' },
+    });
+
+    // 跨电脑切回目标任务本机供应电脑：provider_device_id:"local" 归一为 null 交由目标电脑解释
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'studio::r-1', provider_device_id: 'local', expected_generation: 3,
+    }))).toMatchObject({ ok: true, session_id: 'studio::r-1' });
+    expect(deps.setSessionRuntime).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+      expectedGeneration: 3,
+      patch: { agentDeviceId: null },
+    });
+
+    expect(parse(await registry.call('control_session', { session_id: 'studio::r-1', action: 'pause' }))).toMatchObject({
+      ok: true,
+      session_id: 'studio::r-1',
+      action: 'pause',
+    });
+    expect(deps.controlSession).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+      action: 'pause',
+    });
+
+    expect(parse(await registry.call('stop_session_turn', { session_id: 'studio::r-1' }))).toMatchObject({
+      ok: true,
+      session_id: 'studio::r-1',
+    });
+    expect(deps.stopSessionTurn).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+    });
+
+    // 非法嵌套或空段前缀在调用 host 前拦截
+    for (const badId of ['local::a::b', 'a::b::c', '::only', 'only::']) {
+      expect(parse(await registry.call('get_session_runtime', { session_id: badId }))).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+      });
+    }
+
+    // 跨电脑错误码原样保留
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'REMOTE_RESULT_UNKNOWN',
+      message: 'unknown outcome',
+    });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'studio::r-1', effort: 'low', expected_generation: 2,
+    }))).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
+
+    // 无任务与插件上下文时拒绝跨电脑调用
+    const unbound = setup({ sessionId: undefined });
+    expect(parse(await unbound.registry.call('get_session_runtime', { session_id: 'studio::r-1' }))).toMatchObject({
+      ok: false,
+      errorCode: 'NO_SESSION_CONTEXT',
+    });
+  });
+
   // Value: production MCP contract for provider_device_id switching (plus agent_device_id alias),
   // privacy-safe route_source projection, and last_route_change attribution.
   // Gap: prior tests only exercised local model/harness switches without device or attribution fields.

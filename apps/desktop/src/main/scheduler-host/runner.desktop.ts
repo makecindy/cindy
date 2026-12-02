@@ -1,3 +1,4 @@
+import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { t } from '../i18n.desktop.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
 import { createMessage, rewindPersistedUserMessageAfterClear } from '../localDb/ipc/messages.js';
@@ -14,7 +15,9 @@ export * from './runner.js';
 export class MakerScheduleRunner extends SharedScheduleRunner {
   constructor(deps: MakerScheduleRunnerDeps) {
     super(deps, {
+      terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
+      remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),
       shouldApplyExclusiveProviderRerouteLive: (...args) => shouldApplyExclusiveProviderRerouteLive(...args),
       createMessage: (...args) => createMessage(...args),
       rewindPersistedUserMessageAfterClear: (...args) => rewindPersistedUserMessageAfterClear(...args),

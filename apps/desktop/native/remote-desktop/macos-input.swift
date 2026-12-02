@@ -481,6 +481,16 @@ func handoffWindows(_ app: AXUIElement) -> (windows: [AXUIElement], error: AXErr
 func handoffResolveWindow(_ app: AXUIElement, _ request: [String: Any]) -> (AXUIElement, Int)? {
   let windows = handoffWindows(app).windows
   if let spec = request["window"] as? [String: Any] {
+    // Once bound, a missing/ambiguous identity must never fall back to a reused title or index.
+    if let id = spec["windowId"] as? Int {
+      var pid: pid_t = 0
+      guard AXUIElementGetPid(app, &pid) == .success else { return nil }
+      let ids = handoffWindowIdentities(pid, windows)
+      let matches = ids.indices.filter { ids[$0] == id }
+      guard matches.count == 1 else { return nil }
+      let index = matches[0]
+      return (windows[index], index)
+    }
     let title = spec["title"] as? String
     if let index = spec["index"] as? Int, index >= 0, index < windows.count,
       title == nil || handoffString(windows[index], kAXTitleAttribute) ?? "" == title! { return (windows[index], index) }
@@ -642,24 +652,37 @@ func handoffWindowList(_ request: [String: Any] = [:]) -> [String: Any] {
   }
   // An app with only minimized windows has nothing on screen (macOS may even report it hidden), yet the step may wait in one of them.
   let onScreen = pids
+  let targetPid = (request["targetPid"] as? Int).flatMap { Int32(exactly: $0) }
   if request["background"] as? Bool == true {
-    for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
-      pids.insert(running.processIdentifier)
+    if let targetPid = targetPid {
+      // A known off-Space window may belong to an accessory app with no Dock icon.
+      pids = [targetPid]
+    } else {
+      for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+        pids.insert(running.processIdentifier)
+      }
     }
   }
   let chosenAppsOnly = !CGPreflightPostEventAccess() && controlsAllApps() == false
+  // Include minimized/off-Space windows. Query once per list, not once per AX window.
+  let windowInfos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
   var apps: [[String: Any]] = []
   for pid in pids {
     guard let running = NSRunningApplication(processIdentifier: pid) else { continue }
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, 0.3)
     let read = handoffWindows(element)
+    if targetPid == pid && read.error == .cannotComplete { return ["error": "unavailable"] }
     let controlDenied = chosenAppsOnly && read.error == .apiDisabled
     let focused = read.windows.isEmpty ? nil : handoffElement(handoffAttr(element, kAXFocusedWindowAttribute))
+    let frames = read.windows.map { handoffFrame($0) ?? [] }
+    let ids = handoffWindowIdentities(pid, frames, windowInfos)
     let windows = read.windows.enumerated().map { offset, window -> [String: Any] in
-      ["index": offset, "title": handoffString(window, kAXTitleAttribute) ?? "",
-       "frame": handoffFrame(window) ?? [], "focused": focused.map { CFEqual($0, window) } ?? false,
+      var entry: [String: Any] = ["index": offset, "title": handoffString(window, kAXTitleAttribute) ?? "",
+       "frame": frames[offset], "focused": focused.map { CFEqual($0, window) } ?? false,
        "minimized": handoffBool(window, kAXMinimizedAttribute) ?? false]
+      if let id = ids[offset] { entry["windowId"] = id }
+      return entry
     }
     if running.activationPolicy != .regular && windows.isEmpty && !controlDenied { continue }
     // Without `background`, an app is listed only while it has something on screen. With it, every
@@ -891,17 +914,46 @@ func handoffRaise(_ request: [String: Any]) -> [String: Any] {
   usleep(180000)
   guard let frame = handoffFrame(window), frame[2] > 0, frame[3] > 0 else { return ["error": "target_gone"] }
   var result: [String: Any] = ["frame": frame, "activated": activated]
-  if let id = handoffWindowID(pid, frame) { result["windowId"] = Int(id) }
+  let boundID = (request["window"] as? [String: Any])?["windowId"] as? Int
+  if let id = handoffWindowID(pid, frame, boundID: boundID) { result["windowId"] = Int(id) }
   return result
 }
+/**
+ * Associate AX windows with server identities only when geometry is one-to-one in both lists.
+ * Ignore fully transparent server surfaces. Equal frames, including offscreen windows,
+ * remain ambiguous because an AX window may itself be offscreen.
+ */
+func handoffWindowIdentities(_ pid: Int32, _ frames: [[Double]], _ infos: [[String: Any]]) -> [Int?] {
+  let candidates = frames.map { frame -> [Int] in
+    guard frame.count == 4, frame.allSatisfy({ $0.isFinite }), frame[2] > 0, frame[3] > 0 else { return [] }
+    return infos.compactMap { info -> Int? in
+      guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
+        (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+        let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
+        handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
+        let id = info[kCGWindowNumber as String] as? Int, id > 0, id <= Int(UInt32.max) else { return nil }
+      return id
+    }
+  }
+  return candidates.map { matches in
+    guard matches.count == 1, let id = matches.first,
+      candidates.filter({ $0.contains(id) }).count == 1 else { return nil }
+    return id
+  }
+}
+func handoffWindowIdentities(_ pid: Int32, _ windows: [AXUIElement]) -> [Int?] {
+  let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  return handoffWindowIdentities(pid, windows.map { handoffFrame($0) ?? [] }, infos)
+}
 /** The window server's id for this app's window at this frame, for a live view of just that window. */
-func handoffWindowID(_ pid: Int32, _ frame: [Double]) -> CGWindowID? {
+func handoffWindowID(_ pid: Int32, _ frame: [Double], boundID: Int? = nil) -> CGWindowID? {
   guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
   else { return nil }
-  for info in infos where (info[kCGWindowLayer as String] as? Int) == 0 && (info[kCGWindowOwnerPID as String] as? Int32) == pid {
+  for info in infos where (info[kCGWindowOwnerPID as String] as? Int32) == pid {
     guard let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
       handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
-      let id = info[kCGWindowNumber as String] as? Int, id > 0 else { continue }
+      let id = info[kCGWindowNumber as String] as? Int, id > 0,
+      boundID.map({ $0 == id }) ?? ((info[kCGWindowLayer as String] as? Int) == 0) else { continue }
     return CGWindowID(id)
   }
   return nil
@@ -910,7 +962,7 @@ func handoffWindowID(_ pid: Int32, _ frame: [Double]) -> CGWindowID? {
 func handoffWindowIDFor(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil,
     let frame = request["frame"] as? [Double], frame.count == 4, frame.allSatisfy({ $0.isFinite }) else { return ["error": "target_gone"] }
-  guard let id = handoffWindowID(pid, frame) else { return ["error": "target_gone"] }
+  guard let id = handoffWindowID(pid, frame, boundID: request["windowId"] as? Int) else { return ["error": "target_gone"] }
   return ["windowId": Int(id)]
 }
 /** Whether the app's focused element takes typing, and whether it is a password field. Roles only. */

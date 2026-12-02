@@ -86,6 +86,7 @@ export function savedDraftModelIssue({
   providers,
   providersLoading,
   providersLoadFailed,
+  selectionPending,
 }: {
   agent: AgentKind;
   engineAvailable: boolean;
@@ -96,7 +97,9 @@ export function savedDraftModelIssue({
   providers: ProviderView[];
   providersLoading: boolean;
   providersLoadFailed: boolean;
+  selectionPending?: boolean;
 }): 'loading' | 'checkFailed' | 'engine' | 'source' | 'model' | null {
+  if (selectionPending) return 'source';
   if (!enginesLoaded && enginesLoading) return 'loading';
   if (!enginesLoaded) return 'checkFailed';
   if (!engineAvailable) return 'engine';

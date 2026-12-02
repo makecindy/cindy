@@ -1,9 +1,24 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { StartSessionOptions } from '@cindy/maker-core';
+import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
 
-import { hasRunningPluginEngineTurn, resetPluginEngineSessionsForTests } from '../../cindy-brain/pluginHarnesses.js';
-import { buildAcpAgentCore } from '../acpHostCore.js';
+import {
+  getPluginHarnessRegistry,
+  hasRunningPluginEngineTurn,
+  resetPluginEngineSessionsForTests,
+} from '../../cindy-brain/pluginHarnesses.js';
+import { buildAcpAgentCore, installPluginEnginesCore } from '../acpHostCore.js';
+import {
+  getDesktopMcpToolApprovalEvidence,
+  getDesktopMcpToolApprovalPolicy,
+} from '../mcp-tool-approval-policy.js';
+import {
+  createPluginEngineContextWatermarkStore,
+  resetPluginEngineContextWatermarkStoreForTests,
+} from '../pluginEngineBriefingState.js';
 
 // 测试价值
 // - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
@@ -17,19 +32,32 @@ import { buildAcpAgentCore } from '../acpHostCore.js';
 // - tier：unit（AcpAgent 用内存 fake 代替，不起真实进程）。独立成文件：acpHostCore 没有现成测试文件，
 //   需要在模块级替换 AcpAgent。
 
-const fakeSessions = vi.hoisted((): Array<{ isTurnRunning: () => boolean; close: () => Promise<void>; send: () => Promise<void>; running: boolean }> => []);
+const capturedDeps = vi.hoisted((): AcpAgentDeps[] => []);
+const fakeSessions = vi.hoisted((): Array<{
+  isTurnRunning: () => boolean;
+  hasActiveBackgroundWork: () => boolean;
+  close: () => Promise<void>;
+  send: () => Promise<void>;
+  running: boolean;
+  backgroundActive: boolean;
+}> => []);
 const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null }));
 
 vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   class FakeAcpAgent {
+    constructor(deps: AcpAgentDeps) {
+      capturedDeps.push(deps);
+    }
     async startSession(_options: StartSessionOptions) {
       if (startGate.wait) await startGate.wait;
       const session = {
         running: true,
+        backgroundActive: false,
         isTurnRunning() { return session.running; },
+        hasActiveBackgroundWork() { return session.backgroundActive; },
         async send() {},
-        async close() { session.running = false; },
+        async close() { session.running = false; session.backgroundActive = false; },
       };
       fakeSessions.push(session);
       return session;
@@ -40,6 +68,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
 
 afterEach(() => {
   fakeSessions.length = 0;
+  capturedDeps.length = 0;
   startGate.wait = null;
   resetPluginEngineSessionsForTests();
 });
@@ -57,13 +86,19 @@ describe('plugin engine turn tracking', () => {
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
     expect(hasRunningPluginEngineTurn('other-plugin')).toBe(false);
 
-    // An idle session keeps its engine process for a while; that alone must not hold updates back.
+    // Background work that outlives a turn (open tool calls or recent output) keeps the plugin busy
+    // until it settles, while an idle session with neither turns nor background work does not.
     fakeSessions[0].running = false;
+    fakeSessions[0].backgroundActive = true;
+    expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
+
+    fakeSessions[0].backgroundActive = false;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
 
     fakeSessions[0].running = true;
     await handle.close();
     fakeSessions[0].running = true;
+    fakeSessions[0].backgroundActive = true;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
   });
 
@@ -103,5 +138,130 @@ describe('plugin engine turn tracking', () => {
     fakeSessions[0].running = false;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
     await handle.close();
+  });
+
+  // 回归：buildAcpAgentCore 与 installPluginEnginesCore 必须把自动审批与 MCP 审批策略/证据透传给 AcpAgent
+  it('forwards reviewAutoPermissionAction and MCP approval policy/evidence to AcpAgent', () => {
+    const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const customPolicy = vi.fn(() => 'auto-approve' as const);
+    const customEvidence = vi.fn(() => ({ ghost_id: 'g1', tool: 'run', args: {} }));
+
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      reviewAutoPermissionAction: reviewer,
+      getMcpToolApprovalPolicy: customPolicy,
+      getMcpToolApprovalEvidence: customEvidence,
+    });
+
+    expect(capturedDeps).toHaveLength(1);
+    expect(capturedDeps[0].reviewAutoPermissionAction).toBe(reviewer);
+    expect(capturedDeps[0].getMcpToolApprovalPolicy).toBe(customPolicy);
+    expect(capturedDeps[0].getMcpToolApprovalEvidence).toBe(customEvidence);
+
+    // installPluginEnginesCore defaults MCP policy/evidence to Desktop's helpers and respects explicit undefined.
+    const registry = getPluginHarnessRegistry();
+    const listSpy = vi.spyOn(registry, 'list').mockReturnValue([{ key: '_root__engine-plugin:agy' } as never]);
+    const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
+    try {
+      const disposeDesktop = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({}), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        reviewAutoPermissionAction: reviewer,
+        wrapAgent: (agent) => agent,
+      });
+      disposeDesktop();
+
+      expect(capturedDeps).toHaveLength(2);
+      expect(capturedDeps[1].reviewAutoPermissionAction).toBe(reviewer);
+      expect(capturedDeps[1].getMcpToolApprovalPolicy).toBe(getDesktopMcpToolApprovalPolicy);
+      expect(capturedDeps[1].getMcpToolApprovalEvidence).toBe(getDesktopMcpToolApprovalEvidence);
+
+      const disposeHost = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({}), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        reviewAutoPermissionAction: reviewer,
+        getMcpToolApprovalEvidence: undefined,
+        wrapAgent: (agent) => agent,
+      });
+      disposeHost();
+
+      expect(capturedDeps).toHaveLength(3);
+      expect(capturedDeps[2].reviewAutoPermissionAction).toBe(reviewer);
+      expect(capturedDeps[2].getMcpToolApprovalEvidence).toBeUndefined();
+      expect(capturedDeps[2].contextWatermarkStore).toBeDefined();
+    } finally {
+      listSpy.mockRestore();
+      onChangeSpy.mockRestore();
+    }
+  });
+
+  // 回归：ACP 压缩水位与待重注标记需跨冷恢复持久化，短会话低水位不刷盘、高水位/压缩翻转时原子落盘，损坏文件容错
+  it('persists ACP compaction watermarks across reload while gating disk flushes on milestones', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermarks-'));
+    const file = path.join(dir, 'plugin-engine-briefing-watermarks.json');
+    try {
+      resetPluginEngineContextWatermarkStoreForTests();
+      const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
+
+      // Below threshold (< 25k): kept in memory, not flushed until >= 25k or pending flip.
+      store.write('sess-short', { peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      expect(store.read('sess-short')).toEqual({ peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-short')).toBeUndefined();
+
+      // Milestone >= 25k and compaction pending flag persist across process reload.
+      store.write('sess-long', { peakContextTokens: 510_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
+
+      // Clearing pending flag persists immediately too.
+      store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+
+      // Corrupt JSON on disk recovers cleanly without throwing.
+      writeFileSync(file, '{corrupt json', 'utf8');
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-long')).toBeUndefined();
+      store.write('sess-recovered', { peakContextTokens: 60_000, contextWindow: 200_000, briefingRefreshPending: false });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-recovered')).toEqual({ peakContextTokens: 60_000, contextWindow: 200_000, briefingRefreshPending: false });
+
+      store.delete?.('sess-recovered');
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-recovered')).toBeUndefined();
+    } finally {
+      resetPluginEngineContextWatermarkStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries the same pending watermark after a failed atomic write', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermark-retry-'));
+    const blocker = path.join(dir, 'blocked');
+    const file = path.join(blocker, 'watermarks.json');
+    try {
+      writeFileSync(blocker, 'not a directory');
+      resetPluginEngineContextWatermarkStoreForTests();
+      const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
+      const pending = { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true };
+      store.write('sess', pending);
+      rmSync(blocker);
+      mkdirSync(blocker);
+      store.write('sess', pending);
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess')).toEqual(pending);
+    } finally {
+      resetPluginEngineContextWatermarkStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

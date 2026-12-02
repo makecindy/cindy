@@ -14,7 +14,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
+import type { ChannelIM, IMCardActionEvent, IMMessageEvent } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -103,6 +103,22 @@ vi.mock('../pendingInteractions', () => ({
 }));
 
 import { ui as feishuUi } from '../../feishu/uiText';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../../maker-host/model-route-guard-live';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  sessionControl: control,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
+  createSession: options => getMaker().createSession(options),
+});
+
+import { createMessageHandler } from '../messageHandler';
+import { createSlashHandlers } from '../slashCommands';
+import type { ImSessionRepo } from '../sessionRepo';
 import { createCardActionHandler } from '../cardActionHandler';
 import {
   activateImAccountBoundary,
@@ -121,6 +137,7 @@ function makeIm() {
     updateInteractiveCard: vi.fn(async () => {}),
     patchMarkdownCard: vi.fn(async () => {}),
     onCardAction: vi.fn(),
+    onMessage: vi.fn(),
   };
   return im as unknown as ChannelIM & typeof im;
 }
@@ -274,4 +291,42 @@ describe('公共对话(服务器频道)里的接管 / 项目卡片', () => {
       expect(im.updateInteractiveCard).not.toHaveBeenCalled();
     },
   );
+});
+
+// #13839 (integration): an oc_ DM and an unresolved group callback can carry the
+// same operator. Drive actual slash delivery and use the returned card id.
+it('recovers the owner DM picker without letting late cards take over', async () => {
+  const im = makeIm();
+  const adapter: ImChannelAdapter = { ...feishuAdapter, im, output: { kind: 'rich-card', im } };
+  const runner = { ...turnRunner, runAgentTurn: vi.fn(async () => {}) };
+  const slash = createSlashHandlers(adapter, {} as ImSessionRepo, cards, runner);
+  createMessageHandler(adapter, slash, runner)(im);
+  const receive = vi.mocked(im.onMessage).mock.calls[0][0];
+  const send = (text: string) => receive({
+    channelName: 'feishu', contextId: 'cli_abc', senderId: 'ou_owner', chatId: 'oc_chat1',
+    messageId: 'om_in', text, attachments: [], unsupported: [],
+  } as IMMessageEvent);
+  const pick = (messageId: string) => press(im, { ...SESSION_PICK, senderId: 'ou_owner', messageId });
+  im.sendInteractiveCard.mockResolvedValueOnce({ messageId: 'old' });
+  await send('/ctr');
+  await send('/ctr retry');
+  expect(im.sendInteractiveCard).toHaveBeenCalledTimes(2);
+  await pick('old');
+  expect(mocks.bindingAttach).not.toHaveBeenCalled();
+  await pick('m-card');
+  expect(mocks.bindingAttach).toHaveBeenCalledWith(
+    { channel: 'feishu', userId: 'ou_owner', botContextId: 'cli_abc' }, 'sess-target', expect.anything(),
+  );
+  await send('/ctr');
+  await send('/exitctr now');
+  expect(mocks.executeDetach).toHaveBeenCalled();
+  await pick('m-card');
+  expect(mocks.bindingAttach).toHaveBeenCalledTimes(1);
+  await send('hello');
+  expect(runner.runAgentTurn).toHaveBeenCalledTimes(1);
+  await send('/ctr');
+  im.sendInteractiveCard.mockRejectedValueOnce(new Error('send failed'));
+  await send('/ctr');
+  await send('after failed send');
+  expect(runner.runAgentTurn).toHaveBeenCalledTimes(2);
 });

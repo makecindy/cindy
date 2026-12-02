@@ -1,3 +1,4 @@
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { Envelope, LinkClosePayload } from '@cindy/device-link';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { evictDeviceProviders } from '@/device-link/deviceProvidersCache';
@@ -5,6 +6,7 @@ import { evictProviderShareCatalogs } from '@/device-link/providerShareCatalogCa
 import { evictDeviceModelMeta } from '@/device-link/deviceModelMetaCache';
 import { evictAgentCapabilitiesForDevice } from '@/session/agentCapabilitiesCache';
 import { evictComposerPaletteCacheForDevice } from '@/session/composerPaletteCache';
+import { evictPluginResultCardCacheForDevice } from '@/session/pluginResultCardCache';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { clearDeviceResponsivenessTrackingFor } from '@/device-link/unresponsiveDevicesStore';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
@@ -12,6 +14,14 @@ import { invalidateScheduleIndexForDevice } from '@/session/scheduleIndex';
 import {
   isAccessRevokedRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
+
+/** A late operation cannot restore cached data after an account switch or revocation. */
+export function captureMobileRemoteControlScope(deviceId: string): () => boolean {
+  const owner = getMobileAuthOwner();
+  const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+  return () => isMobileAuthOwnerCurrent(owner) && !revokedDevicesStore.has(deviceId)
+    && revokedDevicesStore.getRevocationToken(deviceId) === revocation;
+}
 
 export function markDeviceAccessRevoked(deviceId: string): void {
   revokedDevicesStore.markRevoked(deviceId);
@@ -27,6 +37,7 @@ export function markDeviceAccessRevoked(deviceId: string): void {
   evictDeviceModelMeta(deviceId);
   evictAgentCapabilitiesForDevice(deviceId);
   evictComposerPaletteCacheForDevice(deviceId);
+  evictPluginResultCardCacheForDevice(deviceId);
 }
 
 export function clearDeviceAccessRevoked(deviceId: string): void {

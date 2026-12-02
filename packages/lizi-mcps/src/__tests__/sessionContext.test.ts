@@ -312,6 +312,37 @@ describe('dynamic lizi MCP session context', () => {
       callerLeadSessionId: 'lead-1', workerId: 'worker-1',
       patch: { agentDeviceId: null },
     });
+
+    // 2026-12-01: set_worker_runtime accepts model_group (with optional effort/fast) and rejects conflicting route overrides.
+    (deps.setWorkerRuntime as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      workerId: 'worker-1',
+      sessionId: 'worker-session-1',
+      modelGroup: 'frontline',
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 2,
+      effectiveProfile: { agentKind: 'codex', model: 'gpt-6', providerId: 'openai', effort: 'high', fastMode: false },
+      pendingMutation: null,
+    });
+    const grouped = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', model_group: 'frontline', effort: 'high',
+    }) as never);
+    expect(grouped).toMatchObject({ ok: true, model_group: 'frontline' });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1',
+      workerId: 'worker-1',
+      patch: { modelGroup: 'frontline', effort: 'high' },
+    });
+
+    for (const conflict of [
+      { worker_id: 'worker-1', model_group: 'frontline', model: 'gpt-6' },
+      { worker_id: 'worker-1', model_group: 'frontline', agent: 'codex', model: 'gpt-6' },
+      { worker_id: 'worker-1', model_group: 'frontline', provider_device_id: 'mac-studio' },
+    ]) {
+      expect(parse(await tools(server).set_worker_runtime.handler(conflict) as never))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
   });
 
   it('forwards explicit send_to_worker delivery and reports steered or fallback receipts', async () => {
@@ -743,6 +774,25 @@ describe('dynamic lizi MCP session context', () => {
     );
     expect(workspace).toMatchObject({ workers: [{ queued_count: 1, owns_worktree: true, worktree: { path: '/repo', branch: 'worker/dev' } }] });
     expect(queue).toMatchObject({ queued_count: 1, queue: [{ consuming: true }] });
+  });
+
+  // #14549, unit: distinguish an unreadable queue from a confirmed empty queue at the Lead tools.
+  it('returns the remote queue limitation to the Lead for inspection and cancellation', async () => {
+    const unsupported = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Open the original task on the execution device.' } as const;
+    const server = createOrcaMcpServer(createOrcaDeps({
+      listWorkerQueuedMessages: async () => unsupported,
+      cancelWorkerQueuedMessage: async () => unsupported,
+    }), { agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' } });
+    const lead = tools(server);
+    const target = { worker_id: 'worker-1' };
+    for (const result of [
+      await lead.get_worker_queue_status.handler(target),
+      await lead.cancel_queued_message.handler({ ...target, queued_message_id: 'queued-1' }),
+    ]) {
+      expect(parse(result as never)).toEqual({
+        ok: false, errorCode: unsupported.errorCode, data: { hint: unsupported.message },
+      });
+    }
   });
 
   it('returns QUEUE_CHANGED with the latest queue from atomic merge', async () => {

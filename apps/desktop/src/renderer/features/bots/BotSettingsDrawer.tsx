@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { matchPath, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -50,11 +50,15 @@ export function BotSettingsDrawer() {
 
   const requestedPage = searchParams.get('settingsPage');
   const initialPage = requestedPage === 'memory' || requestedPage === 'capabilities' ? requestedPage : 'home';
-  // 「模型」「语音」「消息平台」可直接深链；远程伙伴同样，所在电脑不支持的页会回到设置首页。
+  // 「模型」「语音」「消息平台」「壁纸」可直接深链；远程伙伴同样，所在电脑不支持的页会回到设置首页。
   const localInitialPage =
-    requestedPage === 'model' || requestedPage === 'voice' || requestedPage === 'channels'
+    requestedPage === 'model' ||
+    requestedPage === 'voice' ||
+    requestedPage === 'channels' ||
+    requestedPage === 'wallpaper'
       ? requestedPage
       : initialPage;
+  const [wallpaperPreviewOpen, setWallpaperPreviewOpen] = useState(false);
   const allowNavigation = useRef(false);
   const pendingGuard = useRef<Promise<boolean> | null>(null);
   const beforeCloseRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -139,7 +143,10 @@ export function BotSettingsDrawer() {
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
         {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
+        <Dialog.Overlay
+          className="fixed inset-0 z-modal modal-scrim"
+          data-wallpaper-preview={wallpaperPreviewOpen || undefined}
+        >
           <Dialog.Content
             aria-describedby={undefined}
             // CJK IME: Escape during composition only cancels the candidate.
@@ -174,6 +181,7 @@ export function BotSettingsDrawer() {
                 controlOff={homeControlOff(cloudCompanionAt(cloud, remoteBot.deviceId, remoteBot.id) ?? undefined, devices)}
                 initialPage={localInitialPage}
                 beforeCloseRef={beforeCloseRef}
+                onWallpaperPageChange={setWallpaperPreviewOpen}
                 onBack={performClose}
                 onDeleted={() => {
                   allowNavigation.current = true;
@@ -186,6 +194,7 @@ export function BotSettingsDrawer() {
                   key={`${bot.id}:${open}:${localInitialPage}`}
                   initialPage={localInitialPage}
                   beforeCloseRef={beforeCloseRef}
+                  onWallpaperPageChange={setWallpaperPreviewOpen}
                   bot={bot}
                   onBack={performClose}
                   onOpenSession={(sessionId, searchJump) => {

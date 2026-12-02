@@ -16,6 +16,7 @@ import {
 } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Cloud, MoreHorizontal } from 'lucide-react';
+import { isCloudDeviceId } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
 import {
   CatalogManagementNotice,
@@ -928,7 +929,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
   const devices = useDeviceLinkDeviceList();
   const candidates =
     devices?.filter(
-      (device) => !device.isSelf && /^cloud-device-[a-f0-9]{24}$/.test(device.deviceId),
+      (device) => !device.isSelf && isCloudDeviceId(device.deviceId),
     ) ?? [];
   const selected = params.get('deviceId');
   const device = candidates.find((item) => item.deviceId === selected);
@@ -1004,7 +1005,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
         ? returnTo
         : '/cc-agent',
     );
-  if (selected && /^cloud-device-[a-f0-9]{24}$/.test(selected) && client) {
+  if (selected && isCloudDeviceId(selected) && client) {
     const linkedTab = params.get('tab');
     if (cloudLinkOpensDeviceCard(visibility, linkedTab, params.get('section')))
       return <Navigate to={cloudInstanceDevicePath(selected)} replace />;

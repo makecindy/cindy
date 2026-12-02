@@ -3,7 +3,7 @@ import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
 import { useModelFavoritesHost } from './state/useModelFavoritesHost';
-import { getDataOwnerGeneration } from './contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
 
 import { lazy, Suspense, useEffect } from 'react';
@@ -19,6 +19,7 @@ import { LocaleProvider, useLocale } from '@/hooks/useLocale';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CloudInstanceAccessProvider } from '@/features/cloud-settings/CloudInstanceAccess';
 import { PluginReviewUpdatesProvider } from '@/contexts/PluginReviewUpdatesContext';
+import { TeamPublishProgressProvider } from '@/contexts/TeamPublishProgressContext';
 import { AppShellCoverProvider, useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { LoginHandoffProvider } from '@/contexts/LoginHandoffContext';
 import { EnvCheckProvider, EnvCheckGuard } from '@/contexts/EnvCheckContext';
@@ -29,7 +30,11 @@ import { SplashScreen } from '@/components/splash/SplashScreen';
 import { LoginFirstLaunchLightGateBridge } from '@/components/login/LoginFirstLaunchLightGateBridge';
 import { LoginBrandStage } from '@/components/login/LoginBrandStage';
 import { StartupLogSupport } from '@/components/log-support/StartupLogSupport';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  getSecondaryWindowAssignment,
+  isPrewarmedSecondaryWindowQuery,
+  isSecondaryWindow,
+} from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { schedulePluginCatalogPrewarm } from '@/features/plugin/lib/prewarmPluginCatalog';
 import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
@@ -72,7 +77,9 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  getDraftPermissionPreference,
   applyAppDefaultModelSelection,
+  appDefaultModelRouteForDraft,
   applyPluginEngineDraftRoute,
   subscribeDraft,
   setEffortForModel,
@@ -96,9 +103,11 @@ import {
 import {
   applyWorkerRolesMutation,
   readWorkerCreationPrefs,
+  restoreWorkerPermissionModePreference,
   setWorkerPermissionModePreference,
   subscribeWorkerCreationPrefs,
   toRemoteWorkerRoles,
+  workerPermissionOverride,
   writeWorkerCreationPrefs,
 } from '@/state/workerCreationPrefs';
 import type { OrcaWorkerRolesMutation } from '@cindy/device-link';
@@ -123,13 +132,15 @@ function LoginHandoffHost({ children }: { children: React.ReactNode }) {
   );
 }
 
-function syncWorkerPrefs() {
+function syncWorkerPrefs(resetRequestId?: string) {
   const owner = getDataOwnerGeneration();
+  const prefs = readWorkerCreationPrefs();
   window.electronAPI.syncWorkerCreationPrefs({
-    workerPermissionMode: readWorkerCreationPrefs().workerPermissionMode,
+    workerPermissionMode: workerPermissionOverride(prefs, owner.dataOwnerId),
     selection: readLocalWorkerCreationSelection(owner.dataOwnerId),
     // 角色清单与每个角色的记忆：手机与远程控制的电脑读的就是这份镜像。
-    roles: toRemoteWorkerRoles(readWorkerCreationPrefs(), owner.dataOwnerId),
+    roles: toRemoteWorkerRoles(prefs, owner.dataOwnerId),
+    resetRequestId,
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
   });
 }
@@ -150,7 +161,6 @@ function applyRemoteWorkerRolesMutation(payload: {
 }
 
 function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
-  syncWorkerPrefs();
   // 多 renderer 的模块内存彼此独立；跨窗口通知必须从共享持久快照同步，避免旧窗口把
   // 自己的 model / workingDir 等完整旧草稿覆盖进 main 缓存。
   const owner = getDataOwnerGeneration();
@@ -172,19 +182,13 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。故
   // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
   // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
-  const selected = draft.lastByVendor[draft.vendor];
   window.electronAPI.syncNewMakerDraft({
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
     selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedRoute: {
-      ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
-      harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-      providerId: selected.providerId ?? null,
-      model: selected.model,
-      effort: selected.effort ?? '',
-      fastMode: (draft.fastModeByModel[selected.model] ?? false),
-    },
+    selectedModelGroup: draft.modelGroup ?? undefined,
+    permissionMode: getDraftPermissionPreference(draft),
+    selectedRoute: appDefaultModelRouteForDraft(draft),
     lastByVendor: {
       cc: {
         model: draft.lastByVendor.cc.model,
@@ -240,7 +244,11 @@ function MakerBootstrap() {
 
   useEffect(() => {
     const stopCatalogRecovery = startLocalCatalogRecovery();
-    makerChatStore.syncActiveTurnsFromMain();
+    // The warm boot gate reads live turns on assignment. Before assignment
+    // the hidden renderer misses terminal events, so keep its store unseeded.
+    if (!isPrewarmedSecondaryWindowQuery() && !getSecondaryWindowAssignment()) {
+      makerChatStore.syncActiveTurnsFromMain();
+    }
     // main 先提交 active catalog + capabilities 再广播；renderer 收到任一目录/鉴权变化后
     // 联合重拉 providers 与两份 capabilities，整组成功且代际最新时才切换。
     const refresh = () => {
@@ -268,7 +276,7 @@ function MakerBootstrap() {
   // Early fire-and-forget sends can precede maker IPC registration. Repeat after
   // the ready/owner boundary and after every owner generation change (same-owner
   // repairs included, #4469), using the same persisted preference snapshot.
-  useNewMakerPrefsOwnerResync(syncNewMakerPrefs);
+  useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
   return null;
 }
 
@@ -325,15 +333,32 @@ export function App() {
   // Worker 创建偏好的真源是 renderer localStorage；main 缓存权限与当前账号本机路线供
   // Orca UI / agent tool 的创建路径读取。tool 显式改默认时再经 apply push 回写真源。
   useEffect(() => {
-    syncWorkerPrefs();
-    const unsubscribe = subscribeWorkerCreationPrefs(syncWorkerPrefs);
-    const offApply = window.electronAPI.onWorkerCreationPrefsApply(({ workerPermissionMode }) => {
-      setWorkerPermissionModePreference(workerPermissionMode);
+    let applyingReset = false;
+    const unsubscribe = subscribeWorkerCreationPrefs(() => {
+      if (!applyingReset) syncWorkerPrefs();
+    });
+    const offOwner = subscribeDataOwnerGeneration(() => syncWorkerPrefs());
+    const offApply = window.electronAPI.onWorkerCreationPrefsApply(({ workerPermissionMode, ownerStamp, resetRequest }) => {
+      if (!isDataOwnerPushStampCurrent(ownerStamp)) return;
+      if (!resetRequest) {
+        setWorkerPermissionModePreference(workerPermissionMode, ownerStamp.dataOwnerId);
+        return;
+      }
+      if (Date.now() >= resetRequest.expiresAt) return;
+      applyingReset = true;
+      try {
+        restoreWorkerPermissionModePreference(ownerStamp.dataOwnerId, resetRequest.confirmedFullAccess);
+      } finally {
+        applyingReset = false;
+      }
+      syncWorkerPrefs(resetRequest.id);
     });
     // 写回后 subscribeWorkerCreationPrefs 会把新的角色清单再镜像给 main。
     const offRoles = window.electronAPI.onWorkerRolesApplyRequest(applyRemoteWorkerRolesMutation);
+    syncWorkerPrefs();
     return () => {
       unsubscribe();
+      offOwner();
       offApply();
       offRoles();
     };
@@ -507,6 +532,7 @@ export function App() {
                 <AuthProvider>
                   <HostConnectionNotice />
                   <PluginReviewUpdatesProvider>
+                  <TeamPublishProgressProvider>
                   <AppShellCoverProvider>
                     <WorktreeProvider>
                       <PrRefsProvider>
@@ -552,6 +578,7 @@ export function App() {
                       </PrRefsProvider>
                     </WorktreeProvider>
                   </AppShellCoverProvider>
+                  </TeamPublishProgressProvider>
                   </PluginReviewUpdatesProvider>
                 </AuthProvider>
               </EnvCheckProvider>
