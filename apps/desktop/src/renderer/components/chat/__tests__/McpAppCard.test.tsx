@@ -1627,3 +1627,49 @@ it.each([true, {}, { name: 42 }, { name: 'Team reports' }])('renders configured 
     expect(container.textContent).toBe((typeof customMcp === 'object' && customMcp.name === 'Team reports' ? 'Team reports' : 'Tool title') + 'mcpApps.customMcp');
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
+
+// GLOBAL-96ZM-N6GP / unit: compute iframe backdrop before appendChild(frame) so
+// style reads run on the pre-mutation tree instead of forcing synchronous style
+// recalculation immediately after iframe insertion.
+it('computes initial iframe backdrop before appending the iframe to the DOM', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  container.style.backgroundColor = 'rgb(24, 24, 24)';
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const events: string[] = [];
+  const origAppendChild = Element.prototype.appendChild;
+  const origGetComputedStyle = window.getComputedStyle;
+  vi.spyOn(Element.prototype, 'appendChild').mockImplementation(function (this: Element, child: Node) {
+    if (child instanceof HTMLIFrameElement) events.push('append-iframe');
+    return origAppendChild.call(this, child);
+  });
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+    if (el === container) events.push('read-backdrop');
+    return origGetComputedStyle.call(window, el, pseudo);
+  });
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="order-task" clientId="order-card" title="App" />));
+    container.querySelector('dialog')!.style.backgroundColor = 'transparent';
+    events.length = 0;
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const frame = container.querySelector('iframe')!;
+    expect(frame.style.backgroundColor).toBe('rgb(24, 24, 24)');
+    const appendIdx = events.indexOf('append-iframe');
+    const lastBackdropReadIdx = events.lastIndexOf('read-backdrop');
+    expect(appendIdx).toBeGreaterThan(-1);
+    expect(lastBackdropReadIdx).toBeGreaterThan(-1);
+    expect(lastBackdropReadIdx).toBeLessThan(appendIdx);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

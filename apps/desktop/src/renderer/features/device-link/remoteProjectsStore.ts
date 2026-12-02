@@ -48,6 +48,7 @@ import { useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
@@ -947,10 +948,12 @@ const actions = {
       existing &&
       existing.connectionStatus === connectionStatus &&
       existing.deviceName === deviceName &&
-      // Membership and order can disprove equality without encoding either list.
+      // Membership, order, and structural equality without allocating full JSON strings.
       existing.sessions.length === nextSessions.length &&
       existing.sessions.every((session, index) => session.id === nextSessions[index].id) &&
-      JSON.stringify(existing.sessions) === JSON.stringify(nextSessions)
+      existing.sessions.every((session, index) =>
+        areSessionsStructurallyEqual(session, nextSessions[index]),
+      )
     ) {
       if (!statusWasLoaded) {
         existing.loadedStatuses.add(status);

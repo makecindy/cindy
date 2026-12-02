@@ -341,8 +341,8 @@ interface ToolResultMetadata {
 const EMPTY_TOOL_METADATA: ToolResultMetadata = { cardId: null, anchorId: null, media: [] };
 // Bound both count and retained text. Large historical tool outputs must not turn
 // a small entry-count cache into unbounded retention. Parsed JSON is never kept.
-const TOOL_METADATA_MAX_ENTRIES = 512;
-const TOOL_METADATA_MAX_CHARACTERS = 32 * 1024 * 1024;
+const TOOL_METADATA_MAX_ENTRIES = 128;
+const TOOL_METADATA_MAX_CHARACTERS = 4 * 1024 * 1024;
 const toolMetadataCache = new Map<string, ToolResultMetadata>();
 let toolMetadataCharacters = 0;
 let toolMetadataOwner = getDataOwnerGeneration();
@@ -355,6 +355,10 @@ function getToolResultMetadata(toolResult: string): ToolResultMetadata {
     toolMetadataOwner = owner;
   }
   if (!toolResult || typeof toolResult !== 'string') return EMPTY_TOOL_METADATA;
+  // Ordinary bash/read/grep outputs never contain xdt_ metadata markers.
+  // Short-circuit before touching the cache so multi-MB tool outputs are not
+  // pinned as Map keys in V8 old-space after sessions are trimmed or evicted.
+  if (!toolResult.includes('xdt_')) return EMPTY_TOOL_METADATA;
   const cached = toolMetadataCache.get(toolResult);
   if (cached) {
     toolMetadataCache.delete(toolResult);

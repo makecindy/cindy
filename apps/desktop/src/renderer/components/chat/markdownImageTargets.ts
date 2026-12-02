@@ -168,20 +168,37 @@ export function markdownImageOccurrence(
   return occurrence >= 0 ? occurrence : undefined;
 }
 
+const EMPTY_IMAGE_TARGETS: readonly string[] = Object.freeze([]);
+const MAX_MARKDOWN_IMAGE_CACHE_ENTRIES = 256;
+
 /**
  * Read or populate the completed-message cache used by MessageStream.
- * Empty results are cached too: most assistant messages contain no images,
- * and treating that as a cacheable result avoids repeatedly parsing prose.
+ * Plain prose without image syntax short-circuits without pinning the full
+ * message body in the Map; entries with image syntax are bounded as an LRU.
  */
 export function extractCachedRenderedMarkdownImageTargets(
   markdown: string,
   cache: MarkdownImageTargetCache,
   cacheKey: string,
-): string[] {
+): readonly string[] {
+  if (!markdown.includes('![') && !/<img/i.test(markdown)) {
+    if (cache.has(cacheKey)) cache.delete(cacheKey);
+    return EMPTY_IMAGE_TARGETS;
+  }
   const cached = cache.get(cacheKey);
-  if (cached?.content === markdown) return cached.targets;
+  if (cached?.content === markdown) {
+    cache.delete(cacheKey);
+    cache.set(cacheKey, cached);
+    return cached.targets;
+  }
 
   const targets = extractRenderedMarkdownImageTargets(markdown);
+  cache.delete(cacheKey);
   cache.set(cacheKey, { content: markdown, targets });
+  while (cache.size > MAX_MARKDOWN_IMAGE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
   return targets;
 }

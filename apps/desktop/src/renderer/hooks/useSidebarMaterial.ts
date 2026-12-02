@@ -32,7 +32,11 @@ export function useSidebarMaterial(ref: RefObject<HTMLElement | null>): void {
         frame = requestAnimationFrame(tick);
       }
     };
-    const animate = () => {
+    const animate = (event: Event) => {
+      // transitionrun / animationstart bubble from every child inside the sidebar
+      // (hover highlights, spinners, status dots). Only the sidebar shell's own
+      // width/slide transitions can change the native material width.
+      if (event.target !== element) return;
       if (!frame) frame = requestAnimationFrame(tick);
     };
     const observer = new ResizeObserver(sync);

@@ -3671,24 +3671,32 @@ export function MessageStream({
 
   // A plain text-only stream update replaces its row in the previous projection.
   // Every structural/metadata change still runs the complete history rules below.
-  const generatedFilesItemCacheRef = useRef(
-    new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
+  const generatedFilesItemCache = useMemo(
+    () => new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
+    [sessionId],
   );
   // Completed assistant bodies are immutable for the rest of a turn, while
   // the active tail keeps changing on every stream batch. Keep this cache at
   // MessageStream scope so history pagination and live deltas can share the
   // parsed image targets without retaining state beyond the session mount.
-  const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
+  const markdownImageTargetCache = useMemo<MarkdownImageTargetCache>(
+    () => new Map(),
+    [sessionId],
+  );
+  const replyGalleryTargetCache = useMemo<ReplyImageCache>(
+    () => new Map(),
+    [sessionId],
+  );
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
-    generatedFilesItemCache: generatedFilesItemCacheRef.current,
+    generatedFilesItemCache,
     renderOptions: {
       sessionId, turnChangeSets, workingDir,
       botSessionId: simplifiedBotConversation ? sessionId : undefined,
       activeVoiceCallId,
-      markdownImageTargetCache: markdownImageTargetCacheRef.current,
+      markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
     },
     buildRaw: () => streamProjection(
@@ -3720,7 +3728,7 @@ export function MessageStream({
           workingDir,
           botSessionId: simplifiedBotConversation ? sessionId : undefined,
           activeVoiceCallId,
-          markdownImageTargetCache: markdownImageTargetCacheRef.current,
+          markdownImageTargetCache,
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
@@ -3749,6 +3757,8 @@ export function MessageStream({
     sessionId,
     streamProjection,
     historyProjection,
+    generatedFilesItemCache,
+    markdownImageTargetCache,
   ]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
@@ -4526,14 +4536,13 @@ export function MessageStream({
   // Task image gallery: every image in the loaded history, across turns, in render
   // order. Reply images use the renderer's own parse and address derivation; the
   // per-message cache keeps rebuilds to messages whose content changed.
-  const replyGalleryTargetCacheRef = useRef<ReplyImageCache>(new Map());
   const sessionImageGallery = useMemo(() => {
     // Desktop tasks only: companion chats keep each message's own collection
     // (docs/product-rules/attachment-preview.md).
     if (simplifiedBotConversation) return null;
     const localConfirmed = sessionFileValue.localConfirmed === true;
     const replyOptions: ReplyGalleryOptions = {
-      cache: replyGalleryTargetCacheRef.current,
+      cache: replyGalleryTargetCache,
       workingDir,
       allowPrivilegedLinks: true,
       remoteMediaOrigin: sessionId ? galleryMediaOrigin : undefined,
@@ -4560,6 +4569,7 @@ export function MessageStream({
     sessionId,
     ghostCardSnapshot,
     simplifiedBotConversation,
+    replyGalleryTargetCache,
   ]);
 
   const messageAttachmentCollections = useMemo(
