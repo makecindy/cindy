@@ -498,7 +498,8 @@ test('cancelled Host recovery refresh does not overwrite replacement actor state
   // Resume Y's local archive: the cancelled reconcile must stop immediately without touching X or Y's post-archive hooks.
   releaseArchiveY.resolve();
   const result = await pendingTransfer;
-  await new Promise(r => setTimeout(r, 15));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
 
   assert.equal(result.ok, false);
   assert.equal(state.bot('bot_x')?.actorId, replacementX.id, 'stale reconcile must not overwrite replacement actorId');

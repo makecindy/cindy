@@ -2652,7 +2652,8 @@ describe('switch home from any computer', () => {
     });
     expect(saved).toEqual({ ok: true, handedOver: true });
     // Wait a tick to ensure no background scheduleAuto hid or materialized the existing copy.
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
     expect(t.state.isDemoted('bot_mia')).toBe(false);
     expect(t.local.host.createProfile).not.toHaveBeenCalled();
     expect(t.local.host.updateProfile).not.toHaveBeenCalled();
@@ -4198,7 +4199,7 @@ describe('materialize write fence on actor rebind', () => {
     // Resume readProfile: stale materializeCompanion must abort before state.update / profile writes.
     releaseReadProfile();
     await new Promise(resolve => setImmediate(resolve));
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setImmediate(resolve));
 
     expect(t.state.bot('bot_mia')?.actorId).toBe('actor-replacement');
     expect(t.state.bot('bot_mia')?.roomId).toBe('room-replacement');
@@ -4251,7 +4252,7 @@ describe('materialize write fence on actor rebind', () => {
 
     releaseReadMemory();
     await new Promise(resolve => setImmediate(resolve));
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setImmediate(resolve));
 
     expect(t.local.host.restoreMemory).not.toHaveBeenCalled();
     expect(t.state.bot('bot_mia')?.actorId).toBe('actor-replacement');

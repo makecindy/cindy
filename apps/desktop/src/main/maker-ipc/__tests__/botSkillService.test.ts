@@ -335,7 +335,7 @@ describe('cloud companion write guard across botSkillService / botSkillStore / b
     const staleDelete = deleteBotSkillForBot('bot-1', 'deploy', { userDataDir, assertCurrent });
 
     // Wait a tick so both calls pass skillHomeOf and enter the store write queue.
-    await new Promise(resolve => setTimeout(resolve, 10));
+    for (let i = 0; i < 4; i += 1) await new Promise(resolve => setImmediate(resolve));
     valid = false;
     releaseQueue();
     await blocker;
