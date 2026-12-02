@@ -1135,6 +1135,44 @@ describe('translateErrorNotification', () => {
     expect(classified.reason).toBeUndefined();
   });
 
+  it('classifies Codex premature SSE close as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    const error = {
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    };
+    expect(classifyCodexError(error)).toMatchObject({
+      reason: 'upstream-stream-interrupted',
+      isCapacityError: false,
+      usageLimit: false,
+    });
+    translateErrorNotification(
+      { threadId: 't-sse', turnId: 'turn-sse', willRetry: false, error },
+      q,
+      makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error',
+      data: expect.objectContaining({
+        message: error.message,
+        reason: 'upstream-stream-interrupted',
+        isTerminal: true,
+        willRetry: false,
+      }),
+    })]);
+    // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
+    expect(classifyCodexError({
+      message: 'Reconnecting... 1/5 (stream disconnected before completion: stream closed before response.completed)',
+    }).reason).toBeUndefined();
+    const with502 = classifyCodexError({
+      message: error.message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } as never,
+    });
+    expect(with502.errorStatus).toBe(502);
+    expect(with502.reason).toBeUndefined();
+  });
+
   // #11032: native gateway status must survive the real notification translator;
   // details may contain credentials/user content and are never forwarded (unit).
   it.each(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'] as const)(
@@ -1165,6 +1203,24 @@ describe('translateErrorNotification', () => {
       expect(result.data).toEqual({ message: 'Reconnecting... 1/5', codexErrorInfo: 'responseStreamDisconnected' });
     },
   );
+
+  // Production error classification feeds both live errors and turn/completed.
+  // Native response.incomplete previously missed existing output-limit guidance.
+  // Minimal input: native's exact incomplete message; tier: unit (no IO).
+  it('preserves output truncation as output-limit without inventing usage or retrying', async () => {
+    const message = 'Incomplete response returned, reason: max_output_tokens';
+    const queue = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message, willRetry: false }), queue, makeCtx(newCodexRuntimeState()));
+    expect(await collect(queue)).toMatchObject([{ type: 'error', data: {
+      message, reason: 'output-limit', isTerminal: true, willRetry: false,
+    } }]);
+    expect(classifyCodexError({ message }).data).not.toHaveProperty('outputLimit');
+    for (const other of ['max_output_tokens is not supported', 'Incomplete response returned, reason: content_filter',
+      'stream disconnected before completion', 'You have exceeded your quota']) {
+      expect(classifyCodexError({ message: other }).reason).not.toBe('output-limit');
+    }
+    expect(classifyCodexError({ message, codexErrorInfo: 'contextWindowExceeded' }).reason).toBe('context-overflow');
+  });
 
   it('classifyCodexError 把 contextWindowExceeded 与 overload 映射成稳定 reason', () => {
     expect(classifyCodexError({
@@ -2239,6 +2295,114 @@ describe('translateItemNotification collabAgentToolCall', () => {
       expect(events[0].data).toMatchObject({ toolUseId: `${tool}-1`, toolName: `collab:${tool}` });
     },
   );
+
+  it('resolves active subagent names for empty-receiver V2 collab:wait and substitutes names in agentsStates', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const ctx = makeCtx(rt);
+
+    // Spawn two V2 subagents via subAgentActivity(started)
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'spawn-1',
+        kind: 'started',
+        agentThreadId: '019d8f44-1111-7222-8333-444444444444',
+        agentPath: '/root/scout',
+      },
+    }, q, ctx);
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'spawn-2',
+        kind: 'started',
+        agentThreadId: '019d8f44-2222-7222-8333-444444444444',
+        agentPath: '/root/reviewer',
+      },
+    }, q, ctx);
+
+    // V2 wait_agent arrives with empty receiverThreadIds and empty agentsStates
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'wait-1',
+        tool: 'wait',
+        status: 'inProgress',
+        senderThreadId: 'root-1',
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    }, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'wait-1',
+        tool: 'wait',
+        status: 'completed',
+        senderThreadId: 'root-1',
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    }, q, ctx);
+
+    // sendInput targeting a known thread resolves name and substitutes it in agentsStates
+    translateItemNotification('completed', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'send-1',
+        tool: 'sendInput',
+        status: 'completed',
+        senderThreadId: 'root-1',
+        receiverThreadIds: ['019d8f44-1111-7222-8333-444444444444'],
+        prompt: 'Check edge cases',
+        agentsStates: {
+          '019d8f44-1111-7222-8333-444444444444': { status: 'done' },
+        },
+      },
+    }, q, ctx);
+
+    const events = await collect(q);
+    const waitToolUse = events.find(
+      (event) => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'wait-1',
+    );
+    expect(waitToolUse?.data).toMatchObject({
+      toolName: 'collab:wait',
+      input: {
+        targets: ['scout', 'reviewer'],
+        targetCount: 2,
+      },
+    });
+    const waitResultFull = events.find(
+      (event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'wait-1',
+    );
+    expect(waitResultFull?.data).toMatchObject({ fullText: '', isError: false });
+
+    const sendToolUse = events.find(
+      (event) => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'send-1',
+    );
+    expect(sendToolUse?.data).toMatchObject({
+      toolName: 'collab:sendInput',
+      input: {
+        targets: ['scout'],
+        targetCount: 1,
+        prompt: 'Check edge cases',
+      },
+    });
+    const sendResultFull = events.find(
+      (event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'send-1',
+    );
+    expect(sendResultFull?.data).toMatchObject({ fullText: 'scout: done', isError: false });
+  });
 });
 
 describe('translateItemNotification subAgentActivity', () => {
@@ -3393,5 +3557,36 @@ describe('classifyCodexError safety refusal and 0.156 error tags', () => {
       errorStatus: 429,
       usageLimit: true,
     });
+  });
+});
+describe('translateItemNotification clock.sleep', () => {
+  // #11022: 长等待 / 轮询的长任务里 codex 会连续发 clock.sleep 通知(item type 为 `sleep`)。
+  // 它没有正文、也没有可展示的进度, 走 default 只会在日志里刷出成百上千条
+  // unhandled item type 警告, 把真正的故障行埋掉。
+  it('treats clock.sleep items as intentional silence, and still warns on a genuinely unknown type', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const warnings: Array<{ message: string; data?: unknown }> = [];
+    const ctx = {
+      rt,
+      log: {
+        info: (): void => undefined,
+        error: (): void => undefined,
+        debug: (): void => undefined,
+        warn: (message: string, data?: unknown): void => { warnings.push({ message, data }); },
+      },
+    };
+
+    for (const phase of ['started', 'completed'] as const) {
+      translateItemNotification(phase, { threadId: 't1', turnId: 'turn-a',
+        item: { type: 'sleep', id: `sleep-${phase}` } } as never, q, ctx);
+    }
+    expect(warnings).toEqual([]);
+    expect(await collect(q)).toEqual([]);
+
+    // 声明 sleep 不能变成「静音一切未知类型」: 真未知的 item 仍要留警告。
+    translateItemNotification('started', { threadId: 't1', turnId: 'turn-a',
+      item: { type: 'notARealCodexItem', id: 'mystery' } } as never, q, ctx);
+    expect(warnings).toMatchObject([{ message: 'unhandled item type', data: { itemType: 'notARealCodexItem' } }]);
   });
 });

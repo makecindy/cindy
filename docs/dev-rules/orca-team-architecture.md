@@ -12,6 +12,7 @@
 > `apps/desktop/src/renderer/features/cc-agent/**/*{Orca,orca}*`、
 > `apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`、
 > `apps/desktop/src/shared/orca*`、`apps/mobile/src/session/*{Orca,orca}*`、
+> `apps/host/src/agent/orca*`、
 > `packages/orca-workflow/**`、`packages/lizi-mcps/src/orca/**`、
 > `packages/lizi-mcps/src/xdt-helper/*worker*`、`packages/{maker-shared,device-link}/src/orca*`
 
@@ -42,13 +43,13 @@
 
 ### 目标与边界
 
-Orca 是 Cindy Desktop 内的多 agent 协同能力：一个 **Lead session** 负责拆任务、派活、验收与汇总，多个 **Worker session** 负责并行或串行执行。Worker 是完整会话，不是一次性 subagent；它有自己的模型、effort、工具调用流、上下文与可见历史。
+Orca 是 Cindy 的多 Agent 协同能力。一个 **Lead session** 负责拆任务、派活、验收与汇总，多个 **Worker session** 负责并行或串行执行。每个 Worker 都是完整会话，有自己的模型、effort、工具调用流、上下文与可见历史。
 
 当前已经实现的能力：
 
 - 多 worker：同一个 active team 下可创建多个 worker，支持 role、label、focused worker 切换、soft/hard limit 与归档。创建后可经协同面板的编辑入口或 `update_worker` 修改 worker 的展示角色名 `role` 与 team 内唯一标识 `label`（只改身份元数据，不换 Agent/模型/权限，见「Worker 运行态」第 10 条）。
 - Split view：Lead 与 focused Worker 共用 `OrcaSplitView` pane 外壳，宽屏为左右 split，doc rail 为 Lead/Worker toggle。见 `apps/desktop/src/renderer/features/cc-agent/OrcaSplitView.tsx` 的 `OrcaSplitView`、`OrcaPaneShell`。
-- 本地 Claude Code、Codex 与 Pi 的普通 Lead 无论是项目还是对话都可开启协同，本地 Worker 也支持这三类 agent；SSH 远端会话的 Claude Code、Codex 与 Pi 均可作 Lead 或 Worker（远端 agent 经 SSH remote-forward 连接本机 MCP bridge：Codex 走 daemon config 注入，Claude Code 走 per-query HTTP 注入，Pi 走内部 MCP bridge URL 改写）；device-link 被控端的项目与对话同样可作 Lead（Lead / Worker / team 的真身都在被控端，控制端只是镜像）。renderer 的入口判定收敛在 `apps/desktop/src/renderer/features/cc-agent/collabEntryPolicy.ts` 的 `resolveCollabEntryPolicy`，新建草稿（`NewMakerDraftRoute`）与会话视图（`CCAgentSessionView` 的 `allowCollabToggle`）共用同一份：普通 Lead 都显示入口，只排除不能嵌套协同的 Orca Worker 子会话。项目按项目级策略查询；Main 的 `resolveLocalCollabPolicyWorkingDir` 同时服务入口状态查询与最终授权，只有 workspace kind 为 dialogue 且 Main 确认目录位于 app 托管 dialogue root 时才只查用户级/全局级策略（即使 cwd 内出现 `.cindy/plugins.json`），显式绑定真实目录的对话仍按该目录的项目级策略查询，不能靠自报 `workspaceKind` 绕过项目禁用。
+- 本地 Claude Code、Codex、Pi 与 ACP 插件引擎的普通 Lead 无论是项目还是对话都可开启协同；本地 Worker 同样支持这四类引擎（插件引擎 Worker 支持本机 worktree。Lead 工具可显式选同账号工作电脑，并以工作电脑可用且获授权的插件引擎作为模型来源。远程创建按[跨电脑 Worker 协议](protocol-compatibility/orca-remote-worker.md)协商能力，再由工作电脑复核来源。SSH Lead 仍拒绝插件引擎 Worker，`set_worker_runtime` 仍返回 `UNSUPPORTED_CAPABILITY`。详参[ACP 插件执行引擎](acp-plugin-harness.md)与[协议记录](protocol-compatibility/plugin-harnesses.md)）；SSH 远端会话的 Claude Code、Codex 与 Pi 均可作 Lead 或 Worker（远端 agent 经 SSH remote-forward 连接本机 MCP bridge：Codex 走 daemon config 注入，Claude Code 走 per-query HTTP 注入，Pi 走内部 MCP bridge URL 改写）；device-link 被控端的项目与对话同样可作 Lead（Lead / Worker / team 的真身都在被控端，控制端只是镜像）。renderer 的入口判定收敛在 `apps/desktop/src/renderer/features/cc-agent/collabEntryPolicy.ts` 的 `resolveCollabEntryPolicy`，新建草稿（`NewMakerDraftRoute`）与会话视图（`CCAgentSessionView` 的 `allowCollabToggle`）共用同一份：普通 Lead 都显示入口，只排除不能嵌套协同的 Orca Worker 子会话。项目按项目级策略查询；Main 的 `resolveLocalCollabPolicyWorkingDir` 同时服务入口状态查询与最终授权，只有 workspace kind 为 dialogue 且 Main 确认目录位于 app 托管 dialogue root 时才只查用户级/全局级策略（即使 cwd 内出现 `.cindy/plugins.json`），显式绑定真实目录的对话仍按该目录的项目级策略查询，不能靠自报 `workspaceKind` 绕过项目禁用。
 - Codex Lead 使用全局注册的 `cindy_orca`，调用时通过 context 恢复身份并在 handler 内拒绝越权。远端 Codex 同样走 `params._meta.threadId` 路由——remote thread 与本地 thread 一样注册进 `CodexMcpThreadContextStore`（`packages/maker-core/src/agents/codex/index.ts` 的 `registerCodexMcpContext` 不再跳过 remoteHostId）。远端 cc 没有 threadId，身份走持久 bearer token + URL `?session=<id>` 路由（`codexHttpBridge.registerSessionCtx`），审批归属快照在 `remoteCcQueryFactory` 注入后按 `startParams.mcpServers` 最终清单定稿。
 - SSH 远端 Codex 的 MCP 桥接：本机 `codexHttpBridge` 在原有 per-run 主 token 之外接受一个 persistent bearer token（safeStorage）；`remote-ssh/codex-remote-mcp.ts` 在 session start/resume 前置完成 per-host 固定端口 remote-forward（`RemoteHost.openRemoteForward`，重连自动 rebind）、远端 `$CODEX_HOME/config.toml` 的 `mcp_servers` 管理段漂移检测（行级 marker + 剥离用户同名 table）与 daemon 幂等 bootstrap（token 只经 stdin 的 KEY=value 块注入，不进 argv）；config 漂移需要重启 daemon 时若同 host 有 live turn 则本次降级（留待下次 ensure）。worker 创建经 `OrcaLeadSessionSnapshot.remoteHostId` 继承在同一台远端主机 spawn，创建前走 `ensureRemoteReadyForSessionStart`（SSH 重连 / agent 安装 / MCP 注入）；lazy resume 与 Orca worker 唤醒路径同样先 ensure 再 bootstrap。
 - PR #107 提供 side_chat 的底层 fork 数据动作：user/assistant 消息都能 fork，assistant 按 turn 粒度复制，Claude 用 uuid 锚点，Codex 用 ThreadFork + ThreadRollback。当前作为普通 session 跳转；未来要登记为 side activity 并挂入统一 pane。
@@ -77,6 +78,26 @@ per-host 转发槽位。实际可用性仍受协同开关与桥接状态约束�
 - Worker 创建：[orcaWorkerCreationService.ts](../../apps/desktop/src/main/maker-ipc/orcaWorkerCreationService.ts)；
   [对应测试](../../apps/desktop/src/main/maker-ipc/__tests__/orcaWorkerCreationService.test.ts)中的
   `allows Pi workers for a remote lead` 验证 Pi Worker 继承远端主机、工作目录与 Worker 角色。
+
+### 云端 Cindy 上的本机协同
+
+桌面和手机经现有 Device Link 控制云端 Cindy。权威服务、Lead、Worker、任务资料和派活队列都在云端这台电脑。Node 入口
+`apps/host/src/agent/orca.ts` 装配桌面共用的生命周期、Worker 创建、团队和派活服务。控制端沿用原 IPC
+handler，Agent 沿用 `cindy_orca` 与 Worker 回报桥。Worker 的目录在云端解析，图片按云端可读附件校验。
+模型组解析后核对运行位置，ACP 模型按本机引擎目录校验。桌面 Lead 可把 Worker 派到同账号的云端 Cindy，
+Worker 任务及 Agent 在云端运行，云端用接收时的来源标记完成派活、回报和释放。云端发起团队时仍使用本机成员。
+入站能力、回执和恢复边界见[跨电脑 Worker 协议](protocol-compatibility/orca-remote-worker.md)。
+
+Worker 权限偏好由云端在当前账号下存储。Lead 主动将偏好从 Auto 提升到 Full access 时，沿用
+`start_team` 的显式授权。至少一个已订阅该任务的同账号控制端在线时，确认通过现有任务交互通道投递。
+没有这样的控制端、被拒绝、超时或任务结束时，确认失败，保留原权限与团队状态。
+
+服务停止时拒绝新派活，已开始的回合按云端已有的中断规则处理。队列快照保留已接收但尚未发送的回报。
+重启后，云端在运行时就绪时主动扫描有待发回报的队列。桌面占用同一资料期间暂停派发，占用解除并重建输入运行时后重新扫描。
+无需控制端打开任务才恢复。恢复只接收仍有有效团队与成员关系、前次未触达发送边界的回报，并在发送前复核归属。
+用户显式停止任务会暂停自动回报。Worker 归档保留会话历史以及仍在磁盘上的工作目录。
+本地回环覆盖桌面、手机控制端及真实 SQLite 快照，见
+[`orca.test.mjs`](../../apps/host/src/agent/orca.test.mjs)。
 
 ### 核心概念与数据模型
 
@@ -142,12 +163,14 @@ PR #101 之后，Orca 的 main 侧业务由独立 service 承接，`register.ts`
 创建回执陈述交接事实，不让 Lead 猜（2026-11-10 现场：五个 Worker「创建成功、首条任务已排队」被说成
 「五个在跑」，随后全部因读不到 Lead 的文件受阻）。`create_worker` 与 `create_workers` 的每个成功项都带：
 
-- `initial_task_state`：`delivered`（已送达并开始处理）／`queued`（已排队、尚未开始）／`not_delivered`
-  （Worker 已创建但任务没送到）／`none`（没有附任务），由 `dispatched`、`queued_message_id` 与
-  `dispatch_outcome` 确定推出；`create_workers.user_report` 按这四类计数，不再让用户自己核对终态。
+- `initial_task_state`：`delivered`（已送达并开始处理）／`queued`（已排队、尚未开始）／`unknown`（送达未确认，正在核对）／
+  `not_delivered`（Worker 已创建但任务没送到）／`none`（没有附任务），由 `dispatched`、`queued_message_id` 与
+  `dispatch_outcome` 确定推出；`create_workers.user_report` 按这五类计数，不再让用户自己核对终态。
 - `file_access`：`lead_working_directory`（与 Lead 同一目录）／`own_worktree`／`explicit_directory`
   （同一台电脑的另一个目录）／`other_computer`（运行设备），后三类附一句 `handoff_hint`。按创建参数与
   实际落点判定，不读 Lead 目录。
+
+跨电脑创建时，Lead 按首条任务的 clientId 查询运行设备的投递回执。只有与该输入匹配的引擎接手回执 `dispatchedInput` 才报告 `delivered`。入队成功、投递回执为 `pending`／`accepted`，或历史中已找到该输入时，缺少接手证据则报告 `queued`。入队回执丢失且回查也无法确认送达（包括旧端缺少回执字段）时报告 `unknown`，保留原 clientId 继续核对，请勿重复派发。明确拒绝或回执为 `removed` 时报告 `not_delivered`。
 
 实现见 `create_worker.ts` 的 `initialTaskState` / `workerHandoffPayload`，回归见
 `createWorkersTool.test.ts`。任务正文要自包含写在这两个工具与 `send_to_worker` 的工具说明里，不进系统提示词。
@@ -402,6 +425,14 @@ Git worktree，不改变供应商、模型与 Worker 创建权限偏好。
 
 自动输入经 `cindy_orca` 发起写操作时，需通过与 `cindy_helper` 共用的 Host 行动授权；主人私聊或经 Chat Server 核验的群内主人请求沿用普通权限流程，不增加行动确认卡。Lead 身份与协作开关只决定原有范围，不新增用户同意。普通用户任务的协作归属校验保持不变。普通 Lead 收到当前 active team 的 Worker 回报后，可继续该 team 的协作；Host 核验来源 Worker 与 team 的归属，并在执行前复查 team 仍然有效，不把回报视作向无关任务行动的授权。
 
+跨电脑的 `create_worker` 进入 Auto 审批时，桌面和云端从本轮 `get_workspace_info` 与
+`list_available_models` 的权威回包核实设备和模型来源。两项事实只适用于同账号、同一个 Lead
+的当前已接纳输入，设备 ID、引擎、模型 ID 和供应商 ID 必须精确匹配。执行电脑声明本机内置模型
+目录会广播变更时，该目录可提供来源事实。缓存或不完整的设备目录、未声明能力的执行端、其他电脑的
+供应商、分享与插件引擎目录沿用原审批输入。
+切号、输入或权限代次变化、已知的链路与目录变更使旧事实失效。审批仍依据用户意图和动作风险，
+创建时仍由执行电脑复核准入。送审只附两项布尔值，无额外远程请求。
+
 本节记录当前系统必须持续满足的运行时不变量。它们不是远期规划，而是 Lead / Worker 协同时已经依赖的行为契约。
 
 #### Lead 派单与执行通道
@@ -424,6 +455,10 @@ Git worktree，不改变供应商、模型与 Worker 创建权限偏好。
    Lead 启动时可从本队的活跃成员恢复唯一 Worker 的会话地址。多个候选时只使用仍匹配的既有 ID，
    启动提示只记录地址。角色和标签可在协同面板修改；按角色或标签选人时，本次派单尚未核实匹配项才查当前名单。按明确的 Worker 地址派单可直接发送。只读审阅直接回传发现和必要证据；实施任务按实际改动验证。
    独立复核按任务要求执行。验证证据可以直接写进回报，用户要求日志或失败排查需要时再保存文件。
+
+   Lead 一次交代清楚任务和预期结果。影响 Worker 如何执行或判断完成、且它未必已知的背景、决定和限制，
+   随单说明或提供它能直接查看的具体出处。简单追问可以只写一句，复杂派单按需分段；不强制模板、
+   读取 Lead 历史或重复已知上下文。替换尚可能未读的旧单仍须给出完整替代指令并标明覆盖关系。
 
 2. **实际执行通道必须披露并按同一通道验收（状态：不变量）**<br>
    Lead 汇总前必须按执行该任务的同一通道确认真实终态，并逐项标明
@@ -736,9 +771,9 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
 13. **出错的 Worker 原地恢复，过期的异常终止回报不再唤醒 Lead（状态：不变量，2026-11-11）**<br>
     起因：五个 Worker 同时撞上用量上限，Lead 把它们全部归档重建（丢了上下文，还撞上名字冲突），
     剩下四条「异常终止」回报又逐条唤醒 Lead，各跑一轮只为确认「旧通知，忽略」。宿主做两件事：
-    - Worker 已接受派活、运行时事件流却在终态前意外结束时，宿主按已有的中断续跑预算退避，在同一任务里发“继续”。
-      直投派活按运行时实例、轮次与输入取消信号识别；队列派活沿用已落库的输入。即使未观察到工具结果也只发续跑指令，
-      避免重投可能已执行的派活。用户停止、已有明确错误和重试预算耗尽仍沿用原有处置。
+    - Worker 已接受派活后遇到可恢复中断（运行时事件流在终态前意外结束、SSE 断流、网络/过载/重连卡死、智能路由或供应商组可切换失败）时，
+      无论队列派活还是空闲直投（含刚插话尚未落库窗口），Desktop 与 Node Host 均按已有的中断续跑 / 路由接替预算退避并原地恢复；
+      意外流 EOF 即使未观察到工具结果也只发续跑指令，避免重投可能已执行的派活。用户停止、明确非可恢复错误（含非路由/非池的账号限额）与重试预算耗尽仍沿用原有处置。
     - **回报里写明可以原地继续**：`bridgeWorkerCompletion` 在异常终止回报正文之后附一段 Host note
       （`buildWorkerFailureRecoveryNote`）：Worker 的对话、工作目录与未提交改动都在，状态为 `error`；
       继续就向同一个 Worker `send_to_worker`，用量上限或模型不可用时先用 `cindy_orca` 的
@@ -822,6 +857,30 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
 3a. **focus 切换不等待 worker 冷启动（状态：不变量）**<br>
    `switch_focus` 是纯 UI focus 操作：`setWorkerFocus` 成功并广播 `ORCA_WORKER_CHANGED` 后必须立即返回，不得同步 `await` 冷会话的 resume / `bootstrapSession`（Pi 冷启实测 2~3s，会阻塞面板切换）。idle worker 的 runtime 预热转后台，并与发送/派活路径共享同一套 per-session 去重 + `sendToSession` 锁：并发 focus / 派活只 bootstrap 一次；发送先取得锁完成懒恢复时，后台 resume 在锁内重查 live 并跳过；预热失败只告警，不改变 `switch_focus` 结果。worker 历史来自 DB，展示不需要 live runtime。后台预热必须可取消：关闭协同 / 归档 / 显式 idle 在释放 runtime 前先取消未落地的唤醒；冷启动前与 `bootstrapSession` 返回后都要复核会话仍为 active，失效则关掉刚拉起的 runtime，不得把已归档 worker 留在运行态。实现指针：`register.ts` 的 `resumeOrcaWorkerSessionIfMissing` / `disableOrcaInternal` / `orcaWorkerResumeScheduler.ts`、`orcaTeamService.ts` 的 `cancelWorkerResume`。
 
+3b. **Worker 上限只约束新建，发送与唤醒不得排到用户直发前面（状态：不变量，2026-11-14）**<br>
+   起因：团队满载（达到 hard limit）时，用户发给既有 Worker 的请求仍必须成功，而 Lead 派单、唤醒与预热会与
+   用户直发争用同一条会话。三条约束：
+   - **上限只约束新建**：`workerHardLimit` / `workerSoftLimit` 只在 `orcaWorkerCreationService` 的创建闸里判定
+     （`register.ts` 只是把设置投影给界面）。桌面直发、steer、手机远程、运行设备 agent、`send_to_worker` 派发、
+     唤醒与预热都不查上限——既有 Worker 的交互不受满载影响，也就不该被静默排队或丢弃。
+   - **预热只让路，不抢占**：用户直发、Lead 派发、系统动作共用同一把 per-session 发送锁与同一个
+     durable 队列（不变量 3a），彼此按队列 FIFO 串行，实现不给任何一方抢占权。预热 / 唤醒
+     （`orcaWorkerResumeScheduler`）只是加速，因此**在该会话已有发送处理中或等锁时跳过本次预热**
+     （`hasActiveSend`）；跳过一次预热只少一次加速，那次发送自己会 lazy resume，不丢东西。
+     注意反过来不成立：预热已经拿到锁、正在冷启动时，后到的发送**排在它后面等它启动完**，不会插队。
+     这是有意的——中途抢占会丢掉一个正在构建的 runtime，发送还得从头 bootstrap 一次，只是把等待
+     搬到别处并多一次失败面；因此不变量表述为「跳过尚未开始的预热」，而不是「发送优先于预热」。
+   - **满载要给出路**：单条 `create_worker` 与批量 `create_workers` 撞硬上限时，payload 的 `user_report`
+     说明上限、已占用、剩余与「既有 Worker 不受影响」，`suggestions` 给出提高上限 / 复用 Worker /
+     归档释放三件事（两处共用 `hardLimitSuggestions`），协同提示词要求逐字转告，不要只报错误码。
+   实现指针：`orcaWorkerCreationService.ts`、`orcaWorkerResumeScheduler.ts` 的 `request`、
+   `sendToSessionLock.ts` 的 `hasSendToSessionLock`；让路依赖有两个装配点，必须都注入
+   `hasActiveSend`：desktop `register.ts` 与 host `apps/host/src/agent/orca.ts`（远程 / 手机控制走
+   host 派发层，那边漏接等于不变量在该面不成立）；`packages/lizi-mcps/src/xdt-helper/create_worker.ts`
+   的 `hardLimitUserReport`；回归见 `workerLimitScope.contract.test.ts`（扫描桌面 main 与
+   `apps/host/src/agent`）、`orcaWorkerResumeScheduler.test.ts`（含两处装配点的 `hasActiveSend` 契约）、
+   `createWorkerTool.test.ts`。
+
 4. **worker 状态变更必须广播给 renderer（状态：不变量）**
    创建 worker、`enableOrca` 创建首个 worker、任意真实 worker turn 开始后的 running、idle、archive、terminal done/error 都必须广播 `ORCA_WORKER_CHANGED`。worker DB `status` 跟随真实 turn 生命周期：Lead 派活或用户直接对话 worker 时，只有真实 turn 开始才置 `running`，**产品** terminal 才置 `done/error`（auto-resume 仍 pending/deferred 的 vendor 终态不是产品终态，见消息派发与 auto-bridge 5a）；`switch_focus` / resume / restore 只能恢复可访问性，不能凭空置 `running`。实现指针：`orcaLifecycleService.ts` 的 `createWorker` / `enableTeam`、`orcaWorkerCreationService.ts` 的 `createWorkerInTeam`、`orcaTeamService.ts` 的 `dispatchWorkerTask` / `handleWorkerTurnStarted` / `handleWorkerTerminalTurn`、`register.ts` 的 status event adapter、`useWorkers.ts` 的 `useWorkers`。
 
@@ -847,9 +906,18 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    自己的任务提醒：仅任务提醒为 `error` 时显示红色描边与 ERR 徽章；关闭错误后即使运行状态
    仍为 `error`，列表及头像也同步清除错误表达。没有错误时，
    Worker 有未处理交互（AskUserQuestion / 权限 / 计划审阅 / 插件设置 / 代输入）或任务为
-   `awaiting` 时，在头像右上显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
+   `awaiting` 时显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
    awaiting 消失；完成未读绿点仍只在未选中时显示。优先级为
-   出错 > 等待确认 > 完成未读。折叠入口也提示被隐藏 Worker 的错误或等待确认，不汇总完成。
+   出错 > 待处理 > 完成未读。折叠入口仅汇总出错和待处理，出错优先，完成未读留在各 Worker 的列表行和标签上。
+   红、蓝、绿圆点分别表示出错、待处理、完成未读，使用读屏标签。列表和平铺标签将圆点放在行尾居中，
+   鼠标悬停或键盘焦点进入时由操作按钮替换。列表选中项用对勾表示。出错项用红色图标和圆点表示，
+   行、平铺标签和下拉触发按钮的底色、边框沿用各自的普通与选中样式。
+   左侧 Agent 图标保留运行呼吸和远程供应商天线。标签详情在「引擎 · 状态」右侧显示圆点，
+   同名 Worker 或标识和角色名不同的 Worker 在详情显示完整标识。
+   平铺菜单与下拉列表复用 `WorkerMenuRows`。首行为角色名，次行为「项目或设备 · 模型 · 档位」，
+   同名 Worker 在两行之间额外显示一行 `#标识`。设备失联时，列表和详情显示设备名与状态不可用提示，
+   恢复连接后才显示模型和档位。
+   提醒与详情对应 [`WorkerAttentionDot` 和 `WorkerTab`](../../apps/desktop/src/renderer/features/cc-agent/RolePillDropdown.tsx)。
    「运行设备」Worker、远程 Worker 或远程 Lead 下的 Worker 无法读取本机任务提醒，
    保留运行状态为 `error` 的既有表达；远程供应商不改变任务所在电脑，不属于这一兜底范围。
    `orcaWorkerTaskAttention.ts` 统一为列表、协同 tab、Lead 行及 Dock 派生任务提醒；列表
@@ -857,7 +925,7 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    变化时通知下游，primitive 快照避免流式输出或无关任务打穿渲染隔离。
    不写回任何提醒状态，不改变普通任务的被动清除、Worker 运行状态或系统通知发送规则，
    不改变 main / 灵动岛 / 手机端。列表标题的「运行中」仅按
-   `isRunningWorkerStatus` 计数；创建 Worker 的软、硬上限仍使用未归档的占槽数 `activeWorkerCount`。
+   `isRunningWorkerStatus` 计数并排除失联设备上的 Worker；创建 Worker 的软、硬上限仍使用未归档的占槽数 `activeWorkerCount`。
 
 6. **重启后对 known worker 懒登记（状态：不变量）**
    app 重启后内存里的 known worker / vendorOptions 都会丢。恢复时不能只信内存 cache，必须通过 DB 的 `sessions.orca_role`、`orca_workers`、`orca_teams` 懒合成 Orca vendorOptions / worker link，保证手动 stop、terminal turn、worker 列表仍能识别已存在 worker；手动中断跟踪只能作为运行时优化，不能作为唯一事实源。刚开启协同但 worker 尚未对话时，也必须先写出可恢复的 agent 侧历史；当前通过 ready placeholder 触发 worker 首次 send，避免 Codex worker 因 rollout 缺失在重启后无法 resume。实现指针：`register.ts` 的 `synthesizeOrcaVendorOptionsFromDb`、`sessionCreateHandler.ts` 的 `sendWorkerReadyMessage`、`orcaLifecycleService.ts` 的 `enableTeam` / `sendWorkerReadyPlaceholder` 依赖、`orcaTeamStore.ts` 的 `listWorkersByLead` / `getWorkerLink`、`orcaManualInterrupt.ts` 的 known worker / manual interrupt store。
@@ -886,9 +954,9 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    - **跟 Lead 就是跟 Lead 的组**：Lead 有组绑定、Worker 选的位置就是 Lead 现在所在且来源没另选（或选的就是 Lead 现在的来源 / 组那一项）、同一种 Agent 时，Worker 改用组那一项（本机的组：任务所在电脑 + 组的供应商；另一台电脑上的组：那台 + 组的供应商），再由组按策略选电脑；组那一项不提供该模型或读不到时照旧跟 Lead 所在那台。`list_available_models` 不指定位置时同口径。实现：`OrcaLeadSessionSnapshot.providerGroupEntry`、`leadProviderGroupFollowCandidate`。
    - **换位置的入口**：Lead 与本机 Worker 显式改变 `agentDeviceId` 与普通任务一样走 `performSessionAgentSwitch`（2026-10-16 起，见第 11 条）。点的是别处的供应商组、组在发送时又选回当前位置且引擎不变时，协同任务按交接重建，不走原地换模型：原地换模型要点选时核对过的窗口，而换位置点选不做这项核对，换到更小窗口的模型会一直卡在发送前；用户点选时已确认过按交接重新开始。运行设备 Worker（`orcaRemoteLead`）的任务在它所在的电脑上，2026-11-12 起（用户裁决：新建任务和创建 Worker 时运行设备都能选远程供应商，建好后的协同任务没道理不行）显式 `agentDeviceId` 同样走 `performSessionAgentSwitch` 登记意图、发送边界交接；重建时 `synthesizeOrcaVendorOptionsFromDb` 从 `orca_remote_lead` 恢复远端 Worker 身份，意图未落地时统一发送事务拒绝发到旧 Agent。控制端按那台的 `supportsOrcaRemoteWorkerAgentRelocation` 开放（协议见 `protocol-compatibility/remote-agent.md`「运行设备 Worker 换 Agent 位置」）。Lead 所在电脑的代理行仍只记录创建时的位置，换位置后 Lead 侧 Worker 列表的远程标识可能滞后。
    - **Lead 离开不可达的远程电脑**：Lead 的 Agent 在另一台电脑时，切换前要先关闭旧远程会话。关闭请求若因链路失败而没送到对方（`DeviceLinkError.code` 为 `DEVICE_OFFLINE`、`INVOKE_TIMEOUT`、`DEVICE_UNRESPONSIVE`、`NOT_CONNECTED`、`LINK_NOT_OPEN`、`PEER_RESET`、`BACKPRESSURE`，或消息里带对应的 `[DEVICE_LINK_*]` 前缀），`performSessionAgentSwitch` 记一条 warn 后仍提交新位置；权限、版本、业务类错误（如 `REMOTE_DISABLED`、`CHANNEL_NOT_ALLOWED`、`ACCESS_REVOKED`、`VERSION_MISMATCH`、无 code 的 `REMOTE_AGENT_UNAVAILABLE`）照旧中止，不写库。只对 Lead 生效，Worker 与普通任务的关闭失败语义不变。名单对应 `apps/desktop/src/main/device-link/ipc.ts` 的 `DEVICE_LINK_CODE_MAP`，改一处要看另一处。旧会话在本机已 finish，对方没收到 close 时由其 host 在 `REMOTE_AGENT_HOST_IDLE_MS`（3 分钟无 poll）后按 `controller-gone` 回收。未验证：未做实机 Orca 协同回归（Lead 离开不可达电脑后 team／Worker 回报链路）。
-   - **换电脑资格与等额度恢复分开**：组的 `isFailoverEligible` 用 `isProviderGroupFailoverEligible`（Worker 可换），额度恢复后自动继续仍用 `isUsageLimitAutoResumeEligible`（Worker 不等，失败交给 Lead）。
+   - **换电脑资格与等额度恢复分开**：组的 `isFailoverEligible` 用 `isProviderGroupFailoverEligible`（Worker 可换），额度恢复后自动继续仍用 `isUsageLimitAutoResumeEligible`（Worker 不等，失败交给 Lead）。本机混合 OpenAI 账号池的 Key 与订阅实际运行租约均可接管明确的撞限终态；只在原供应商内核实同模型其他成员的准入，不为 Worker 等重置。已有文本、工具或交互产出时只发继续指令，证据丢失也不重放原文。重建之后、派发前复核任务绑定确实已改为另一成员；候选失效则按原终态收尾。
    - **换过去仍是成员**：`bootstrapSwitchedSession` 对协同任务调 `synthesizeOrcaVendorOptionsFromDb`，新会话带着协同身份、提示词与 `cindy_orca` / `orca_worker_bridge`，不靠下一次发送二次重启。
-   - **Worker 终态按换电脑那次登记结算**（与 5a 同一原则）：输入协调器登记「先不呈现」期间，Worker 的终态不调 `handleWorkerTerminalTurn`，而是按登记 id 暂存（`provider-group/heldWorkerTerminals.ts`；error 事件随 error 行一起暂存，只以 done 收尾的失败在 terminal 末尾暂存）。换成了（续跑已发出）丢掉，auto-bridge pending 保留到续跑那一轮的产品终态再回报；没换成、迟迟没有结局或有人接手时恰好一次回报这次异常终止，账号已切换则不回报。迟到的旧结算只认自己那次登记。
+   - **Worker 终态按换电脑那次登记结算**（与 5a 同一原则）：输入协调器登记「先不呈现」期间，Worker 的终态不调 `handleWorkerTerminalTurn`，而是按登记 id 暂存（`provider-group/heldWorkerTerminals.ts`；error 事件随 error 行一起暂存，只以 done 收尾的失败在 terminal 末尾暂存）。换成了（续跑已发出）丢掉，auto-bridge pending 保留到续跑那一轮的产品终态再回报；没换成、迟迟没有结局或有人接手时恰好一次回报这次异常终止，账号已切换则不回报。迟到的旧结算只认自己那次登记。续跑派发前失败并成功恢复原输入的精确 recovery 时，暂存终态的运行时围栏改为此刻的运行时（也可能已关闭），保留原派活标识；避免 Lead 已收到回报但 Worker 还停在 running，也不覆盖后来的派活或直接输入。
    - **唤醒与换电脑互斥**：`resumeOrcaWorkerSessionIfMissing` 在会话发送锁内复查 live session 再启动，不会在「关闭 → 写库 → 启动」的空档里按旧记录在原来那台拉起 Worker。
    - **远端 Worker 回报**：`orcaRemoteWorkerRuntime.ts` 按历史收尾时跳过自动续跑的隐藏用户消息（`agentMeta.autoResume`），续跑之后的回复照常作为派活结果。
    - 换电脑途中 Lead 发给 Worker 的消息、到达 Lead 的 Worker 回报都按亲自接手处理（停下这一趟换电脑，那条消息开始新的一轮），不做插队或延后。
@@ -952,7 +1020,9 @@ Desktop 和 Mobile 均隐藏协同入口，保留 `releasedAt` 的历史来源�
 Mobile 的入口读取和残留表单提交都检查该身份，元数据补齐标记后返回主面板；
 回归见 `apps/mobile/src/__tests__/orcaTeam.test.ts` 与 `useOrcaWorkerForm.test.tsx`。
 
-当前停止补偿的已知限制：`maker:abort-session` 只接受任务 ID，没有目标轮次与持久请求
+显式归档单个跨设备 Worker 使用同账号专用通道 `maker:orca:remote-worker:archive`。运行设备在发送锁内核对来源、关闭会话并在原任务来源标记中保存关闭回执。重复请求只读回执；工作目录和任务记录保留。Lead 收到明确回执才归档代理，设备离线或旧端拒绝新通道时可在恢复连接或更新后重试。旧 Lead 继续使用原有通道。若 Worker 的 Agent 又运行在另一台电脑，通用 Remote Agent 关闭暂不能证明进程已停，运行设备在关闭前返回原因并保留协同归属。已有可信回执仍可重放。
+
+团队结束和创建回滚的旧停止补偿仍有已知限制：`maker:abort-session` 只接受任务 ID，没有目标轮次与持久请求
 身份；若运行设备已停止但回执丢失，后续补偿可能停止用户新发起的轮次。现有传输去重
 不能覆盖新的请求或运行设备重启。不能把超时当成功、取消所有补偿，或用先查空闲再停止
 代替解决；后续应在 Orca 专用边界设计持久幂等停止、目标轮次条件与旧端能力协商，覆盖

@@ -23,7 +23,7 @@ import { Button } from '@/components/ui/button';
  *    top instead of a divider stripe cutting through the conversation.
  */
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, ChevronDown, LoaderCircle, SendHorizontal, Square } from 'lucide-react';
 import type {
@@ -62,12 +62,16 @@ import {
 import {
   childMetadata,
   childStatusLabel,
+  reportedActivityLabel,
   metadata,
   providerLabel,
   runTitle,
 } from './subagentFormat';
 
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
+import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
+import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
+import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
 export type SubagentControlIntent = 'steer' | 'follow_up' | 'resume';
 
@@ -90,7 +94,7 @@ export interface SubagentDetailViewProps {
     action: SubagentControlIntent,
     message: string,
     childId?: string,
-  ) => Promise<boolean>;
+  ) => Promise<'ok' | 'upgrade' | 'failed'>;
 }
 
 function LegacyDetailView({
@@ -260,7 +264,7 @@ function ChildChip({
   );
 }
 
-function PiDurableDetailView({
+function TranscriptDetailView({
   detail,
   loading,
   workdir,
@@ -281,8 +285,13 @@ function PiDurableDetailView({
   const [controlDrafts, setControlDrafts] = useState<Record<string, string>>({});
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [controlBusy, setControlBusy] = useState(false);
-  const [controlError, setControlError] = useState(false);
+  const [stoppingVoice, setStoppingVoice] = useState(false);
+  const [dragOverSend, setDragOverSend] = useState(false);
+  const [controlError, setControlError] = useState<'upgrade' | 'failed' | null>(null);
   const [technicalOpen, setTechnicalOpen] = useState(false);
+  const controlInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const sendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const submittingVoiceRef = useRef(false);
   const children = detail?.children ?? [];
   const hasMultipleChildren = children.length > 1;
   // The selection survives a resume, which renames the child underneath it: the
@@ -315,13 +324,39 @@ function PiDurableDetailView({
   const visibleTranscript = useMemo(
     () => (selectedChildIds
       ? transcript.filter((entry) => !entry.childId || selectedChildIds.has(entry.childId))
-      : transcript),
-    [selectedChildIds, transcript],
+      : hasMultipleChildren && detail?.provider !== 'pi' ? [] : transcript),
+    [detail?.provider, hasMultipleChildren, selectedChildIds, transcript],
   );
   const conversation = useMemo(
     () => buildSubagentConversation(visibleTranscript),
     [visibleTranscript],
   );
+  const selectedChildActive = !selectedChild
+    || selectedChild.status === 'running'
+    || selectedChild.status === 'queued';
+  const controlDraftKey = selectedChild?.id ?? 'all';
+  const controlMessage = controlDrafts[controlDraftKey] ?? '';
+  const setControlMessage = useCallback(
+    (message: string): void => {
+      setControlDrafts((current) => ({ ...current, [controlDraftKey]: message }));
+    },
+    [controlDraftKey],
+  );
+  const composerActive = Boolean(
+    detail
+    && (detail.status !== 'running'
+      ? detail.capabilities.resume
+      : detail.capabilities.steer && selectedChildActive),
+  );
+  const controlVoice = useFieldVoiceInput({
+    draftKey: `subagent-control:${detail?.id ?? 'none'}:${controlDraftKey}`,
+    inputRef: controlInputRef,
+    value: controlMessage,
+    onChange: setControlMessage,
+    active: composerActive,
+    disabled: controlBusy,
+    maxLength: 32_000,
+  });
 
   if (loading && !detail) {
     return (
@@ -343,9 +378,6 @@ function PiDurableDetailView({
     ? selectedChild.output ?? ''
     : detail.returnedResult ?? (detail.status === 'failed' ? '' : detail.summary ?? '');
   const displayedRunStatus = selectedChild?.status ?? detail.status;
-  const selectedChildActive = !selectedChild
-    || selectedChild.status === 'running'
-    || selectedChild.status === 'queued';
   // Commentary can populate output while tools are still running. Only older
   // hosts/runners without explicit readiness need the output-based fallback.
   const selectedChildResultReady = selectedChild?.resultReady
@@ -367,28 +399,39 @@ function PiDurableDetailView({
   };
   const defaultComposerAction = composerActionForIntent('queue');
   const steerAvailable = composerActionForIntent('steer') === 'steer';
-  const controlDraftKey = selectedChild?.id ?? 'all';
-  const controlMessage = controlDrafts[controlDraftKey] ?? '';
-  const setControlMessage = (message: string): void => {
-    setControlDrafts((current) => ({ ...current, [controlDraftKey]: message }));
-  };
   const sendShortcutLabel = getComposerSendShortcutLabel(
     sendShortcutPreference,
     window.electronAPI?.platform,
   );
-  const submitControl = (action: SubagentControlIntent | undefined): void => {
-    const message = controlMessage.trim();
-    if (!message || !action || controlBusy) return;
+  const controlActionBusy = controlBusy || stoppingVoice;
+  const submitControl = async (action: SubagentControlIntent | undefined): Promise<void> => {
+    if (!action || controlActionBusy || submittingVoiceRef.current) return;
+    let nextMessage = controlMessage;
+    if (controlVoice.isBusy) {
+      submittingVoiceRef.current = true;
+      setStoppingVoice(true);
+      try {
+        const stoppedMessage = await controlVoice.stop();
+        if (stoppedMessage === null) return;
+        nextMessage = stoppedMessage;
+      } finally {
+        submittingVoiceRef.current = false;
+        setStoppingVoice(false);
+      }
+    }
+    const message = nextMessage.trim();
+    if (!message) return;
     setControlBusy(true);
-    setControlError(false);
-    void onControl(detail, action, message, selectedChild?.id).then((ok) => {
-      if (ok) setControlDrafts((current) => ({ ...current, [controlDraftKey]: '' }));
-      else setControlError(true);
+    setControlError(null);
+    void onControl(detail, action, message, selectedChild?.id).then((result) => {
+      if (result === 'ok') setControlDrafts((current) => ({ ...current, [controlDraftKey]: '' }));
+      else setControlError(result);
     }).finally(() => setControlBusy(false));
   };
+  const reportedStatus = reportedActivityLabel(detail.capabilities.reportedActivity, t);
   const displayedStatus = selectedChild
     ? childStatusLabel(selectedChild, t)
-    : t(`chat.agentTask.status.${detail.status}`);
+    : reportedStatus ?? t(`chat.agentTask.status.${detail.status}`);
   const displayedMetadata = selectedChild ? childMetadata(selectedChild, t) : metadata(detail, t);
   const selectedOutputTruncated = selectedChild?.outputTruncated ?? detail.returnedResultTruncated;
   const showStop = detail.status === 'running'
@@ -422,9 +465,10 @@ function PiDurableDetailView({
   const hasAssistantItem = useMemo(
     () => visibleTranscript.some((entry) => (
       entry.role === 'subagent'
-      && (!entry.childId || currentGenerationChildIds.has(entry.childId))
+      && (detail.provider === 'pi' ? !entry.childId || currentGenerationChildIds.has(entry.childId)
+        : entry.content.trim() === visibleResult?.trim())
     )),
-    [currentGenerationChildIds, visibleTranscript],
+    [detail.provider, visibleResult, currentGenerationChildIds, visibleTranscript],
   );
   // Old or truncated records can start mid-run. The assignment is still the
   // first thing the user needs, so it is prepended when the transcript itself
@@ -467,7 +511,8 @@ function PiDurableDetailView({
   // failure than not seeing it at all.
   const showDurableResultFallback =
     (!hasAssistantItem || !transcriptTailComplete) && Boolean(visibleResult);
-  const hasAssistantReply = hasAssistantItem || showDurableResultFallback;
+  const hasAssistantReply = hasAssistantItem || showDurableResultFallback ||
+    (detail.provider !== 'pi' && visibleTranscript.some(entry => entry.role === 'subagent'));
   // A parallel run stays `running` until its last child settles, so the run
   // status alone would keep a waiting spinner under a child that already
   // finished — contradicting that child's own terminal label and its disabled
@@ -475,10 +520,10 @@ function PiDurableDetailView({
   // that child; `selectedChildActive` is already true with no child selected,
   // so the overview and single-child aggregate keep their existing behaviour.
   const activeNoticeKey = selectedChild?.awaitingApproval
-    ? 'awaitingApprovalDetail'
+    || detail.capabilities.reportedActivity === 'requires_action' ? 'awaitingApprovalDetail'
     : selectedChild?.status === 'queued'
       ? 'queuedDetail'
-      : detail.status === 'running' && selectedChildActive
+      : detail.status === 'running' && !reportedStatus && selectedChildActive
         ? 'waitingForReply'
         : null;
   const actionBarItemId = detail.status === 'running'
@@ -487,11 +532,11 @@ function PiDurableDetailView({
   const showTechnical = detail.capabilities.viewActivity || detail.capabilities.viewFullTranscript;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-subagent-detail-mode="pi-durable">
+    <div className="flex min-h-0 flex-1 flex-col" data-subagent-detail-mode={detail.provider === 'pi' ? 'pi-durable' : 'conversation'}>
       <HeaderBack
         onBack={onBack}
         title={title}
-        status={detail.status}
+        status={reportedStatus ? undefined : detail.status}
         action={showStop ? (
           <Tip text={t('chat.agentTask.stop')} side="bottom">
             <button
@@ -562,6 +607,7 @@ function PiDurableDetailView({
 
           {hasConversation ? (
             <ConversationStream
+              agentKind={detail.provider === 'claude-code' ? 'cc' : detail.provider}
               items={conversation.items}
               workdir={workdir}
               allowPrivilegedLinks={allowPrivilegedLinks}
@@ -579,7 +625,7 @@ function PiDurableDetailView({
               allowPrivilegedLinks={allowPrivilegedLinks}
               content={visibleResult}
               createdAt={new Date(detail.updatedAt).toISOString()}
-              agentKind="pi"
+              agentKind={detail.provider === 'claude-code' ? 'cc' : detail.provider}
               showActionBar
             />
           ) : null}
@@ -690,7 +736,9 @@ function PiDurableDetailView({
           <div className="mx-auto flex max-w-[720px] flex-col gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2">
             <div className="flex items-end gap-2">
               <textarea
-                value={controlMessage}
+                ref={controlInputRef}
+                value={controlVoice.displayText}
+                readOnly={controlVoice.isBusy}
                 onChange={(event) => setControlMessage(event.target.value)}
                 onKeyDown={(event) => {
                   const intent = resolveComposerEnterIntent(
@@ -704,7 +752,7 @@ function PiDurableDetailView({
                   if (intent === 'native' || intent === null) return;
                   event.preventDefault();
                   if (intent === 'ignore') return;
-                  submitControl(composerActionForIntent(intent));
+                  void submitControl(composerActionForIntent(intent));
                 }}
                 disabled={controlBusy}
                 maxLength={32_000}
@@ -718,24 +766,43 @@ function PiDurableDetailView({
                 title={t('rightSidebar.subagents.sendShortcutHint', { shortcut: sendShortcutLabel })}
                 className="min-h-10 min-w-0 flex-1 resize-none rounded-lg bg-transparent px-2 py-1.5 text-13 leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
               />
-              <Tip text={t(`rightSidebar.subagents.controlActions.${defaultComposerAction}`)} side="top">
-                <button
-                  type="button"
-                  disabled={controlBusy || !controlMessage.trim()}
-                  onClick={() => submitControl(defaultComposerAction)}
-                  aria-label={t(`rightSidebar.subagents.controlActions.${defaultComposerAction}`)}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                >
-                  {controlBusy ? (
-                    <Spinner icon={LoaderCircle} spinning size={14} />
-                  ) : (
-                    <SendHorizontal size={14} aria-hidden="true" />
-                  )}
-                </button>
-              </Tip>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <VoiceInputButton
+                  {...controlVoice.buttonProps}
+                  testId="subagent-control-voice"
+                  tipSide="top"
+                  sendTargetRef={sendButtonRef}
+                  canReleaseToSend={Boolean(defaultComposerAction) && !controlActionBusy}
+                  releaseToSendActive={dragOverSend}
+                  onStopAndSend={() => submitControl(defaultComposerAction)}
+                  onReleaseToSendChange={setDragOverSend}
+                />
+                <Tip text={t(`rightSidebar.subagents.controlActions.${defaultComposerAction}`)} side="top">
+                  <button
+                    ref={sendButtonRef}
+                    type="button"
+                    disabled={controlActionBusy || !controlVoice.displayText.trim()}
+                    onClick={() => void submitControl(defaultComposerAction)}
+                    aria-label={t(`rightSidebar.subagents.controlActions.${defaultComposerAction}`)}
+                    className={cn(
+                      'inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      dragOverSend && 'ring-2 ring-[var(--accent-cta-bg)] ring-offset-1 ring-offset-[var(--surface-elevated)]',
+                    )}
+                  >
+                    {controlActionBusy ? (
+                      <Spinner icon={LoaderCircle} spinning size={14} />
+                    ) : (
+                      <SendHorizontal size={14} aria-hidden="true" />
+                    )}
+                  </button>
+                </Tip>
+              </div>
             </div>
+            <FieldVoiceInputNotice {...controlVoice.noticeProps} />
             {controlError ? (
-              <ErrorNotice role="alert" message={t('rightSidebar.subagents.controlFailed')} />
+              <ErrorNotice role="alert" message={controlError === 'upgrade'
+                ? t('commands.toast.remoteUnsupported')
+                : t('rightSidebar.subagents.controlFailed')} />
             ) : null}
           </div>
         </div>
@@ -749,9 +816,7 @@ function PiDurableDetailView({
 }
 
 export function DetailView(props: SubagentDetailViewProps) {
-  const isPiDurableDetail = props.detail?.provider === 'pi'
-    && props.detail.capabilities.viewFullTranscript;
-  return isPiDurableDetail
-    ? <PiDurableDetailView key={props.detail?.id} {...props} />
+  return props.detail?.capabilities.viewFullTranscript
+    ? <TranscriptDetailView key={props.detail?.id} {...props} />
     : <LegacyDetailView {...props} />;
 }

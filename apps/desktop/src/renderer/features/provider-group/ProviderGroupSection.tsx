@@ -10,12 +10,17 @@
  *
  * 列表按电脑聚合(providerGroupPresentation.ts)：一台电脑只有一个账号时就是一行；有几个账号时先列电脑，
  * 账号收在它下面，上限、开关、移出与额度仍按账号各管各的。
+ *
+ * 电脑的先后在这里直接拖(2026-11-28 用户裁决：同一个供应商内部怎么分、谁先谁后都在供应商页里设置，智能路由里只写现状)：
+ * 两台以上才有手柄；本机与别的电脑各占各的位置(本机那一行不能和别的电脑对调)。一台电脑上的几个账号在它下面各自再排。
+ * 先后就是「按顺序」时先用谁，也是「自动」里一样急、一样闲时的先后。
  */
 import { ChevronRight, CircleMinus, Monitor, MoreHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
 import { useTranslation } from 'react-i18next';
 
+import { orderByKeys, SortableSettingsRows } from '@/components/settings/SortableSettingsRows';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
@@ -24,7 +29,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { SETTINGS_HINT, SETTINGS_SECTION_TITLE_CLASS, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
+import { SETTINGS_HINT, SETTINGS_SECTION_TITLE_CLASS, SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -37,16 +42,18 @@ import {
   type ProviderGroupConfig,
   type ProviderGroupMember,
   type ProviderGroupMemberStatus,
-  type ProviderGroupStrategy,
 } from '../../../shared/providerGroup';
+import type { RouteStrategy } from '../../../shared/routeStrategy';
+import { RouteStrategyControl } from '@/components/settings/RouteStrategyControl';
 import { providerShareComputerName, useProviderShareOwnerNameOf } from '../provider-share/providerShareNames';
 import { GroupMemberQuota, groupMemberQuotaTarget } from './GroupMemberQuota';
 import { GroupMemberReshare, reshareSummaryText } from './GroupMemberReshare';
 import { GroupMemberDetailsButton, GroupMemberVersion } from './GroupMemberVersion';
 import { ProviderGroupAddDialog } from './ProviderGroupAddDialog';
-import { ProviderGroupLimitSelect, ProviderGroupStrategyControl, ProviderGroupWeightSelect } from './ProviderGroupAllocationControls';
+import { ProviderGroupLimitSelect, ProviderGroupWeightSelect } from './ProviderGroupAllocationControls';
 import {
   groupProviderGroupItems,
+  type ProviderGroupDeviceBucket,
   memberStatusText,
   providerGroupAccountName,
   providerGroupDeviceVersion,
@@ -137,6 +144,31 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
     [config, confirm, providerName, save, t],
   );
 
+  const ownerNameOf = useProviderShareOwnerNameOf();
+  const devices = useMemo(() => groupProviderGroupItems(config?.members ?? []), [config]);
+  const isLocalDevice = (device: DeviceBucket | undefined) => device?.items[0]?.kind === 'local';
+  const deviceLabel = (device: DeviceBucket) => {
+    const status = device.items.map((member) => statuses.get(member.key)).find((item) => item != null);
+    return memberNames(t, ownerNameOf, device.items[0], status, deviceId ?? null, deviceName).label;
+  };
+  // 拖到本机与别的电脑互换位置的顺序不接受(两种各占各的位置)，界面回到原样。落定后同一台电脑的几个账号排在一起，
+  // 存下来的先后与看到的一致。
+  const reorderDevices = (keys: string[]) => {
+    if (!config) return undefined;
+    const next = orderByKeys(devices, (device) => device.key, keys);
+    if (next.some((device, index) => isLocalDevice(device) !== isLocalDevice(devices[index]))) return undefined;
+    return save({ ...config, members: next.flatMap((device) => device.items) });
+  };
+  // 一台电脑上的几个账号只在它们原来占的那几个位置里换。
+  const reorderAccounts = (device: DeviceBucket, keys: string[]) => {
+    if (!config) return undefined;
+    const next = orderByKeys(device.items, (member) => member.key, keys);
+    const slots = device.items.map((item) => config.members.findIndex((member) => member.key === item.key)).sort((a, b) => a - b);
+    const members = [...config.members];
+    slots.forEach((slot, index) => { members[slot] = next[index]!; });
+    return save({ ...config, members });
+  };
+
   const deleteGroup = useCallback(async () => {
     const ok = await confirm({
       title: t('providerGroup.deleteConfirm.title', { provider: providerName }),
@@ -187,41 +219,69 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
           </p>
         ) : (
           <>
-            {groupProviderGroupItems(config.members).map((device, index) => {
-              const row = (member: ProviderGroupMember, account?: number) => (
-                <MemberRow
-                  key={member.key}
-                  member={member}
-                  status={statuses.get(member.key)}
-                  strategy={config.strategy}
-                  first={index === 0}
-                  account={account}
-                  disabled={blocked}
-                  ownerDeviceId={deviceId ?? null}
-                  ownerDeviceName={deviceName}
-                  onChange={(patch) => updateMember(member.key, patch)}
-                  onRemove={(label) => void removeMember(member, label)}
-                />
-              );
-              if (device.items.length === 1) return row(device.items[0]);
-              return (
-                <div
-                  key={device.key}
-                  data-testid="provider-group-device"
-                  className={cn(index > 0 && 'border-t border-[var(--settings-theme-card-border)]')}
-                >
-                  <MemberDeviceHeader
-                    members={device.items}
-                    statuses={device.items.map((m) => statuses.get(m.key))}
+            <SortableSettingsRows<DeviceBucket>
+              items={devices}
+              getId={(device) => device.key}
+              nameOf={deviceLabel}
+              onReorder={reorderDevices}
+              canMove={(device, index, delta) => isLocalDevice(device) === isLocalDevice(devices[index + delta])}
+              busy={blocked}
+              listClassName="provider-group-sortable-list"
+              rowClassName="provider-group-sortable-row"
+              renderRow={(device, index, handle) => {
+                const row = (member: ProviderGroupMember, account?: { index: number; handle: ReactNode }) => (
+                  <MemberRow
+                    key={member.key}
+                    member={member}
+                    status={statuses.get(member.key)}
+                    strategy={config.strategy}
+                    first={index === 0}
+                    account={account?.index}
+                    handle={account ? account.handle : handle}
+                    // 电脑那一层有手柄时，收在它下面的账号跟着往右让出同样的宽度，账号名仍对在电脑名下面。
+                    indent={account !== undefined && handle != null}
+                    disabled={blocked}
                     ownerDeviceId={deviceId ?? null}
                     ownerDeviceName={deviceName}
+                    onChange={(patch) => updateMember(member.key, patch)}
+                    onRemove={(label) => void removeMember(member, label)}
                   />
-                  {device.items.map((member, accountIndex) => row(member, accountIndex + 1))}
-                </div>
-              );
-            })}
-            <ProviderGroupStrategyControl strategy={config.strategy} disabled={blocked}
-              onChange={strategy => void save({ ...config, strategy })} />
+                );
+                if (device.items.length === 1) return row(device.items[0]);
+                return (
+                  <div
+                    data-testid="provider-group-device"
+                    className={cn(index > 0 && 'border-t border-[var(--settings-theme-card-border)]')}
+                  >
+                    <MemberDeviceHeader
+                      members={device.items}
+                      statuses={device.items.map((m) => statuses.get(m.key))}
+                      ownerDeviceId={deviceId ?? null}
+                      ownerDeviceName={deviceName}
+                      handle={handle}
+                    />
+                    <SortableSettingsRows<ProviderGroupMember>
+                      items={device.items}
+                      getId={(member) => member.key}
+                      nameOf={(member, accountIndex) => `${deviceLabel(device)} · ${providerGroupAccountName(member, statuses.get(member.key))
+                        ?? t('providerGroup.member.accountFallback', { index: accountIndex + 1 })}`}
+                      onReorder={(keys) => reorderAccounts(device, keys)}
+                      busy={blocked}
+                      listClassName="provider-group-sortable-list"
+                      rowClassName="provider-group-sortable-row"
+                      renderRow={(member, accountIndex, accountHandle) => row(member, { index: accountIndex + 1, handle: accountHandle })}
+                    />
+                  </div>
+                );
+              }}
+            />
+            {/* 组里的几台电脑之间怎么分就在这里设置(2026-11-28 用户裁决；组在另一台电脑上时存到那台)。本机的组旁边留一个
+                去智能路由看整张图的入口；另一台电脑上的组不在这台的智能路由里，不给入口。 */}
+            <SettingsBlock>
+              <RouteStrategyControl strategy={config.strategy} disabled={blocked} {...(deviceId ? {} : { providerId })}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2"
+                onChange={strategy => void save({ ...config, strategy })} />
+            </SettingsBlock>
             <SettingsRow
               title={t('providerGroup.autoSwitch.label')}
               hint={t('providerGroup.autoSwitch.description')}
@@ -275,15 +335,17 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
   );
 }
 
-/** 组内电脑的称呼与来源；只有一个账号的电脑行与多个账号时的电脑这一层共用。 */
-function useMemberNames(
+type DeviceBucket = ProviderGroupDeviceBucket<ProviderGroupMember>;
+
+/** 组内电脑的称呼与来源；只有一个账号的电脑行与多个账号时的电脑这一层共用，排序手柄的读屏名字也用它。 */
+function memberNames(
+  t: ReturnType<typeof useTranslation>['t'],
+  ownerNameOf: ReturnType<typeof useProviderShareOwnerNameOf>,
   member: ProviderGroupMember,
   status: ProviderGroupMemberStatus | undefined,
   ownerDeviceId: string | null = null,
   ownerDeviceName?: string,
 ) {
-  const { t } = useTranslation();
-  const ownerNameOf = useProviderShareOwnerNameOf();
   // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)。
   const ownerName = member.kind === 'share' ? (status?.ownerName ?? ownerNameOf(member.agentDeviceId)) : null;
   const label = member.kind === 'local'
@@ -299,22 +361,36 @@ function useMemberNames(
   return { ownerName, label, source };
 }
 
+function useMemberNames(
+  member: ProviderGroupMember,
+  status: ProviderGroupMemberStatus | undefined,
+  ownerDeviceId: string | null = null,
+  ownerDeviceName?: string,
+) {
+  const { t } = useTranslation();
+  return memberNames(t, useProviderShareOwnerNameOf(), member, status, ownerDeviceId, ownerDeviceName);
+}
+
 /** 一台电脑上有几个账号时，电脑这一层：只说是哪台、来源与版本，设置都在下面每个账号上。 */
 function MemberDeviceHeader({
   members,
   statuses,
   ownerDeviceId,
   ownerDeviceName,
+  handle,
 }: {
   members: readonly ProviderGroupMember[];
   statuses: readonly (ProviderGroupMemberStatus | undefined)[];
   ownerDeviceId: string | null;
   ownerDeviceName?: string;
+  /** 这台电脑的排序手柄(只有一台电脑时为 null)。 */
+  handle?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { label, source } = useMemberNames(members[0], statuses.find((status) => status != null), ownerDeviceId, ownerDeviceName);
   return (
     <div data-testid="provider-group-device-header" className="flex items-center gap-3 px-4 py-3">
+      {handle}
       <span
         aria-hidden="true"
         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]"
@@ -341,6 +417,8 @@ function MemberRow({
   strategy,
   first,
   account,
+  handle,
+  indent,
   disabled,
   ownerDeviceId,
   ownerDeviceName,
@@ -349,10 +427,14 @@ function MemberRow({
 }: {
   member: ProviderGroupMember;
   status: ProviderGroupMemberStatus | undefined;
-  strategy: ProviderGroupStrategy;
+  strategy: RouteStrategy;
   first: boolean;
   /** 同一台电脑上有几个账号时，这是第几个(从 1 起)：行收在电脑下面，只写账号；不传就是一台电脑一行。 */
   account?: number;
+  /** 这一行的排序手柄：一台电脑一行时是电脑的，收在电脑下面时是这个账号的；只有一项时为 null。 */
+  handle?: ReactNode;
+  /** 收在电脑下面的账号：电脑那一层有手柄，这一行跟着让出同样的宽度。 */
+  indent?: boolean;
   disabled: boolean;
   ownerDeviceId: string | null;
   ownerDeviceName?: string;
@@ -386,13 +468,18 @@ function MemberRow({
     >
       <div className={cn('flex', accountName !== null && 'pl-4')}>
         {/* 收在电脑下面的账号：空出图标那一列，分隔线从账号名起，看得出这几个账号在同一台电脑上。 */}
-        {accountName !== null && <span aria-hidden="true" className="w-8 shrink-0" />}
+        {accountName !== null && indent && <span aria-hidden="true" className="w-7 shrink-0" />}
+        {accountName !== null && (
+          // 手柄自带向左 8px 的收边(为了贴着卡片内边距)，放进图标这一列时抵掉，居中在这一列里。
+          <span className="flex w-8 shrink-0 items-center justify-center">{handle && <span className="ml-2 flex">{handle}</span>}</span>
+        )}
         <div
           className={cn(
             'flex min-w-0 flex-1 flex-wrap items-center gap-3 py-3',
             accountName === null ? 'px-4' : 'ml-3 border-t border-[var(--settings-theme-card-border)] pr-4',
           )}
         >
+          {accountName === null && handle}
           <GroupMemberDetailsButton
             status={status}
             type="button"
@@ -460,7 +547,7 @@ function MemberRow({
           <div className="flex shrink-0 items-center gap-1.5">
             <ProviderGroupLimitSelect name={label} member={member} disabled={disabled}
               onChange={limit => onChange(concurrencyLimitPatch(limit))} />
-            {strategy === 'weight' && (
+            {strategy === 'weighted' && (
               <ProviderGroupWeightSelect name={label} weight={member.weight} disabled={disabled}
                 onChange={weight => onChange({ weight })} />
             )}

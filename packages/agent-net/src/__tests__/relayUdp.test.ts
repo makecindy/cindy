@@ -28,6 +28,7 @@ import { UDP_RELAY_PROBE_BYTES, encodeUdpDown, encodeUdpProbeAck, encodeUdpRegis
 import { UDP_RELAY_DOWN, UDP_RELAY_REGISTER_ACK, udpRelayPeerHash } from '@cindy/agent-net-relay/client';
 import { RELAY_UDP_DATA_COOLDOWNS_MS, RELAY_UDP_PROBE_COOLDOWNS_MS, RelaySendCounters, RelayUdpPath, type RelayUdpOptions } from '../relayUdp.js';
 import { StunClient, isFakeIp, parseDohIpv4, resolveUdpHost } from '../stun.js';
+import { PathRouter, type DirectAddress, type PathRoutePort } from '../pathRouter.js';
 import { AUTO_SWITCH_COOLDOWN_MS, decideAutoPreferRelay } from '../transport.js';
 
 const paths: RelayUdpPath[] = [];
@@ -456,18 +457,32 @@ it('sends STUN binding requests to the resolved real IP instead of a Fake-IP and
   client.close();
 });
 
-// 2026-11-22 真机跨国直连（上海电信 163 ↔ 新加坡 StarHub 220ms vs 阿里云上海中转 86ms）：
-// 自动选路只在直连明显慢于中转（>1.5x 且慢 >=40ms）时选中转，并用滞回+冷却防止来回抖动。tier: unit。
-it('selects relay in auto mode only when direct is significantly slower, with hysteresis and cooldown', () => {
+// 自动选路第一性原理规则：优先走明显更快的路径（切中转需快 clamp(25ms, relay*25%, 50ms)，
+// 回直连需追近到 <= relay + 15ms），常规切换 30s 冷却，严重劣化（慢 >=2x 且 >=100ms）跳过冷却秒切。tier: unit。
+it('selects faster path in auto mode with capped margin, hysteresis, cooldown, and severe-degradation bypass', () => {
+  // Missing sample preserves current path
   expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 220, relayRttMs: null, msSinceLastSwitch: Infinity })).toBe(false);
   expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: null, relayRttMs: 86, msSinceLastSwitch: Infinity })).toBe(true);
+  // Low-RTT direct bias: 10ms gain stays direct; 30ms gain (>=25ms min margin) switches to relay
   expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 25, relayRttMs: 15, msSinceLastSwitch: Infinity })).toBe(false);
+  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 45, relayRttMs: 15, msSinceLastSwitch: Infinity })).toBe(true);
+  // Mid-RTT: 9ms stays direct; 34ms (>=25ms) switches to relay; 220 vs 86 switches
   expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 95, relayRttMs: 86, msSinceLastSwitch: Infinity })).toBe(false);
-  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 120, relayRttMs: 86, msSinceLastSwitch: Infinity })).toBe(false);
+  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 120, relayRttMs: 86, msSinceLastSwitch: Infinity })).toBe(true);
   expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 220, relayRttMs: 86, msSinceLastSwitch: Infinity })).toBe(true);
+  // High-RTT capped margin: relay 160ms -> margin 40ms (not old 1.5x = 240ms); 205ms switches cleanly
+  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 190, relayRttMs: 160, msSinceLastSwitch: Infinity })).toBe(false);
+  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 205, relayRttMs: 160, msSinceLastSwitch: Infinity })).toBe(true);
+  // Relay 240ms -> margin caps at 50ms; 295ms switches (old 1.5x waited until 360ms)
+  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 295, relayRttMs: 240, msSinceLastSwitch: Infinity })).toBe(true);
+  // Normal cooldown protects against mild flapping
   expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: 60, relayRttMs: 86, msSinceLastSwitch: AUTO_SWITCH_COOLDOWN_MS - 1 })).toBe(true);
-  expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: 140, relayRttMs: 86, msSinceLastSwitch: AUTO_SWITCH_COOLDOWN_MS })).toBe(true);
-  expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: 105, relayRttMs: 86, msSinceLastSwitch: AUTO_SWITCH_COOLDOWN_MS })).toBe(false);
+  // Hysteresis on recovery: direct must get within relay + 15ms
+  expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: 110, relayRttMs: 86, msSinceLastSwitch: AUTO_SWITCH_COOLDOWN_MS })).toBe(true);
+  expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: 100, relayRttMs: 86, msSinceLastSwitch: AUTO_SWITCH_COOLDOWN_MS })).toBe(false);
+  // Severe degradation (>=2x and >=100ms worse) bypasses cooldown immediately in both directions
+  expect(decideAutoPreferRelay({ currentPreferRelay: false, directRttMs: 298, relayRttMs: 81, msSinceLastSwitch: 1_000 })).toBe(true);
+  expect(decideAutoPreferRelay({ currentPreferRelay: true, directRttMs: 80, relayRttMs: 298, msSinceLastSwitch: 1_000 })).toBe(false);
 });
 
 // 测试价值（2026-11-25 治本回归：满尺寸第 1 跳探针与单对端隔离）
@@ -552,9 +567,21 @@ it('gates relay UDP admission on full-size probe, never blames hop 1 when probe 
   // Turning VPN off (networkChanged) immediately clears suspension and re-probes back to UDP within 1s.
   answerProbes = true;
   path.networkChanged();
+  expect(path.unackedDurationMs()).toBeLessThan(100);
   step(1_000);
   expect(path.suspension).toBeNull();
   expect(path.send('member', new Uint8Array(100))).toBe(true);
+  expect(path.unackedDurationMs()).toBe(0);
+  expect(path.verifiedAt).toBeGreaterThan(0);
+
+  // Explicit lightweight probe sends a registration even while idle without suspending UDP.
+  step(1_000);
+  const beforeProbe = registrations().length;
+  path.probeRegistrationNow();
+  expect(registrations().length).toBe(beforeProbe + 1);
+  expect(path.unackedDurationMs()).toBeGreaterThanOrEqual(0);
+  step(250);
+  expect(path.unackedDurationMs()).toBe(0);
 });
 
 it('does not suspend legacy relay UDP when one peer stalls while another relayed peer acknowledges cleanly, and resets backoff across idle gaps', async () => {
@@ -619,4 +646,160 @@ it('does not suspend legacy relay UDP when one peer stalls while another relayed
     dying.sent += 2; dying.retransmitted += 2;
   }
   expect(path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`RelayUdpPath` 在 probe 冷却到期时，即便定时器轻微抖动使距上次登记确认略超 `KEEPALIVE_MS`（16s < 40s `ACK_FRESH_MS`），
+ *   仍应立即发出全尺寸 hop-1 probe 升回中转 UDP，而不是错过窗口白等下一轮保活。
+ * - Bug／规则依据：供应商组 9 机实测退化到 WS 中转后恢复缓慢（G5）；`relayUdp.ts` 原条件 `now - ackedAt < KEEPALIVE_MS` 与 15s 冷却同频。
+ * - 现有覆盖缺口：已有 probe 冷却测试在每次 `step` 时同步应答登记包，未覆盖冷却到期时 `now - ackedAt` 落在 `(15s, 40s)` 抖动区间。
+ * - 最小失败输入：probe 失败进入 15s 冷却后，最后一次登记确认距冷却到期已过 16s，此时开启 probe 应答并推进 1s。
+ * - tier：unit（假时钟）。
+ */
+it('launches post-cooldown full-size hop-1 probe even when timer jitter puts ack age past KEEPALIVE_MS', async () => {
+  fakeTimers();
+  const cred: UdpRelayCredentials = { session: new Uint8Array(8).fill(21), key: new Uint8Array(32).fill(22), probe: true };
+  let answerProbes = false;
+  let answerRegisters = true;
+  const { path, sent } = open(cred);
+  let cursor = 0;
+  const pump = () => {
+    const batch = sent.slice(cursor);
+    cursor = sent.length;
+    for (const frame of batch) {
+      const reg = verifyUdpRegister(frame, cred.key);
+      if (reg) {
+        if (answerRegisters) {
+          const proven = !!reg.cookie && Buffer.from(reg.cookie).equals(COOKIE);
+          path.intercept(encodeUdpRegisterAck(cred, reg.counter, proven, COOKIE));
+        }
+        continue;
+      }
+      const probe = verifyUdpProbe(frame, cred.key);
+      if (probe && answerProbes) {
+        expect(probe.size).toBe(UDP_RELAY_PROBE_BYTES);
+        path.intercept(encodeUdpProbeAck(cred, probe.counter, probe.size));
+      }
+    }
+  };
+  const step = (ms: number) => { vi.advanceTimersByTime(ms); pump(); };
+
+  await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(1));
+  pump(); pump();
+  // Initial probe fails -> enters 15s cooldown while registration was acked at t=0.
+  step(3_000);
+  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[0] });
+
+  // Simulate timer jitter / delayed keepalive ack so ack age reaches ~18s (past 15s KEEPALIVE_MS, within 40s ACK_FRESH_MS)
+  // right when the 15s probe cooldown expires, while hop-1 probes now succeed.
+  answerRegisters = false;
+  answerProbes = true;
+  step(RELAY_UDP_PROBE_COOLDOWNS_MS[0] + 1_000);
+  expect(path.suspension).toBeNull();
+  expect(path.send('member', new Uint8Array(100))).toBe(true);
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 在持续走中转时按有界退避 + ±15% 抖动调度直连重探（1x → 2x → 4x → 6x），
+ *   回到直连、候选变化或本地换网时立即重置退避；当任一端中转从 `udp` 退化到 `websocket` 时，立即清除过期自动选路冷却并触发一次节流无感直连探测/测速。
+ * - Bug／规则依据：供应商组 9 机实测退化到 WS 中转后长期停在 WS 且固定间隔重探引发抖动（G5）。
+ * - 现有覆盖缺口：已有测试未直接覆盖 `PathRouter` 的重探退避序列及 `udp → websocket` 降级时的无感恢复探测。
+ * - 最小失败输入：1) 持续走中转触发 4 轮重探断言间隔单调退避并触顶 6x，切回直连后再回中转断言重置到 1x；
+ *   2) `announceRelayVia` 从 `udp` 切到 `websocket` 触发单次直连探测且 10s 内二次降级被节流。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('backs off relay reprobe with bounded jitter and triggers throttled direct recovery when relay degrades from udp to websocket', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  let currentPath: 'direct' | 'relay' = 'relay';
+  let localVia: 'udp' | 'websocket' = 'udp';
+  const probes: Array<DirectAddress | string> = [];
+  const measures: Array<DirectAddress | string> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? { address: '198.51.100.1', port: 41000 } : null),
+    activeRttMs: () => (currentPath === 'relay' ? 80 : 12),
+    relayAddress: () => 'relay-link',
+    probe: (addr) => { probes.push(addr); },
+    measure: (addr) => { measures.push(addr); },
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+    localRelayVia: () => localVia,
+  };
+
+  // Inject deterministic random()=0.5 (1.0x jitter) so exact backoff multiples 1x -> 2x -> 4x -> 6x are asserted.
+  // In auto mode on relay, `probeCandidates()` uses non-disruptive `measure()` first so slow direct never flaps.
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  // Ticks before any candidates arrive must not burn backoff steps.
+  vi.advanceTimersByTime(30_000);
+  expect(measures).toHaveLength(0);
+  router.setCandidates([{ address: '198.51.100.1', port: 41000 }]);
+  expect(measures).toHaveLength(1);
+
+  // Round 1: 10s (1x)
+  vi.advanceTimersByTime(9_999);
+  expect(measures).toHaveLength(1);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(2);
+
+  // Round 2: 20s (2x)
+  vi.advanceTimersByTime(19_999);
+  expect(measures).toHaveLength(2);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(3);
+
+  // Round 3: 40s (4x)
+  vi.advanceTimersByTime(39_999);
+  expect(measures).toHaveLength(3);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(4);
+
+  // Round 4: 60s (6x cap)
+  vi.advanceTimersByTime(59_999);
+  expect(measures).toHaveLength(4);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(5);
+
+  // Returning to direct resets backoff on the next tick; falling back to relay starts again at 1x (10s).
+  currentPath = 'direct';
+  vi.advanceTimersByTime(60_000); // observes 'direct', resets reprobeStep to 0 and schedules next tick at 10s
+  const afterDirect = measures.length;
+  currentPath = 'relay';
+  vi.advanceTimersByTime(10_000);
+  expect(measures).toHaveLength(afterDirect + 1);
+
+  // Relay degrades udp -> websocket: immediately triggers one throttled non-disruptive direct measure and resets backoff.
+  router.announceRelayVia(); // already 'udp' from timer ticks
+  const beforeDegrade = measures.length;
+  localVia = 'websocket';
+  router.announceRelayVia();
+  expect(measures).toHaveLength(beforeDegrade + 1);
+
+  // Second degradation within 10s throttle window does not burst duplicate probes.
+  localVia = 'udp';
+  router.announceRelayVia();
+  localVia = 'websocket';
+  router.announceRelayVia();
+  expect(measures).toHaveLength(beforeDegrade + 1);
+
+  // When a scheduled reprobe tick itself observes udp -> websocket with >4 candidates,
+  // it must emit at most ONE batch (4 measures), never two overlapping batches (8) that evict each other.
+  localVia = 'udp';
+  router.announceRelayVia();
+  router.setCandidates([
+    { address: '198.51.100.1', port: 41001 },
+    { address: '198.51.100.2', port: 41002 },
+    { address: '198.51.100.3', port: 41003 },
+    { address: '198.51.100.4', port: 41004 },
+    { address: '198.51.100.5', port: 41005 },
+    { address: '198.51.100.6', port: 41006 },
+  ]);
+  const beforeTickDegrade = measures.length;
+  localVia = 'websocket';
+  vi.advanceTimersByTime(10_000);
+  expect(measures).toHaveLength(beforeTickDegrade + 4);
+
+  router.stop();
+  expect(probes).toEqual([]);
 });

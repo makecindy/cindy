@@ -81,6 +81,7 @@
     "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
     "actionExpired": "A autorização da sessão para esta ação expirou. Confira a execução mais recente da automação.",
     "modelRebuildRetry": "A instrução não foi enviada. Abra a automação no computador e selecione “Executar agora” para tentar novamente.",
+    "modelOverloaded": "O serviço do modelo selecionado ficou temporariamente sobrecarregado e uma execução automática não pôde ser concluída.",
     "actionRecovered": "A autorização para esta ação expirou. A mesma automação foi executada com sucesso mais tarde.",
     "text": "Uma execução automática falhou.",
     "prCheck_dns": "{{device}} não conseguiu resolver {{host}}. Se o problema persistir, verifique a rede ou o DNS desse dispositivo. Falhas consecutivas: {{failures}}. As verificações agendadas poderão ser retomadas a partir de {{retry}}.",
@@ -303,6 +304,7 @@
   },
   "screen": {
     "thinking": "Raciocinando…",
+    "replyStreaming": "Gerando…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
     "tokenRate": "{{rate}} tok/s",
@@ -323,6 +325,7 @@
     "nextAgentSwitch": "A próxima muda para {{agent}} · {{model}}",
     "nextModelSelection": "Próxima · {{model}}",
     "createFailedTitle": "Falha ao criar sessão",
+    "fileUploadFailed": "Não foi possível enviar “{{name}}”. {{reason}}",
     "createFailedDefault": "Falha ao criar sessão.",
     "createFailedNotice": "Falha ao criar sessão: {{message}}",
     "backToEdit": "Voltar à edição",
@@ -364,6 +367,7 @@
     "resetResultTitle": "Resultado da redefinição",
     "resetFailedTitle": "Falha na redefinição",
     "operationFailed": "Falha na operação",
+    "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
     "sessionDeviceNotFound": "Não foi possível encontrar o dispositivo desta sessão; verifique se ele está conectado e tente novamente.",
     "deleteMessageTitle": "Excluir esta mensagem?",
     "deleteMessageBody": "Excluir uma mensagem do usuário remove apenas essa mensagem; excluir uma mensagem da IA remove todo o turno gerado após a entrada anterior do usuário. As mensagens posteriores são mantidas. No próximo envio, o contexto da IA será reconstruído a partir dos registros restantes.",
@@ -398,7 +402,13 @@
     "forkConfirmTitle": "Iniciar uma nova sessão a partir daqui?",
     "forkConfirmDescription": "Uma sessão separada será criada usando o contexto deste ponto. A sessão original permanecerá inalterada, e mensagens futuras em uma sessão não afetarão a outra.",
     "forkConfirm": "Iniciar nova sessão",
-    "forkCancel": "Cancelar"
+    "forkCancel": "Cancelar",
+    "modelSwitchPreparation": {
+      "pending": "Próxima mensagem",
+      "preparing": "Preparando…",
+      "failed": "Falha ao mudar",
+      "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."
+    }
   },
   "shareImage": {
     "title": "Compartilhar conversa",
@@ -498,7 +508,8 @@
     "worktreeUnsupported": "O Cindy no seu computador não pode criar worktrees com segurança. Desative o worktree para continuar ou atualize o Cindy no seu computador.",
     "worktreeCreateFailed": "Falha ao criar worktree: {{message}}",
     "worktreeRecoveryStateFailed": "Não foi possível salvar o estado de recuperação do worktree. Tente novamente.",
-    "worktreeCleanupPending": "O worktree anterior ainda aguarda limpeza. Reconecte o dispositivo e tente novamente."
+    "worktreeCleanupPending": "O worktree anterior ainda aguarda limpeza. Reconecte o dispositivo e tente novamente.",
+    "createRejectedResend": "Seu conteúdo foi restaurado. Ajuste se precisar e envie de novo."
   },
   "menu": {
     "moveToProject": "Mover tarefa",
@@ -652,6 +663,9 @@
     "ignore": "Ignorar",
     "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
     "unexecutedToolMarkup": "O modelo escreveu uma chamada de ferramenta como texto. Não foi possível confirmar a execução, por isso este turno não foi concluído.",
+    "codexReconnectStalled": "Não foi possível restabelecer a conexão com o modelo em 2 minutos.",
+    "reconnectAutoResumeDisabled": "A continuação automática está desativada.",
+    "reconnectAutoResumeExhausted": "O limite de tentativas de continuação automática foi atingido.",
     "silentStopExhausted": "Foi detectada uma resposta vazia. A continuação automática foi pausada.",
     "outputLimit": "O modelo atingiu o limite de saída, então esta resposta pode estar incompleta. Envie uma nova mensagem para continuar. Se isso se repetir, reduza o esforço de raciocínio ou compacte primeiro o histórico da conversa.",
     "outputLimitReasoning": "O raciocínio consumiu a maior parte do orçamento de saída desta solicitação, então a resposta pode estar incompleta. Reduza o esforço de raciocínio ou compacte o histórico da conversa antes de continuar.",
@@ -664,7 +678,26 @@
     "toolUseLoopDetectedRotationWithCount": "O modelo continuou revezando chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
     "codexThreadLost": "O modo de autenticação do Codex mudou, então esta sessão não pode continuar. Inicie uma nova sessão.",
     "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico criptografado. A continuação automática não foi concluída. Tente novamente para recuperar.",
-    "encryptedContentInvalid": "A troca de provedores tornou a criptografia indisponível, então esta sessão só funciona com o provedor original. Resolva isso no computador (use “Iniciar nova sessão a partir daqui” para descartar o conteúdo criptografado do protocolo e continuar em uma nova sessão)."
+    "encryptedContentInvalid": "A troca de provedores tornou a criptografia indisponível, então esta sessão só funciona com o provedor original. Resolva isso no computador (use “Iniciar nova sessão a partir daqui” para descartar o conteúdo criptografado do protocolo e continuar em uma nova sessão).",
+    "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação e tente enviar novamente.",
+    "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação e tente enviar novamente.",
+    "overloadBusy": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tente mais tarde ou troque de modelo.",
+    "overloadBusyWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Tente mais tarde ou troque de modelo.",
+    "streamInterrupted": "A resposta do provedor de modelos foi interrompida no meio da transmissão. Tente novamente mais tarde.",
+    "streamInterruptedWithProvider": "A resposta de {{provider}} foi interrompida no meio da transmissão. Tente novamente mais tarde.",
+    "overloadBusyRetry": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Toque em «Tentar novamente» ou troque de modelo.",
+    "overloadBusyRetryWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Toque em «Tentar novamente» ou troque de modelo.",
+    "streamInterruptedRetry": "A resposta do provedor de modelos foi interrompida no meio da transmissão. Toque em «Tentar novamente».",
+    "streamInterruptedRetryWithProvider": "A resposta de {{provider}} foi interrompida no meio da transmissão. Toque em «Tentar novamente».",
+    "networkUnreachable": "Erro de rede: o serviço está temporariamente inacessível.",
+    "networkUnreachableRetry": "Erro de rede: o serviço está temporariamente inacessível. Toque em «Tentar novamente».",
+    "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
+    "upstreamStatusErrorWithProvider": "O serviço de {{provider}} retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
+    "modelAccessDenied": "Sua conta atual do provedor de modelos não tem acesso a este modelo. Troque de modelo ou confirme as permissões.",
+    "modelAccessDeniedWithProvider": "Sua conta {{provider}} não tem acesso a este modelo. Troque de modelo ou confirme as permissões de acesso.",
+    "providerQuotaExhausted": "Cota ou saldo insuficiente na conta do provedor de modelos. Verifique a conta do provedor.",
+    "providerQuotaExhaustedWithProvider": "Sua conta {{provider}} está sem cota ou saldo suficiente. Verifique o status da conta.",
+    "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso"
   },
   "row": {
     "markRead": "Marcar como lida",
@@ -680,9 +713,15 @@
   "outbox": {
     "deleteConfirmTitle": "Excluir esta mensagem?",
     "deleteConfirmBody": "Esta mensagem não foi enviada. Sua exclusão não pode ser desfeita.",
+    "deleteUnconfirmedBody": "O computador pode já ter recebido esta mensagem. Excluí-la remove apenas a mensagem pendente deste dispositivo. Se o computador a recebeu, ela continuará aparecendo no histórico da conversa.",
     "legacyPlanRecovery": "Este computador não pode restaurar mensagens salvas no modo de planejamento. Desative o modo de planejamento ou atualize o Cindy no computador e tente novamente.",
     "creationRecoveryRequired": "Tente criar esta tarefa novamente antes de excluir sua primeira mensagem. Essa mensagem mantém os detalhes de recuperação das mensagens posteriores.",
     "confirmationRequired": "Este computador não pode confirmar se a mensagem foi recebida. Verifique o histórico ou atualize o Cindy antes de tentar novamente.",
+    "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
+    "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
+    "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
+    "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
+    "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
     "taskCleared": "Esta tarefa foi limpa após você enviar a mensagem. A mensagem salva foi mantida para sua revisão.",
     "restoreFailed": "Não foi possível restaurar as mensagens salvas. Elas não foram excluídas. Reinicie o aplicativo e tente novamente.",
     "recoveryTarget": "Mantenha o computador original durante a recuperação desta tarefa. As mensagens posteriores dela continuam salvas.",
@@ -735,7 +774,7 @@
     "REMOTE_WORKDIR_UNAVAILABLE": "O diretório de trabalho remoto está indisponível. Verifique se a pasta ainda existe nesse computador e tente novamente.",
     "REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE": "O computador ainda não pode confirmar se esta mensagem foi enviada. Aguarde um momento e tente novamente. Não envie a mesma mensagem duas vezes.",
     "REMOTE_AGENT_UNAVAILABLE": "Não foi possível se comunicar com o computador que executa o Agent. Confira os detalhes do erro.",
-    "REMOTE_AGENT_TIMEOUT": "O tempo de espera pelo computador que executa o Agent expirou. O resultado é desconhecido. Confira a tarefa antes de tentar novamente.",
+    "REMOTE_AGENT_TIMEOUT": "O computador que executa o Agent ainda não respondeu. Confira o andamento da tarefa. Se ela estiver em andamento ou já tiver terminado, não é preciso tentar de novo.",
     "REMOTE_AGENT_LINK_BUSY": "A comunicação com o computador que executa o Agent está congestionada. Aguarde um momento antes de tentar novamente.",
     "REMOTE_AGENT_UNRESPONSIVE": "O computador que executa o Agent não respondeu repetidamente, por isso as chamadas foram pausadas temporariamente. Aguarde um momento antes de tentar novamente.",
     "REMOTE_AGENT_OFFLINE": "O computador que executa o Agent está offline. Tente novamente quando ele se reconectar.",
@@ -808,6 +847,10 @@
     "modelDefault": "Padrão",
     "modelDefaultHint": "Usa o modelo padrão de Worker do computador",
     "permissionAuto": "Revisão automática",
+    "permissionRestoreDefault": "Restaurar permissão padrão ({{mode}})",
+    "permissionFollowingDefault": "Permissão padrão ({{mode}})",
+    "permissionRestoreFailed": "Não foi possível restaurar a permissão padrão do Worker. Reabra o formulário do Worker e tente novamente",
+    "permissionRestoreWindowUnavailable": "Não foi possível restaurar a permissão padrão do Worker. Abra a janela principal do Cindy no computador da tarefa e tente novamente",
     "permissionFull": "Acesso total",
     "initialTaskLabel": "Tarefa inicial (opcional)",
     "initialTaskPlaceholder": "Escreva a primeira coisa a passar para ele ou deixe em branco para o Lead distribuir o trabalho",
@@ -864,7 +907,8 @@
       "WORKER_CREATION_IN_PROGRESS": "Um Worker com o mesmo nome está sendo criado. Tente novamente em breve.",
       "WORKER_NOT_FOUND": "Este Worker não existe mais. A lista foi atualizada.",
       "ORCA_CREATE_UNCONFIRMED": "A criação do Worker expirou e não pôde ser confirmada. Verifique primeiro a lista de Workers e tente novamente apenas se nenhum novo Worker aparecer.",
-      "ORCA_ACTION_UNCONFIRMED": "A solicitação expirou, então o resultado ainda não foi confirmado. A lista foi atualizada; considere o que ela mostra agora."
+      "ORCA_ACTION_UNCONFIRMED": "A solicitação expirou, então o resultado ainda não foi confirmado. A lista foi atualizada; considere o que ela mostra agora.",
+      "PLUGIN_ENGINE_CANNOT_LEAD": "A versão neste computador não permite iniciar colaboração em uma tarefa com mecanismo de plugin."
     },
     "workerCountSummary_many": "{{count}} Workers · {{running}} em execução",
     "barLead_many": "Colaboração · {{count}} Workers · {{running}} em execução"
@@ -911,5 +955,20 @@
     "uploadsPending": "Ainda há anexos sendo enviados. Aguarde a conclusão antes de editar a mensagem.",
     "rollbackHint": "O envio desfará alterações em {{count}} arquivo(s) do último turno",
     "conversationOnlyHint": "O envio não restaurará os arquivos do projeto; as alterações anteriores nos arquivos serão mantidas"
+  },
+  "forkRecovery": {
+    "choose": "Continuar com outro provedor",
+    "continue": "Criar tarefa a partir do chat",
+    "handoffDescription": "A nova tarefa usa o chat até este ponto e o provedor escolhido. A tarefa e os arquivos ficam no computador da tarefa. A transferência tem limite e pode omitir conteúdo antigo; não preserva o raciocínio nativo nem o estado das ferramentas.",
+    "selectModel": "Selecione modelo e provedor",
+    "pendingTitle": "Verificando a nova tarefa",
+    "pendingDescription": "O resultado ainda não foi confirmado. Consulte a mesma solicitação para encontrar a tarefa sem duplicá-la. Com outro provedor, a solicitação original ainda pode ser concluída.",
+    "check": "Consultar resultado",
+    "retry": "Tentar bifurcação novamente",
+    "update": "Atualize o Cindy no computador da tarefa",
+    "unavailableTitle": "Este histórico está indisponível",
+    "unavailableDescription": "O computador que guarda este histórico nativo está indisponível ou não pode bifurcá-lo. O chat continua no computador da tarefa. Tente novamente ou escolha outro provedor.",
+    "nativeSuccess": "Nova tarefa criada a partir do histórico nativo",
+    "handoffSuccess": "Nova tarefa criada com transferência do chat"
   }
 }

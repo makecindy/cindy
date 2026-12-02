@@ -8,6 +8,130 @@
       "selected": "Sélectionné"
     }
   },
+  "voiceCall": {
+    "title": "Appel vocal",
+    "saved": "Enregistrement sauvegardé",
+    "you": "Vous",
+    "companion": "Ami",
+    "sendFailed": "Envoi impossible. Vos paroles ont été conservées.",
+    "handoff": {
+      "sending": "Transmission…",
+      "accepted": "Transmis à votre ami",
+      "failed": "Transmission impossible. Vos paroles ont été conservées.",
+      "completed": "Résultat reçu"
+    },
+    "startCall": "Démarrer un appel vocal",
+    "inCallWith": "En appel avec {{name}}",
+    "transcriptEmpty": "Parlez librement — la transcription en direct s’affichera ici.",
+    "transcriptLiveSpeaker": "Vous · Écoute…",
+    "status": {
+      "connecting": "Connexion…",
+      "microphone": "Activation du micro…",
+      "listening": "À l’écoute",
+      "thinking": "Réflexion…",
+      "preparing": "Préparation de la réponse…",
+      "speaking": "Parle",
+      "muted": "Micro coupé",
+      "paused": "Appel en pause",
+      "reconnectingShort": "Reconnexion…",
+      "error": "Appel interrompu"
+    },
+    "hint": {
+      "speakNow": "Parlez à tout moment",
+      "muted": "Micro coupé — appuyez sur le micro pour parler"
+    },
+    "actions": {
+      "mute": "Couper le micro",
+      "unmute": "Réactiver le micro",
+      "interrupt": "Interrompre",
+      "end": "Raccrocher",
+      "reconnect": "Reconnecter",
+      "dismiss": "Fermer",
+      "showTranscript": "Afficher la transcription",
+      "hideTranscript": "Masquer la transcription",
+      "openConversation": "Ouvrir la conversation"
+    },
+    "notice": {
+      "reconnecting": "Connexion vocale perdue — reconnexion ({{attempt}}/{{max}})…",
+      "pausedInBackground": "Appel mis en pause en arrière-plan. Appuyez sur Reconnecter pour reprendre.",
+      "speakerFiltered": "Autre voix ignorée"
+    },
+    "exit": {
+      "countdown": "Au revoir détecté — fin de l’appel dans {{seconds}} s",
+      "cancel": "Rester en appel"
+    },
+    "error": {
+      "unsupportedNative": "Mettez l’application à jour vers la dernière version installée pour utiliser les appels vocaux en temps réel.",
+      "unsupportedHost": "{{appName}} sur votre ordinateur est trop ancien pour les appels vocaux mobiles. Mettez-le à jour puis réessayez.",
+      "permission": "L’autorisation du microphone est requise. Activez-la dans les réglages système puis réessayez.",
+      "microphone": "Impossible de démarrer le microphone. Vérifiez votre périphérique audio et réessayez.",
+      "busy": "Un autre appel vocal est déjà en cours. Terminez-le d’abord.",
+      "modelUnavailable": "Aucun modèle vocal temps réel n’est disponible sur votre ordinateur. Vérifiez les réglages vocaux sur le bureau.",
+      "hostOffline": "Votre ordinateur est hors ligne ou déconnecté. Reconnectez-vous puis réessayez.",
+      "invalidCompanion": "Les appels vocaux ne sont pas disponibles dans cette conversation.",
+      "connection": "Connexion vocale interrompue. Appuyez sur Reconnecter pour réessayer."
+    },
+    "settings": {
+      "title": "Paramètres d’appel vocal",
+      "open": "Ouvrir les paramètres d’appel vocal",
+      "refresh": "Actualiser les modèles vocaux",
+      "close": "Fermer les paramètres d’appel vocal",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "Voix en temps réel · Cindy AI",
+      "cindyPro": "Voix en temps réel Pro · Cindy AI",
+      "cindyStandardHint": "Niveau standard · réponse rapide et coût réduit",
+      "cindyProHint": "Niveau Pro · meilleure compréhension à un tarif plus élevé facturé selon l’usage",
+      "byokBadge": "Clé API personnelle (BYOK)",
+      "modelSection": "Modèle vocal en temps réel",
+      "protocolSection": "Protocole d’API en temps réel",
+      "voiceSection": "Voix d’appel",
+      "followDefault": "Utiliser la valeur par défaut",
+      "followDefaultHint": "Par défaut : {{model}}",
+      "defaultNone": "Aucun modèle disponible",
+      "modelUnavailable": "Le modèle enregistré est indisponible. Choisissez-en un autre.",
+      "noModelsHint": "Activez Cindy AI ou ajoutez un fournisseur BYOK (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) dans les paramètres de « {{device}} ».",
+      "byokDesktopHint": "Prend en charge Cindy AI et les fournisseurs BYOK locaux ; ajoutez vos clés API dans Fournisseurs de modèles sur « {{device}} ».",
+      "customVoiceActive": "Voix personnalisée active",
+      "manualVoice": "Saisir un ID de voix manuellement",
+      "manualVoicePlaceholder": "Entrez un ID de voix, ex. marin",
+      "applyVoice": "Enregistrer",
+      "scopeFootnote": "Le modèle et la voix sont enregistrés pour ce compagnon et synchronisés entre mobile et ordinateur.",
+      "nextCallHint": "Les modifications prendront effet lors du prochain appel sans interrompre l’appel en cours.",
+      "offline": "« {{device}} » est hors ligne. Reconnectez-le pour modifier les paramètres vocaux.",
+      "hostUpgrade": "Cindy sur « {{device}} » ne prend pas encore en charge les paramètres vocaux à distance. Mettez l’app de bureau à jour.",
+      "loadFailed": "Impossible de charger les paramètres vocaux. Réessayez.",
+      "saveFailed": "Impossible d’enregistrer. Réessayez.",
+      "retry": "Réessayer"
+    }
+  },
+  "piSubagentControl": {
+    "open": "Contrôler le sous-Agent",
+    "title": "Sous-Agent",
+    "loading": "Chargement des sous-Agents…",
+    "unavailable": "Historique des sous-Agents indisponible",
+    "loadFailed": "Impossible de charger les sous-Agents",
+    "refreshFailed": "Impossible de charger les sous-Agents",
+    "overview": "Vue d'ensemble",
+    "message": "Envoyer une consigne",
+    "status": {
+      "running": "En cours",
+      "completed": "Terminé",
+      "failed": "Échec",
+      "stopped": "Arrêté",
+      "queued": "En file d'attente"
+    },
+    "resumeHint": "Poursuivre ce sous-Agent…",
+    "followUpHint": "Mettre une suite en file (le résultat renvoyé reste intact)…",
+    "resume": "Reprendre le sous-Agent",
+    "followUp": "Mettre une suite en file",
+    "steer": "Réorienter après les outils en cours",
+    "stop": "Arrêter cette tâche",
+    "upgrade": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les sessions à distance. Veuillez mettre à jour {{appName}} sur cet appareil.",
+    "controlFailed": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez.",
+    "childEndedControlHint": "Ce sous-Agent est terminé. Choisissez Vue d'ensemble ou un sous-Agent en cours d'exécution pour envoyer une autre consigne.",
+    "remoteStopUnsupported": "La version de {{appName}} sur l'ordinateur distant est trop ancienne pour arrêter les tâches en arrière-plan depuis ici. Mettez-la à jour et réessayez",
+    "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"
+  },
   "renderer": {
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
@@ -67,7 +191,6 @@
       "dingtalk": "DingTalk",
       "imessage": "iMessage"
     },
-    "modelMismatch": "Ce tour a été traité par {{actual}} au lieu du modèle sélectionné {{selected}} (rétrogradation temporaire côté serveur)",
     "copyStateCopying": "Copie en cours",
     "copyStateCopied": "Copié",
     "copyStateFailed": "Échec de la copie",
@@ -133,6 +256,7 @@
     "retryRemoteMediaFetch": "Réessayer de récupérer le média distant",
     "retryFetch": "Réessayer",
     "openMedia": "Ouvrir le média",
+    "playAudio": "Lire l’audio",
     "readCurrentRemoteFile": "Lire le fichier distant actuel",
     "retryFilePreview": "Réessayer l'aperçu",
     "readCurrentFile": "Lire le fichier actuel",
@@ -184,7 +308,8 @@
     "groupSent": "Envoyé depuis un groupe",
     "sourceGroupId": "ID du groupe : {{id}}",
     "selectText": "Sélectionner le texte",
-    "you": "Vous"
+    "you": "Vous",
+    "recentActivity": "Activité récente"
   },
   "actions": {
     "attachmentsPrefix": "Pièces jointes : {{names}}",
@@ -249,6 +374,7 @@
     "edit": "Modifier",
     "steer": "Insérer",
     "steerQueued": "Pas encore transmis. Votre message est toujours en file d'attente.",
+    "steerUnsupportedNotice": "Ce moteur ne permet pas de réorienter. Les messages en attente seront envoyés à la fin du tour en cours.",
     "moveUp": "Avancer",
     "moveDown": "Reculer",
     "cancelSend": "Annuler l'envoi",
@@ -262,11 +388,16 @@
     "delete": "Supprimer",
     "retry": "Réessayer",
     "notSent": "Non envoyé",
+    "deliveryUnconfirmed": "Envoi non confirmé",
+    "recheckDelivery": "Vérifier à nouveau",
     "imagesNotUploaded_one": "{{count}} image n'a pas été envoyée",
     "imagesNotUploaded_other": "{{count}} images n'ont pas été envoyées",
     "waitingForNamedComputer": "Envoi automatique dès que {{name}} se reconnecte",
     "reconnectComputer": "Reconnecter",
+    "pendingDelivery": "En attente de livraison",
+    "pendingDeliveryHint": "Message enregistré sur ce téléphone. En attente de confirmation de l’ordinateur.",
     "waitingForComputer": "Envoi au retour de l'ordinateur",
+    "waitingForPrevious": "En attente du message précédent",
     "waitingForNetwork": "Envoi au retour du réseau",
     "queued": "En file d'attente",
     "retryImage": "Renvoyer cette image",
@@ -299,12 +430,13 @@
     "goalResumed": "Consommation rétablie, objectif repris",
     "goalCapacityRetry": "Service du modèle saturé : nouvel essai",
     "autoResume": {
-      "separator": "Connexion interrompue : reprise automatique",
+      "separator": "Réponse vide — reprise automatique",
       "succeeded": "Reconnecté",
       "failed": "Échec de la reconnexion",
       "neutral": "Se reconnecter",
       "usageReset": "Limite d'utilisation réinitialisée, reprise automatique",
       "pending": "Reconnexion…",
+      "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconnexion {{attempt}}/{{total}}…",
       "groupSwitchPending": "Basculement vers un autre ordinateur…",
       "details": "Tentative {{attempt}}/{{total}} · {{count}} reconnexions dans cette session",
@@ -439,12 +571,50 @@
     "send": "Envoyer le message",
     "sending": "Envoi…",
     "sent": "Soumis",
+    "sendTooManyArguments": "Ce message utilise plus de {{limit}} éléments en une seule étape. Demandez à l’assistant de les répartir en petits groupes.",
+    "sendValueUnavailable": "Une valeur utilisée par ce message est indisponible. Demandez à l’assistant de vérifier les champs du formulaire.",
+    "sendTextUnavailable": "Impossible de préparer le message à envoyer.",
     "sendFailed": "Le message n'a pas été envoyé. Vos saisies sont conservées.",
     "playVideo": "Lire la vidéo",
     "downloadVideo": "Télécharger la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
-    "incomplete": "Une partie du contenu n'a pas pu être affichée."
+    "incomplete": "Une partie du contenu n'a pas pu être affichée.",
+    "run": "Exécuter",
+    "calling": "En cours…",
+    "callDone": "Envoyé",
+    "callUnavailable": "L'action de ce bouton n'est pas disponible. Demandez à l'assistant de la vérifier.",
+    "callFailed": "Échec. Vos saisies sont conservées ; réessayez.",
+    "callNeedsDesktopUpdate": "Mettez à jour Cindy sur l'ordinateur qui exécute cette tâche pour utiliser ce bouton.",
+    "resultTooLarge": "Terminé, mais le résultat est trop volumineux pour s'afficher ici.",
+    "addRow": "Ajouter une ligne",
+    "removeRow": "Supprimer la ligne",
+    "step": {
+      "done": "terminé",
+      "current": "en cours",
+      "pending": "pas commencé",
+      "failed": "refusé"
+    },
+    "expand": "Afficher en plein écran",
+    "close": "Fermer",
+    "showMore": "Tout afficher",
+    "showLess": "Afficher moins",
+    "annotate": {
+      "select": "Sélectionner",
+      "pan": "Déplacer la vue",
+      "point": "Point",
+      "box": "Cadre",
+      "brush": "Pinceau",
+      "arrow": "Flèche",
+      "undo": "Annuler",
+      "redo": "Rétablir",
+      "remove": "Supprimer l'annotation",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière",
+      "fit": "Ajuster à la vue",
+      "imageUnavailable": "Cette image n'est pas disponible."
+    },
+    "open": "Ouvrir le lien"
   },
   "usageCost": {
     "title": "Détail des coûts",
@@ -464,6 +634,15 @@
     }
   },
   "attachmentPreview": {
+    "audioBackTen": "Reculer de 10 secondes",
+    "audioForwardTen": "Avancer de 10 secondes",
+    "audioMute": "Couper le son",
+    "audioUnmute": "Rétablir le son",
+    "audioSpeed": "Vitesse de lecture",
+    "audioOutput": "Sortie audio",
+    "fetchAudio": "Récupérer depuis l’ordinateur",
+    "pauseAudio": "Mettre l’audio en pause",
+    "audioProgress": "Position de lecture",
     "more": "Autres actions",
     "retry": "Réessayer",
     "image": "Image",
@@ -486,5 +665,122 @@
     "wrap": "Retour à la ligne",
     "lineNumbers": "Numéros de ligne",
     "rendered": "Afficher le document"
+  },
+  "modelMismatch": {
+    "notice": "Le fournisseur de modèles a répondu à ce tour avec {{actual}} au lieu de {{selected}}",
+    "noticeWithProvider": "{{provider}} a répondu à ce tour avec {{actual}} au lieu de {{selected}}",
+    "infoLink": "Pourquoi ?",
+    "infoTitle": "Pourquoi un autre modèle a répondu",
+    "infoSummary": "Cindy a envoyé ce tour à {{selected}} comme vous l’avez choisi, mais le fournisseur de modèles a renvoyé la réponse avec {{actual}}.",
+    "infoSummaryWithProvider": "Cindy a envoyé ce tour à {{selected}} comme vous l’avez choisi, mais {{provider}} a renvoyé la réponse avec {{actual}}.",
+    "infoCausesTitle": "Causes fréquentes",
+    "infoCausePolicy": "Repli lié à une politique de sécurité ou de contenu (certains modèles basculent automatiquement vers un modèle antérieur au lieu de refuser).",
+    "infoCauseLoad": "Redirection temporaire par le fournisseur de modèles en période de forte charge.",
+    "infoCauseGateway": "Règles de correspondance ou de routage sur une passerelle tierce ou personnalisée.",
+    "infoActionsTitle": "Que faire",
+    "infoActionContinue": "Aucun changement de paramètres nécessaire : cela n’affecte que ce tour, les messages suivants continueront de demander {{selected}}.",
+    "infoActionRetry": "Si cette réponse ne convient pas, reformulez votre message et renvoyez-le, ou passez à un autre modèle disponible.",
+    "infoActionCheckProvider": "Si cela se répète sur plusieurs tours, vérifiez le quota de votre fournisseur de modèles ou les règles de routage de votre passerelle."
+  },
+  "errorExplain": {
+    "providerSafetyRefusal": {
+      "title": "Pourquoi cette réponse a été bloquée",
+      "summary": "Cindy a transmis votre demande telle quelle, mais la politique de sécurité et de contenu du fournisseur de modèles a bloqué la sortie. Il ne s’agit ni d’une modération de Cindy ni d’un blocage par une extension locale.",
+      "summaryWithProvider": "Cindy a transmis votre demande telle quelle, mais la politique de sécurité et de contenu de {{provider}} a bloqué la sortie. Il ne s’agit ni d’une modération de Cindy ni d’un blocage par une extension locale.",
+      "cause1": "Votre message, une pièce jointe ou le contexte précédent a déclenché les règles de sécurité du fournisseur.",
+      "cause2": "Un filtre de sécurité a interrompu la réponse du modèle en cours de génération.",
+      "action1": "Réessayer à l’identique entraîne généralement le même blocage ; reformulez ou retirez le passage concerné avant de renvoyer.",
+      "action2": "Si le contexte antérieur est en cause, démarrez une nouvelle tâche ou changez de modèle."
+    },
+    "overload": {
+      "title": "Pourquoi le service est saturé",
+      "summary": "Le fournisseur de modèles manque temporairement de capacité de calcul (pic de charge ou erreur HTTP 529). Cela n’est lié ni à Cindy ni à votre réseau local.",
+      "summaryWithProvider": "{{provider}} manque temporairement de capacité de calcul (pic de charge ou erreur HTTP 529). Cela n’est lié ni à Cindy ni à votre réseau local.",
+      "cause1": "Une forte demande aux heures de pointe a saturé la capacité disponible pour ce modèle.",
+      "cause2": "Une maintenance temporaire ou une limitation de capacité est active côté fournisseur.",
+      "action1": "Inutile de redémarrer Cindy ou de modifier votre réseau : patientez un instant puis cliquez sur « Réessayer ».",
+      "action2": "Pour continuer sans attendre, passez temporairement à un autre modèle ou une autre source du groupe."
+    },
+    "streamInterrupted": {
+      "title": "Pourquoi la sortie a été interrompue",
+      "summary": "Le fournisseur de modèles a interrompu la connexion de streaming avant la fin de la réponse. Cindy n’a pas planté et les étapes terminées comme l’historique sont intacts.",
+      "summaryWithProvider": "{{provider}} a interrompu la connexion de streaming avant la fin de la réponse. Cindy n’a pas planté et les étapes terminées comme l’historique sont intacts.",
+      "cause1": "Une erreur serveur temporaire du fournisseur a coupé la génération en cours de route.",
+      "cause2": "Une passerelle relais tierce ou personnalisée a expiré pendant une réponse longue.",
+      "action1": "Cliquez sur « Réessayer » ou envoyez « continue » pour reprendre la suite.",
+      "action2": "Si cela se répète sur plusieurs tours, essayez un autre modèle ou vérifiez le délai d’expiration de votre passerelle."
+    },
+    "upstreamStatus": {
+      "title": "Pourquoi une erreur de service est renvoyée",
+      "summary": "Cindy a bien envoyé votre demande, mais le fournisseur de modèles a renvoyé une erreur interne HTTP {{status}} sans détail. L’anomalie vient du service externe, pas de Cindy.",
+      "summaryWithProvider": "Cindy a bien envoyé votre demande, mais {{provider}} a renvoyé une erreur interne HTTP {{status}} sans détail. L’anomalie vient du service externe, pas de Cindy.",
+      "cause1": "Le serveur du fournisseur de modèles rencontre une défaillance interne temporaire.",
+      "cause2": "Une passerelle tierce ou auto-hébergée a échoué à relayer la requête ou renvoyé un code 5xx personnalisé.",
+      "action1": "Cliquez sur « Réessayer » un peu plus tard ; les incidents passagers se résorbent vite.",
+      "action2": "Si vous utilisez une passerelle tierce ou personnalisée, consultez son état et ses journaux, ou changez de fournisseur."
+    },
+    "modelAccessDenied": {
+      "title": "Pourquoi l’accès à ce modèle est refusé",
+      "summary": "Le fournisseur de modèles a refusé l’accès de ce compte au modèle choisi. Cindy ne peut pas contourner les autorisations côté fournisseur.",
+      "summaryWithProvider": "{{provider}} a refusé l’accès de ce compte au modèle choisi. Cindy ne peut pas contourner les autorisations de {{provider}}.",
+      "cause1": "Votre offre d’abonnement actuelle ou votre clé API n’inclut pas l’accès à ce modèle.",
+      "cause2": "Un administrateur d’organisation limite la liste des modèles autorisés, ou votre région n’est pas encore prise en charge.",
+      "action1": "Sélectionnez un autre modèle autorisé sur votre compte pour poursuivre la tâche.",
+      "action2": "Vérifiez vos droits dans la console du fournisseur ; après une mise à niveau récente, reconnectez le compte puis réessayez."
+    },
+    "providerQuotaExceeded": {
+      "title": "Pourquoi le quota ou le solde est épuisé",
+      "summary": "Le compte externe du fournisseur de modèles connecté n’a plus de solde ou de quota disponible et a refusé la requête. Cela est indépendant de votre compte Cindy.",
+      "summaryWithProvider": "Votre compte {{provider}} connecté n’a plus de solde ou de quota disponible et {{provider}} a refusé la requête. Cela est indépendant de votre compte Cindy.",
+      "cause1": "Le crédit prépayé du compte fournisseur est épuisé ou aucun moyen de paiement valide n’est associé.",
+      "cause2": "Le plafond de dépenses de cette clé API ou le quota de l’organisation est atteint.",
+      "action1": "Rechargez le solde ou augmentez le plafond sur la page de facturation du fournisseur, puis cliquez sur « Réessayer ».",
+      "action2": "Vous pouvez aussi choisir un autre fournisseur disposant de quota dans le sélecteur de modèles."
+    },
+    "usageLimit": {
+      "title": "Pourquoi la limite d’utilisation est atteinte",
+      "summary": "Le compte connecté a atteint la fenêtre d’utilisation périodique fixée par le fournisseur de modèles et ne peut pas traiter de nouvelle requête pour l’instant. Cette limite n’est pas imposée par Cindy.",
+      "summaryWithProvider": "Votre compte {{provider}} connecté a atteint la fenêtre d’utilisation périodique fixée par {{provider}} et ne peut pas traiter de nouvelle requête pour l’instant. Cette limite n’est pas imposée par Cindy.",
+      "cause1": "L’abonnement a consommé tout son quota sur la fenêtre en cours (par exemple 5 heures ou hebdomadaire).",
+      "cause2": "Plusieurs tâches ou appareils utilisant le même compte partagent la même fenêtre de quota.",
+      "action1": "Attendez la réinitialisation de la fenêtre puis réessayez ; si la reprise automatique est active, la tâche reprendra seule.",
+      "action2": "Pour continuer tout de suite, passez à un autre modèle, un autre compte abonné ou un fournisseur API."
+    },
+    "encryptedContent": {
+      "title": "Pourquoi une partie de l’historique est illisible",
+      "summary": "Certains modèles stockent un état de raisonnement chiffré dans l’historique, déchiffrable uniquement par le fournisseur et le compte d’origine. Après un changement de fournisseur/compte ou un compactage distant, le fournisseur actuel peut ne pas lire ces anciens blocs.",
+      "summaryWithProvider": "Certains modèles stockent un état de raisonnement chiffré dans l’historique, déchiffrable uniquement par le fournisseur et le compte d’origine. Après un changement de fournisseur/compte ou un compactage distant, {{provider}} peut ne pas lire ces anciens blocs.",
+      "cause1": "Vous avez changé de fournisseur ou de compte en cours de tâche et le nouveau ne peut pas déchiffrer les blocs précédents.",
+      "cause2": "Le compactage distant ou un autre point de terminaison ne correspond pas à la clé d’origine.",
+      "action1": "Revenez au fournisseur ou au compte d’origine pour poursuivre directement cette tâche.",
+      "action2": "Ou choisissez « Continuer dans une nouvelle tâche » : Cindy conserve l’historique lisible et retire les blocs chiffrés illisibles sans toucher à la tâche d’origine."
+    },
+    "failedSamplingAttempt": {
+      "title": "Pourquoi une réponse incomplète s’affiche",
+      "summary": "Le modèle a échoué ou été interrompu avant la fin de cette réponse et n’en a généré que le début. Cindy conserve ce fragment visible à titre de référence afin que ces éléments ne disparaissent pas.",
+      "cause1": "Une erreur fournisseur, une coupure réseau ou un blocage de sécurité a interrompu le flux.",
+      "cause2": "Le tour a rencontré une erreur ou a été arrêté avant de pouvoir se terminer.",
+      "action1": "Consultez la carte d’erreur ci-dessous pour connaître la cause exacte et voir s’il faut réessayer.",
+      "action2": "Cliquez sur « Réessayer » ou envoyez un nouveau message pour poursuivre en vous appuyant sur ce qui est déjà affiché."
+    }
+  },
+  "botStartedTasks": {
+    "started": "Tâches lancées",
+    "handedTo": "Tâches confiées",
+    "open": "Ouvrir la tâche « {{title}} »",
+    "untitled": "Tâche sans titre",
+    "startedOne": "Lancée",
+    "handedToOne": "Confiée à",
+    "status": {
+      "running": "En cours d'exécution",
+      "needsAction": "Attend votre action",
+      "error": "Erreur",
+      "idle": "Inactive"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "a répondu",
+    "toggle": "Afficher ou masquer la réponse de « {{title}} »",
+    "openTask": "Ouvrir la tâche"
   }
 }

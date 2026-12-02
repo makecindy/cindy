@@ -7,12 +7,26 @@
  */
 
 export {
+  ACP_ELICITATION_CREATE_METHOD,
   ACP_PROTOCOL_VERSION,
+  readAcpCindyRequestUsage,
   type AcpAuthMethod,
+  type AcpCindyRequestUsage,
   type AcpConfigOption,
+  type AcpElicitationResult,
+  type AcpElicitationValue,
   type AcpInitializeResult,
   type AcpMcpServer,
+  type AcpTurnTiming,
 } from './protocol.js';
+export { AcpGenerationTiming, isAcpSummarizedThinkingModel } from './generation-timing.js';
+export {
+  encodeAcpElicitationResponse,
+  parseAcpElicitationForm,
+  type AcpElicitationChoice,
+  type AcpElicitationField,
+  type AcpElicitationForm,
+} from './elicitation.js';
 export {
   ACP_DEFAULT_MAX_LINE_CHARS,
   AcpLineDecoder,
@@ -21,6 +35,12 @@ export {
   type AcpTransportClosed,
 } from './line-transport.js';
 export { AcpConnectionClosedError, AcpRequestTimeoutError, AcpRpcError } from './connection.js';
+export {
+  normalizeAcpToolCallForAutoReview,
+  resolveAcpMcpApprovalTarget,
+  type NormalizeAcpToolCallContext,
+  type ResolvedAcpMcpApprovalTarget,
+} from './auto-review.js';
 export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
 export {
   AcpAccountError,
@@ -31,7 +51,11 @@ export {
   AcpSession,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextWatermarkState,
+  type AcpContextWatermarkStore,
+  type AcpDurableBriefingRefreshResult,
   type AcpResumeOutcome,
+  type AcpReportedModelDetails,
   type OpenAcpSessionOptions,
 } from './session.js';
 export {
@@ -50,9 +74,28 @@ export {
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,
   defusePluginEngineWireEnvelope,
+  formatPluginEngineCompactionBriefing,
+  formatPluginEngineDirectoryGrants,
+  formatPluginEngineDirectoryGrantsUpdate,
   formatPluginEngineSkillList,
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
   type PluginEngineWireMessage,
 } from './briefing.js';
+export {
+  ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
+  canonicalizeMcpToolInput,
+  clipMcpToolResultText,
+  createAcpMcpResultBackfiller,
+  createMcpToolResultBucket,
+  extractHostPresentationTokens,
+  hasHostPresentationTokens,
+  parseAcpMcpToolName,
+  preservesHostPresentationTokens,
+  shouldUseHostMcpReceipt,
+  type CreateMcpToolResultBucketOptions,
+  type McpToolResultBucket,
+  type ParsedAcpMcpToolName,
+  type RecordedMcpToolResult,
+} from './mcp-tool-result.js';

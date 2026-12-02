@@ -69,6 +69,17 @@ import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';
 import type { ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
 
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readDeviceProviderViews } from '../../../remote-agent/controller/deviceCatalog';
+
+bindImRuntimeFixture({
+  maker: mocks.getMaker,
+  listProviders: mocks.listProviders,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+  readRemoteProviderViews: async deviceId => readDeviceProviderViews((await import('../../../device-link')).remoteBackgroundInvoke, deviceId),
+});
+
 const defaultRow: ImSessionRow = {
   id: 'feishu-session',
   agentKind: 'claude-code',
@@ -518,6 +529,22 @@ describe('IM slash commands', () => {
       expect(repo.prepareNewSession).not.toHaveBeenCalled();
       expect(mocks.resetSessionToDefaults).not.toHaveBeenCalled();
       expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.companionDmNew);
+    });
+
+    // An unresolvable companion (paused, no model) used to fall through to the channel's own
+    // `/new`, creating a task under another identity. It must answer with the notice instead.
+    it('/new answers with the companion notice and creates nothing when the bot is unavailable', async () => {
+      const repo = makeRepo();
+      const turnRunner = makeTurnRunner({
+        rotateCompanionLane: vi.fn(async () => ({ unavailable: 'companion paused notice' })),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner });
+
+      await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'g/oc_chat' });
+
+      expect(repo.prepareNewSession).not.toHaveBeenCalled();
+      expect(repo.createSession).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('g/oc_chat', 'companion paused notice');
     });
 
     it('/new falls back to the channel’s own behaviour when the connection is not handed over', async () => {

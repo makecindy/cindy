@@ -10,6 +10,7 @@ import { AGENT_ISLAND_SOUND_EVENTS, AGENT_ISLAND_SOUND_OPTIONS } from '../../../
 import {
   buildSettingsSearchDocuments,
   isLegacyAppearanceDeepLink,
+  isLegacyModelSettingsDeepLink,
   normalizeSettingsSearchText,
   resolveSettingsSearchTarget,
   searchSettings,
@@ -148,9 +149,7 @@ describe('settings discoverability regressions', () => {
         ...AGENT_ISLAND_SOUND_OPTIONS.map((option) => `soundOptions.${option}`),
       ]) {
         const query = searchI18n.t(`settings.agentIsland.${key}`, { lng });
-        // The row's hint is indexed whenever the row exists and may contain a short label such as "Follow system".
-        const inHint = agentIsland.supported && agentIsland.enabled && searchI18n.t('settings.agentIsland.soundHint', { lng }).toLowerCase().includes(query.toLowerCase());
-        expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel'), query).toBe(visible || inHint);
+        expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel'), query).toBe(visible);
       }
     }
   });
@@ -438,6 +437,20 @@ describe('settings search catalog', () => {
     expect(matches[0]?.entry.id).toBe('appearance');
   });
 
+  // 2026-11-25 用户反馈(Subagent 模型与辅助模型从「个性化」搬到「模型供应商 → 智能路由」页) / unit：旧版本、
+  // 帮助文档和别处存下的深链仍指着个性化。失效后果：点「去设置」落在个性化页，要找的那一项不在那里。
+  // 最小输入：旧的 tab 与这两项各自的 section id。
+  it('routes legacy Subagent and auxiliary model deep links to the smart routing page', () => {
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.auxiliaryModels')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.subagents')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'settings.subagentModels.smartRouting.label')).toBe(true);
+    // 仍在个性化里的设置不受影响。
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.userPrompt')).toBe(false);
+    expect(resolveSettingsSearchTarget('model-groups', 'personalization.auxiliaryModels')).toBe(
+      'settings-search-target-personalization-auxiliary-models',
+    );
+  });
+
   it('routes legacy appearance deep links to the Appearance tab', () => {
     expect(isLegacyAppearanceDeepLink(null, 'appearance')).toBe(true);
     expect(isLegacyAppearanceDeepLink('general', 'general.appearance')).toBe(true);
@@ -504,6 +517,18 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  // Regression (#14483): Windows users search the symptom ("托盘弹窗"), not the
+  // setting name ("托盘悬浮卡片"), and found no switch to turn the hover card off.
+  it('finds the Windows tray hover card switch by the wording users search for', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
+      expect(
+        searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label'),
+        query,
+      ).toBe(true);
+    }
+  });
+
   it('keeps the declaration catalog complete and unique', () => {
     expect(validateSettingsSearchCatalog()).toEqual([]);
     expect(new Set(SETTINGS_SEARCH_MODULES.map(({ id }) => id)).size).toBe(
@@ -557,7 +582,15 @@ describe('settings search catalog', () => {
         region: 'global',
         mode: 'cloud',
         membershipKind: 'personal',
+        canAccessCloudInstances: true,
       });
+      // #14342 unit regression: title matches alone missed the old claim subtitle.
+      // A claim query must not lead an admitted user to a page without that action.
+      for (const query of ['领取', 'claim']) {
+        expect(searchSettings(documents, query).some(
+          ({ entry }) => entry.id === 'remoteControl.cloudInstances',
+        ), language + ': ' + query).toBe(false);
+      }
       for (const document of documents) {
         expect(
           searchSettings(documents, document.title).some(
@@ -609,7 +642,11 @@ describe('settings search catalog', () => {
         membershipKind: 'personal',
         managedCloudInstance,
       }).map(({ entry }) => entry.id);
-    for (const id of ['settings.devices.keepAwake', 'settings.windowBehavior.closeBehavior.label']) {
+    for (const id of [
+      'settings.devices.keepAwake',
+      'settings.windowBehavior.closeBehavior.label',
+      'settings.windowBehavior.swallowActivationClickLabel',
+    ]) {
       expect(ids()).toContain(id);
       expect(ids(false)).toContain(id);
       expect(ids(true)).not.toContain(id);

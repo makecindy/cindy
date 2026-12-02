@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cacheHomeListSnapshot, getCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
+import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
+import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
 
 // 内存版 AsyncStorage:覆盖 getItem/setItem/removeItem,贴近真实 RN API(与 mobileSessionMessageCache.test 同套路)。
@@ -62,13 +64,34 @@ describe('mobileHomeListCache', () => {
     vi.useRealTimers();
   });
 
+  // Unit regression: a persisted row must display its last synced name before a host responds.
+  it('restores the cold list name and persists an authoritative clear', async () => {
+    const workingDir = '/repo/' + 'long-directory/'.repeat(20) + 'app';
+    const row = makeSession('s1', 'mac', { workingDir });
+    const live = { platform: 'darwin', ownerStamp: { dataOwnerId: USER_ID, ownerGeneration: 1 },
+      aliases: [{ projectKey: `local:${workingDir}`, alias: 'My project' }] };
+    setRemoteProjectAliasesAccount(USER_ID, 1);
+    await refreshRemoteProjectAliases('mac', async () => live);
+    await cacheHomeListSnapshot(USER_ID, [row]);
+    setRemoteProjectAliasesAccount(USER_ID, 2);
+    const [device] = await getCachedHomeListSnapshot(USER_ID);
+    hydrateRemoteProjectAliases(USER_ID, 'mac', device.projectAliases!);
+    const label = () => resolveProjectAliasForSessions(device.sessions, remoteProjectAliasesSnapshot(), 'mac');
+    expect(label()).toBe('My project');
+    await refreshRemoteProjectAliases('mac', async () => ({ ...live, aliases: [] }));
+    hydrateRemoteProjectAliases(USER_ID, 'mac', device.projectAliases!);
+    expect(label()).toBeNull();
+    await cacheHomeListSnapshot(USER_ID, [row]);
+    expect((await getCachedHomeListSnapshot(USER_ID))[0].projectAliases).toBeUndefined();
+  });
+
   it('retains lane ownership, creator avatars and snooze deadlines across cold starts', async () => {
     const { getCachedHomeListSnapshot, cacheHomeListSnapshot } = await import('@/session/mobileHomeListCache');
     const companion = { id: 'cindy-default', role: 'routine' };
     const taskTeammate = { id: 'cindy-default', name: 'Cindy', avatar: { kind: 'asset', value: 'cindy://avatar/preset/cindy', fallbackText: 'C' } };
-    await cacheHomeListSnapshot(USER_ID, [makeSession('routine', 'mac', { source: 'bot', companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3) })]);
+    await cacheHomeListSnapshot(USER_ID, [makeSession('routine', 'mac', { source: 'bot', companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) })]);
     const [cached] = await getCachedHomeListSnapshot(USER_ID);
-    expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3) });
+    expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) });
   });
 
   // Unit: opening a cold-start list row must still identify the history cutoff
@@ -197,6 +220,23 @@ describe('mobileHomeListCache', () => {
     expect(cached.contextTokens).toBeUndefined();
   });
 
+  it('preserves acp agentKind, providerId, and agentDeviceId across cold-start cache round trips', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('s-acp', 'dev-a', {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:dsh:dsh',
+        agentDeviceId: 'share:s1',
+      }),
+    ]);
+    const [cached] = await getCachedHomeListSnapshot(USER_ID);
+    expect(cached.sessions[0]).toMatchObject({
+      id: 's-acp',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:dsh:dsh',
+      agentDeviceId: 'share:s1',
+    });
+  });
+
   it('drops orca worker sessions, deleted sessions and unstamped sessions', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
@@ -249,6 +289,7 @@ describe('mobileHomeListCache', () => {
 
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('s-long', 'dev-a', {
+        projectDir: '/repo/demo',
         title: 'T'.repeat(MAX_CACHED_HOME_TEXT_CHARS * 3),
         preview: 'P'.repeat(MAX_CACHED_HOME_TEXT_CHARS * 3),
         pinnedAt: isoAt(1),
@@ -349,6 +390,28 @@ describe('mobileHomeListCache', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(false);
+  });
+
+  // Unit, #14359: clearing storage while a row removal holds an old snapshot must win.
+  it('keeps storage empty when a clear overlaps removal of a missing session', async () => {
+    const { removeMissingHomeSession, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    await cacheHomeListSnapshot(USER_ID, [makeSession('missing', 'a'), makeSession('private', 'a')]);
+    let resume!: () => void;
+    const reading = new Promise<void>(started => {
+      vi.mocked(storage.getItem).mockImplementationOnce(key => new Promise(resolve => {
+        const snapshot = store.get(key) ?? null;
+        resume = () => resolve(snapshot);
+        started();
+      }));
+    });
+    const removal = removeMissingHomeSession(USER_ID, 'a', 'missing', () => true);
+    await reading;
+    const clear = clearCachedHomeListSnapshot();
+    await Promise.resolve();
+    resume();
+    await Promise.all([removal, clear]);
+    expect(store.size).toBe(0);
   });
 
   it('scopes the cache per user: another account never reads a previous account snapshot', async () => {
@@ -509,6 +572,26 @@ describe('cached Home display order', () => {
       const restored = await getCachedHomeListState(USER_ID);
       expect(restored.devices[0].sessions[0].id).toBe('s1');
       expect(restored.displayOrder).toBeNull();
+    }
+  });
+
+  it('skips redundant AsyncStorage writes when snapshot content is unchanged across calls', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const { cacheHomeListSnapshot, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    const setItemSpy = vi.spyOn(AsyncStorage, 'setItem');
+    try {
+      const sessions = [makeSession('s1', 'dev-a', { title: 'Same' })];
+      await cacheHomeListSnapshot(USER_ID, sessions);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Identical content (even at a later timestamp) does not rewrite AsyncStorage.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Same' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Changed content writes immediately.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Updated' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      setItemSpy.mockRestore();
     }
   });
 });

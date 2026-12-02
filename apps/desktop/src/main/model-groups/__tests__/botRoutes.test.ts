@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { nextBotModelRoute, botModelRouteRuntimeKey, type BotModelRoute } from '../../../shared/botModelChain';
+import { normalizeBotModelChain, selectBotFallbackRoute, nextBotModelRoute, botModelRouteRuntimeKey, type BotModelRoute } from '../../../shared/botModelChain';
 import type { ModelGroupRoute, ModelGroupsConfig } from '../../../shared/modelGroups';
 import { botModelGroupsSignature, expandBotModelGroups } from '../botRoutes';
 
@@ -58,6 +58,31 @@ describe('model groups in a companion model chain', () => {
     expect(nextBotModelRoute(expanded, current, keys)?.model ?? null).toBe(next);
   });
 
+  // #13206: a single saved smart route may still contain the former provider of a merged account.
+  it('skips a merged local source within one smart route and keeps sources with their own accounts', () => {
+    const current = plain('opus', { harness: 'claude', providerId: 'anthropic', modelGroup: 'g' });
+    const primary = { agentKind: 'cc', providerId: 'anthropic', model: 'opus' } as const;
+    const alias = { ...primary, providerId: 'subscription-a' };
+    const backup = { agentKind: 'codex', providerId: 'openai', model: 'gpt' } as const;
+    const select = (sources: ModelGroupRoute['candidates'], merged = true) => {
+      const smartRoute = { ...group, strategy: 'order' as const, candidates: [primary, ...sources] };
+      const routes = expandBotModelGroups(normalizeBotModelChain([current]), { routes: [smartRoute] }, NOW);
+      return selectBotFallbackRoute(routes, current, [], null,
+        id => merged && id === alias.providerId ? 'account-a' : undefined);
+    };
+    expect(select([alias, backup]).route?.providerId).toBe('openai');
+    expect(select([alias])).toEqual({ route: null, routeLocked: true });
+    expect(select([alias, backup], false).route?.providerId).toBe('subscription-a');
+    expect(select([{ ...alias, agentDeviceId: 'mac-2' }, backup]).route?.agentDeviceId).toBe('mac-2');
+  });
+
+  it('keeps scheduled eligibility and requires the current route to belong to the chain', () => {
+    const usable = (candidate: BotModelRoute) => candidate.model === 'c';
+    const select = (current: BotModelRoute) => selectBotFallbackRoute(expanded, current, [], null, () => undefined, usable);
+    expect(select(expanded[0]!).route?.model).toBe('c');
+    expect(select(plain('outside'))).toEqual({ route: null, routeLocked: undefined });
+  });
+
   it('tries the group a time-of-day exception switched to first, then the original group', () => {
     const withHours: ModelGroupsConfig = { routes: [{ ...group, exceptions: [{ when: { type: 'hours', from: 9, to: 12 }, use: { type: 'route', routeId: 'n' } }] }, night] };
     expect(view(expandBotModelGroups([plain('z', { modelGroup: 'g' })], withHours, NOW)).map(([model]) => model))
@@ -98,5 +123,20 @@ describe('model groups in a companion model chain', () => {
       .not.toBe(botModelGroupsSignature(chain, linked));
     // Unrelated groups do not re-pick this companion.
     expect(botModelGroupsSignature(chain, { routes: [group, { ...night, id: 'other' }] })).toBe(before);
+  });
+
+  // §3.3 and §6.2, PR #14167 (unit): the persisted selection stays the same when only
+  // the referenced combined provider changes. A flat-route signature would skip repicking.
+  it('changes the companion routing key when the referenced provider changes strategy', () => {
+    const chain = [plain('z', { modelGroup: 'g' })];
+    const candidate = group.candidates[0]!;
+    const parent = { id: 'combined', name: 'Combined', model: candidate.model };
+    const child = { ...group, id: 'child', parent, strategy: 'order' as const };
+    const before: ModelGroupsConfig = {
+      sourceRoutes: [{ ...parent, strategy: 'order', sources: [{ providerId: candidate.providerId }] }],
+      routes: [{ ...group, candidates: [{ ...candidate, merged: { id: parent.id, model: parent.model } }] }, child],
+    };
+    expect(botModelGroupsSignature(chain, { ...before, routes: [before.routes[0]!, { ...child, strategy: 'rotate' }] }))
+      .not.toBe(botModelGroupsSignature(chain, before));
   });
 });

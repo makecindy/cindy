@@ -12,6 +12,7 @@
  * active-catalog 统一持有；连接状态每次实时读（凭证变化要立即反映）。
  */
 
+import { connectionArtworkFields, type ConnectionArtwork } from '@cindy/model-providers/branding';
 import type { ProviderPickerModel } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
 import { mediaErrorForLog } from '../cindy-media/mediaRequestLog.js';
@@ -29,6 +30,7 @@ import {
   isProviderDisabled,
   isCindyDistributedProvider,
   isCindyAutoModelId,
+  providerCatalogId,
   type AgentKind,
 } from '@cindy/model-providers';
 
@@ -54,6 +56,8 @@ export interface ConnectionReadOptions extends SubscriptionConnectionOptions {
    * Wait for post-claim model discovery before materializing this snapshot.
    * This is an internal readiness hint for routing callers; ordinary provider reads
    * intentionally keep the low-latency/LKG behavior even when side effects are allowed.
+   * listProviders ignores it when allowSideEffects is false; host recovery uses
+   * discoverProviders to wait without granting credential-claim permission.
    */
   waitForDiscovery?: boolean;
   /** This picker already refreshed its own subscription pools. */
@@ -61,6 +65,10 @@ export interface ConnectionReadOptions extends SubscriptionConnectionOptions {
 }
 
 export interface ProviderListOptions extends ConnectionReadOptions {
+  /** Host catalog identity of the native source to discover; other sources stay snapshot-only. */
+  discoverySourceId?: string;
+  /** Routing callers may need discovery without unrelated account display reads. */
+  includeAccountPresentation?: boolean;
   /** Attach cached subscription models for the local UI beside the current routing view. */
   includeSubscriptionDisplayModels?: boolean;
   /** Same-account remote picker. Full management and routing callers leave this unset. */
@@ -101,6 +109,7 @@ export interface ProviderServiceDeps {
   projectProvider?: (provider: ProviderView) => ProviderView;
   /** Organization branding only; local name/removal preferences must not leak into managed providers. */
   getOrganizationProviderLogoKind?: (provider: ProviderView) => ProviderView['logoKind'];
+  getProviderConnectionIcons?: () => Readonly<Record<string, ConnectionArtwork>>;
   getProviderPresentation?: (providerId: string) => { name?: string; removed?: boolean; logoKind?: ProviderView['logoKind'] };
   /** Exact-route user budget/price overrides keep independent rows. */
   hasModelAliasOverride?: (providerId: string, agent: AgentKind, modelId: string) => boolean;
@@ -108,7 +117,7 @@ export interface ProviderServiceDeps {
   getCatalog: () => Catalog;
   /** Live membership precedes access overrides. Explicit/lazy routing reads retain history-only models. */
   projectCatalog?: (catalog: Catalog, routingCatalog: boolean, include?: (provider: Provider) => boolean, includeLastConfirmed?: boolean) => Catalog;
-  refreshPickerPools?: (providers: readonly Provider[]) => Promise<void>;
+  refreshPickerPools?: (providers: readonly Provider[], options: ConnectionReadOptions) => Promise<void>;
   /** 连接状态判定器。 */
   connection: ProviderConnectionReaders;
   /**
@@ -155,6 +164,8 @@ export interface ProviderServiceDeps {
 }
 
 export interface ProviderService {
+  /** Host-only readiness operation; may wait for discovery without claiming credentials. */
+  discoverProviders?: (opts?: Partial<ProviderListOptions>) => Promise<ProviderView[]>;
   /**
    * 当前供应商视图（含实时连接状态）。
    *
@@ -171,18 +182,59 @@ export interface ProviderService {
   listProviders(opts?: Partial<ProviderListOptions>): Promise<ProviderView[]>;
 }
 
+/** Existing-route reads share readiness rules regardless of provider/pool presentation. */
+export async function readProvidersForSessionModelRecovery(
+  service: ProviderService,
+  getCatalog: () => Catalog,
+  providerId: string,
+  agent: AgentKind,
+): Promise<ProviderView[]> {
+  const providers = await service.listProviders({
+    allowSideEffects: false,
+    snapshotOnly: true,
+    includeMediaReadiness: false,
+    getCatalog,
+  });
+  const provider = providers.find(candidate => candidate.id === providerId);
+  if (provider?.suspended === true || (provider?.models[agent]?.length && !provider.subscriptionReadUnavailable))
+    return providers;
+  // Missing/empty/failed views cannot rule out a rename. Native readers own their
+  // TTL and in-flight work; wait for discovery before materializing the new view.
+  // Do not infer readiness from pool-management or merged-alias display metadata.
+  const catalogProvider = provider?.auth
+    ? provider
+    : getCatalog()?.providers?.find(candidate => candidate.id === providerId);
+  return (service.discoverProviders ?? service.listProviders).call(service, {
+    allowSideEffects: false,
+    includeAccountPresentation: false,
+    includeMediaReadiness: false,
+    waitForDiscovery: true,
+    getCatalog,
+    discoverySourceId: providerCatalogId(
+      catalogProvider?.auth
+        ? catalogProvider
+        : {
+            id: provider?.id ?? providerId,
+            auth: provider?.subscriptionPool ? { method: 'oauth' } : { method: 'none' },
+            ...(provider?.subscriptionPool ? { subscriptionPool: provider.subscriptionPool } : {}),
+          },
+    ),
+  });
+}
+
 /**
  * 创建供应商服务。目录每次从 `getCatalog()` 现读（active-catalog 已持有进程级单例，零额外 IO）；
  * 连接状态每次实时读（凭证变化要立即反映）。
  */
 export function createProviderService(deps: ProviderServiceDeps): ProviderService {
-  async function listProviders(opts?: Partial<ProviderListOptions>): Promise<ProviderView[]> {
+  async function readProviders(opts?: Partial<ProviderListOptions>, discovery = false): Promise<ProviderView[]> {
     const routingCatalog = Boolean(opts?.getCatalog || opts?.catalog);
     const subscriptionOptions = routingCatalog ? { includeBoundAccounts: true } : undefined;
     const readOpts: ConnectionReadOptions = {
       allowSideEffects: opts?.allowSideEffects === true && opts?.snapshotOnly !== true,
       snapshotOnly: opts?.snapshotOnly === true,
-      waitForDiscovery: opts?.waitForDiscovery === true,
+      waitForDiscovery: opts?.snapshotOnly !== true && (discovery ||
+        (opts?.allowSideEffects === true && opts?.waitForDiscovery === true)),
       ...subscriptionOptions,
     };
     const picker = opts?.picker;
@@ -218,7 +270,12 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       const implicitAgent = scope !== 'available' && scope.providerId === null ? scope.agent : undefined;
       const pools = base.providers.filter(p => include(p) && (!implicitAgent || p.agents.includes(implicitAgent))
         && (p.id === 'openai' || p.id === 'anthropic' || p.subscriptionPool !== undefined || p.auth.native === 'codex'));
-      await deps.refreshPickerPools?.(pools);
+      if (!readOpts.snapshotOnly) {
+        // Invoke now so the adapter captures this owner's scope before yielding.
+        const refresh = deps.refreshPickerPools?.(pools, readOpts);
+        if (readOpts.allowSideEffects || readOpts.waitForDiscovery) await refresh;
+        else void refresh?.catch(() => log.warn('Background picker pool refresh unavailable'));
+      }
       readOpts.pickerPoolsReady = true;
       const projected = deps.projectCatalog?.(base, false, include) ?? base;
       let providers = projected.providers.filter(include);
@@ -231,8 +288,14 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       }
       pickerCatalog = { ...projected, providers };
     }
+    // Scoped recovery must not join another native source's quota/model probe.
+    // Global provider lists omit this scope and retain their existing behavior.
+    const optionsFor = (sourceId: keyof ProviderConnectionReaders): ConnectionReadOptions =>
+      opts?.discoverySourceId !== undefined && opts.discoverySourceId !== sourceId
+        ? { ...readOpts, allowSideEffects: false, snapshotOnly: true, waitForDiscovery: false }
+        : readOpts;
     const readConnection = (id: keyof ProviderConnectionReaders) =>
-      !pickerCatalog || pickerCatalog.providers.some(p => p.id === id) ? deps.connection[id](readOpts) : false;
+      !pickerCatalog || pickerCatalog.providers.some(p => p.id === id) ? deps.connection[id](optionsFor(id)) : false;
     const [xd, anthropic, openai, xai] = await Promise.all([
       readConnection('xd'), readConnection('anthropic'), readConnection('openai'), readConnection('xai'),
     ]);
@@ -301,13 +364,13 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       );
     }
     const accountInfo = new Map<string, ProviderView['openAiAccount']>();
-    if (!readOpts.snapshotOnly && deps.openAiAccountInfo) {
+    if (!readOpts.snapshotOnly && opts?.includeAccountPresentation !== false && deps.openAiAccountInfo) {
       await Promise.all(catalog.providers.filter((p) => p.id === 'openai' || p.auth.native === 'codex').map(async (p) => {
         accountInfo.set(p.id, await deps.openAiAccountInfo!(p.id));
       }));
     }
     const subscriptionInfo = new Map<string, ProviderView['subscriptionAccount']>();
-    if (!readOpts.snapshotOnly && deps.subscriptionAccountInfo) await Promise.all(catalog.providers
+    if (!readOpts.snapshotOnly && opts?.includeAccountPresentation !== false && deps.subscriptionAccountInfo) await Promise.all(catalog.providers
       .filter(p => p.id === 'anthropic' || p.id === 'xai' || p.auth.native === 'claude' || p.auth.native === 'xai')
       .map(async p => subscriptionInfo.set(p.id, await deps.subscriptionAccountInfo!(p.id))));
     const contextLimits = deps.getModelContextLimits?.() ?? {};
@@ -345,9 +408,17 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
             unavailableSubscriptions.get(provider.id) !== undefined),
         }, connected, {}, modelAccess).map(provider => [provider.id, formatModels(provider).models] as const)
       : []);
-    return buildRegistry(catalog, connected, discoveryFailures, modelAccess).map(formatModels).map((provider) => ({
+    const icons = deps.getProviderConnectionIcons?.() ?? {};
+    return buildRegistry(catalog, connected, discoveryFailures, modelAccess).map(formatModels).map((provider) => {
+      const presentation = deps.getProviderPresentation?.(provider.id);
+      const builtinPresentation = provider.source === 'builtin' ? presentation : undefined;
+      const hasCustomName = provider.source === 'builtin'
+        ? Boolean(builtinPresentation?.name && provider.id !== 'xd')
+        : provider.source === 'user' && Boolean(presentation?.name && presentation.name === provider.name);
+      return {
       ...(subscriptionInfo.get(provider.id) ? { subscriptionAccount: subscriptionInfo.get(provider.id) } : {}),
-      ...provider, ...(provider.source === 'builtin' ? deps.getProviderPresentation?.(provider.id) ?? {} : {}), ...(accountInfo.get(provider.id) ? { openAiAccount: accountInfo.get(provider.id) } : {}),
+      ...provider, ...(builtinPresentation ?? {}), ...(hasCustomName ? { customName: true as const } : {}), ...(accountInfo.get(provider.id) ? { openAiAccount: accountInfo.get(provider.id) } : {}),
+      ...(provider.source === 'user' && Object.hasOwn(icons, provider.id) ? connectionArtworkFields(icons[provider.id]) : {}),
       ...(provider.source === 'organization' ? { logoKind: deps.getOrganizationProviderLogoKind?.(provider) } : {}),
       // Deletion disconnects first. A live binding wins over a stale removed flag if
       // restoring display preferences failed after authentication was committed.
@@ -356,7 +427,8 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
         ? { subscriptionReadUnavailable: true as const, subscriptionModelsConfirmedAt: unavailableSubscriptions.get(provider.id),
           ...(deps.subscriptionReadUnreachable?.(provider.id) ? { subscriptionReadUnreachable: true as const } : {}) } : {}),
       ...(displayModels.has(provider.id) ? { subscriptionDisplayModels: displayModels.get(provider.id) } : {}),
-    })).map(
+    };
+    }).map(
       (provider) =>
         media === undefined
           ? provider
@@ -375,5 +447,8 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
     ).map(provider => deps.projectProvider?.(provider) ?? provider).concat(autoSourceIdentities);
   }
 
-  return { listProviders };
+  return {
+    listProviders: opts => readProviders(opts),
+    discoverProviders: opts => readProviders(opts, true),
+  };
 }

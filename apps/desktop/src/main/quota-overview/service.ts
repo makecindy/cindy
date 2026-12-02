@@ -49,6 +49,10 @@ import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i1
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
+import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
+import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
+import { onProviderPresentationChanged } from '../maker-host/provider-presentation-store.js';
+import { onPluginEngineAccountsChanged, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
@@ -62,6 +66,7 @@ import {
   triggerXaiSubscriptionUsageRefresh,
 } from '../maker-ipc/usage.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
+import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
@@ -100,6 +105,10 @@ const STALE_FOLLOW_UP_MS = 3_000;
 const STALE_FOLLOW_UP_MAX = 5;
 const BALANCE_FRESH_WHILE_OPEN_MS = 60_000;
 const BALANCE_FRESH_WHILE_CLOSED_MS = 10 * 60_000;
+/** Exponential backoff for failed balance/quota reads so rebuild bursts do not hammer an unavailable server. */
+const BALANCE_BACKOFF_BASE_MS = 30_000;
+const BALANCE_BACKOFF_MAX_MS = BALANCE_FRESH_WHILE_CLOSED_MS;
+const BALANCE_BACKOFF_JITTER_RATIO = 0.2;
 const BALANCE_TIMEOUT_MS = 20_000;
 /**
  * Usage history keeps a single cache slot, and the two device ranges evict each other, so
@@ -155,6 +164,13 @@ interface BalanceCache {
   fetchedAtMs: number;
 }
 
+interface BalanceBackoff {
+  /** Account, realm and endpoint the cooldown belongs to; any switch clears it immediately. */
+  accountKey: string;
+  failures: number;
+  retryAtMs: number;
+}
+
 interface TimedCache<T> {
   /** Data owner the reading belongs to; another owner invalidates it. */
   ownerId: string | null;
@@ -173,6 +189,7 @@ export class QuotaOverviewService {
   private lastBuild: QuotaOverviewBuild | null = null;
   private readonly listeners = new Set<BuildListener>();
   private balance: BalanceCache | null = null;
+  private balanceBackoff: BalanceBackoff | null = null;
   private readonly balanceInFlight = new OwnedInFlight<MenubarBalanceReading | null>();
   private readonly usageCache = new Map<MenubarUsageScope, UsageCacheEntry>();
   private usageOwnerId: string | null = null;
@@ -329,9 +346,10 @@ export class QuotaOverviewService {
           if (provider.subscriptionPoolAlias || provider.subscriptionPool || provider.subscriptionAccountPool
             || (isSubscriptionProvider(provider.id) && readPool(provider.id))) continue;
           const kind = providerWeeklyQuotaSource(provider);
-          if (kind === 'codex') triggerCodexAccountUsageRefresh(provider.id);
-          else if (kind === 'claude') triggerClaudeSubscriptionUsageRefresh(provider.id);
-          else if (kind === 'xai') triggerXaiSubscriptionUsageRefresh(provider.id);
+          const source = force ? 'manual' : 'poll';
+          if (kind === 'codex') triggerCodexAccountUsageRefresh(provider.id, { source });
+          else if (kind === 'claude') triggerClaudeSubscriptionUsageRefresh(provider.id, { source });
+          else if (kind === 'xai') triggerXaiSubscriptionUsageRefresh(provider.id, { source });
         }
       })
       .catch((error) => log.warn('quota refresh could not list providers', { error: errorMessage(error) }));
@@ -349,27 +367,38 @@ export class QuotaOverviewService {
     this.started = true;
     this.currentSettings = readMenubarSettings();
     this.usageOwnerId = getActiveAppSession().dataOwnerId;
+    const accountsChanged = () => {
+      this.accountsRevision += 1;
+      this.scheduleRebuild();
+    };
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
-      onSubscriptionAccountsChanged(() => {
-        this.accountsRevision += 1;
-        this.scheduleRebuild();
-      }),
+      onProviderPresentationChanged(() => this.scheduleRebuild(0)),
+      onActiveCatalogChanged(() => this.scheduleRebuild()),
+      onProviderDisableChange(() => this.scheduleRebuild()),
+      onSubscriptionAccountsChanged(accountsChanged),
+      onPluginEngineAccountsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
+        this.accountsRevision += 1;
         this.pluginUsage.clear();
         this.scheduleRebuild();
       }),
       observeClaudeAccountUsage(() => {
         if (!this.balanceAccountKey()?.startsWith('quota:')) return;
         this.balance = null;
+        this.balanceBackoff = null;
         this.scheduleRebuild(0);
       }),
       authManager.onAuthStateChange((state) => {
-        if (!state.isAuthenticated) this.balance = null;
+        if (!state.isAuthenticated) {
+          this.balance = null;
+          this.balanceBackoff = null;
+        }
         // Usage history belongs to the data owner; token refreshes keep the cache.
         const ownerId = getActiveAppSession().dataOwnerId;
         if (ownerId !== this.usageOwnerId) {
           this.usageOwnerId = ownerId;
+          this.balanceBackoff = null;
           this.usageCache.clear();
           this.remote = null;
           this.remoteSeen = null;
@@ -538,6 +567,7 @@ export class QuotaOverviewService {
       now: Date.now,
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       listPluginEngines: () => listPluginEngineViews(),
+      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
@@ -715,7 +745,9 @@ export class QuotaOverviewService {
     }
     const readOwner = `${ownerId ?? ''}:${force ? 'force' : 'cached'}`;
     try {
-      const value = await inFlight.run(readOwner, () => readPluginHarnessUsage(key));
+      const value = await inFlight.run(readOwner, () =>
+        force ? readPluginHarnessUsage(key, undefined, { force: true }) : readPluginHarnessUsage(key),
+      );
       if (getActiveAppSession().dataOwnerId !== ownerId) return null;
       this.pluginUsage.set(key, { ownerId, value, readAtMs: Date.now() });
       return value;
@@ -741,34 +773,78 @@ export class QuotaOverviewService {
     if (!user) return null;
     if (user.membershipKind === 'org') return auth.dataOwnerId ? `quota:cloud:${auth.dataOwnerId}:${auth.ownerGeneration}:${readClaudeAccountUsageRevision()}` : null;
     if (user.membershipKind !== 'personal') return null;
-    return `${user.id}:${CURRENT_CINDY_REGION}`;
+    return JSON.stringify([auth.dataOwnerId, auth.ownerGeneration, user.id, authManager.getActiveAuthRealm(), CURRENT_CINDY_REGION,
+      getClientEndpoint('modelAccessApiBaseUrl')]);
   }
 
   private async readBalance(force: boolean, nowMs: number): Promise<MenubarBalanceReading | null> {
     const accountKey = this.balanceAccountKey();
     if (!accountKey) {
       this.balance = null;
+      this.balanceBackoff = null;
       return null;
     }
     const cached = this.balance?.accountKey === accountKey ? this.balance : null;
     const maxAge = this.interactive ? BALANCE_FRESH_WHILE_OPEN_MS : BALANCE_FRESH_WHILE_CLOSED_MS;
     if (cached && !force && nowMs - cached.fetchedAtMs < maxAge) return cached.reading;
-    // A read still out for the previous account cannot answer for this one.
-    const read = this.balanceInFlight.run(accountKey, () =>
-      accountKey.startsWith('quota:') ? this.fetchQuota(accountKey, force) : this.fetchBalance(accountKey),
-    );
-    try {
-      const reading = await read;
-      // A sign-out or account switch while the request was out drops the result.
-      if (this.balanceAccountKey() !== accountKey) return null;
-      this.balance = { accountKey, reading, fetchedAtMs: Date.now() };
-      return reading;
-    } catch (error) {
-      if (this.balanceAccountKey() !== accountKey) return null;
-      log.warn('quota balance read failed', { error: errorMessage(error) });
-      // Keep showing the last known amount; its "updated" time tells the age.
+    if (this.balanceBackoff && this.balanceBackoff.accountKey !== accountKey) {
+      this.balanceBackoff = null;
+    }
+    if (!force && this.balanceBackoff && nowMs < this.balanceBackoff.retryAtMs) {
       return cached?.reading ?? null;
     }
+    // A read still out for the previous account cannot answer for this one.
+    // Cache and backoff updates run inside single-flight so concurrent waiters record one attempt.
+    return await this.balanceInFlight.run(accountKey, async () => {
+      try {
+        const reading = accountKey.startsWith('quota:')
+          ? await this.fetchQuota(accountKey, force)
+          : await this.fetchBalance(accountKey);
+        // A sign-out or account switch while the request was out drops the result.
+        if (this.balanceAccountKey() !== accountKey) return null;
+        this.balance = { accountKey, reading, fetchedAtMs: Date.now() };
+        this.balanceBackoff = null;
+        return reading;
+      } catch (error) {
+        if (this.balanceAccountKey() !== accountKey) return null;
+        const retryAtMs = this.recordBalanceFailure(accountKey, error);
+        log.warn('quota balance read failed', {
+          error: errorMessage(error),
+          retryInMs: Math.max(0, retryAtMs - Date.now()),
+        });
+        // Keep showing the last known amount; its "updated" time tells the age.
+        return this.balance?.accountKey === accountKey ? this.balance.reading : null;
+      }
+    });
+  }
+
+  private recordBalanceFailure(accountKey: string, error: unknown): number {
+    const nowMs = Date.now();
+    const existing = this.balanceBackoff?.accountKey === accountKey ? this.balanceBackoff : null;
+    const serverRetryAt =
+      error && typeof error === 'object' && typeof (error as { retryAt?: unknown }).retryAt === 'number'
+      && Number.isFinite((error as { retryAt: number }).retryAt)
+        ? (error as { retryAt: number }).retryAt
+        : 0;
+    // A read rejected locally by the shared Retry-After gate never hit the server;
+    // keep waiting for its deadline without escalating the exponential failure counter.
+    if (isCreditUsageTransportGated(error)) {
+      const retryAtMs = Math.max(existing?.retryAtMs ?? 0, serverRetryAt);
+      if (retryAtMs > nowMs) {
+        this.balanceBackoff = { accountKey, failures: existing?.failures ?? 0, retryAtMs };
+      }
+      return retryAtMs;
+    }
+    const failures = (existing?.failures ?? 0) + 1;
+    const baseDelay = Math.min(
+      BALANCE_BACKOFF_MAX_MS,
+      BALANCE_BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 10),
+    );
+    const jitterUnit = Math.min(Math.max(Math.random(), 0), 1);
+    const localRetryAtMs = nowMs + baseDelay + Math.round(baseDelay * BALANCE_BACKOFF_JITTER_RATIO * jitterUnit);
+    const retryAtMs = Math.max(localRetryAtMs, serverRetryAt);
+    this.balanceBackoff = { accountKey, failures, retryAtMs };
+    return retryAtMs;
   }
 
   /** The gateway's period quota; the same reading Settings shows, refreshed through its throttle. */
@@ -813,6 +889,8 @@ export class QuotaOverviewService {
         pools = totals.reduce((sum, total) => sum + Number(total), 0);
       }
     } catch (error) {
+      if (this.balanceAccountKey() !== accountKey) return null;
+      if (!shouldFallbackToLegacyBalance(error)) throw error;
       log.info('credit usage unavailable, falling back to balance', { error: errorMessage(error) });
       const balance = projectModelAccessBalance(await serverApiFetch<unknown>('/api/model-access/balance', options));
       available = Number(balance.available);
@@ -911,6 +989,25 @@ function nearestPromoExpiry(usage: ModelAccessCreditUsage, nowMs: number): Menub
     if (!nearest || expiresAtMs < nearest.expiresAtMs) nearest = { amount, expiresAtMs };
   }
   return nearest;
+}
+
+/**
+ * Only fall back to legacy `/api/model-access/balance` when `/credit-usage` is genuinely
+ * unsupported by an older server (404 / 405 / 501). Never fall back on 429, 5xx (such as 503),
+ * auth/precondition failures, or network/timeout errors — those hit the same server and would
+ * double load during outages or deploys.
+ */
+function shouldFallbackToLegacyBalance(error: unknown): boolean {
+  if (isCreditUsageRateLimited(error)) return false;
+  if (!error || typeof error !== 'object') return false;
+  const row = error as { statusCode?: unknown; httpStatus?: unknown };
+  const status =
+    typeof row.statusCode === 'number'
+      ? row.statusCode
+      : typeof row.httpStatus === 'number'
+        ? row.httpStatus
+        : null;
+  return status === 404 || status === 405 || status === 501;
 }
 
 function errorMessage(error: unknown): string {

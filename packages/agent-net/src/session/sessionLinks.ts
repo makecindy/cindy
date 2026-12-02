@@ -14,7 +14,7 @@ import {
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
-  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
+  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
@@ -30,13 +30,25 @@ export function agentNetSessionLane(channel: string, background?: boolean): Sess
   const priority = resolveInvokePriority(channel, background);
   return priority === 'interactive' ? 'control' : priority === 'background' ? 'background' : 'normal';
 }
+const REMOTE_DESKTOP_CONTROL_OPS = new Set([
+  'capabilities',
+  'screens',
+  'permissions',
+  'start',
+  'offer',
+  'ice',
+  'heartbeat',
+  'input',
+  'stop',
+]);
 /**
- * 按单条请求改通道（不改的返回 undefined，按通道走 agentNetSessionLane）。远程桌面的续租心跳、键鼠输入（WebRTC 输入通道不通时的兜底）
- * 和停止很小、等不起：走控制通道，不排在任务列表、历史页后面（会话方案第 3 节：续租 P0、输入 P1）。同一通道的截图、SDP 照旧走普通通道。
+ * 按单条请求改通道（不改的返回 undefined，按通道走 agentNetSessionLane）。远程桌面的建链信令（capabilities/screens/permissions/start/offer/ice）、
+ * 续租心跳、键鼠输入（WebRTC 输入通道不通时的兜底）和停止都很小、等不起：走控制通道，不排在任务列表、历史页或大响应后面。
+ * 同一通道的截图（frame）与剪贴板正文照旧走普通通道。
  */
 export function agentNetRequestLane(channel: string, args: unknown[] | undefined): SessionLane | undefined {
   const op = (args?.[0] as { op?: unknown } | undefined)?.op;
-  return (channel === REMOTE_DESKTOP_CHANNEL && (op === 'heartbeat' || op === 'input' || op === 'stop'))
+  return (channel === REMOTE_DESKTOP_CHANNEL && typeof op === 'string' && REMOTE_DESKTOP_CONTROL_OPS.has(op))
     || resolveInvokePriority(channel, undefined, args) === 'interactive' ? 'control' : undefined;
 }
 type FrameHandler = (env: Envelope) => unknown | Promise<unknown>;
@@ -62,6 +74,12 @@ const SESSION_GRACE_MAX_MS = 1500;
 const RELAY_SESSION_GRACE_MAX_MS = 4000;
 /** 被控端记着的「经会话来、还没回结果」的请求 id 上限；超过时丢掉最早的（它的结果改走 Device Link，对端按 id 配不上而丢弃）。 */
 const MAX_TRACKED_REQUESTS = 4096;
+/** 被控端记着的「待回复的入站 link-open」上限；并发建链时按 requestId 精确匹配，避免后一个覆盖前一个的去重代次与字典声明。 */
+const MAX_TRACKED_OFFERS = 16;
+/** 底层连接无缝换代（SESSION_REPLACED）后，等待新会话就绪的宽限期；超时仍无新会话才按真正离线通知上层。 */
+const SESSION_REPLACE_GRACE_MS = 5_000;
+/** 底层连接无缝换代（SESSION_REPLACED）期间，在途幂等读等待新会话重开并安全重试一次的上限。 */
+const READ_REPLACE_WAIT_MS = 5_000;
 /** 和 Device Link 一样（client.ts SLOW_REQUEST_WARN_MS）：请求超过这么久（加上通道本来就要挂起的时长）记一条慢请求。 */
 const SLOW_REQUEST_LOG_MS = 1_000;
 /**
@@ -139,8 +157,8 @@ interface PeerState {
   outboundLost: boolean;
   outboundClosed: boolean;
   inbound: boolean;
-  /** 对端控制本机时最近一次 link-open 的 id 与它声明的能力。 */
-  offer: { id: string; capabilities: string[]; resumeOnly: boolean } | null;
+  /** 对端控制本机时待回复的 link-open（按 requestId 索引，避免并发建链互相覆盖 resumeOnly / 推送字典）。 */
+  offers: Map<string, { capabilities: string[]; resumeOnly: boolean }>;
   pushDictionary: number | undefined;
   githubRead: boolean;
   pendingInvokes: number;
@@ -155,11 +173,23 @@ interface PeerState {
   /** 本机正在会话上建的控制链路：对端关链（拒绝、撤权）时用它马上结束，不等超时。 */
   opening?: { session: SessionHandle; offer: string | undefined; timeout: number; result: Promise<LinkAcceptPayload> };
   refuseOpen: ((error: DeviceLinkError) => void) | null;
+  /**
+   * 底层会话无缝替换（`SESSION_REPLACED`）期间尚未结清的离线义务：只有受影响的出/入站控制链路实际恢复、
+   * 显式关闭或明确移交 Device Link 才解除；若在链路恢复前宽限期满或新会话再次真实断线，沿用原代次结算一次 offline。
+   */
+  pendingReplaceOffline: {
+    timer: ReturnType<typeof setTimeout>;
+    generation: number;
+    connectionEpoch: number;
+    startedAt: number;
+    hadOutbound: boolean;
+    hadInbound: boolean;
+  } | null;
 }
 
 const transportFailure: Record<string, DeviceLinkErrorCode> = {
   NOT_SENT: 'LINK_NOT_OPEN', INVOKE_TIMEOUT: 'INVOKE_TIMEOUT', LINK_TIMEOUT: 'INVOKE_TIMEOUT', DEVICE_OFFLINE: 'DEVICE_OFFLINE',
-  PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE', UNAUTHORIZED: 'ACCESS_REVOKED',
+  SESSION_REPLACED: 'DEVICE_OFFLINE', PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE', UNAUTHORIZED: 'ACCESS_REVOKED',
 };
 
 function toDeviceLinkError(code: string, message: string): DeviceLinkError {
@@ -208,6 +238,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly historyViewDelta = new HistoryViewDeltaCache();
   /** 正等着会话就绪的对端：同一个对端的等待共用一个，按到达顺序放行。 */
   private readonly sessionWaits = new Map<string, { promise: Promise<void>; dialing?: boolean; release(): void; until(ms: number): void }>();
+  /** 本进程内已成功建立过 Agent-Net 会话的对端：重连时给予完整中转宽限，避免蜂窝/换网 2～3 秒拨号期间误回退到旧单流 Device Link。 */
+  private readonly sessionCapablePeers = new Set<string>();
   /** 在途请求在等这个对端的控制链路在新会话上重开（awaitReopened）；链路状态一变就各自复查。 */
   private readonly reopenWaiters = new Map<string, Set<() => void>>();
   private readonly streamIds = new WeakMap<SessionHandle, string>();
@@ -231,8 +263,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   /** 本机对这个对端的控制链路正走会话（建链中或已建好）。 */
   ownsOutbound(deviceId: string): boolean { return this.peers.get(deviceId)?.outbound !== undefined && this.peers.get(deviceId)!.outbound !== 'idle'; }
   /** 对端对本机的控制链路走会话（已接受，或 link-open 正等本机回答）。 */
-  ownsInbound(deviceId: string): boolean { const peer = this.peers.get(deviceId); return !!peer && (peer.inbound || peer.offer !== null); }
-  ownsLinkOpen(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.offer?.id === requestId; }
+  ownsInbound(deviceId: string): boolean { const peer = this.peers.get(deviceId); return !!peer && (peer.inbound || peer.offers.size > 0); }
+  ownsLinkOpen(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.offers.has(requestId) === true; }
   ownsRequest(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.requests.has(requestId) === true; }
   /** 这个对端最近用过会话（链路状态以这里为准）。 */
   knows(deviceId: string): boolean { return this.ownsOutbound(deviceId) || this.ownsInbound(deviceId) || this.peers.get(deviceId)?.outboundLost === true; }
@@ -261,6 +293,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   noteDeviceLinkLink(deviceId: string, direction: 'outbound' | 'inbound'): void {
     const peer = this.peers.get(deviceId);
     if (!peer) return;
+    this.clearReplaceGrace(peer);
     peer.linkOnSession = false;
     if (direction === 'outbound') { peer.outboundLost = false; peer.outboundClosed = false; this.notifyReopen(deviceId); }
   }
@@ -306,7 +339,29 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    */
   async openAttested(dst: string, payload: unknown, timeoutMs: number | undefined,
     primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> {
-    if (this.stopped || isScopedPeer(dst)) return primary();
+    if (this.stopped) return primary();
+    if (isScopedPeer(dst)) {
+      const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
+      const deadline = performance.now() + waitMs;
+      while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
+        if (this.options.agentNetPeer?.(dst) !== 'online') break;
+        if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        if (this.options.connect && this.options.connectedAt?.(dst) == null) {
+          await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining), remaining);
+          if (this.available(dst) || this.stopped) break;
+          if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+          const afterConnect = deadline - performance.now();
+          if (afterConnect > 0) await this.awaitSession(dst, Math.min(150, afterConnect));
+        } else {
+          await this.awaitSession(dst, Math.min(100, remaining));
+        }
+      }
+      if (!this.available(dst)) return primary();
+      this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
+      return this.openLink(dst, payload, timeoutMs);
+    }
     const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
     const deadline = performance.now() + waitMs;
     while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
@@ -325,7 +380,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 又拨 3 秒，共 6 秒）。拨不了（对方刚下线）立即放行；连上了却没有会话的旧版对端，只等连接后的那段宽限期。
    */
   private connectFirst(deviceId: string): Promise<void> {
-    const wait = this.awaitSession(deviceId, SESSION_GRACE_MAX_MS);
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
     current.dialing = true;
@@ -341,19 +397,23 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 还没连着对方电脑时：先连上（受邀者按需拨号，同账号对方此刻在线才拨），连上后会话还没到就再等一小段（sessionPendingMs）。
    * 连不上、对方不在线、对方是旧版（连上了但不宣告会话）都按时放行，由调用方照旧走 Device Link；拨号本来也是 Device Link 那条路要等的。
    */
-  async prepareSession(deviceId: string): Promise<void> {
+  async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS, totalBudgetMs?: number): Promise<void> {
     if (this.stopped || this.available(deviceId) || !this.options.connect) return;
+    const deadline = totalBudgetMs === undefined ? undefined : performance.now() + Math.max(0, totalBudgetMs);
+    const dialBudget = deadline === undefined ? connectWaitMs : Math.min(connectWaitMs, Math.max(0, deadline - performance.now()));
+    if (dialBudget <= 0) return;
     let connected = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       connected = await Promise.race([this.options.connect(deviceId),
         new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), CONNECT_WAIT_MS);
+          timer = setTimeout(() => resolve(false), Math.max(0, dialBudget));
           (timer as { unref?: () => void }).unref?.();
         })]);
     } catch { return; } finally { clearTimeout(timer); }
     if (!connected || this.stopped || this.available(deviceId)) return;
-    const wait = this.sessionPendingMs(deviceId);
+    const pending = this.sessionPendingMs(deviceId);
+    const wait = deadline === undefined ? pending : Math.min(pending, Math.max(0, deadline - performance.now()));
     if (wait > 0) await this.awaitSession(deviceId, wait);
   }
 
@@ -377,7 +437,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   /** 交给 socket.useSessions 的每个对端的处理者。 */
   handlers(deviceId: string): SessionHandlers {
+    this.sessionCapablePeers.add(deviceId);
     this.options.log.info(`agent-net session ready peer=${shortDeviceRef(deviceId)}`);
+    // 注意：这里仅表示新传输会话就绪，控制链路尚未重开/重新接受，不得提前清掉 pendingReplaceOffline；
+    // 只有控制链路实际恢复（openOnSession / sendLinkAccept）或显式关链/移交后才解除该离线义务。
     // 处理者在会话登记到连接上之前取走；等登记完（这一轮同步代码之后）再放行等着的建链与调用。
     const waiting = this.sessionWaits.get(deviceId);
     if (waiting) queueMicrotask(waiting.release);
@@ -408,20 +471,43 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   async openLink(dst: string, payload: unknown, timeoutMs?: number): Promise<LinkAcceptPayload> {
     // 和 Device Link 一样：对方的 presence 说关了远程控制，马上报 REMOTE_DISABLED，不发出去等超时（2026-11-17 审查）。
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
-    const session = this.requireSession(dst);
+    this.requireSession(dst);
     const peer = this.peer(dst);
     const offer = this.withLocalCapabilities(dst, payload);
     const key = JSON.stringify(offer);
     const timeout = timeoutMs ?? this.requestTimeout();
-    const current = peer.opening;
-    if (peer.outbound === 'opening' && current?.session === session && current.offer === key && current.timeout === timeout) {
-      return current.result;
+    const deadline = performance.now() + timeout;
+    for (;;) {
+      const remaining = Math.round(deadline - performance.now());
+      if (remaining <= 0) throw new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open');
+      const session = this.requireSession(dst);
+      const current = peer.opening;
+      if (peer.outbound === 'opening' && current?.session === session && current.offer === key) {
+        // 同会话同 offer 的并发建链统一复用在途握手，避免仅因超时参数不同就撕掉正在进行的握手、放大代次翻滚。
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            current.result,
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open')), remaining);
+              (timer as { unref?: () => void }).unref?.();
+            }),
+          ]);
+        } catch (error) {
+          if (error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT'
+            && peer.opening !== current && performance.now() < deadline && this.live(dst) === session) {
+            continue;
+          }
+          throw error;
+        } finally { clearTimeout(timer); }
+      }
+      peer.refuseOpen?.(new DeviceLinkError('LINK_NOT_OPEN', 'control handshake superseded'));
+      const result = this.openOnSession(dst, peer, session, offer, remaining);
+      void result.catch(() => undefined);
+      peer.opening = { session, offer: key, timeout: remaining, result };
+      try { return await result; }
+      finally { if (peer.opening?.result === result) delete peer.opening; }
     }
-    peer.refuseOpen?.(new DeviceLinkError('LINK_NOT_OPEN', 'control handshake superseded'));
-    const result = this.openOnSession(dst, peer, session, offer, timeout);
-    peer.opening = { session, offer: key, timeout, result };
-    try { return await result; }
-    finally { if (peer.opening?.result === result) delete peer.opening; }
   }
 
   private async openOnSession(dst: string, peer: PeerState, session: SessionHandle, offer: unknown, timeout: number): Promise<LinkAcceptPayload> {
@@ -441,6 +527,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       peer.outboundLost = false;
       peer.generation += 1;
       peer.linkOnSession = true;
+      // 任一方向在新会话上成功恢复即推进了当前 peer.generation（证明对端在线），旧代次的替换离线义务随之作废；
+      // 后续若新会话真断线将按最新 peer.generation 正常结算 offline，避免旧代次覆盖新代次被 Desktop 当过期事件忽略。
+      this.clearReplaceGrace(peer);
       peer.githubRead = Array.isArray(accept.capabilities) && accept.capabilities.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1);
       const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
       const epoch = resume?.agentNetInvokeEpoch;
@@ -468,9 +557,10 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   closeLink(dst: string, reason: LinkCloseReason, direction: 'outbound' | 'inbound' = 'outbound'): void {
     const peer = this.peers.get(dst);
     if (!peer) return;
+    this.dischargeReplaceGrace(peer, direction);
     if (direction === 'inbound') {
       peer.inbound = false;
-      peer.offer = null;
+      peer.offers.clear();
       peer.requests.clear();
       if (reason !== 'transport-timeout') this.releaseInboundPeer(dst);
     } else {
@@ -489,7 +579,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
-    options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile' }): Promise<InvokeResultPayload> {
+    options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+      /** Same local-only write receipt as Device Link `invoke`: runs before the call settles once a session took its request. */
+      onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -511,6 +603,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       }
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.requestTimeout(), 30_000);
       const sentAt = performance.now();
+      let requestWritten = false;
+      const noteRequestWritten = () => {
+        if (requestWritten) return;
+        requestWritten = true;
+        try { options?.onRequestWritten?.(); } catch (error) { this.options.log.debug('agent-net session onRequestWritten callback failed', error); }
+      };
       // 跨账号对端和 Device Link 一样不用历史页增量和结果缓存（对方也不按这两样编码给受邀者的结果）。
       const scoped = isScopedPeer(dst);
       const attempt = async (fullHistory: boolean, timeout: number | undefined): Promise<Attempt> => {
@@ -544,6 +642,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           priority === 'background' || backgroundLane,
           retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
           setUnderlyingControls,
+          noteRequestWritten,
         );
         const result = transfer ? await transfer.decode(raw) : raw;
         if (transfer?.retryWithoutBase()) return { result, retry: 'remaining-budget' };
@@ -613,20 +712,22 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   // ─── 被控端 ────────────────────────────────────────────────────────────────
 
-  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
     const session = this.requireSession(dst);
     const peer = this.peer(dst);
-    const offer = peer.offer?.id === requestId ? peer.offer : null;
+    const offer = peer.offers.get(requestId) ?? null;
+    peer.offers.delete(requestId);
     const epoch = this.options.invokeEpoch?.(dst) ?? null;
     session.accept(requestId, epoch && offer?.resumeOnly ? { ...payload, agentNetInvokeEpoch: epoch, agentNetResumeOnly: true } : payload);
     peer.generation += 1;
     peer.linkOnSession = true;
     peer.inbound = true;
-    peer.offer = null;
+    this.clearReplaceGrace(peer);
     // 推送压缩只认这次 link-open 的声明；对不上（被挤掉、id 不符）时当作不支持，发明文。跨账号和 Device Link 一样不压缩。
     const accepted = offer && !isScopedPeer(dst) && !this.pushDeflateRejected.has(dst) ? acceptedPushDeflateDictionaries(offer.capabilities) : [];
     peer.pushDictionary = accepted.length > 0 ? Math.max(...accepted) : undefined;
     peer.sentAt = performance.now();
+    return false;
   }
 
   sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
@@ -707,7 +808,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.deltaBases.clear();
     this.messageReuse.clear();
     this.historyViewDelta.clear();
+    for (const peer of this.peers.values()) this.clearReplaceGrace(peer);
     this.peers.clear();
+    this.sessionCapablePeers.clear();
     for (const dst of [...this.reopenWaiters.keys()]) this.notifyReopen(dst);
   }
 
@@ -717,7 +820,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const peer = this.peer(src);
     const capabilities = isRecord(payload) && Array.isArray(payload.capabilities)
       ? payload.capabilities.filter((value): value is string => typeof value === 'string') : [];
-    peer.offer = { id, capabilities, resumeOnly: isRecord(payload) && payload.agentNetResumeOnly === true };
+    peer.offers.set(id, { capabilities, resumeOnly: isRecord(payload) && payload.agentNetResumeOnly === true });
+    if (peer.offers.size > MAX_TRACKED_OFFERS) peer.offers.delete(peer.offers.keys().next().value!);
     peer.receivedAt = performance.now();
     return this.emit({ v: PROTOCOL_VERSION, kind: 'link-open', id, src, dst: this.options.selfDeviceId() ?? undefined, payload } as Envelope);
   }
@@ -759,6 +863,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (decoded !== push.payload) push = { ...push, payload: decoded };
     this.messageReuse.receive(src, push.channel, decoded);
     this.historyViewDelta.receive(src, push.channel, decoded);
+    this.listingReadCoalescer.onSourcePush(src, push.channel);
     const peer = this.peers.get(src);
     if (peer) peer.receivedAt = performance.now();
     return this.emit({ v: PROTOCOL_VERSION, kind: 'push', src, dst: this.options.selfDeviceId() ?? undefined, payload: push } as Envelope);
@@ -768,7 +873,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private receiveClose(src: string, reason: string): void | Promise<void> {
     const peer = this.peers.get(src);
     if (peer) {
-      peer.offer = null;
+      this.clearReplaceGrace(peer);
+      peer.offers.clear();
       if (reason !== 'transport-timeout') {
         // 和 Device Link 收到 link-close 一样，本机还在等的建链马上失败：撤权报 ACCESS_REVOKED，其余报 LINK_NOT_OPEN
         // （2026-11-17 审查：会话上要等满超时，期间界面一直在连接中）。
@@ -795,12 +901,19 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     catch (error) { this.options.log.error('session closed handler threw', error); }
     const peer = this.peers.get(src);
     if (!peer) return;
-    const hadLink = peer.outbound !== 'idle' || peer.inbound;
+    const pendingOffline = peer.pendingReplaceOffline;
+    this.clearReplaceGrace(peer);
+    const hadCurrentLink = peer.outbound !== 'idle' || peer.inbound;
+    const hadOutbound = peer.outbound !== 'idle' || !!pendingOffline?.hadOutbound;
+    const hadInbound = peer.inbound || !!pendingOffline?.hadInbound;
+    const hadLink = hadOutbound || hadInbound;
+    const effectiveGeneration = hadCurrentLink ? peer.generation : (pendingOffline?.generation ?? peer.generation);
+    const effectiveEpoch = hadCurrentLink ? this.options.connectionEpoch(src) : (pendingOffline?.connectionEpoch ?? this.options.connectionEpoch(src));
     this.options.log.info(`agent-net session closed peer=${shortDeviceRef(src)} code=${code} hadLink=${hadLink}`);
     if (peer.outbound !== 'idle') peer.outboundLost = !peer.outboundClosed;
     peer.outbound = 'idle';
     peer.inbound = false;
-    peer.offer = null;
+    peer.offers.clear();
     peer.requests.clear();
     // 跨账号：分享连接是用到时才拨的，会话不会自己回来。有请求在等续传（request）时马上请业务重开（重开循环会先连上对方电脑）。
     if (isScopedPeer(src) && peer.outboundLost && peer.pendingInvokes > 0 && this.options.reopenLink && !this.stopped) {
@@ -809,14 +922,43 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         try { this.options.reopenLink?.(src); } catch (error) { this.options.log.error('session link reopen threw', error); }
       });
     }
-    const offlineError = new DeviceLinkError('DEVICE_OFFLINE', `Agent-Net session ${code}`);
-    this.listingReadCoalescer.cancelPeer(src, offlineError);
-    this.scheduler.cancel(src, offlineError);
-    if (!hadLink || this.stopped) return;
-    const change: DeviceLinkPeerRouteStateChanged = { deviceId: src, state: 'offline', connectionEpoch: this.options.connectionEpoch(src), linkGeneration: peer.generation };
-    for (const cb of this.routeHandlers) {
-      try { cb(change); } catch (error) { this.options.log.error('peer route state handler threw', error); }
+    const emitOffline = (generation: number, connectionEpoch: number) => {
+      const offlineError = new DeviceLinkError('DEVICE_OFFLINE', `Agent-Net session ${code}`);
+      this.listingReadCoalescer.cancelPeer(src, offlineError);
+      this.scheduler.cancel(src, offlineError);
+      if (!hadLink || this.stopped) return;
+      const change: DeviceLinkPeerRouteStateChanged = { deviceId: src, state: 'offline', connectionEpoch, linkGeneration: generation };
+      for (const cb of this.routeHandlers) {
+        try { cb(change); } catch (error) { this.options.log.error('peer route state handler threw', error); }
+      }
+    };
+    // 无缝通道替换（adopt() 已换上新连接）：对端并不离线，不立刻闪烁 offline / 拆掉订阅和队列；
+    // 保留尚未结清的离线义务（受限于首次替换起 5s 总宽限），待受影响的控制链路真正恢复才解除；
+    // 若在恢复前新会话再次真断或宽限期满，则沿用原代次补发一次 offline，绝不丢失离线通知。
+    if (code === 'SESSION_REPLACED' && !this.stopped) {
+      if (hadLink) {
+        const startedAt = pendingOffline?.startedAt ?? performance.now();
+        const remainingGraceMs = Math.max(1, Math.round(SESSION_REPLACE_GRACE_MS - (performance.now() - startedAt)));
+        const timer = setTimeout(() => {
+          const current = peer.pendingReplaceOffline;
+          if (!current || current.timer !== timer) return;
+          peer.pendingReplaceOffline = null;
+          if (this.stopped || this.peers.get(src) !== peer) return;
+          emitOffline(current.generation, current.connectionEpoch);
+        }, remainingGraceMs);
+        (timer as { unref?: () => void }).unref?.();
+        peer.pendingReplaceOffline = {
+          timer,
+          generation: effectiveGeneration,
+          connectionEpoch: effectiveEpoch,
+          startedAt,
+          hadOutbound,
+          hadInbound,
+        };
+      }
+      return;
     }
+    emitOffline(effectiveGeneration, effectiveEpoch);
   }
 
   // ─── 内部 ──────────────────────────────────────────────────────────────────
@@ -835,6 +977,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     background?: boolean,
     onDispatched?: () => void,
     setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
+    /** The caller's write receipt (see `invoke` `onRequestWritten`). */
+    onWritten?: () => void,
   ): Promise<InvokeResultPayload> {
     let session = this.live(dst);
     if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
@@ -843,47 +987,93 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const deadline = performance.now() + (timeoutMs ?? this.requestTimeout());
     // 只在对方说了它的去重记忆是哪一份时才续：重开后那份没变（没重启、没清空）才再发，免得它已经忘了这次请求、再执行一遍。
     const hostEpoch = peer.hostInvokeEpoch;
-    const continuable = hostEpoch !== null && !isPeerResetRetryableInvoke(channel, args) && !isFilePeerStreamTransfer({ channel, args });
-    const id = newSessionRequestId();
+    const voiceOp = channel === DL_VOICE_CALL_CHANNEL ? (args?.[0] as { op?: unknown } | undefined)?.op : undefined;
+    const isEphemeralVoiceFrame = voiceOp === 'audio' || voiceOp === 'ping';
+    const idempotentRead = isPeerResetRetryableInvoke(channel, args);
+    const continuable = hostEpoch !== null
+      && !idempotentRead
+      && !isFilePeerStreamTransfer({ channel, args })
+      && !isEphemeralVoiceFrame;
+    let id = newSessionRequestId();
     const lane = agentNetRequestLane(channel, args);
     peer.pendingInvokes += 1;
     peer.sentAt = performance.now();
     const startedAt = peer.sentAt;
     let attempts = 0;
+    let cancelledByCaller = false;
     let outcome: SessionResult = { ok: false, error: { code: 'NOT_SENT', message: 'not sent' } };
     try {
       for (let attempt = 0; ; attempt++) {
         attempts = attempt + 1;
         const generation = peer.generation;
         if (attempt === 0) onDispatched?.();
-        const activeSession = session;
+        const activeSession: SessionHandle = session;
+        const resumeOnlyReplay = attempt > 0 && continuable;
         const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
           // 幂等读不排在之前因为太大改走后台通道的请求后面；写照原来的先后（lanes.ts）。
-          unordered: isPeerResetRetryableInvoke(channel, args),
-          ...(lane ? { lane } : {}), ...(attempt > 0 ? { extra: { ...extra, agentNetResumeOnly: true } }
+          unordered: idempotentRead,
+          ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
             : Object.keys(extra).length ? { extra } : {}) });
         // SessionPeer owns the wire timeout and extends it while the body stream progresses.
         setUnderlyingControls?.({
-          cancel: () => activeSession.cancelRequest(id),
+          cancel: () => {
+            cancelledByCaller = true;
+            activeSession.cancelRequest(id);
+          },
           isInFlight: () => true,
           sharesProgressTimeout: true,
         });
-        outcome = await pending;
-        if (attempt > 0 && outcome.ok) {
+        // A handle that throws instead of answering may already have handed the request to the peer.
+        try { outcome = await pending; } catch (error) { onWritten?.(); throw error; }
+        // Only NOT_SENT proves the session never took the request; anything else may have reached the peer.
+        if (outcome.ok || outcome.error.code !== 'NOT_SENT') onWritten?.();
+        if (resumeOnlyReplay && outcome.ok) {
           const result = outcome.result as InvokeResultPayload;
           if (result?.ok === false && result.error?.code === 'INVOKE_TIMEOUT') {
             outcome = { ok: false, error: { code: 'INVOKE_TIMEOUT', message: result.error.message } };
           }
         }
-        if (outcome.ok || outcome.error.code !== 'DEVICE_OFFLINE' || !continuable) break;
-        const next = await this.awaitReopened(dst, generation, deadline);
-        if (!next) break;
-        if (peer.hostInvokeEpoch !== hostEpoch) {
-          this.options.log.info(`agent-net session request not sent again: the peer no longer remembers it peer=${shortDeviceRef(dst)}`);
-          break;
+        if (outcome.ok || cancelledByCaller) break;
+        const lost = outcome.error.code === 'DEVICE_OFFLINE' || outcome.error.code === 'SESSION_REPLACED';
+        if (lost && continuable) {
+          const next = await this.awaitReopened(dst, generation, deadline);
+          if (!next || cancelledByCaller) break;
+          if (peer.hostInvokeEpoch !== hostEpoch) {
+            this.options.log.info(`agent-net session request not sent again: the peer no longer remembers it peer=${shortDeviceRef(dst)}`);
+            break;
+          }
+          session = next;
+          this.options.log.info(`agent-net session request sent again on the re-opened link peer=${shortDeviceRef(dst)} attempt=${attempt + 2}`);
+          continue;
         }
-        session = next;
-        this.options.log.info(`agent-net session request sent again on the re-opened link peer=${shortDeviceRef(dst)} attempt=${attempt + 2}`);
+        // 底层连接无缝换代（SESSION_REPLACED）：在途幂等读在有界宽限内等新会话/重开完成后以新请求号安全重试一次，
+        // 避免并发只读瞬间集体报错 PEER_RESET 并引发控制链路重建风暴；真正断线（DEVICE_OFFLINE）仍按原语义快败。
+        if (outcome.error.code === 'SESSION_REPLACED' && idempotentRead && attempt === 0) {
+          if (!isScopedPeer(dst) && isPeerResetRetryableReadChannel(channel)) {
+            this.retiredReadInvokes.note(dst, id);
+          }
+          const readDeadline = Math.min(deadline, performance.now() + READ_REPLACE_WAIT_MS);
+          let next: SessionHandle | null = null;
+          if (peer.outboundLost && this.options.reopenLink) {
+            next = await this.awaitReopened(dst, generation, readDeadline);
+          } else {
+            const currentLive = this.live(dst);
+            if (currentLive && currentLive !== activeSession) {
+              next = currentLive;
+            } else {
+              const remaining = readDeadline - performance.now();
+              if (remaining > 0) await this.awaitSession(dst, remaining);
+              const candidate = this.live(dst);
+              if (candidate && candidate !== activeSession && !this.stopped && !peer.outboundClosed) next = candidate;
+            }
+          }
+          if (!next || cancelledByCaller || this.stopped || peer.outboundClosed || performance.now() >= deadline) break;
+          id = newSessionRequestId();
+          session = next;
+          this.options.log.debug(`agent-net session idempotent read retried after session replacement peer=${shortDeviceRef(dst)} channel=${diagnosticChannel(channel)}`);
+          continue;
+        }
+        break;
       }
     } finally {
       peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
@@ -891,12 +1081,13 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     }
     if (!outcome.ok) {
       const code = outcome.error.code;
-      if (code !== 'NOT_SENT' && (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE')
+      const lost = code === 'DEVICE_OFFLINE' || code === 'SESSION_REPLACED';
+      if (code !== 'NOT_SENT' && (code === 'INVOKE_TIMEOUT' || lost)
         && !isScopedPeer(dst) && isPeerResetRetryableReadChannel(channel)) {
         this.retiredReadInvokes.note(dst, id);
       }
       // 没写出去（NOT_SENT）可以放心重开再发；写出去以后丢了，只有幂等读和 Device Link 一样报 PEER_RESET 让业务重读一次。
-      const error = code === 'DEVICE_OFFLINE' && isPeerResetRetryableInvoke(channel, args)
+      const error = lost && idempotentRead
         ? new DeviceLinkError('PEER_RESET', `Agent-Net session lost: ${outcome.error.message}`)
         : toDeviceLinkError(code, outcome.error.message);
       if (code !== 'NOT_SENT') error.inFlight = true;
@@ -1019,11 +1210,29 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   private requestTimeout(): number { return this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS; }
 
+  private clearReplaceGrace(peer: PeerState): void {
+    if (peer.pendingReplaceOffline) {
+      clearTimeout(peer.pendingReplaceOffline.timer);
+      peer.pendingReplaceOffline = null;
+    }
+  }
+
+  private dischargeReplaceGrace(peer: PeerState, direction: 'outbound' | 'inbound'): void {
+    const pending = peer.pendingReplaceOffline;
+    if (!pending) return;
+    if (direction === 'outbound') pending.hadOutbound = false;
+    else pending.hadInbound = false;
+    if (!pending.hadOutbound && !pending.hadInbound) {
+      clearTimeout(pending.timer);
+      peer.pendingReplaceOffline = null;
+    }
+  }
+
   private peer(deviceId: string): PeerState {
     let peer = this.peers.get(deviceId);
     if (!peer) {
-      peer = { generation: 0, outbound: 'idle', outboundLost: false, outboundClosed: false, inbound: false, offer: null,
-        pushDictionary: undefined, githubRead: false, pendingInvokes: 0, requests: new Set(), sentAt: null, receivedAt: null, linkOnSession: false, refuseOpen: null, hostInvokeEpoch: null };
+      peer = { generation: 0, outbound: 'idle', outboundLost: false, outboundClosed: false, inbound: false, offers: new Map(),
+        pushDictionary: undefined, githubRead: false, pendingInvokes: 0, requests: new Set(), sentAt: null, receivedAt: null, linkOnSession: false, refuseOpen: null, hostInvokeEpoch: null, pendingReplaceOffline: null };
       this.peers.set(deviceId, peer);
     }
     return peer;

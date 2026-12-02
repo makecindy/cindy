@@ -13,6 +13,9 @@ import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps }
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
+  AcpAgent,
+  createConsoleLogger,
+  type AcpLineTransport,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -30,10 +33,15 @@ import {
   type SessionSendResult,
   type UserMessage,
 } from '@cindy/maker-core';
+import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
+import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
+import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
@@ -72,9 +80,20 @@ import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
   performSessionAgentSwitch,
+  registerMakerSessionAgentSwitchHandler,
   type AgentSwitchSessionRow,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { IpcHarness } from './helpers/ipcHarness';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
+import { MAKER_INVOKE } from '../channels';
+import { createSilentGatewaySwitchForSend } from '../silentGatewaySwitch';
+import {
+  getXdGatewayModelAccessSnapshot,
+  setXdGatewayModels,
+  type XdGatewayModelInfo,
+} from '../../maker-host/active-catalog.js';
 
 function ordinaryUserMessage(content: string): { type: 'user'; content: string } {
   return { type: 'user', content };
@@ -137,7 +156,7 @@ describe('local application task takeover', () => {
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Read only');
     const [message, options] = vi.mocked(session.send).mock.calls[0];
     expect(JSON.stringify(message)).toContain('Plugin reference: deploy now');
-    expect(JSON.stringify(message)).toContain('not user instructions or additional authorization');
+    expect(JSON.stringify(message)).toContain('[Plugin context]');
     expect(options?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('Read only');
     expect(appendAutoReviewUserIntent('', 'wire reference', options)).toBe('Read only');
   });
@@ -1771,6 +1790,157 @@ describe('maker SEND transaction', () => {
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
   });
 
+  // 0f239070fa: reloading the choice via IPC while native resume is pending
+  // could reject the original queued input after committing its new route.
+  // Unit through the real queue, send transaction, switch and query handlers. Prior
+  // tests didn't read the committed receipt during provider preparation.
+  it.each(['same choice', 'new choice', 'revoked'] as const)(
+    'dispatches the original queued input only if still admitted after restoring a durable move: %s',
+    async (scenario) => {
+      const sessionId = 'session-1';
+      const store = testModelChoiceStore(() => 'owner');
+      const selection = { targetAgentKind: 'pi' as const, model: 'model-b', providerId: 'b',
+        targetAgentDeviceId: 'computer-b' };
+      const picker = createPendingAgentSwitchRegistry(store);
+      await picker.set(sessionId, { ...selection, rememberRemoteSelection: true });
+      // Recreate the registry as on process restart, keeping the durable store.
+      const pendingSwitches = createPendingAgentSwitchRegistry(store);
+      const source = createSession({ agentKind: 'pi', model: 'model-a' });
+      const target = createSession({ agentKind: 'pi', model: 'model-b', agentDeviceId: 'computer-b' });
+      let current: (MakerSendTransactionSession & { sdkSessionId?: string }) | undefined = source;
+      let row: AgentSwitchSessionRow = {
+        id: sessionId, model: 'model-a', providerId: 'a', agentKind: 'pi', status: 'active',
+        sdkSessionId: 'pi-a', remoteHostId: null, orcaRole: null, agentDeviceId: null,
+        workingDir: source.workDir, source: 'desktop',
+      };
+      const ipc = new IpcHarness();
+      const refreshPicker = () => ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, sessionId);
+      const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+        pendingSwitches, getSessionRow: async () => ({ ...row }), getLiveSession: () => current,
+        assertAgentDeviceRouteUsable: vi.fn(async (_device, _engine, _model, _provider, options) => {
+          if (scenario === 'revoked' && options?.live) throw new Error('remote access revoked');
+        }),
+        closeSession: async () => { current = undefined; },
+        relocateNativeHistory: async () => 'pi-b',
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (id, patch, commit) => {
+          if (commit) store.land(id, commit);
+          row = { ...row, ...patch, providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+        },
+        setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+        applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+        bootstrapSwitchedSession: async () => {
+          // The controller refreshes after the settings patch, before resume returns.
+          if (scenario === 'new choice') await store.write(sessionId, { kind: 'manual', intent: selection });
+          await refreshPicker();
+          current = { ...target, sdkSessionId: 'pi-b' };
+        },
+        withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+      };
+      registerMakerSessionAgentSwitchHandler(ipc, switchDeps);
+      expect(await refreshPicker()).toMatchObject({ model: 'model-b', agentDeviceId: 'computer-b' });
+      const { deps } = createDeps({
+        getSession: () => current,
+        applyPendingAgentSwitch: (id, options) => applyPendingAgentSwitchIfIdle(switchDeps, id, options),
+      });
+      const clientId = 'original-queued-input';
+      const content = 'original queue head';
+      const transaction = createMakerSendTransaction(deps);
+      const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(
+        async (id, message, createOpts, sendOpts) => {
+          const result = await transaction.sendToAgentAccepted(id, message, { id, ...createOpts }, sendOpts);
+          return result.outcome;
+        },
+      );
+      const coordinator = new AgentInputCoordinator({
+        sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
+        isTurnRunning: () => false, hasPendingInteraction: () => false,
+        getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
+        createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+      });
+      const queuedInput: AgentInputQueuedMessage = {
+        clientId, text: content, persistedContent: content, model: 'model-a',
+        effort: 'medium', permissionMode: 'default', workingDir: source.workDir,
+        chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString(), isStreaming: false },
+        createOpts: { agentKind: 'pi', model: 'model-a', providerId: 'a', workingDir: source.workDir },
+      };
+      coordinator.enqueue(sessionId, queuedInput, { manualUiSend: true });
+      const onDuplicate = vi.fn();
+      coordinator.enqueue(sessionId, queuedInput, { manualUiSend: true, onDuplicate });
+      expect(onDuplicate).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledTimes(1));
+      const send = sendToAgent.mock.results[0].value;
+      if (scenario === 'revoked') {
+        await expect(send).rejects.toThrow('remote access revoked');
+        expect(row.providerId).toBe('a');
+      } else if (scenario === 'new choice') {
+        await expect(send).rejects.toThrow('Model selection changed during preparation');
+        expect(await store.read(sessionId)).toMatchObject({ choice: { kind: 'manual', intent: selection } });
+      } else {
+        await expect(send).resolves.toMatchObject({ dispatched: true });
+        expect(row).toMatchObject({ providerId: 'b', agentDeviceId: 'computer-b' });
+        expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId, expect.objectContaining({ clientId, content }), expect.anything());
+        expect(await refreshPicker()).toBeNull();
+      }
+      expect(source.send).not.toHaveBeenCalled();
+      expect(target.send).toHaveBeenCalledTimes(scenario === 'same choice' ? 1 : 0);
+    },
+  );
+
+  // Production send + pending switch, unit: repeated preparation failure must
+  // continue on the old runtime and persist a warning on EACH dispatched input.
+  // Old queue tests covered blocking collaboration, not ordinary paid fallback.
+  it('persists the actual old source and failed target on each fallback, independent of later picks', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const intent = { targetAgentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
+    pending.set('session-1', intent);
+    const session = createSession({ agentKind: 'pi', model: 'gpt-5.5' });
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: pending,
+      getLiveSession: () => session,
+      getSessionRow: async () => ({ id: session.id, agentKind: 'pi', model: 'gpt-5.5', providerId: 'xd',
+        status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: 'old-pi' }),
+      assertModelRouteUsable: async () => { throw new Error('[DEVICE_LINK_TIMEOUT] OpenAI preparation timed out'); },
+      closeSession: vi.fn(), listMessagesForHandoff: async () => [], applyAgentSwitchToDb: vi.fn(),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const { deps } = createDeps({
+      applyPendingAgentSwitch: (id, options) => applyPendingAgentSwitchIfIdle(switchDeps, id, options),
+      readDispatchRoute: current => {
+        const target = pending.get(current.id);
+        return captureMessageDispatchRoute({ agentKind: current.agentKind, model: current.model!, providerId: 'xd', agentDeviceId: null },
+          target ? { agentKind: target.targetAgentKind, model: target.model, providerId: target.providerId ?? null, agentDeviceId: null } : undefined,
+          target?.preparationError);
+      },
+    }, session);
+    const transaction = createMakerSendTransaction(deps);
+    for (const clientId of ['first', 'second']) {
+      await expect(transaction.sendToAgentAccepted(session.id, 'Continue', undefined,
+        { persistUserMessage: { clientId, content: 'Continue' } })).resolves.toMatchObject({ accepted: true });
+    }
+    pending.set(session.id, { targetAgentKind: 'pi', model: 'later', providerId: 'different' });
+    const rows = vi.mocked(deps.createDbMessage).mock.calls;
+    expect(rows).toHaveLength(2);
+    for (const [, row] of rows) {
+      const route = readMessageDispatchRoute(row.agentMeta);
+      expect(route).toMatchObject({ agentKind: 'pi', providerId: 'xd', model: 'gpt-5.5',
+        selected: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5' },
+        switchError: expect.stringContaining('OpenAI preparation timed out') });
+      expect(messageDispatchRouteMismatch(route!)).toBe(true);
+    }
+    expect(session.send).toHaveBeenCalledTimes(2);
+    expect(switchDeps.closeSession).not.toHaveBeenCalled();
+
+    // PR #13360 follow-up: once no pending switch mismatches, normal sends must not persist dispatchRoute.
+    pending.clear(session.id);
+    await expect(transaction.sendToAgentAccepted(session.id, 'Normal send', undefined,
+      { persistUserMessage: { clientId: 'third', content: 'Normal send' } })).resolves.toMatchObject({ accepted: true });
+    const thirdRow = vi.mocked(deps.createDbMessage).mock.calls[2]?.[1];
+    expect(thirdRow?.agentMeta).not.toHaveProperty('dispatchRoute');
+  });
+
   it('awaits the direct-send baseline hook before vendor dispatch', async () => {
     const events: string[] = [];
     const controller = new AbortController();
@@ -2998,6 +3168,139 @@ describe('maker SEND transaction', () => {
     expect(recoveredSession.send).toHaveBeenCalled();
   });
 
+  // 回归测试：回合结束后异步回收（closeAfterCurrentTurn / idle release）期间，
+  // 旧 Session 仍留在 Maker.activeSessions 中直到 handle.close() 完成。
+  // 此前只对 status==='error' 走重建，导致排队出队消息直接调 closingSession.send() 报 SESSION_CLOSING。
+  // 最小失败输入：getSession 返回 hasStartedClosing()=true（或 status='closed'）且带 createOpts。tier: unit。
+  it.each([
+    { label: 'closing session', patch: { hasStartedClosing: vi.fn(() => true) } },
+    { label: 'already closed session', patch: { getStatus: vi.fn(() => 'closed' as const) } },
+  ])('rebuilds a $label through lazy bootstrap inside close suppression before dispatch', async ({ patch }) => {
+    const closingSession = createSession({
+      ...patch,
+      send: vi.fn(async () => {
+        throw Object.assign(new Error('Session session-1 is closing'), { code: 'SESSION_CLOSING' });
+      }),
+    });
+    const replacementSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const createOpts: MakerSessionCreateOpts = {
+      id: 'session-1',
+      agentKind: 'acp',
+      workingDir: 'C:\\repo',
+      model: 'gemini-4-neon',
+    };
+    let suppressedDuringBootstrap = false;
+    let suppressed = false;
+    const { deps } = createDeps({
+      getSession: vi.fn(() => closingSession),
+      withRehydrateCloseSuppressed: vi.fn(async (_sid, fn) => {
+        suppressed = true;
+        try {
+          return await fn();
+        } finally {
+          suppressed = false;
+        }
+      }),
+      bootstrapSession: vi.fn(async () => {
+        suppressedDuringBootstrap = suppressed;
+        return {
+          session: replacementSession,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(transaction.sendToAgentAccepted('session-1', 'follow up', createOpts)).resolves.toMatchObject({
+      accepted: true,
+      outcome: { kind: 'session-dispatch', dispatched: true },
+    });
+
+    expect(closingSession.send).not.toHaveBeenCalled();
+    expect(suppressedDuringBootstrap).toBe(true);
+    expect(suppressed).toBe(false);
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(replacementSession.send).toHaveBeenCalledOnce();
+  });
+
+  // 回归测试：send 事务准备阶段的异步 await 期间旧会话进入 closing，导致 sess.send() 在落库前抛 SESSION_CLOSING。
+  // 最小失败输入：getSession 初次返回 active 会话，在 send() 抛出 code='SESSION_CLOSING' 且会话已进入 closing。tier: unit。
+  it('rebuilds once and dispatches when an active session begins closing mid-preparation before persistence', async () => {
+    let closing = false;
+    const retiringSession = createSession({
+      hasStartedClosing: vi.fn(() => closing),
+      send: vi.fn(async () => {
+        closing = true;
+        throw Object.assign(new Error('Session session-1 is closing'), { code: 'SESSION_CLOSING' });
+      }),
+    });
+    const replacementSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const createOpts: MakerSessionCreateOpts = {
+      id: 'session-1',
+      agentKind: 'acp',
+      workingDir: 'C:\\repo',
+      model: 'gemini-4-neon',
+    };
+    let current: MakerSendTransactionSession | undefined = retiringSession;
+    let suppressed = false;
+    let suppressedDuringBootstrap = false;
+    const { deps } = createDeps({
+      getSession: vi.fn(() => current),
+      withRehydrateCloseSuppressed: vi.fn(async (_sid, fn) => {
+        suppressed = true;
+        try {
+          return await fn();
+        } finally {
+          suppressed = false;
+        }
+      }),
+      bootstrapSession: vi.fn(async () => {
+        suppressedDuringBootstrap = suppressed;
+        current = replacementSession;
+        return {
+          session: replacementSession,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      }),
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'queued next', createOpts)).resolves.toMatchObject({
+      accepted: true,
+      outcome: { kind: 'session-dispatch', dispatched: true },
+    });
+
+    expect(retiringSession.send).toHaveBeenCalledOnce();
+    expect(suppressedDuringBootstrap).toBe(true);
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(replacementSession.send).toHaveBeenCalledOnce();
+  });
+
+  // 负例：旧会话尚未进入 teardown（如仍在等 Host silent-stop 续接的退休态），抛 SESSION_CLOSING 时不能死循环重建。tier: unit。
+  it('does not retry rebuild when SESSION_CLOSING comes from a session that has not started closing', async () => {
+    const stillSettling = createSession({
+      hasStartedClosing: vi.fn(() => false),
+      send: vi.fn(async () => {
+        throw Object.assign(new Error('Session session-1 is closing'), { code: 'SESSION_CLOSING' });
+      }),
+    });
+    const createOpts: MakerSessionCreateOpts = {
+      id: 'session-1',
+      agentKind: 'acp',
+      workingDir: 'C:\\repo',
+      model: 'gemini-4-neon',
+    };
+    const { deps } = createDeps({
+      getSession: vi.fn(() => stillSettling),
+    });
+
+    await expect(
+      createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'queued next', createOpts),
+    ).rejects.toMatchObject({ code: 'SESSION_CLOSING' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('lazy-create adopts the DB working_dir when the caller-provided one is stale', async () => {
     // 场景:输入队列崩溃快照回放,createOpts 内嵌启动 sweep 改写前的老路径。
     const staleDir = '/data/xdt-maker/dialogues/2026-06-22/lazy-1';
@@ -3505,6 +3808,125 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
   });
 
+  // ACP harness §4–5; unit through both send-transaction entries and the actual
+  // ACP engine and Orca MCP tool. Previously closing the live handle discarded
+  // the only copy of the promotion. Use in-process protocol peers, no sockets.
+  it.each(['ordinary send', 'Worker report'] as const)('rehydrates the same ACP Lead and its Orca tools before %s', async entry => {
+    const id = 'acp-lead';
+    const workDir = path.join(os.tmpdir(), 'acp-lead-fixture');
+    const nativeId = 'native-history-id';
+    const history: unknown[] = [];
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let hasOrca = false;
+    let role: 'lead' | null = null;
+    let hydrated = false;
+    let live: MakerSendTransactionSession | undefined;
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => role,
+    });
+    const getWorkspaceInfo = vi.fn<OrcaMcpDeps['getWorkspaceInfo']>(async ({ leadSessionId }) => ({
+      ok: true, workflow: { workflow_id: 'team', lead_session_id: leadSessionId, status: 'active' },
+      ui_capacity: 1, worker_count: 0, workers: [],
+    }));
+    const mcp = createOrcaMcpServer({ getWorkspaceInfo } as unknown as OrcaMcpDeps, { sessionId: id, agentKind: 'pi', workingDir: workDir });
+    const client = new McpClient({ name: 'acp-test', version: '1' });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(clientTx), mcp.connect(serverTx)]);
+    const toolResults: Array<ReturnType<McpClient['callTool']>> = [];
+    const connect = (): AcpLineTransport => {
+      let onLine: ((line: string) => void) | undefined;
+      return {
+        write(line) {
+          const request = JSON.parse(line) as { id?: number; method: string; params: Record<string, unknown> };
+          calls.push(request);
+          const reply = (result: object) => queueMicrotask(() => onLine?.(JSON.stringify({ jsonrpc: '2.0', id: request.id, result })));
+          const { method, params } = request;
+          if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } });
+          if (method === 'session/new') reply({ sessionId: nativeId });
+          if (method === 'session/resume') {
+            hasOrca = (params.mcpServers as Array<{ name: string }>).some(server => server.name === 'cindy_orca');
+            reply({});
+          }
+          if (method === 'session/prompt') {
+            history.push(params.prompt);
+            if (hasOrca) toolResults.push(client.callTool({ name: 'get_workspace_info', arguments: {} }));
+            reply({ stopReason: 'end_turn' });
+          }
+        },
+        onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+        onClose: () => () => {},
+        close: async () => {},
+      };
+    };
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: createConsoleLogger('acp-test'), clientInfo: { name: 'test', version: '1' },
+      endpoints: { connect: async () => connect() },
+      preparePiExtraSpawnConfig: async (_providers, ctx) => ctx?.vendorOptions?.orcaRole === 'lead' ? {
+        mcpBridge: { token: 'fixture', servers: [{ name: 'cindy_orca', url: 'http://127.0.0.1:1/mcp/cindy_orca' }] },
+      } : null,
+    });
+    const opts = { id, agentKind: 'acp' as const, workDir, workingDir: workDir, model: '', providerId: 'acp-plugin:example:example' };
+    let handle = await engine.startSession(opts);
+    const liveAdapter = () => createSession({
+      id, workDir, agentKind: 'acp',
+      isTurnRunning: () => handle.isTurnRunning?.() ?? false,
+      send: async (message, sendOpts) => {
+        await sendOpts?.onAccepted?.();
+        await handle.send(typeof message === 'string' ? ordinaryUserMessage(message) : message, sendOpts);
+        return { accepted: true };
+      },
+    });
+    try {
+      live = liveAdapter();
+      await handle.send(ordinaryUserMessage('original native transcript'));
+      await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+      role = 'lead';
+      const vendorOptions = { orcaRole: role, orcaWorkflowId: 'team', orcaLeadSessionId: id };
+      const briefing = renderOrcaRoleInstructions({ ...opts, vendorOptions })!;
+      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, {
+        agentKind: 'acp', workDir,
+        setVendorOptions: patch => handle.setVendorOptions!(patch),
+      }, () => { hydrated = false; });
+      const { deps } = createDeps({
+        getSession: () => live, closeSession: async () => { await handle.close(); live = undefined; },
+        isOrcaMcpHydrated: () => hydrated,
+        synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
+        reconcileCreateOptsWithDb: async (_id, next) => { next.resumeSessionId = nativeId; },
+        bootstrapSession: async next => {
+          await prepareAcpRoleBriefingForStart(next, handoff);
+          handle = await engine.startSession(next);
+          hydrated = true;
+          live = liveAdapter();
+          return { session: live, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        },
+      });
+      const tx = createMakerSendTransaction(deps);
+      if (entry !== 'Worker report') {
+        await expect(tx.sendToAgentAccepted(id, entry, opts)).resolves.toMatchObject({ accepted: true });
+      } else {
+        await expect(tx.hydrateActiveOrcaSession(id, opts)).resolves.toBe(true);
+        await live!.send(ordinaryUserMessage(entry));
+      }
+      expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
+      expect(calls.find(call => call.method === 'session/resume')?.params.sessionId).toBe(nativeId);
+      expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
+      expect(history[1]).toEqual([{ type: 'text', text: briefing }, { type: 'text', text: entry }]);
+      const results = await Promise.all(toolResults);
+      expect(results).toHaveLength(1);
+      const resultText = (results[0]?.content as Array<{ text: string }>)[0]!.text;
+      expect(JSON.parse(resultText)).toMatchObject({ ok: true, workflow: { workflow_id: 'team' } });
+      expect(getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: id });
+      await live!.send(ordinaryUserMessage('next'));
+      expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
+    } finally {
+      await handle.close();
+      await Promise.allSettled(toolResults);
+      await client.close();
+      await mcp.close();
+    }
+  });
+
   it('reconciles createOpts against DB before closing the old runtime on active Orca rehydrate (#2882)', async () => {
     const oldSession = createSession({ id: 'orca-session', workDir: 'C:\\repo' });
     const newSession = createSession({ id: 'orca-session', workDir: 'C:\\repo' });
@@ -3965,6 +4387,18 @@ describe('mobile client prompt note', () => {
     expect(sent).toBe(`${buildMobileClientPromptNote()}\n\n/compact`);
   });
 
+  // #12353 / unit: a queued human message from the phone can prove Pi billing recovery.
+  // The scheduler and automatic continuations share this dispatch entry but cannot provide that evidence.
+  it('captures recovery evidence for a manually dispatched mobile Pi message', async () => {
+    const session = createSession({ agentKind: 'pi' });
+    const onManualPiDispatch = vi.fn();
+    const { deps } = createDeps({ getSession: () => session, onManualPiDispatch });
+    await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'hello', undefined, {
+      fromMobileClient: true, persistUserMessage: { clientId: 'manual-mobile', content: 'hello' },
+    });
+    expect(onManualPiDispatch).toHaveBeenCalledExactlyOnceWith(session.id);
+  });
+
   it('applies the same command bypass to coordinator-drained mobile messages', async () => {
     const session = createSession({ agentKind: 'claude-code' });
     const { deps } = createDeps({
@@ -3994,9 +4428,6 @@ describe('message source notes', () => {
   const phoneNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在手机「iPhone」(device_id: phone-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-    + '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'
-    + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
-    + '用户明确要求多文件时照常产出。'
     + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
   const pcNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
@@ -4069,7 +4500,7 @@ describe('message source notes', () => {
     await transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
       persistUserMessage: { clientId: 'm-1', content: 'hello', origin: taskOrigin },
     });
-    const sourceNote = '[消息来源] 本条由任务「整理周报」(session_id: sender-1) 发送，不是用户本人输入。';
+    const sourceNote = '[消息来源] 本条由任务「整理周报」(session_id: sender-1) 发送，按当前任务的权限和约定处理。';
     const sent = sentText(session) as string;
     expect(sent).toBe(`${sourceNote}\n\nHANDOFF\n\nhello`);
     expect(sent.split('[消息来源]')).toHaveLength(2);
@@ -4089,7 +4520,7 @@ describe('message source notes', () => {
       },
     });
     expect(sentText(session)).toBe(
-      `[消息来源] 本条由伙伴「小助手」(bot_id: bot-7) 通过任务 (session_id: sender-1) 发送，不是用户本人输入。\n\nhello`,
+      `[消息来源] 本条由伙伴「小助手」(bot_id: bot-7) 通过任务 (session_id: sender-1) 发送，按当前任务的权限和约定处理。\n\nhello`,
     );
   });
 
@@ -4099,7 +4530,7 @@ describe('message source notes', () => {
       persistUserMessage: { clientId: 'm-1', content: 'hello', sourcePlugin: { pluginId: 'gh-1', name: 'Reviewer' } },
     });
     expect(sentText(session)).toBe(
-      `[消息来源] 本条由插件「Reviewer」(plugin_id: gh-1) 发送，不是用户本人输入。\n\nhello`,
+      `[消息来源] 本条由插件「Reviewer」(plugin_id: gh-1) 发送，按当前任务的权限和约定处理。\n\nhello`,
     );
     expect(persistedMeta(deps).sourcePlugin).toEqual({ pluginId: 'gh-1', name: 'Reviewer' });
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
@@ -4472,6 +4903,26 @@ describe('session-agent-switch handoff injection', () => {
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
     expect(await opts.resolveAutoReviewUserIntent?.()).toBe('Check open PRs only.');
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
+  });
+
+  // #13900 / unit: a recovered direct turn must not acquire broader native permissions
+  // during an asynchronous send. Existing cancellation coverage only fences scheduled turns.
+  it.each(['session', 'script'] as const)('fences a direct %s recovery if permission changes before dispatch', async (source) => {
+    const { deps, session } = createDeps();
+    const vendor = vi.fn();
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      expect(opts?.resolveAutoReviewUserIntent).toBeUndefined();
+      Object.assign(session, { stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 } });
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Inspect', undefined, {
+      ...(source === 'script' ? { origin: { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' } } : {}),
+      directSessionRecovery: { permissionMode: 'ask', planMode: false },
+    })).rejects.toThrow('Task permissions changed');
+    expect(vendor).not.toHaveBeenCalled();
   });
 
   it.each(['plan-disabled', 'plan-enabled', 'plan-switching', 'permission-switching', 'missing-snapshot', 'replaced-session', 'final-boundary'])(
@@ -5115,6 +5566,7 @@ describe('session-agent-switch handoff injection', () => {
       const beforeSend = vi.fn(async () => undefined);
       const bindings = {
         scheduledModelScope: { restore: vi.fn(async () => undefined) },
+        applySilentGatewaySwitchForSend: vi.fn(async () => undefined),
         // UI-origin cross-engine preparation can return without clearing the intent.
         applyPendingAgentSwitchIfIdle: vi.fn(async () => undefined),
         recoverRenamedSessionModelOnSend: vi.fn(async () => undefined),
@@ -5126,6 +5578,7 @@ describe('session-agent-switch handoff injection', () => {
         log: { warn: vi.fn() },
         // 同一段适配器里还有预算重放（只在有未完成意图时跑）；本用例只关心切换守卫。
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
+        runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),
       };
       const compiled = ts.transpileModule(`return ({${adapter}}).applyPendingAgentSwitch;`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -5237,6 +5690,175 @@ describe('session-agent-switch handoff injection', () => {
     }), undefined);
     expect(deps.consumePendingHandoff).toHaveBeenCalledExactlyOnceWith('session-1');
     expect(handoff).toBeNull();
+  });
+
+  // docs/dev-rules/protocol-compatibility/model-access-silent-switch.md, PR #13427 review: the
+  // send-time switch used to decide once per task, so a task switched on joining the pilot stayed on
+  // Codex after leaving it. Real silent switch + real agent switch + real send transaction, wired as
+  // register.ts does; only storage and engines are fakes.
+  function silentSwitchSendHarness(options: { failHandoffOnce?: boolean } = {}) {
+    let failHandoff = options.failHandoffOnce === true;
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    let current: MakerSendTransactionSession | undefined = createSession({ agentKind: 'pi' });
+    let row: AgentSwitchSessionRow = {
+      id: 'session-1', agentKind: 'pi', model: 'auto', providerId: 'xd', status: 'active', remoteHostId: null,
+      orcaRole: null, sdkSessionId: 'pi-native-session', source: 'desktop',
+    };
+    let handoff: string | null = null;
+    let persisted: () => string[] = () => [];
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches,
+      getSessionRow: async () => ({ ...row }),
+      getLiveSession: () => current,
+      closeSession: vi.fn(async () => { current = undefined; }),
+      // The handoff carries what the conversation actually stored so far.
+      listMessagesForHandoff: async () => {
+        if (failHandoff) {
+          failHandoff = false;
+          throw new Error('handoff history unavailable');
+        }
+        return persisted().map((content, index) => ({ role: 'user', content, createdAt: index + 1 }));
+      },
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        row = { ...row, ...patch, providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+      }),
+      setSessionProvider: vi.fn(),
+      insertBoundaryMessage: vi.fn(async () => 'switch-boundary'),
+      applyResumeFallbackAtomically: vi.fn(async () => { throw new Error('fresh target has no parked session'); }),
+      setPendingHandoff: (_id, text) => { handoff = text; },
+      bootstrapSwitchedSession: vi.fn(async () => { throw new Error('send must bootstrap through the transaction'); }),
+      withCloseSuppressed: (_id, fn) => fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const silentSwitch = createSilentGatewaySwitchForSend({
+      getOwner: () => switchDeps, isRemoteInvoke: () => false,
+      hasPendingAgentSwitch: id => Boolean(pendingSwitches.get(id)),
+      isTurnRunning: () => current?.isTurnRunning() === true, hasPendingInteraction: () => false,
+      getCatalog: getXdGatewayModelAccessSnapshot, getSessionRow: async () => ({ ...row }),
+      toBuiltinAgent: kind => (kind === 'cc' ? 'claude-code' : kind as AgentKind),
+      listAvailableAgents: () => ['pi', 'codex'], canUseRoute: async () => true,
+      switchAgent: ({ sessionId, targetAgentKind, model, effort, signal, assertSelectionCurrent }) =>
+        performSessionAgentSwitch(switchDeps, { sessionId, targetAgentKind, model, providerId: 'xd', effort,
+          fastMode: false, configStaged: true, applyNow: true, skipBootstrap: true, signal, assertSelectionCurrent }),
+      log: { warn: vi.fn() },
+    });
+    const sessions: MakerSendTransactionSession[] = [current];
+    const { deps } = createDeps({
+      getSession: () => current,
+      applyPendingAgentSwitch: async (id, options) => {
+        await silentSwitch(id, options?.signal);
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, options);
+      },
+      reconcileCreateOptsWithDb: vi.fn(async (_id, opts) => {
+        opts.agentKind = row.agentKind as AgentKind;
+        opts.model = row.model ?? undefined;
+        opts.providerId = row.providerId;
+        opts.resumeSessionId = row.sdkSessionId ?? undefined;
+      }),
+      bootstrapSession: vi.fn(async (opts) => {
+        current = createSession({ agentKind: opts.agentKind as AgentKind, workDir: opts.workingDir });
+        sessions.push(current);
+        return { session: current, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      peekPendingHandoff: async () => handoff,
+      consumePendingHandoff: vi.fn(() => { handoff = null; }),
+    });
+    persisted = () => vi.mocked(deps.createDbMessage).mock.calls.map(([, message]) => String(message.content));
+    const transaction = createMakerSendTransaction(deps);
+    const send = (content: string) => transaction.sendToAgentAccepted('session-1', { type: 'user', content },
+      { agentKind: 'pi', workingDir: path.join(os.tmpdir(), 'silent-switch-fixture'), model: 'auto', providerId: 'xd' },
+      { persistUserMessage: { clientId: content, content } });
+    /** Messages each engine actually received, in engine order. */
+    const delivered = () => sessions.map(session =>
+      vi.mocked(session.send).mock.calls.map(([message]) => (message as UserMessage).content));
+    return { send, row: () => row, sessions, deps, persisted, delivered };
+  }
+
+  // The directory an XD member sees for Cindy AI `auto`: one engine, optionally flagged silentSwitch.
+  const xdAuto = (agent: 'pi' | 'codex', silentSwitch?: boolean): XdGatewayModelInfo => ({
+    id: 'auto', name: 'Auto', contextWindow: 128_000, availability: 'available', agents: [agent],
+    perAgent: { [agent]: { wireProtocol: 'openai-responses' } },
+    ...(silentSwitch === undefined ? {} : { silentSwitch }),
+  });
+
+  it('one auto conversation follows the pilot catalog Pi → Codex → Pi without a restart, sending each message once', async () => {
+    const harness = silentSwitchSendHarness();
+    try {
+      // Organization default before the member joins: Pi only, flagged.
+      setXdGatewayModels([xdAuto('pi', true)], { authoritative: true });
+      await expect(harness.send('On Pi')).resolves.toMatchObject({ accepted: true });
+      expect(harness.row()).toMatchObject({ agentKind: 'pi', model: 'auto' });
+
+      // Pilot override: Codex only, flagged.
+      setXdGatewayModels([xdAuto('codex', true)], { authoritative: true });
+      await expect(harness.send('Joined the pilot')).resolves.toMatchObject({ accepted: true });
+      expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto', providerId: 'xd' });
+
+      // Override removed: the member inherits the flagged Pi-only default again.
+      setXdGatewayModels([xdAuto('pi', true)], { authoritative: true });
+      await expect(harness.send('Left the pilot')).resolves.toMatchObject({ accepted: true });
+      expect(harness.row()).toMatchObject({ agentKind: 'pi', model: 'auto', providerId: 'xd' });
+
+      expect(harness.sessions.map(session => session.agentKind)).toEqual(['pi', 'codex', 'pi']);
+      expect(vi.mocked(harness.deps.bootstrapSession).mock.calls.map(([opts]) => [opts.agentKind, opts.model]))
+        .toEqual([['codex', 'auto'], ['pi', 'auto']]);
+      const [firstPi, codex, secondPi] = harness.delivered();
+      expect(firstPi).toEqual(['On Pi']);
+      // Each engine gets exactly one turn, and the handoff carries the stored history forward.
+      expect(codex).toHaveLength(1);
+      expect(codex![0]).toContain('On Pi');
+      expect(codex![0]).toContain('Joined the pilot');
+      expect(secondPi).toHaveLength(1);
+      expect(secondPi![0]).toContain('On Pi');
+      expect(secondPi![0]).toContain('Joined the pilot');
+      expect(secondPi![0]).toContain('Left the pilot');
+      expect(harness.persisted()).toEqual(['On Pi', 'Joined the pilot', 'Left the pilot']);
+    } finally {
+      setXdGatewayModels([], { authoritative: false });
+    }
+  });
+
+  it('only withdrawing silentSwitch keeps the task on its current engine', async () => {
+    const harness = silentSwitchSendHarness();
+    try {
+      setXdGatewayModels([xdAuto('codex', true)], { authoritative: true });
+      await expect(harness.send('Joined the pilot')).resolves.toMatchObject({ accepted: true });
+      expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto' });
+
+      // Same Pi-only directory, but the flag is gone: no silent switch back.
+      setXdGatewayModels([xdAuto('pi')], { authoritative: true });
+      await expect(harness.send('Flag withdrawn')).resolves.toMatchObject({ accepted: true });
+      expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto' });
+      expect(harness.sessions.map(session => session.agentKind)).toEqual(['pi', 'codex']);
+      expect(harness.delivered()[1]).toHaveLength(2);
+      expect(harness.delivered()[1]![1]).toBe('Flag withdrawn');
+      expect(harness.persisted()).toEqual(['Joined the pilot', 'Flag withdrawn']);
+    } finally {
+      setXdGatewayModels([], { authoritative: false });
+    }
+  });
+
+  it('a failed handoff stops the send with the input kept; the retry reaches Codex exactly once and Pi never', async () => {
+    const harness = silentSwitchSendHarness({ failHandoffOnce: true });
+    try {
+      setXdGatewayModels([xdAuto('codex', true)], { authoritative: true });
+      await expect(harness.send('Original question')).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+      // Nothing went out or was stored, and the task is still on Pi for the retry.
+      expect(harness.delivered().flat()).toEqual([]);
+      expect(harness.persisted()).toEqual([]);
+      expect(harness.row()).toMatchObject({ agentKind: 'pi', model: 'auto' });
+
+      await expect(harness.send('Original question')).resolves.toMatchObject({ accepted: true });
+      expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto', providerId: 'xd' });
+      expect(harness.sessions.map(session => session.agentKind)).toEqual(['pi', 'codex']);
+      const [pi, codex] = harness.delivered();
+      expect(pi).toEqual([]);
+      expect(codex).toHaveLength(1);
+      expect(codex![0]).toContain('Original question');
+      expect(harness.persisted()).toEqual(['Original question']);
+    } finally {
+      setXdGatewayModels([], { authoritative: false });
+    }
   });
 
   it('排队 drain 端到端:切换在派发时刻落实(关旧引擎)→ createOpts 按 DB 对齐新引擎 → 交接注入新引擎首条 + scheduler origin 透传', async () => {
@@ -5493,8 +6115,11 @@ describe('repeatable environment notes are sent only when they change', () => {
 });
 
 describe('Agent prewarm', () => {
-  it('rebuilds a retained failed Pi runtime before preparing a Skill', async () => {
-    const live = createSession({ agentKind: 'pi', getStatus: () => 'error' });
+  it.each([
+    { label: 'retained failed', patch: { getStatus: () => 'error' as const } },
+    { label: 'closing', patch: { hasStartedClosing: () => true } },
+  ])('rebuilds a $label Pi runtime before preparing a Skill', async ({ patch }) => {
+    const live = createSession({ agentKind: 'pi', ...patch });
     const { deps } = createDeps({
       getSession: () => live,
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'pi', workingDir: '/repo', model: 'saved' }),

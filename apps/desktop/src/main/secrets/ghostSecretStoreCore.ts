@@ -148,7 +148,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string): void {
  * 按 `ghost_secret_<instanceKey>_` 前缀扫 io.list(),不依赖清单里的 secrets
  * 声明——旧版本声明过、新版本删掉的孤儿键也一并清。
  */
-function removeGhostSecrets(instanceKey: string): void {
+function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: true }): void {
   const prefixes = [
     `${GHOST_SECRET_PREFIX}${instanceKey}_`,
     `${GHOST_SECRET_HINT_PREFIX}${instanceKey}_`,
@@ -156,9 +156,12 @@ function removeGhostSecrets(instanceKey: string): void {
   ];
   try {
     for (const key of io.list()) {
-      if (prefixes.some((prefix) => key.startsWith(prefix))) io.remove(key);
+      if (!prefixes.some((prefix) => key.startsWith(prefix))) continue;
+      const result = io.remove(key);
+      if (options?.requireRemoved && !result.success) throw new Error('Plugin credential removal failed');
     }
   } catch (err) {
+    if (options?.requireRemoved) throw err;
     log.warn(
       { ghostId: instanceKey, err: err instanceof Error ? err.message : String(err) },
       'remove ghost secrets failed',

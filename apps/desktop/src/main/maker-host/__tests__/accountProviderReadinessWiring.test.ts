@@ -54,6 +54,11 @@ describe('account provider readiness wiring', () => {
     );
 
     const barrierStart = bootstrapSource.indexOf('accountProviderReadinessBarrier.start(');
+    const barrierEnd = bootstrapSource.indexOf(
+      "accountSwitchLog.info('account provider readiness settled'",
+      barrierStart,
+    );
+    const barrierBody = bootstrapSource.slice(barrierStart, barrierEnd);
     const makerRecreated = bootstrapSource.indexOf('getMakerCore();', barrierStart);
     const initialMcpRefresh = bootstrapSource.indexOf(
       'await waitForInitialCustomMcpRefresh()',
@@ -62,6 +67,10 @@ describe('account provider readiness wiring', () => {
     const customMcpRefresh = bootstrapSource.indexOf(
       'await refreshCustomMcpProviders()',
       initialMcpRefresh,
+    );
+    const piInvalidateAfterMcp = bootstrapSource.indexOf(
+      'invalidatePiEnvironment()',
+      customMcpRefresh,
     );
     const customProviderRefresh = bootstrapSource.indexOf(
       'await refreshCustomProvidersIntoCatalog(',
@@ -75,15 +84,28 @@ describe('account provider readiness wiring', () => {
       'await discoverAccountProviderModels(',
       runtimeReset,
     );
-    const piShutdown = bootstrapSource.indexOf('await shutdownPiEnvironment()', providerRefresh);
+    const piInvalidateAfterDiscovery = bootstrapSource.indexOf(
+      'invalidatePiEnvironment()',
+      providerRefresh,
+    );
 
     expect(makerRecreated).toBeGreaterThanOrEqual(0);
+    expect(barrierEnd).toBeGreaterThan(barrierStart);
     expect(initialMcpRefresh).toBeGreaterThan(makerRecreated);
     expect(customMcpRefresh).toBeGreaterThan(initialMcpRefresh);
+    expect(piInvalidateAfterMcp).toBeGreaterThan(customMcpRefresh);
+    expect(piInvalidateAfterMcp).toBeLessThan(customProviderRefresh);
     expect(customProviderRefresh).toBeGreaterThan(customMcpRefresh);
     expect(runtimeReset).toBeGreaterThan(customProviderRefresh);
     expect(providerRefresh).toBeGreaterThan(runtimeReset);
-    expect(piShutdown).toBeGreaterThan(providerRefresh);
+    expect(piInvalidateAfterDiscovery).toBeGreaterThan(providerRefresh);
+    expect(piInvalidateAfterDiscovery).toBeLessThan(barrierEnd);
+    // Regression guard: ACP plugin engines intentionally bypass accountProviderReadinessBarrier
+    // while sharing the Pi HTTP MCP bridge. Calling shutdownPiEnvironment() here after slow
+    // network model discovery force-closes active ACP bridge leases (ECONNREFUSED on cindy_* MCPs).
+    // Hard-boundary shutdown belongs in teardownAuthAccountBoundary / onQuit; startup readiness
+    // must only retire generations via invalidatePiEnvironment().
+    expect(barrierBody).not.toContain('shutdownPiEnvironment');
   });
 
   it('registers every agent MCP provider array before the initial custom MCP refresh', () => {
@@ -256,47 +278,28 @@ describe('account provider readiness wiring', () => {
     // boundary must also sweep the agent home before the owner DB goes away.
     const sweep = bootstrapSource.indexOf('stopAllPiSubagentRunsForExit(', makerShutdown);
     const resetMakerCall = bootstrapSource.indexOf('resetMaker();', sweep);
+    const piEnvShutdown = bootstrapSource.indexOf('await shutdownPiEnvironment()', resetMakerCall);
     const closeDb = bootstrapSource.indexOf('close local DB on', sweep);
 
     expect(teardown).toBeGreaterThanOrEqual(0);
     expect(makerShutdown).toBeGreaterThan(teardown);
     expect(sweep).toBeGreaterThan(makerShutdown);
     expect(resetMakerCall).toBeGreaterThan(sweep);
+    // Outgoing account's Pi/ACP HTTP MCP bridges must be force-closed and awaited at the
+    // real teardown boundary (after Maker sessions stop and before the DB closes), rather
+    // than deferred into the incoming account's background readiness task.
+    expect(piEnvShutdown).toBeGreaterThan(resetMakerCall);
+    expect(piEnvShutdown).toBeLessThan(closeDb);
     expect(closeDb).toBeGreaterThan(sweep);
   });
 
-  it('refuses Subagent control for a run owned by another live instance', () => {
-    // stop / steer / follow_up all fall through to the same control write, so
-    // gating once between the resume early-return and that write covers all
-    // three. It must sit *before* the write: the point is not to touch another
-    // live instance's mailbox at all.
-    const handler = makerIpcSource.indexOf('MAKER_INVOKE.CONTROL_PI_SUBAGENT');
-    const resumeBranch = makerIpcSource.indexOf("body.action === 'resume'", handler);
-    const gate = makerIpcSource.indexOf('canHostControlPiSubagentRun(run, process.pid)', handler);
-    const controlWrite = makerIpcSource.indexOf('await controlPiSubagentRuns(', handler);
-
-    expect(handler).toBeGreaterThanOrEqual(0);
-    expect(gate).toBeGreaterThan(resumeBranch);
-    expect(controlWrite).toBeGreaterThan(gate);
-    // Refusal has to reach the user, not fail silently as "0 controlled".
-    expect(makerIpcSource).toContain(
-      'This Subagent run belongs to another running Cindy instance.',
-    );
-  });
-
-  it('gates the detached stop fallback on the same ownership check', () => {
-    // Both Subagent stop buttons reach STOP_AGENT_TASK, which falls back to
-    // enumerating durable runs when no handle is loaded. That fallback bypassed
-    // the gate that only guarded CONTROL_PI_SUBAGENT.
-    const fallback = makerIpcSource.indexOf('stopDetachedTask: async (sessionId, taskId)');
-    const discovery = makerIpcSource.indexOf('await listPiSubagentRuns(runRoot)', fallback);
-    const gate = makerIpcSource.indexOf('canHostControlPiSubagentRun(run, process.pid)', fallback);
-    const stopWrite = makerIpcSource.indexOf("controlPiSubagentRuns(runRoot, run.runId, 'stop')", fallback);
-
-    expect(fallback).toBeGreaterThanOrEqual(0);
-    expect(discovery).toBeGreaterThan(fallback);
-    expect(gate).toBeGreaterThan(discovery);
-    expect(stopWrite).toBeGreaterThan(gate);
+  it('delegates both Subagent control entries to the shared owner-checked service', () => {
+    // Detailed ownership and account-switch behavior is exercised through the
+    // shared control service in stopAgentTaskHandler.test.ts.
+    expect(makerIpcSource).toContain("from './piSubagentControlCore.js'");
+    expect(makerIpcSource).toContain('const piSubagentControl = createPiSubagentControl({');
+    expect(makerIpcSource).toContain('return piSubagentControl.control(input)');
+    expect(makerIpcSource).toContain('stopDetachedTask: piSubagentControl.stopDetachedTask');
   });
 
   it('names the quit boundary so it is never mistaken for an ownership change', () => {

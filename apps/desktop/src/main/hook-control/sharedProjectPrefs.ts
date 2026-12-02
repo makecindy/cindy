@@ -34,6 +34,7 @@ import {
   markSharedPrefsAdopted,
   setSharedPrefOrigin,
   setWorkspacePref,
+  setWorkspacePrefsBatch,
   type HookPrefsChannel,
 } from './workspacePrefsStore.js';
 import {
@@ -158,6 +159,7 @@ export function adoptChannelPrefs(channel: HookPrefsChannel): boolean {
         workspace,
         route?.providerId ?? null,
         route?.agentDeviceId ?? null,
+        route?.modelGroup ?? null,
       );
     }
     setSharedPrefOrigin(workspace, channel);
@@ -189,6 +191,17 @@ export function adoptReadyChannels(): HookPrefsChannel[] {
   return adopted;
 }
 
+/** Fold the first mirror, or a later server edit, into the current owner's shared preferences. */
+export function settleSharedProjectPrefs(
+  channel: HookPrefsChannel,
+  snapshot: { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } | null,
+): boolean {
+  if (!isSharedPrefsAdopted(channel)) return adoptReadyChannels().length > 0;
+  if (!snapshot) return false;
+  const rows = rowsAfterServerSnapshot(listWorkspacePrefs(channel), snapshot.server);
+  return absorbChannelChange(snapshot.before, rows).length > 0;
+}
+
 /**
  * 让一个渠道的镜像行与共享那一份一致; 返回是否改过(改过就需要重新镜像到它的服务端)。
  * `teamIds`: 这个渠道要写哪些 team 的行(Slack 多 team 时每个 team 一行, 其余渠道是 [null])。
@@ -197,20 +210,28 @@ export function projectSharedOntoChannel(
   channel: HookPrefsChannel,
   teamIds: ReadonlyArray<string | null>,
 ): boolean {
-  let changed = false;
-  let failure: unknown = null;
-  const write = (teamId: string | null, workspace: string, patch: HookPrefsPatch): void => {
-    try {
-      setWorkspacePref(channel, teamId, workspace, patch);
-      changed = true;
-    } catch (err) {
-      failure ??= err;
-    }
-  };
   const shared = listSharedProjectPrefs();
+  const channelRows = listWorkspacePrefs(channel);
+  // 同步投影内复用一次渠道快照; 记下变更后更新索引, 重复 teamId 也不会重复写。
+  const currentByKey = new Map<string, HookWorkspacePrefs>();
+  // teamId 和项目名都可能包含分隔符, 用完整二元组避免串键。
+  const rowKey = (teamId: string | null, workspace: string): string => JSON.stringify([teamId, workspace]);
+  for (const row of channelRows) {
+    const key = rowKey(row.teamId ?? null, row.workspace);
+    if (!currentByKey.has(key)) currentByKey.set(key, row);
+  }
+  const updates: Array<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }> = [];
+  const write = (
+    teamId: string | null,
+    workspace: string,
+    patch: Pick<HookWorkspacePrefs, (typeof FIELDS)[number]>,
+  ): void => {
+    updates.push({ teamId, workspace, patch });
+    currentByKey.set(rowKey(teamId, workspace), { teamId, workspace, ...patch });
+  };
   const sharedNames = new Set(shared.map((row) => row.workspace));
   // 先清: 共享那份里已经清空的项目, 渠道行也清空(写成全空行, 镜像后服务端随之删除)。
-  for (const row of listWorkspacePrefs(channel)) {
+  for (const row of channelRows) {
     if (sharedNames.has(row.workspace) || isBlank(row)) continue;
     write(row.teamId ?? null, row.workspace, {
       agentKind: null,
@@ -221,9 +242,7 @@ export function projectSharedOntoChannel(
   }
   for (const teamId of teamIds) {
     for (const row of shared) {
-      const current = listWorkspacePrefs(channel).find(
-        (entry) => entry.workspace === row.workspace && (entry.teamId ?? null) === teamId,
-      );
+      const current = currentByKey.get(rowKey(teamId, row.workspace));
       if (current !== undefined && sameValues(current, row)) continue;
       write(teamId, row.workspace, {
         agentKind: row.agentKind,
@@ -233,10 +252,7 @@ export function projectSharedOntoChannel(
       });
     }
   }
-  // 有的行写不下去时: 写成的那部分照常返回「改过」让调用方去推; 一行都没写成才把错误抛出去 ——
-  // 这样同一个写不下去的状态不会让调用方一遍遍地重新对齐、重新拉服务端快照。
-  if (failure !== null && !changed) throw failure;
-  return changed;
+  return setWorkspacePrefsBatch(channel, updates);
 }
 
 function keyOf(row: HookWorkspacePrefs): string {

@@ -9,6 +9,14 @@ import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, projec
   type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
 import { readDeviceLinkModelSelectionOrigin, runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import type { createSharedTaskPendingSelectionGuard } from '../sharedTaskSetting';
+import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
+import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement';
+import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
+import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState, deferSessionRuntimeAxisMutation,
+  getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange,
+  recordUserSessionRuntimeMutation, resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation,
+  type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
 // Run the production remote-selection adapter, send boundary and window rollover
 // together. Only device I/O, native processes and persistent writes are replaced.
@@ -92,9 +100,11 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
     wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist,
     updateScheduledPreference: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    unbindModelGroupSession: vi.fn(),
     isDeviceLinkInvoke: () => false, markRemoteSettingPersistedInsideHandler: vi.fn(),
     setSessionProvider: vi.fn(), setSessionEffort: vi.fn(), setSessionFastMode: vi.fn(), getSessionEffort: () => 'high',
     recordUserSessionRuntimeMutation: () => 1, broadcastSessionRuntimeProjection: async () => {},
+    recordSessionRuntimeRouteChange: vi.fn(),
     withRehydrateCloseSuppressed: async (_id: string, run: () => unknown) => run(), throwIpcError, log,
   };
   const applyRemote = compile(remoteSelection, bindings);
@@ -110,7 +120,8 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
       supersededByOwnerBoundary: () => { internalOptions.pendingSelectionAccess?.(); return false; },
     }),
   });
-  const deps = { pendingSwitches: pending, getLiveSession: () => live, selectSameAgentModel, log } as unknown as MakerSessionAgentSwitchHandlerDeps;
+  const deps = { pendingSwitches: pending, getLiveSession: () => live, getSessionRow: async () => row,
+    assertAgentDeviceRouteUsable: bindings.assertAgentDeviceRouteUsable, selectSameAgentModel, log } as unknown as MakerSessionAgentSwitchHandlerDeps;
   const stage = (confirmedContextWindow?: number) => selectSameAgentModel('s1', {
     sameAgentSelection: true, targetAgentKind: agentKind, model: 'new', providerId: 'provider', effort: 'high', fastMode: false,
     ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
@@ -329,7 +340,7 @@ describe('shared-task remote selection admission', () => {
     h.close.mockImplementationOnce(async () => { await close(); guest.revoke(); });
     await runDeviceLinkInvokeContext(guest.context, h.send);
     expect(h.rebuild).toHaveBeenCalledOnce();
-    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new' }));
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new' }), undefined);
     expect(h.pending.get('s1')).toBeUndefined();
   });
 });
@@ -339,7 +350,214 @@ it('applies same-location fallback to the remote runtime and retains its executi
   expect(await h.fallback()).toMatchObject({ deferred: false, superseded: false });
   expect(h.runtime.setModel).toHaveBeenCalledWith('new', { providerId: 'other', effort: 'high' });
   expect(h.runtime.setFastMode).toHaveBeenCalledWith(true);
-  expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', providerId: 'other' }));
+  expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', providerId: 'other' }), undefined);
   expect(h.accept).toHaveBeenCalledWith(expect.objectContaining({ source: 'fallback',
     profile: expect.objectContaining({ agentDeviceId: 'executor', providerId: 'other', model: 'new' }) }));
+});
+
+// set_session_runtime → the production runtime writer → register.ts's remote-Agent selection →
+// the production turn-end settlement, over the real runtime control state. Device IO, the live
+// runtime and persistence are replaced.
+// 2026-11-28: with four tasks working on another computer, set_session_runtime({ effort }) answered
+// CONFLICT "generation changed" although the generation had not moved: this path ignored
+// deferWhileRunning. Gap: every case above is a user selection or a fallback; none is an Agent tool
+// change. Minimal failing input: an effort-only patch while isSessionInTurn is true.
+describe('an Agent tool changing a working task whose Agent runs on another computer', () => {
+  function setupTool() {
+    clearSessionRuntimeControlState('s1');
+    const state = { inTurn: true };
+    const row = { status: 'active', orcaRole: 'worker', agentKind: 'codex', model: 'old', providerId: 'provider',
+      agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native' };
+    const runtime = { setModel: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn(),
+      requiresModelSwitchRebuild: vi.fn(async () => false) };
+    const persist = vi.fn(async () => {});
+    const catalog = vi.fn(async (): Promise<DeviceProviderCatalogRead> => ({ stale: false, views: [{
+      id: 'provider', connected: true, routing: { codex: {} },
+      models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] },
+    } as unknown as ProviderView] }));
+    const throwIpcError = (code: string, message: string): never => { throw Object.assign(new Error(message), { code }); };
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const applyRemote = compile(remoteSelection, {
+      acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
+      getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
+      resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation, findCatalogModel, effectiveSourceIdForModel,
+      maker: { getSession: () => runtime }, agentSwitchPending: createPendingAgentSwitchRegistry(),
+      hasSessionProvider: () => false, getSessionProvider: () => 'provider', normalizeSessionProviderId: (id: unknown) => id,
+      dbToMakerAgentKind: () => 'codex', isSessionInTurn: () => state.inTurn, readUsableAgentDeviceCatalog: catalog,
+      isProviderShareAgentDeviceId: () => false, contextOverflowRolloverHolder: null,
+      wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist, broadcastSessionPatched: vi.fn(),
+      setSessionProvider: vi.fn(), setSessionEffort: vi.fn(), setSessionFastMode: vi.fn(), getSessionEffort: () => 'high',
+      broadcastSessionRuntimeProjection: async () => {}, throwIpcError, log,
+    });
+    const applySessionRuntimeSelection = (sessionId: string, model: string, providerId: unknown,
+      selection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean }, internalOptions: Record<string, unknown>) => applyRemote({
+      sessionId, model, providerId, atomicSelection: selection, internalOptions, runtimeStatus: row,
+      assertRuntimeOwnerCurrent: () => {}, assertSharedTaskCurrent: { admit: () => {} }, supersededByOwnerBoundary: () => false,
+    });
+    const effective = (): SessionRuntimeProfile => getSessionRuntimeControlSnapshot('s1').effectiveOverride ??
+      { agentKind: 'codex', agentDeviceId: 'executor', model: 'old', providerId: 'provider', effort: 'high', fastMode: false };
+    const onTurnErrorEvent = vi.fn();
+    let work: Promise<void> | undefined;
+    const settle = createPendingSessionRuntimeControlSettlement({
+      applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false, broadcastSessionRuntimeProjection: async () => {},
+      onTurnErrorEvent, getSessionDbAgentKind: () => 'codex', broadcastToAllWindows: vi.fn(), log,
+      onSettlementWork: (_id, settling) => { work = settling; },
+    });
+    const write = createSessionControlRuntimeWriter({
+      agentSwitchPending: createPendingAgentSwitchRegistry(), applySessionRuntimeSelection,
+      readSessionRuntimeProfiles: async () => ({ effective: effective(), control: getSessionRuntimeControlSnapshot('s1') }),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      keepSessionTaskChoice: async () => {},
+      // As register.ts binds it.
+      settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
+    } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
+    const set = (patch: { effort: 'medium' | 'high' | 'max' | 'ultra' }) =>
+      write({ targetSessionId: 's1', expectedGeneration: getSessionRuntimeControlSnapshot('s1').generation, patch });
+    const settled = async () => { await work; };
+    const turnEnds = async () => {
+      state.inTurn = false;
+      settle('s1', 'event:done');
+      await settled();
+    };
+    return { set, turnEnds, settled, runtime, persist, catalog, onTurnErrorEvent, state };
+  }
+
+  it('queues an effort change for the turn boundary and lands it under the generation it reported', async () => {
+    const h = setupTool();
+
+    expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'deferred', generation: 1,
+      effectiveProfile: { effort: 'high' },
+      pendingMutation: { generation: 1, profile: { agentDeviceId: 'executor', model: 'old', providerId: 'provider', effort: 'medium' } } });
+    expect(h.catalog).toHaveBeenCalledWith('executor', 'codex', 'old', 'provider');
+    // The working turn is left alone.
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+
+    await h.turnEnds();
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.runtime.setEffort).toHaveBeenCalledExactlyOnceWith('medium');
+    expect(h.onTurnErrorEvent).not.toHaveBeenCalled();
+    expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 1, pending: null,
+      effectiveOverride: { agentDeviceId: 'executor', model: 'old', effort: 'medium' } });
+    // The receipt's generation is still current: the caller's next change is not a conflict.
+    expect(await h.set({ effort: 'high' })).toMatchObject({ ok: true, status: 'applied', generation: 2 });
+  });
+
+  it('refuses a value that computer’s model does not take, before anything is queued', async () => {
+    const h = setupTool();
+
+    expect(await h.set({ effort: 'max' })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE',
+      message: 'effort "max" is unavailable for model "old"' });
+    expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 0, pending: null });
+  });
+
+  // The picker's effort change must use the pending route's capabilities on its execution computer.
+  it('lets a compatible later effort choice replace the queued one', async () => {
+    const h = setupTool();
+    await h.set({ effort: 'medium' });
+    const localCatalog = vi.fn(() => { throw new Error('this computer does not list that model'); });
+    const resolve = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService: localCatalog as never,
+      readAgentDeviceProviders: async () => [{ id: 'provider', connected: true, routing: { codex: {} },
+        models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] } } as unknown as ProviderView],
+      log: { debug: vi.fn() } as never });
+
+    expect(await resolve('s1', { effort: 'high' })).toEqual({ effort: 'high' });
+    expect(localCatalog).not.toHaveBeenCalled();
+  });
+
+  it('applies immediately when the turn ends during the remote catalog read', async () => {
+    const h = setupTool();
+    h.catalog.mockImplementationOnce(async () => {
+      h.state.inTurn = false;
+      return { stale: false, views: [{ id: 'provider', connected: true, routing: { codex: {} },
+        models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] } } as unknown as ProviderView] };
+    });
+
+    expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'applied' });
+    expect(h.runtime.setEffort).toHaveBeenCalledWith('medium');
+    expect(getPendingSessionRuntimeMutation('s1')).toBeNull();
+  });
+
+  // PR #13828 review, 2026-11-29: the turn ended during the catalog read while a model switch was
+  // already queued. The effort went to the idle path: it cleared the queued switch, whose caller
+  // had been told it would take effect, and wrote a value ruled on for the new model onto the old
+  // one. Minimal failing input: a queued route, then { effort } whose catalog read outlives the turn.
+  const newModelCatalog = (): DeviceProviderCatalogRead => ({ stale: false, views: [{
+    id: 'provider', connected: true, routing: { codex: {} },
+    models: { codex: [{ id: 'new', efforts: ['ultra'], defaultEffort: 'ultra' }] } } as unknown as ProviderView] });
+  const queueModelSwitch = (model: string) => acceptSessionRuntimeMutation({ sessionId: 's1', source: 'agent', deferred: true,
+    profile: { agentKind: 'codex', agentDeviceId: 'executor', model, providerId: 'provider', effort: 'ultra', fastMode: false } });
+
+  it('keeps a queued model switch when an effort change arrives as the turn ends, and lands both', async () => {
+    const h = setupTool();
+    queueModelSwitch('new');
+    h.catalog.mockImplementationOnce(async () => { h.state.inTurn = false; return newModelCatalog(); });
+
+    const receipt = await h.set({ effort: 'ultra' });
+    expect(receipt).toMatchObject({ ok: true, status: 'deferred',
+      pendingMutation: { profile: { model: 'new', providerId: 'provider', effort: 'ultra' } } });
+    // Nothing ruled on for the new model reached the old one.
+    expect(h.runtime.setEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'old' }));
+
+    await h.settled();
+    expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'ultra' });
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }), undefined);
+    expect(h.onTurnErrorEvent).not.toHaveBeenCalled();
+    expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ pending: null,
+      generation: (receipt as { generation: number }).generation });
+  });
+
+  it('keeps the queued route when an effort change starts after the turn ended but before settlement', async () => {
+    const h = setupTool();
+    queueModelSwitch('new');
+    h.state.inTurn = false;
+    h.catalog.mockResolvedValueOnce(newModelCatalog());
+
+    const receipt = await h.set({ effort: 'ultra' });
+    expect(receipt).toMatchObject({ ok: true, status: 'deferred',
+      pendingMutation: { profile: { model: 'new', effort: 'ultra' } } });
+    expect(h.runtime.setEffort).not.toHaveBeenCalled();
+    await h.settled();
+    expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'ultra' });
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }), undefined);
+    expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ pending: null });
+  });
+
+  it.each(['new', 'other'] as const)(
+    'refuses an effort change when the queued route was replaced by %s while that computer was being read',
+    async (replacement) => {
+      const h = setupTool();
+      queueModelSwitch('new');
+      h.catalog.mockImplementationOnce(async () => { queueModelSwitch(replacement); return newModelCatalog(); });
+
+      expect(await h.set({ effort: 'ultra' })).toMatchObject({ ok: false, errorCode: 'CONFLICT',
+        message: expect.stringContaining('generation changed') });
+      expect(getPendingSessionRuntimeMutation('s1')).toMatchObject({ profile: { model: replacement, effort: 'ultra' } });
+      expect(h.runtime.setEffort).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a queued remote model switch compatible with a later effort choice', async () => {
+    const h = setupTool();
+    acceptSessionRuntimeMutation({ sessionId: 's1', source: 'agent', deferred: true,
+      profile: { agentKind: 'codex', agentDeviceId: 'executor', model: 'new', providerId: 'provider',
+        effort: 'ultra', fastMode: false } });
+    const resolve = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService: vi.fn() as never,
+      readAgentDeviceProviders: async () => [{ id: 'provider', connected: true, routing: { codex: {} },
+        models: { codex: [{ id: 'new', efforts: ['ultra'], defaultEffort: 'ultra' }] } } as unknown as ProviderView],
+      log: { debug: vi.fn() } as never });
+
+    expect(await resolve('s1', { effort: 'max' })).toEqual({ effort: 'ultra' });
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+  });
+
+  it('still queues an effort change when that computer’s catalog cannot be read', async () => {
+    const h = setupTool();
+    h.catalog.mockRejectedValueOnce(new Error('unreachable'));
+
+    expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'deferred',
+      pendingMutation: { profile: { effort: 'medium' } } });
+  });
 });

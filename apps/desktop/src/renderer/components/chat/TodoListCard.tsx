@@ -406,11 +406,14 @@ export function TodoListCard({
           )}
         </div>
 
-        {/* Hover flyout — 相对 composer 中央区域居中,被控提示把胶囊左推时也不会越界。 */}
+        {/* Hover flyout — 相对 composer 中央区域居中,被控提示把胶囊左推时也不会越界。
+            外层 .absolute 定位与内层 relative 动效卡片拆成两层，须标记 data-wallpaper-opaque
+            排除壁纸/桌面半透明规则，防止盖在消息正文上时透出底层文字。 */}
         {renderFlyout && (
           <div
             id={flyoutId}
             data-plan-flyout-positioner="composer"
+            data-wallpaper-opaque="true"
             className={cn(
               'absolute bottom-full left-1/2 z-raised mb-2 -translate-x-1/2',
               'w-max',

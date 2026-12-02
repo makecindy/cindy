@@ -28,7 +28,8 @@ vi.mock('../../ownerScopedStorage', () => ({
 }));
 
 import { DiscordIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
-import { buildDiscordAdapter } from '../adapter';
+import { desktopDiscordAdapterPorts } from '../adapter.desktop';
+import { buildDiscordAdapterCore } from '../adapterCore';
 
 const fakeIm = { getOwnerUserId: () => '1', captureTools: () => ({ assertCurrent() {}, history: async () => ({ messages: [], incomplete: false }) }) } as unknown as DiscordIM;
 const CONFIG = {
@@ -78,7 +79,7 @@ describe('discord terminal media lease', () => {
       const received = new Promise<void>(resolve => im.onMessage(() => resolve()));
       events.onGuildMessage({ id: '8', guildId: '10', channelId: '30', channel, author: { id: '1', username: 'Owner' }, content: '<@2> image', mentions: { has: () => true } } as never);
       await received;
-      const output = buildDiscordAdapter(im, CONFIG).output;
+      const output = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts).output;
       if (output.kind !== 'rich-card' || !output.commitFinal) throw new Error('missing terminal sink');
       await output.commitFinal({ inputMessageId: '30|8', userId: 'g/10/20/30', text: `${kind === 'text-and-image' ? 'answer\n' : ''}![image](cindy-media://blobs/image.png)`, terminal: 'done', progressMessageId: '30|7', mediaAbsPaths: kind === 'image-only' ? [file, file] : [] });
       expect(post).toHaveBeenCalledTimes(kind === 'text-and-image' ? 1 : 0);
@@ -95,7 +96,7 @@ describe('discord terminal media lease', () => {
       commitFinalText: async () => ({ state: 'delivered', assertCurrent() {}, imageAbsPaths: ['first.png', 'second.png'] }),
       captureTools: () => ({ sendFile }),
     } as unknown as DiscordIM;
-    const output = buildDiscordAdapter(im, CONFIG).output;
+    const output = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts).output;
     if (output.kind !== 'rich-card' || !output.commitFinal) throw new Error('missing terminal sink');
     await output.commitFinal({ inputMessageId: '30|8', userId: 'g/10/20/30', text: 'answer', terminal: 'done', mediaAbsPaths: ['second.png'] });
     expect(sendFile.mock.calls.map(call => call[1])).toEqual(['first.png', 'second.png']);
@@ -138,7 +139,7 @@ describe('discord terminal media lease', () => {
       const received = new Promise<void>(resolve => im.onMessage(() => resolve()));
       events.onGuildMessage({ id: '8', guildId: '10', channelId: '30', channel, author: { id: '3', username: 'Member' }, content: '<@2> question', mentions: { has: () => true } } as never);
       await received;
-      const output = buildDiscordAdapter(im, CONFIG, { companionBotId: 'test-companion' }).output;
+      const output = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts, { companionBotId: 'test-companion' }).output;
       if (output.kind !== 'rich-card' || !output.commitFinal) throw new Error('missing terminal sink');
       const completion = output.commitFinal({ inputMessageId: '30|8', userId: 'g/10/20/30', text: 'answer', terminal: 'done', mediaAbsPaths: [file] });
       await entered.promise;
@@ -154,7 +155,7 @@ describe('discord terminal media lease', () => {
 });
 
 describe('discord ImChannelAdapter characterization', () => {
-  const adapter = buildDiscordAdapter(fakeIm, CONFIG);
+  const adapter = buildDiscordAdapterCore(fakeIm, CONFIG, desktopDiscordAdapterPorts);
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-discord-adapter-test');
   scopeMocks.join = path.join;
 
@@ -184,7 +185,7 @@ describe('discord ImChannelAdapter characterization', () => {
       get botContextId() { return appId; },
       getStatus: () => ({ kind: 'connected', appId: 'display#0000' }),
     } as unknown as DiscordIM;
-    const current = buildDiscordAdapter(im, CONFIG);
+    const current = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts);
     expect(current.getBotContextId?.()).toBe('application-1');
     appId = 'application-2';
     expect(current.getBotContextId?.()).toBe('application-2');
@@ -195,6 +196,23 @@ describe('discord ImChannelAdapter characterization', () => {
       discordChatId: '9876543210',
       source: 'discord',
     });
+  });
+
+  // Unit: an incoming message still identifies its channel when its runtime has
+  // no Discord MCP server. Existing desktop cases always have the tools bound.
+  it('only describes and binds Discord tools when the runtime can serve them', async () => {
+    const event: IMMessageEvent = {
+      channelName: 'discord', senderId: '1', chatId: '3', contextId: '2', messageId: '3|4',
+      text: 'Hello', attachments: [], unsupported: [],
+    };
+    const withoutTools = buildDiscordAdapterCore(fakeIm, CONFIG, {
+      ...desktopDiscordAdapterPorts,
+      supportsChannelTools: false,
+    });
+    expect(await withoutTools.channelNoteSourceFor?.(event)).toEqual({ chatKind: 'direct', chatId: '3' });
+    expect(withoutTools.channelToolScopeFor?.(event)).toBeUndefined();
+    expect(await adapter.channelNoteSourceFor?.(event)).toMatchObject({ toolsHint: expect.stringContaining('cindy_discord') });
+    expect(adapter.channelToolScopeFor?.(event)).toMatchObject({ channel: 'discord', requesterIsOwner: true });
   });
 
   it('title, generated title prefix, and processing emoji match Discord contract', () => {
@@ -226,10 +244,11 @@ describe('discord ImChannelAdapter characterization', () => {
 describe('discord teammate-owned connection', () => {
   it('maps only the configured owner to the teammate main task', () => {
     const im = { getOwnerUserId: () => '123456789012345678', botContextId: '9001' } as unknown as DiscordIM;
-    const adapter = buildDiscordAdapter(im, CONFIG, { companionBotId: 'bot-mia' });
+    const adapter = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts, { companionBotId: 'bot-mia' });
     expect(adapter.companionLane?.('123456789012345678')).toEqual({ kind: 'owner-dm' });
     expect(adapter.companionLane?.('42')).toEqual({ kind: 'guest-dm', userId: '42' });
-    const unset = buildDiscordAdapter({ getOwnerUserId: () => '' } as unknown as DiscordIM, CONFIG, { companionBotId: 'bot-mia' });
+    const unset = buildDiscordAdapterCore({ getOwnerUserId: () => '' } as unknown as DiscordIM, CONFIG,
+      desktopDiscordAdapterPorts, { companionBotId: 'bot-mia' });
     expect(unset.companionLane?.('123456789012345678')).toEqual({ kind: 'guest-dm', userId: '123456789012345678' });
   });
 });
@@ -237,7 +256,7 @@ describe('discord teammate-owned connection', () => {
 describe('discord server channel lanes', () => {
   const LANE = 'g/200000000000000001/300000000000000001';
   const THREAD_LANE = `${LANE}/400000000000000001`;
-  const adapter = buildDiscordAdapter(fakeIm, CONFIG);
+  const adapter = buildDiscordAdapterCore(fakeIm, CONFIG, desktopDiscordAdapterPorts);
   const event = (senderId: string, isOwner = true): IMMessageEvent =>
     ({
       senderId,
@@ -271,7 +290,7 @@ describe('discord server channel lanes', () => {
 
   it('routes a lane to a teammate group lane, never to the owner DM main task', () => {
     const im = { getOwnerUserId: () => '123456789012345678' } as unknown as DiscordIM;
-    const teammate = buildDiscordAdapter(im, CONFIG, { companionBotId: 'bot-mia' });
+    const teammate = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts, { companionBotId: 'bot-mia' });
     expect(teammate.companionLane?.(LANE)).toEqual({
       kind: 'group',
       chatId: '300000000000000001',
@@ -322,9 +341,18 @@ describe('discord server channel lanes', () => {
     expect(await adapter.prepareAgentTurnText?.({ ...event('9876543210'), speaker: undefined })).toBeNull();
   });
 
+  // Unit regression for PR #12389: the adapter's speaker-label test only sends text.
+  // A bare @ with no quote must let the model infer intent from the discussion and ask if unclear.
+  // File runtime: 2.66s.
+  it('uses recent discussion to interpret a bare mention without a quote', async () => {
+    const turn = await adapter.prepareAgentTurnText?.({ ...event(LANE), text: '', invoked: true });
+    expect(turn?.agentText).toContain('结合最近的讨论判断');
+    expect(turn?.agentText).toContain('无法判断时直接询问用户');
+  });
+
   it('teammate connection follows the teammate permission mode: owner turns carry no policy, member turns only confirm destructive actions', () => {
     const im = { getOwnerUserId: () => '1' } as unknown as DiscordIM;
-    const teammate = buildDiscordAdapter(im, CONFIG, { companionBotId: 'bot-mia' });
+    const teammate = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts, { companionBotId: 'bot-mia' });
     expect(teammate.turnPermissionPolicyFor?.(event(LANE))).toBeUndefined();
     const member = teammate.turnPermissionPolicyFor!(event(LANE, false))!;
     expect(member.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });

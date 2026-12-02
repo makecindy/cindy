@@ -10,7 +10,7 @@
 import type { ChildProcess } from 'node:child_process';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
-import { canonicalSkillPath, isSkillDisabled } from './shared/skill-activation.js';
+import { filterDisabledSkillEntries } from './shared/skill-activation.js';
 
 import type {
   AgentEvent,
@@ -150,6 +150,21 @@ export interface PiMcpServerRef {
   };
 }
 
+/** One Host MCP `tools/call` output recorded for ACP empty-result backfill. */
+export interface McpToolResultReceipt {
+  fullText: string;
+  isError: boolean;
+}
+
+export interface McpToolResultQuery {
+  serverName: string;
+  toolName: string;
+  input?: unknown;
+  requireExactInput?: boolean;
+}
+
+export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
+
 /** pi spawn 附加配置:host 的 MCP HTTP bridge / 外部 HTTP MCP 出口。 */
 export interface PiExtraSpawnConfig {
   mcpBridge?: {
@@ -167,6 +182,11 @@ export interface PiExtraSpawnConfig {
   disposeSessionCtx?: () => void;
   /** Close only the transports owned by a confirmed Agent process instance. */
   closeSessionInstance?: () => void;
+  /**
+   * Consumes one Host MCP `tools/call` result recorded for this session instance.
+   * Present only when `recordMcpToolResults: true` was requested (ACP engines).
+   */
+  takeMcpToolResult?: TakeMcpToolResult;
 }
 
 /** pi models.json 原生 provider 的 api 形态(BYOM 用;不过 anthropic-compat 代理)。 */
@@ -377,6 +397,11 @@ export interface PiExtraSpawnConfigContext {
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
   mcpCallerAttested?: boolean;
+  /**
+   * Record Host MCP `tools/call` responses for this session so ACP engines that omit
+   * `content`/`rawOutput` on `tool_call_update` can still backfill `tool_result_full`.
+   */
+  recordMcpToolResults?: boolean;
   /** SSH remote 会话的 host id;host 据此把 bridge URL 改成 remote-forward 地址。 */
   remoteHostId?: string | null;
 }
@@ -559,15 +584,25 @@ export interface TurnChangeCaptureHooks {
   /** Capture one known target before the provider is allowed to mutate it. */
   beforeKnownFileWrite(input: {
     sessionId: string;
-    provider: 'claude-code' | 'pi';
+    provider: 'claude-code' | 'pi' | 'acp';
     cwd: string;
     targetPath: string;
+    remote?: boolean;
+  }): Promise<void>;
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
+  recordKnownFilePreimage?(input: {
+    sessionId: string;
+    provider: 'claude-code' | 'pi' | 'acp';
+    cwd: string;
+    targetPath: string;
+    beforeExists: boolean;
+    beforeText: string;
     remote?: boolean;
   }): Promise<void>;
   /** Record a tool whose filesystem effects cannot be known before execution. */
   noteOpaqueWrite(input: {
     sessionId: string;
-    provider: 'claude-code' | 'pi';
+    provider: 'claude-code' | 'pi' | 'acp';
     cwd: string;
     remote?: boolean;
   }): void;
@@ -725,7 +760,7 @@ export interface AgentDeps {
   /** Opaque companion credential identity, freshly resolved at startup. No values enter the harness. */
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   /** Cindy-only local Skill overrides. Freeze at native runtime startup; never apply to SSH. */
-  getDisabledSkillPaths?: () => readonly string[];
+  getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   /** Optional host isolation for SkillHub discovery; native runtime discovery is unaffected. */
   scanLocalCustomizations?: (
     engine: 'claude-code' | 'codex' | 'pi',
@@ -1266,6 +1301,8 @@ export interface AgentDeps {
     threadId: string,
     expectedSessionInstanceId?: string,
   ) => void;
+  /** Release instance-owned MCP transports on handle termination, not on thread replacement. */
+  closeCodexMcpSessionInstance?: (sessionInstanceId: string) => void;
 
   /**
    * Codex 专用:为远端机器构造一个 codex app-server transport。
@@ -1938,9 +1975,39 @@ export const PI_REQUEST_BODY_RECOVERY_EXHAUSTED = 'PI_REQUEST_BODY_RECOVERY_EXHA
 /** The provider explicitly rejected the turn before accepting any work. */
 export class TurnDispatchRejectedError extends Error {
   readonly code = 'TURN_DISPATCH_REJECTED';
+  /**
+   * Bounded rejection cause for the host to act on. Only host-selected enums
+   * live here — never SDK/CLI text, prompts or task output.
+   * - `pi-retry-history-frame-too-large`: the history read needed to replay a
+   *   retry hit the local 16 MiB frame limit.
+   * - `pi-retry-history-unavailable`: the same history read failed for another
+   *   reason (upstream refused it, RPC error). The message was never accepted
+   *   by the provider, so the host must say "not sent" rather than "reply
+   *   failed".
+   */
+  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable' | 'acp-image-prompt-too-large';
+  /**
+   * Bounded HTTP status the upstream answered with (400–599), when the
+   * rejection carries one. A number only — never the upstream body.
+   */
+  readonly upstreamStatus?: number;
 
-  constructor(msg: string, options?: ErrorOptions) {
+  constructor(
+    msg: string,
+    options?: ErrorOptions & {
+      diagnostic?: TurnDispatchRejectedError['diagnostic'];
+      upstreamStatus?: number;
+    },
+  ) {
     super(msg, options);
+    this.diagnostic = options?.diagnostic;
+    this.upstreamStatus =
+      typeof options?.upstreamStatus === 'number' &&
+      Number.isInteger(options.upstreamStatus) &&
+      options.upstreamStatus >= 400 &&
+      options.upstreamStatus <= 599
+        ? options.upstreamStatus
+        : undefined;
     this.name = 'TurnDispatchRejectedError';
   }
 }
@@ -2086,6 +2153,8 @@ export interface StartSessionOptions {
    * 暴露成模型或插件可控的工具参数。
    */
   sessionInstanceId?: string;
+  /** Maker can verify that this start has no existing task metadata. */
+  isNewMakerTask?: () => Promise<boolean>;
   workingDir: string;
   /**
    * Product workspace classification. `dialogue` sessions may still receive an
@@ -2143,7 +2212,7 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant: 'standard' | 'priority'; model?: string } | undefined;
+  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
   /** Pi + thinking-toggle 模型：false 时启动即关思考。缺省保持模型默认（开）。 */
   thinkingEnabled?: boolean;
   /**
@@ -2161,6 +2230,12 @@ export interface StartSessionOptions {
    * the task cannot work without (collaboration Workers) travel this way. Other engines ignore it.
    */
   pluginEngineBriefing?: string;
+  /** Bind the host's pending discovery note to a successfully opened local ACP conversation. */
+  bindPluginEngineOrcaDiscoveryBriefing?: (
+    opened: { nativeId: string; fresh: boolean; hasOrca: boolean },
+  ) => (() => { text: string; onSent: () => void } | undefined) | undefined;
+  /** Host-owned role briefing that survives replacing a native session handle. */
+  readPluginEngineRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
   /**
    * Plugin engines only: Cindy cannot tell the engine's own sub-agents from the engine itself.
    * true = the host trusts the engine as a whole, so its tool calls count as the task's own
@@ -2354,11 +2429,14 @@ export interface ModelRequestRoute {
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Oversized string fields externalized by Pi bridge; `file` is stripped before plugins see it. */
+  retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   /** Host transport failed before plugin delivery; no partial request is exposed. */
   failure?: 'request-too-large';
 }
 export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   skip?: true;
+  degraded?: true;
   route?: ModelRequestRoute;
   request?: Record<string, unknown>;
 }>;
@@ -2480,7 +2558,7 @@ export class TurnPermissionPolicyUnsupportedError extends Error {
   readonly code = 'TURN_PERMISSION_POLICY_UNSUPPORTED';
 
   constructor(
-    /** 'acp' = a plugin engine, which cannot enforce a per-turn policy in any mode. */
+    /** 'acp' = a plugin engine (enforces per-turn policies only when it advertises permissionGate outside bypassPermissions). */
     readonly agentKind: EngineKind,
     readonly permissionMode: PermissionMode,
   ) {
@@ -2654,6 +2732,12 @@ export interface AgentSessionHandle {
    * agent-level set. Built-in engines leave it undefined.
    */
   readonly negotiatedCapabilities?: Capabilities;
+  /**
+   * Subscribe to per-session negotiated capability changes (for example, an ACP
+   * engine revoking steering after returning method-not-found or updating config
+   * options). Returns an idempotent disposer.
+   */
+  onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
   /** Pi-only, per-session runtime command catalog. Undefined for other agents. */
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
@@ -2735,7 +2819,8 @@ export interface AgentSessionHandle {
   stopBackgroundTask?(taskId: string): Promise<void>;
 
   /** Resume a terminal durable child on its existing provider session. */
-  resumeBackgroundTask?(taskId: string, message: string, childId?: string): Promise<void>;
+  resumeBackgroundTask?(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void>;
 
   /**
    * 当前仍在运行的后台任务快照(含 local_bash)。事件流(agent_task_update)是
@@ -2772,6 +2857,9 @@ export interface AgentSessionHandle {
    * Agents whose background work is fully covered by listBackgroundTasks omit it.
    */
   hasLiveBackgroundWork?(): Promise<boolean>;
+
+  /** Synchronous mirror of `hasLiveBackgroundWork` when the engine tracks background work locally. */
+  hasActiveBackgroundWork?(): boolean;
 
   /**
    * Whether closing this runtime keeps the conversation: the next send can reopen
@@ -2810,6 +2898,9 @@ export interface AgentSessionHandle {
 
   /** 事件流（streaming + 翻译后的统一事件） */
   events(): AsyncIterable<AgentEvent>;
+
+  /** Optional redacted diagnostics explaining why the handle's event stream ended (for crash triage). */
+  getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
   /** 当前 usage 快照 */
   getUsageSnapshot(): UsageSnapshot;
@@ -2902,7 +2993,8 @@ export interface AgentSessionHandle {
   /**
    * 手动压缩会话上下文(可带聚焦指令,由 agent 调 LLM 生成摘要,压缩边界经事件流
    * 上报 —— pi 为 compaction_start/end → compact_boundary)。仅
-   * Capabilities.manualCompact 支持的 agent(pi)实现;不支持的 agent 不实现。
+   * Capabilities.manualCompact 支持的 agent(pi / codex)实现;不支持的 agent 不实现。
+   * acp 总是实现：对端未上报自己的 `compact` 命令时抛 NotSupportedError(见 AcpSession)。
    */
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
@@ -2922,7 +3014,18 @@ export interface AgentSessionHandle {
    * 运行时增删 extraDirs(覆盖式)。Claude 与 Codex 都更新 closure，在下一 turn 生效。
    * remote 只由宿主提供目标 SSH 主机已验证的项目子集；不把旧控制端路径当远端授权。
    */
-  setExtraDirs?(dirs: string[], libraryRoot?: string | null, remote?: { hostId: string; directories: string[] }): Promise<void>;
+  setExtraDirs?(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    options?: { rollback: true },
+  ): Promise<void>;
+
+  /**
+   * 附加只读目录变更后是否需要回收并重建运行时（例如 ACP 的 `additionalDirectories`
+   * 仅在 `session/new` / `session/resume` / `session/load` 握手期生效）。缺省 false。
+   */
+  requiresRuntimeRecycleForExtraDirs?(): boolean;
 
   /** 运行时增删附加可读写目录(覆盖式)，下一 turn 生效。 */
   setWritableDirs?(dirs: string[], remote?: { hostId: string; directories: string[] }): Promise<void>;
@@ -3105,11 +3208,10 @@ export abstract class BaseAgent {
   }
 
   /** Filter only the palette projection; management discovery retains disabled sources. */
-  filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): ListAgentSkillsResult {
-    const disabled = remoteHostId ? [] : snapshot ?? current ?? this.deps.getDisabledSkillPaths?.() ?? [];
+  async filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): Promise<ListAgentSkillsResult> {
+    const disabled = remoteHostId ? [] : snapshot ?? current ?? await this.deps.getDisabledSkillPaths?.() ?? [];
     if (disabled.length === 0) return result;
-    return { ...result, skills: result.skills.filter((skill) => !skill.path || !(snapshot
-      ? disabled.includes(canonicalSkillPath(skill.path)) : isSkillDisabled(skill.path, disabled))) };
+    return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
 

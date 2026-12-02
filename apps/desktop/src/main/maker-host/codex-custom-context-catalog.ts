@@ -311,6 +311,35 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
   return file;
 }
 
+async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | undefined> {
+  const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+  const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
+  const unixBytes = Buffer.from(unixPrompt);
+  const windowsBytes = Buffer.from(windowsPrompt);
+  const overlapBytes = Math.max(unixBytes.length, windowsBytes.length) - 1;
+  // Keep one bounded buffer, including enough overlap for either exact prompt.
+  // Concurrent catalog preparation must not allocate one entire CLI per caller.
+  const buffer = Buffer.allocUnsafe(DEFAULT_SCAN_CHUNK_BYTES + overlapBytes);
+  const file = await fs.open(binaryPath, 'r');
+  try {
+    let carryBytes = 0;
+    let foundWindows = false;
+    while (true) {
+      const { bytesRead } = await file.read(buffer, carryBytes, DEFAULT_SCAN_CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      const window = buffer.subarray(0, carryBytes + bytesRead);
+      if (window.includes(unixBytes)) return unixPrompt;
+      if (!foundWindows && window.includes(windowsBytes)) foundWindows = true;
+      carryBytes = Math.min(overlapBytes, window.length);
+      buffer.copy(buffer, 0, window.length - carryBytes, window.length);
+    }
+    // The previous whole-file check preferred LF even if CRLF appeared first.
+    return foundWindows ? windowsPrompt : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
 async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCatalog, modelIds: readonly string[], binaryPath: string): Promise<CodexModelCatalog> {
   let instructions: string | undefined;
   for (const modelId of new Set(modelIds)) {
@@ -322,11 +351,7 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
     }
     if (instructions === undefined) {
       // Verify the CLI's unknown-model prompt once for the entire guest catalog.
-      const binary = await fs.readFile(binaryPath);
-      const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
-      const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
-      instructions = binary.includes(Buffer.from(unixPrompt)) ? unixPrompt
-        : binary.includes(Buffer.from(windowsPrompt)) ? windowsPrompt : undefined;
+      instructions = await readVerifiedFallbackPrompt(binaryPath);
       if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
     }
     base = { ...base, models: [...base.models, nativeCodexFallbackModel(modelId, instructions)] };

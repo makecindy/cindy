@@ -776,6 +776,33 @@ describe('authorized file peer source', () => {
       Buffer.alloc(0.5 * 1024 * 1024, 7),
     );
   });
+  // §3.2 unit (mocked RTC): Host advertises package-only transfer. The real sender
+  // must skip chat bytes, offer the native picker file, and close only that transfer.
+  // The ordinary attachment cases above only advertise general attachment support.
+  it('negotiates a package-only Host from the plugin picker and skips ordinary attachments', async () => {
+    const peer = 'package-host';
+    const connection = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const invoke = vi.fn(async (_peer: string, _channel: string, [request]: unknown[]) => ({
+      ok: true,
+      result: (request as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, pluginPackages: true }
+        : { connection, sdp: 'v=0' },
+    }));
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: { ticket } })
+      : 'v=0');
+    const bytes = Buffer.from('package fixture');
+    const mime = 'application/octet-stream';
+    await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke)).resolves.toBeNull();
+    expect(invoke.mock.calls.map(call => call[2][0])).toEqual([{ action: 'caps' }]);
+    await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'plugin-package'))
+      .resolves.toContain(ticket);
+    expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [
+      { action: 'offer', sdp: 'v=0', purpose: 'plugin-package' },
+    ]);
+    expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection }]);
+  });
   // 2026-11-17 audit: between two Desktops on Agent-Net the bytes still went over WebRTC (TURN settings from the server)
   // while the session carried everything else. With both ends advertising streamTransport and a session, setup, open,
   // blocks, end and attachment writes are invokes on that channel, through the same host handlers and checks.

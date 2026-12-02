@@ -1,5 +1,6 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { normalizeSchedulerEvent } from '@cindy/maker-shared/schedule-events';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -33,6 +34,7 @@ import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
 import { CindyMergeSetting } from './CindyMergeSetting';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import {
   readRemoteBotSettings,
   readRemoteBotModelChain,
@@ -43,11 +45,14 @@ import {
   type SettingsValues,
 } from './remoteBotSettingsData';
 
+const PROJECT_AUTOMATION_REFRESH_MS = 400;
+
 interface Props {
   initialPage?: 'home' | 'memory' | 'capabilities';
   bot: RemoteBot;
   beforeCloseRef: MutableRefObject<(() => Promise<boolean>) | null>;
   onDeleted(): void;
+  wallpaperEntry?: ReactNode;
 }
 /** Same drawer and controls as local settings, with every read/write bound to the selected host. */
 export function RemoteBotSettings(props: Props) {
@@ -59,7 +64,7 @@ export function RemoteBotSettings(props: Props) {
     />
   );
 }
-function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home' }: Props) {
+function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home', wallpaperEntry }: Props) {
   const { t, i18n } = useTranslation();
   // The main computer can be changed from here too (it is asked to hand the companion over).
   const homeActor = cloudCompanionAt(useCompanionCloud(), bot.deviceId, bot.id);
@@ -118,7 +123,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     [bot.deviceId, i18n.language],
   );
   const coalesce = useMemo(() => createCoalescedRefresh<void>(), [read, resourceId]);
-  const load = useCallback(() => {
+  const load = useCallback((background = false) => {
     const token = ++sequence.current;
     return coalesce(async () => {
       if (!current() || token !== sequence.current) return;
@@ -154,7 +159,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
         if (!latest.current.dirty)
           setDraft(next.panels.find((item) => item.id === latest.current.panel?.id)?.values ?? {});
       } catch {
-        if (current() && token === sequence.current) setError('loadFailed');
+        if (current() && token === sequence.current && (!background || !latest.current.data)) setError('loadFailed');
       } finally {
         if (current() && token === sequence.current) setLoading(false);
       }
@@ -166,28 +171,54 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       sequence.current++;
     };
   }, [load, bot.online]);
-  useEffect(
-    () =>
-      window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
+  useEffect(() => {
+    const showingPlans = bot.online && resourceId === bot.id && (page === null || page === 'project-automations');
+    let disposed = false;
+    let pending = false;
+    let reading = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const queue = () => {
+      if (disposed || !pending || reading || timer !== undefined || document.hidden) return;
+      // Fixed window: sustained changes still update the open drawer. An in-flight
+      // read collects at most one follow-up, scheduled after that read settles.
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (document.hidden) return;
+        pending = false;
+        reading = true;
+        void load(true).finally(() => {
+          reading = false;
+          queue();
+        });
+      }, PROJECT_AUTOMATION_REFRESH_MS);
+    };
+    const unsubscribe = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
+      if (push.deviceId !== bot.deviceId) return;
+      if (push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
         const payload = parseRemoteResourceChangedPayload(push.payload);
-        if (
-          payload?.collectionId === 'teammates' &&
-          (!payload.resourceRefs?.length ||
-            payload.resourceRefs.some(
-              (ref) =>
-                ref.kind === 'bot' &&
-                (ref.id === bot.id || ref.id === resourceId || ref.id.startsWith(`${resourceId}/`)),
-            )) &&
-          push.deviceId === bot.deviceId &&
-          push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL &&
+        if (payload?.collectionId === 'teammates' &&
+          (!payload.resourceRefs?.length || payload.resourceRefs.some(ref => ref.kind === 'bot' &&
+            (ref.id === bot.id || ref.id === resourceId || ref.id.startsWith(`${resourceId}/`)))) &&
           isDeviceLinkRemotePushCurrent(push, stamp) &&
-          !latest.current.dirty &&
-          !(portraitPending.current || portraitPreparing.current)
-        )
-          void load();
-      }),
-    [bot.deviceId, bot.id, load, resourceId],
-  );
+          !latest.current.dirty && !portraitPending.current && !portraitPreparing.current) void load();
+        return;
+      }
+      if (!showingPlans || push.channel !== 'maker:schedule:event' || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      const event = normalizeSchedulerEvent(push.payload);
+      const matches = event.type === 'changed' && (event.projectTeammateIds === null || event.projectTeammateIds?.includes(bot.id));
+      const lostChanges = event.type === 'ready' || (event.type === 'unknown' && event.rawType === 'resync');
+      if (!matches && !lostChanges) return;
+      pending = true;
+      queue();
+    });
+    if (showingPlans) document.addEventListener('visibilitychange', queue);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      unsubscribe();
+      document.removeEventListener('visibilitychange', queue);
+    };
+  }, [bot.deviceId, bot.id, bot.online, load, page, resourceId]);
 
   const submit = async (
     target: SettingsPanel,
@@ -246,6 +277,9 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
         setError('unsupported');
         return false;
       }
+      const cleanWallpaper = target.id === 'delete' && mutation
+        ? prepareRemoteCompanionWallpaperCleanup(bot.deviceId, bot.id)
+        : undefined;
       const response = (await window.electronAPI.deviceLink.invoke(
         bot.deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -262,6 +296,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
           },
         ],
       )) as RemoteActionInvokeResponse;
+      if (cleanWallpaper) await cleanWallpaper();
       if (!current()) return false;
       // A successful receipt remains success if the subsequent refresh fails.
       setError(null);
@@ -361,6 +396,8 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       setDraft({});
     } else setDraft(data?.panels.find((item) => item.id === id)?.values ?? {});
     setPage(id);
+    // This panel may have changed while another settings editor was open.
+    if (id === 'project-automations' && resource === resourceId) void load(true);
   };
   const reload = async () => {
     if (inFlight.current || portraitPending.current || portraitPreparing.current) return;
@@ -617,6 +654,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
           {t('bots.settingsBack')}
         </Button>
       ) : null}
+      {!page && resourceId === bot.id ? wallpaperEntry : null}
       {!bot.online ? (
         <p role="status" className="mb-4 text-13">
           {t('bots.remote.offlineDescription', { name: bot.name, device: bot.deviceName })}
@@ -670,7 +708,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
                 row(item.id, label(item.title), () => void open(item.id))
               ) : null,
             )}
-          {!panels.some((item) => item.action || item.entries.length) ? (
+          {!panels.some((item) => item.action || item.entries.length || item.id === 'project-automations') ? (
             <p className="py-3 text-13 text-[var(--text-secondary)]">
               {t(
                 resourceId === bot.id

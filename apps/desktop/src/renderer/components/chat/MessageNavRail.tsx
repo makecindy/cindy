@@ -882,7 +882,7 @@ export function MessageNavRail({
                 >
                   <div className="flex max-w-[344px] flex-col gap-1">
                     <PreviewHeading entry={entry} sessionId={sessionId} />
-                    {/* DESIGN.md §4 Desktop message nav rail preview：只有本人提问可用气泡圆角底框。 */}
+                    {/* chat-surfaces.md「Desktop message nav rail preview」：只有本人提问可用气泡圆角底框。 */}
                     <span className={cn('truncate text-13', entry.isOwn
                       ? 'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
                       : 'text-[var(--text-secondary)]')}>

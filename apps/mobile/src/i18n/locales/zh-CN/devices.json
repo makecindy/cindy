@@ -53,7 +53,75 @@
       "memory": "内存",
       "lastSeen": "最近在线",
       "deviceId": "设备 ID"
-    }
+    },
+    "quickActionsSection": "快捷操作",
+    "infoSection": "设备信息",
+    "manageSection": "管理",
+    "liveStatus": {
+      "sectionTitle": "实时状态",
+      "refreshA11y": "刷新实时状态",
+      "loading": "正在读取实时状态…",
+      "updateRequired": "更新这台电脑上的 Cindy 后可查看实时状态。",
+      "unavailable": "暂时无法读取实时状态。",
+      "cpuLabel": "CPU",
+      "memoryLabel": "内存",
+      "diskLabel": "磁盘",
+      "cpuValue": "{{percent}}% · {{cores}} 核",
+      "cpuCoresOnly": "{{cores}} 核",
+      "memoryValue": "可用 {{available}} / {{total}}",
+      "diskValue": "剩余 {{free}} / {{total}}",
+      "activeNow": "正在使用",
+      "idleMinutes": "空闲 {{count}} 分钟",
+      "idleHours": "空闲 {{count}} 小时",
+      "onBattery": "电池供电",
+      "onBatteryShort": "电池",
+      "pluggedIn": "已接电源",
+      "noRunningTasks": "空闲就绪",
+      "runningTasksCount": "{{count}} 个任务运行中",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "可用内存 {{size}}",
+      "compactDiskFree": "磁盘余 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "剩余",
+      "totalAndUsed": "共 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "共 {{total}}",
+      "coresMeta": "{{cores}} 核",
+      "loadMeta": "负载 {{load}}",
+      "refreshShort": "刷新"
+    },
+    "peerUpdate": {
+      "sectionTitle": "应用更新",
+      "checking": "正在检查更新…",
+      "availableTitle": "有新版本 {{version}}",
+      "currentVersion": "当前版本 {{version}}",
+      "action": "更新",
+      "actionA11y": "将 Cindy 更新至 {{version}}",
+      "downloading": "正在下载 {{version}}…",
+      "relaunching": "正在重启更新到 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更新完成后该电脑会自动重新连接，可离开此页面。",
+      "upToDate": "已是最新版本",
+      "recheckA11y": "重新检查 Cindy 更新",
+      "checkFailed": "暂时无法检查更新。",
+      "listBadgeA11y": "更新「{{name}}」上的 Cindy 到 {{version}}",
+      "confirm": {
+        "title": "更新「{{name}}」上的 Cindy？",
+        "description": "将把 Cindy 从 {{from}} 更新到 {{to}}。更新完成后该设备会重启 Cindy，远程连接会短暂断开。",
+        "busyWarning": "该设备当前有运行中的任务或后台工作，重启会将其打断。",
+        "linuxPermissionHint": "Linux 受管安装可能需要在目标设备上输入系统密码。",
+        "windowsPermissionHint": "若安装在受保护目录，可能需要在目标设备上确认系统权限。",
+        "action": "立即更新"
+      },
+      "feedback": {
+        "started": "已开始将「{{name}}」更新到 {{version}}",
+        "relaunching": "「{{name}}」正在重启更新到 {{version}}",
+        "versionChanged": "「{{name}}」的新版本已变化，请重新确认。",
+        "noUpdate": "「{{name}}」当前没有可安装的新版本。",
+        "busy": "「{{name}}」正在执行另一次更新，请稍后再试。",
+        "failed": "未能更新「{{name}}」上的 Cindy。"
+      }
+    },
+    "systemSection": "系统与版本"
   },
   "common": {
     "cancel": "取消",
@@ -366,7 +434,11 @@
       "close": "关闭",
       "cancelRename": "取消重命名",
       "createdBy": "由 {{name}} 创建",
-      "ownedBy": "属于 {{name}}"
+      "ownedBy": "属于 {{name}}",
+      "orcaRemoteLead": "来自 {{device}} 的协同",
+      "createdByTask": "由其他任务创建",
+      "createdByTaskNamed": "由任务「{{title}}」创建",
+      "unknownDevice": "另一台电脑"
     },
     "accounts": {
       "title": "切换账号",
@@ -389,6 +461,7 @@
       "sortHeading": "任务排序",
       "projectOrderHeading": "项目排序",
       "projectOrderManualTip": "长按项目行拖动调整顺序，组内任务仍按上面的排序。",
+      "pinnedOrderManualTip": "长按置顶任务拖动调整顺序。",
       "statusHeading": "任务状态",
       "showDeviceTasks": "查看任务",
       "openDevice": "打开",
@@ -422,7 +495,8 @@
         "all": "全部",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "插件引擎"
       },
       "filterLastActivityHeading": "最近活跃",
       "filterLastActivity": {
@@ -437,7 +511,8 @@
       "view": {
         "card": "卡片",
         "text": "文字",
-        "list": "列表"
+        "list": "列表",
+        "avatars": "头像"
       },
       "taskInfoHeading": "任务信息",
       "taskInfo": {
@@ -468,6 +543,32 @@
         "restore": "恢复任务",
         "process": "标记已处理（归档）",
         "empty": "收件箱已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待处理都清空了，泡杯咖啡，歇一会儿吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
+          },
+          "moon": {
+            "title": "可以安心休息了",
+            "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸个懒腰，给自己留一点空白。"
+          },
+          "armchair": {
+            "title": "收件箱空啦",
+            "body": "找个舒服的姿势放松一下，这是你应得的。"
+          },
+          "music": {
+            "title": "奖励自己一首歌",
+            "body": "手头的事都告一段落了，戴上耳机享受一会儿。"
+          }
+        },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
@@ -477,11 +578,44 @@
         "nextWeek": "下周",
         "indefinite": "无限期",
         "custom": "自定义…",
-        "invalidTime": "请选择未来一年内的日期和时间。"
+        "invalidTime": "请选择未来一年内的日期和时间。",
+        "pendingSync": "待同步",
+        "pendingArchiveSync": "电脑上线后自动归档",
+        "offlineCompleteRejectedDirty": "「{{title}}」已退回待处理：worktree 有未提交改动，需确认后再归档。",
+        "offlineCompleteRejectedNewActivity": "「{{title}}」已退回待处理：电脑离线期间该任务有新进展。",
+        "offlineCompleteRejectedRunning": "「{{title}}」已退回待处理：该任务正在运行中。",
+        "offlineCompleteRejectedAttached": "「{{title}}」已退回待处理：该任务正被接管或处于共享状态，未自动归档。",
+        "offlineCompleteRejectedPreflight": "「{{title}}」已退回待处理：未能核验 worktree 状态，需手动确认后归档。"
       },
       "taskListMode": {
         "enterInbox": "切换到收件箱",
         "leaveInbox": "切换到任务列表"
+      },
+      "sortByHeading": "排序",
+      "groupHint": {
+        "device": "最外层",
+        "dialogue": "没有项目的任务",
+        "automation": "自动化运行的任务"
+      },
+      "sortByHint": {
+        "priority": "等你处理的在前",
+        "recency": "刚动过的在前",
+        "created": "新建的在前"
+      },
+      "projectOrderHint": {
+        "custom": "长按并拖动项目行"
+      },
+      "filterSelectedHarnesses": "已选 {{count}} 个",
+      "filterVendorPluginHeading": "来自插件",
+      "hideHeading": "隐藏",
+      "hideOptions": {
+        "automations": "自动化任务",
+        "taskCreated": "由其他任务创建的任务",
+        "teammates": "伙伴的任务"
+      },
+      "taskInfoSection": {
+        "identity": "任务标识",
+        "meta": "右侧信息 · 按勾选顺序显示"
       }
     },
     "search": {
@@ -512,7 +646,8 @@
           "all": "全部",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "插件引擎"
         },
         "lastActivity": {
           "1d": "1 天",
@@ -521,7 +656,8 @@
           "30d": "30 天",
           "all": "全部"
         }
-      }
+      },
+      "partial": "结果可能不完整，请使用更具体的关键词或限定项目。"
     },
     "renameDevice": {
       "title": "重命名设备",
@@ -530,6 +666,8 @@
       "saveA11y": "保存设备名"
     },
     "renameSession": {
+      "aiAction": "AI 重命名",
+      "aiGenerate": "AI 生成",
       "title": "重命名任务",
       "placeholder": "任务标题",
       "savingA11y": "正在保存任务标题",
@@ -815,7 +953,11 @@
     "offline": "请重新连接 {{deviceName}} 后继续，未保存的编辑已保留。",
     "hostUpgrade": "请更新 {{deviceName}} 上的 Cindy 后重试，或在那台电脑上编辑伙伴设置。",
     "readFailed": "暂时无法确认最新状态。请刷新后再试，操作可能已经完成。你的编辑已保留。",
-    "deleteFailed": "未能删除伙伴。",
+    "deleteFailed": "未能删除伙伴",
+    "deleteUnconfirmed": "删除结果未确认",
+    "deleteSucceeded": "伙伴已删除",
+    "deleteReceiptMissing": "未收到删除回执，伙伴可能已删除。",
+    "deleteCheckList": "请回到伙伴列表刷新，确认伙伴仍在后再试。",
     "artifactsEmpty": "还没有成果，可以让伙伴创作一些内容。",
     "openSourceTask": "打开来源任务",
     "modelFollowsDefault": "跟随当前默认模型链",
@@ -828,9 +970,6 @@
     "connectionsEmpty": "尚未选择技能或连接",
     "largeProfileRecovery": "此资料过长，无法在手机上编辑。请在 {{deviceName}} 上编辑完整资料。",
     "addModel": "添加备用模型",
-    "removeModel": "移除模型",
-    "moveModelUp": "上移模型",
-    "backupModels": "备用模型（{{count}}）",
     "settingsTitle": "伙伴设置",
     "name": "名字",
     "portraitNumber": "头像 {{number}}",
@@ -851,7 +990,9 @@
       "wecom": "企业微信",
       "dingtalk": "钉钉",
       "discord": "Discord"
-    }
+    },
+    "voice": "语音通话",
+    "wallpaper": "壁纸"
   },
   "companionImport": {
     "title": "导入伙伴",
@@ -957,16 +1098,22 @@
     "timeout": "「{{device}}」还没准备好。请确认那台电脑上的 Cindy 已打开并联网，再试一次。",
     "conflict": "{{name}} 已经换到「{{device}}」继续了。",
     "switchFailed": "暂时无法更换主力电脑，请稍后再试。",
-    "skillTargetOutdated": "「{{name}}」有技能正文超过 64 KB，「{{device}}」上的旧版 Cindy 无法接收。请先更新那台电脑上的 Cindy，再更换主力电脑。伙伴仍留在原电脑",
-    "skillTargetOutdated_skill": "「{{device}}」上的旧版 Cindy 无法接收技能「{{slug}}」（正文 {{bodyBytes, number}} 字节，超过 64 KB）。「{{name}}」仍在原电脑上运行。请在目标电脑上更新 Cindy，再更换主力电脑。",
+    "skillTargetOutdated": "「{{device}}」无法接收正文超过 64 KB 的技能。「{{name}}」仍在原电脑上运行。请选择另一台电脑。",
+    "skillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请选择另一台电脑。",
     "unknownDevice": "另一台电脑",
     "runsOn": "在「{{device}}」上运行",
     "homeTitle": "主力电脑",
     "moveTo": "换到「{{device}}」",
     "moveTitle": "把 {{name}} 换到「{{device}}」运行？",
     "moveDescription": "从现在起 {{name}} 在「{{device}}」上运行，对话记录一起带过去。工作目录、连接和本机文件留在原来的电脑上。",
+    "projectMoveRefused": "「{{device}}」暂不支持接收「{{name}}」。请选择另一台电脑。",
+    "projectUnavailable": "项目功能受限",
+    "projectUnavailableNote": "对话记录照常同步。项目规则和自动化暂时不会在「{{device}}」上生效。",
     "olderTarget": "旧版 Cindy",
-    "olderTargetNote": "「{{device}}」上是旧版 Cindy，{{name}} 在那里按旧方式运行：对话记录照常同步，项目规则和自动化在那里不生效。",
+    "olderTargetNote": "对话记录照常同步。更新「{{device}}」上的 Cindy 后，项目规则和自动化才会生效。",
+    "targetOutdated": "「{{device}}」暂不支持接收「{{name}}」。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
+    "desktopSkillTargetOutdated": "「{{device}}」无法接收正文超过 64 KB 的技能。「{{name}}」仍在原电脑上运行。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
+    "desktopSkillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
     "moveAction": "换到「{{device}}」",
     "moving": "正在把 {{name}} 换到「{{device}}」…",
     "busyTitle": "{{name}} 还在回复",

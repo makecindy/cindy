@@ -102,7 +102,35 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pair.currentRoundTripTime >= 0
           ? pair.currentRoundTripTime * 1000
           : null;
-      return { transport: route, bytesPerSecond, latencyMs, sample };
+      const pick = (value, allowed) =>
+        typeof value === "string" && allowed.includes(value) ? value : null;
+      const candidateTypes = ["host", "srflx", "prflx", "relay"];
+      const networkTypes = [
+        "ethernet",
+        "wifi",
+        "cellular",
+        "vpn",
+        "bluetooth",
+        "unknown",
+      ];
+      const protocols = ["udp", "tcp", "tls"];
+      const path =
+        local || remote
+          ? {
+              localType: pick(local?.candidateType, candidateTypes),
+              remoteType: pick(remote?.candidateType, candidateTypes),
+              localNetwork: pick(local?.networkType, networkTypes),
+              protocol: pick(local?.protocol, protocols),
+              relayProtocol: pick(local?.relayProtocol, protocols),
+            }
+          : null;
+      return {
+        transport: route,
+        bytesPerSecond,
+        latencyMs,
+        sample,
+        route: path,
+      };
     };
 
   /* END NETWORK_STATS */ const stage = find("stage"),
@@ -2142,19 +2170,42 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     deadlineTimer = null;
     await startRtc(generation, message.iceServers);
   }
+  function isLinkLocalHostCandidate(line) {
+    const parts = String(line || "")
+      .trim()
+      .split(/\s+/);
+    if (
+      parts.length < 8 ||
+      !parts[0].startsWith("candidate:") ||
+      parts[6] !== "typ" ||
+      parts[7] !== "host"
+    )
+      return false;
+    const address = parts[4].split("%")[0].toLowerCase();
+    const ipv4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+    const octets = /^169\.254\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4);
+    if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
+    return /^fe[89ab][0-9a-f]:/.test(address);
+  }
   async function startRtc(g, servers) {
     try {
-      const rtc = new RTCPeerConnection({ iceServers: servers });
+      const rtc = new RTCPeerConnection({
+        iceServers: servers,
+        bundlePolicy: "max-bundle",
+      });
       pc = rtc;
       dc = rtc.createDataChannel("input-v1");
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {
-        if (g !== generation || !candidate?.candidate || !trickleIce) return;
-        if (localCandidates.length >= net.maxCandidates) {
-          failRtc("candidate-limit", false);
+        if (
+          g !== generation ||
+          !candidate?.candidate ||
+          !trickleIce ||
+          isLinkLocalHostCandidate(candidate.candidate) ||
+          localCandidates.length >= net.maxCandidates
+        )
           return;
-        }
         localCandidates.push({
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
@@ -2208,6 +2259,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             transport: result.transport,
             bytesPerSecond: result.bytesPerSecond,
             latencyMs: result.latencyMs,
+            ...(result.route ? { route: result.route } : {}),
           });
         } catch {
         } finally {

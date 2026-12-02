@@ -1,4 +1,4 @@
-import { setSearchDraft } from '@/features/cc-agent/sidebar/conversationSearchDraft';
+import { setSearchDraft, setSearchMatchAll } from '@/features/cc-agent/sidebar/conversationSearchDraft';
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,8 +8,10 @@ import type { ConversationSearchResponse } from '../../shared/conversationSearch
 import type { ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   consumeConversationSearchRequest,
+  getConversationSearchRequest,
   requestConversationSearch,
   useConversationSearchRequest,
 } from '@/state/conversationSearchRequest';
@@ -81,6 +83,7 @@ async function start(view: ReturnType<typeof mount>) {
 }
 beforeEach(() => {
   setSearchDraft('');
+  setSearchMatchAll(false);
   vi.useFakeTimers();
   vi.mocked(searchConversations).mockReset();
   Object.defineProperty(window, 'electronAPI', {
@@ -94,6 +97,33 @@ afterEach(() => {
   remoteProjectsStore.removeDevice('remote');
   vi.useRealTimers();
   Reflect.deleteProperty(window, 'electronAPI');
+});
+
+// Unit: a search draft survives layout changes, but a different account must not
+// inherit its query, selected projects, or a project-menu request awaiting a window.
+it('retains the search on same-account refresh and clears it on account switch', () => {
+  const previous = getDataOwnerGeneration();
+  try {
+    setDataOwnerGeneration('search-owner-a');
+    const { result } = mount();
+    act(() => {
+      result.current.setQuery('owner A query');
+      result.current.setMatchAll(true);
+      result.current.setProjectSelection(['local:/owner-a']);
+      requestConversationSearch({ kind: 'session-group', groupName: 'Owner A group', sessionIds: ['a-1'] });
+      setDataOwnerGeneration('search-owner-a');
+    });
+    expect(result.current.projectSelection).toEqual(['local:/owner-a']);
+    expect(result.current.query).toBe('owner A query');
+    expect(getConversationSearchRequest()?.sessionIds).toEqual(['a-1']);
+    act(() => setDataOwnerGeneration('search-owner-b'));
+    expect(result.current.projectSelection).toBe('all');
+    expect(result.current.query).toBe('');
+    expect(result.current.matchAll).toBe(false);
+    expect(getConversationSearchRequest()).toBeNull();
+  } finally {
+    act(() => setDataOwnerGeneration(previous.dataOwnerId, previous.generation));
+  }
 });
 
 // Dedicated dialogue menu: the real request store and search hook must send

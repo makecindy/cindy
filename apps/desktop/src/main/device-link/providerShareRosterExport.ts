@@ -24,11 +24,15 @@ async function readRoster(providerId: string, capturedAt: string, assertCaller: 
   const snapshot = await providerShareApi.listOwned()
     .catch(() => throwIpcError('PRECONDITION_FAILED', 'The current member roster is unavailable'));
   assertCaller();
-  if (snapshot.authorityIncomplete || snapshot.unavailableShareIds?.length) {
-    throwIpcError('PRECONDITION_FAILED', 'The current member roster is unavailable');
-  }
+  const assertAuthority = () => {
+    if (snapshot.authorityIncomplete || snapshot.unavailableShareIds?.length || snapshot.authorityCurrent?.() === false) {
+      throwIpcError('PRECONDITION_FAILED', 'The current member roster is unavailable');
+    }
+  };
+  assertAuthority();
   const notes = await providerShareMemberNotes.readStrict();
   assertCaller();
+  assertAuthority();
   const deviceId = getDeviceId();
   const shares = snapshot.filter(
     share => share.providerId === providerId && share.hostDeviceId === deviceId && share.members.length > 0,
