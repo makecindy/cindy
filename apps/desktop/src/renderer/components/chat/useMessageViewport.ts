@@ -94,27 +94,27 @@ export function useMessageViewport(options: Options) {
     return geometry.range(root.scrollTop, root.clientHeight, 0).anchorElement;
   }, [geometry]);
   const needsReconcileRef = useRef<() => boolean>(() => true);
-  const reconcileRef = useRef<() => void>(() => {});
+  const reconcileRef = useRef<(preserveAnchor?: boolean, sync?: boolean) => void>(() => {});
   const frame = useRef(0);
-  const reconcileViewport = useCallback(() => reconcileRef.current(), []);
+  const reconcileViewport = useCallback(() => reconcileRef.current(true, false), []);
   // Scroll events, programmatic writes, resize deliveries and external sync
   // calls can each arrive several times per frame (a streaming pin emits most
   // of them at once). Coalesce them into one rAF flush that commits the
-  // destination window before this frame paints, instead of forcing a
-  // synchronous commit per signal.
+  // destination window before this frame paints, only invoking flushSync when
+  // the mounted row set actually changes.
   const scheduleViewportReconcile = useCallback(() => {
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
-      flushSync(() => reconcileRef.current());
+      reconcileRef.current(true, true);
     });
   }, []);
   // Callers move the viewport first and may run inside a rendering callback
   // (animateFocusScroll's tick): reconcile synchronously so the destination
   // commits before the current frame paints and same-paint corrections can
-  // read the mounted heights.
+  // read the mounted heights, without calling flushSync when mounted rows stay unchanged.
   const syncViewport = useCallback(() => {
-    if (needsReconcileRef.current()) flushSync(() => reconcileRef.current());
+    reconcileRef.current(true, true);
   }, []);
   useEffect(() => () => {
     if (frame.current) cancelAnimationFrame(frame.current);
@@ -209,7 +209,7 @@ export function useMessageViewport(options: Options) {
         !(position === cached.top || (position > cached.lower && position < cached.upper));
     };
     needsReconcileRef.current = needsReconcile;
-    const reconcile = (preserveAnchor = true) => {
+    const reconcile = (preserveAnchor = true, sync = false) => {
       if (!needsReconcile()) return;
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
@@ -240,12 +240,13 @@ export function useMessageViewport(options: Options) {
         atBottom: nowAtBottom || wasAtBottomBeforeGrowth,
       };
       mountedRef.current = next;
-      setMounted(next);
+      if (sync) flushSync(() => setMounted(next));
+      else setMounted(next);
     };
     reconcileRef.current = reconcile;
     // First paint and anchor restoration need the destination immediately.
     // Ordinary commits share the frame requested by DOM/resize observers.
-    if (initial || anchor) reconcile(!initial);
+    if (initial || anchor) reconcile(!initial, false);
     else scheduleViewportReconcile();
   };
   useLayoutEffect(connectViewport);
@@ -260,9 +261,10 @@ export function useMessageViewport(options: Options) {
     const stopObservingWrites = observeProgrammaticScroll(root, () => {
       // The owner's scroll coordinator must see the new position before our
       // DOM replacement triggers its height/MutationObserver compensation.
-      // Its state updates batch normally; only the reconcile commits now.
+      // Its state updates batch normally; only the reconcile commits now when
+      // the mounted row set actually changes.
       latest.current.onProgrammaticScroll?.();
-      if (needsReconcileRef.current()) flushSync(() => reconcileRef.current());
+      reconcileRef.current(true, true);
     }, () => internalScrollWrites.current > 0);
     const schedule = scheduleViewportReconcile;
     const onScroll = () => scheduleViewportReconcile();

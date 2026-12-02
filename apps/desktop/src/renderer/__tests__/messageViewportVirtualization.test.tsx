@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, useLayoutEffect, useRef } from 'react';
+import { act, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageViewport, type MessageViewportApi } from '../components/chat/MessageViewport';
@@ -727,5 +727,39 @@ describe('message viewport content virtualization', () => {
     expect(row(10).querySelector('button')).not.toBeNull();
     expect(runProgrammaticScroll).toHaveBeenCalled();
     expect(observeScroll).not.toHaveBeenCalled();
+  });
+
+  // Regression (CN-FFWA-VSGT / GLOBAL-YA75-YENM / GLOBAL-JD9E-3YD5): repeated
+  // scrollTop writes in the same microtask must skip redundant scrollTop reads,
+  // and unchanged mounted windows must not invoke flushSync (which would
+  // synchronously flush unrelated batched state updates from onProgrammaticScroll).
+  it('skips redundant scrollTop reads on coalesced writes and avoids flushSync when mounted window is unchanged', async () => {
+    let bumpParent!: () => void;
+    let rendersDuringMicrotask = 0;
+    function BatchedOwner() {
+      const [tick, setTick] = useState(0);
+      bumpParent = () => setTick(value => value + 1);
+      return <div data-owner-tick={tick}><Fixture onProgrammaticScroll={() => bumpParent()} /></div>;
+    }
+    await act(async () => root.render(<BatchedOwner />));
+    await flushFrames();
+    const bottom = scroller().scrollTop;
+    const topGetter = vi.spyOn(HTMLElement.prototype, 'scrollTop', 'get');
+    topGetter.mockClear();
+
+    await act(async () => {
+      // Three programmatic writes in the same tick; land at bottom - 20 (inside
+      // overscan so needsReconcile runs, yet the mounted row set stays identical).
+      const rendersBefore = parentRenders;
+      scroller().scrollTop = bottom - 30;
+      scroller().scrollTop = bottom - 25;
+      scroller().scrollTop = bottom - 20;
+      await new Promise<void>(resolve => queueMicrotask(resolve));
+      // Before the act boundary flushes batched React updates, an unchanged
+      // reconcile must not have called flushSync and flushed BatchedOwner.
+      rendersDuringMicrotask = parentRenders - rendersBefore;
+    });
+    expect(topGetter.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(rendersDuringMicrotask).toBe(0);
   });
 });

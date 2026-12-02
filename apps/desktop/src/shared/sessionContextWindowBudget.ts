@@ -121,13 +121,34 @@ export function buildContextWindowBudgetOptions(
   if (base === null) return [];
 
   const percentTiers: ContextWindowBudgetOption[] = [];
-  for (const percent of TIER_PERCENTS) {
-    const tokens = Math.round((base * percent) / 100);
-    if (tokens < MIN_PERCENT_TIER_TOKENS) continue;
-    if (tokens > base) continue;
-    // 与默认档重合时不单列（默认档更强：选中它 = 跟随目录）。
-    if (defaultWindow !== null && tokens === defaultWindow) continue;
-    percentTiers.push({ tokens, kind: 'percent' });
+  if (defaultWindow !== null && defaultWindow < base) {
+    // 默认窗口低于有效上限（如 GPT 272K/1.05M、Claude 400K/1M）：
+    // - 必保留 100% 上限档，确保能开满窗口；
+    // - 仅当中间档与默认档拉开足够距离时提供一档折中值：
+    //   固定 50% 已至少为默认档 1.5 倍（如 272K → 525K）时沿用 50%；
+    //   否则（如 400K → 500K 过近）改取默认与上限的折中点（400K/1M → 700K），
+    //   且仅在上限至少为默认档 2 倍时才插入折中档，避免区间过窄时出现密集选项。
+    const half = Math.round((base * 50) / 100);
+    const middle = half >= Math.round(defaultWindow * 1.5)
+      ? half
+      : base >= defaultWindow * 2
+        ? Math.round((defaultWindow + base) / 2)
+        : null;
+    if (middle !== null && middle >= MIN_PERCENT_TIER_TOKENS && middle > defaultWindow && middle < base) {
+      percentTiers.push({ tokens: middle, kind: 'percent' });
+    }
+    if (base >= MIN_PERCENT_TIER_TOKENS) {
+      percentTiers.push({ tokens: base, kind: 'percent' });
+    }
+  } else {
+    for (const percent of TIER_PERCENTS) {
+      const tokens = Math.round((base * percent) / 100);
+      if (tokens < MIN_PERCENT_TIER_TOKENS) continue;
+      if (tokens > base) continue;
+      // 与默认档重合时不单列（默认档更强：选中它 = 跟随目录）。
+      if (defaultWindow !== null && tokens === defaultWindow) continue;
+      percentTiers.push({ tokens, kind: 'percent' });
+    }
   }
   // 档数上限：优先保留大比例（100% → 50% → 25%）。
   const picked = percentTiers.slice(-MAX_PERCENT_TIERS);

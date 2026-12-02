@@ -4436,7 +4436,8 @@
           },
           "codexContextUnknown": "CLI-Konfiguration nicht verfügbar",
           "codexContextValues": "Gesamt {{total}} · Nutzbar {{usable}} · Automatische Komprimierung {{compact}} Tokens",
-          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab."
+          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab.",
+          "contextLimitClaudeHint": "Claude-1M-Modelle verwenden standardmäßig höchstens 400K Kontext, um den Verbrauch zu senken; hier kannst du bis zu 1M einstellen. Gilt bei nachfolgenden Ausführungen für alle verfügbaren Engines dieses Modells. Die tatsächliche Kapazität hängt vom Modelldienst ab."
         },
         "kindFilter": {
           "all": "Alle",
@@ -10280,7 +10281,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "Das Paket stimmt nicht mit dem Einreichungsziel überein. Prüfe die Plugin-ID und die Version.",
           "PUBLISH_STORAGE_UNAVAILABLE": "Der Dateispeicher ist vorübergehend nicht verfügbar. Bitte versuche es später erneut.",
           "PUBLISH_INTERNAL_ERROR": "Der Server konnte die Anfrage nicht verarbeiten. Bitte versuche es später erneut.",
-          "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Vervollständige ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein.",
+          "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Verfasse die Versionshinweise in einer Sprache in ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein. Erfasse Übersetzungen separat auf der Marktplatzplattform.",
           "VERSION_ALREADY_SUBMITTED": "Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
@@ -15302,6 +15303,7 @@
         "stepHint": "Nur die anfragende Person kann antworten. Tippe auf eine Option oder sende {{code}} gefolgt von deiner Antwort.",
         "stepSubmitHint": "Nur die anfragende Person kann antworten. Wähle aus und tippe dann auf „{{action}}“ – oder sende {{code}} gefolgt von deiner Antwort und danach {{code}} OK.",
         "stepTextHint": "Nur die anfragende Person kann antworten. Sende {{code}} gefolgt von deiner Antwort.",
+        "fallbackTitle": "Deine Antwort wird benötigt",
         "unanswered": "⚠️ Noch nicht beantwortet: Frage {{numbers}}. Beantworte alle Fragen und sende dann ab.",
         "unansweredSingle": "⚠️ Noch keine Antwort. Wähle zuerst eine Option oder gib eine Antwort ein.",
         "numberSeparator": ", "

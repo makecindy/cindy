@@ -23,9 +23,13 @@ export function observeProgrammaticScroll(
   let active = true;
   let queued = false;
   const setter = function (this: HTMLElement, value: number) {
+    if (!active || this !== root || queued || isIgnored?.()) {
+      write.call(this, value);
+      return;
+    }
     const before = read.call(this);
     write.call(this, value);
-    if (!active || this !== root || queued || isIgnored?.() || read.call(this) === before) return;
+    if (read.call(this) === before) return;
     queued = true;
     queueMicrotask(() => {
       queued = false;
