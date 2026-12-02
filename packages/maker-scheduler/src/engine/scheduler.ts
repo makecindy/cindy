@@ -688,6 +688,35 @@ function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): 
   return Math.max(safeBase, Math.min(safeBase * multiplier, DEFER_ESCALATION_MAX_RETRY_MS));
 }
 
+/**
+ * An automatic `claimDueFire` atomically clears `nextFireAt` on the schedule row (and advances
+ * `scheduleRevision` when supported). That claim still owns the schedule's next firing slot only
+ * while the row remains active, automatic, with `nextFireAt === undefined`, and un-superseded by
+ * a newer scheduling edit/claim (allowing a concurrent manual `runNow` on a recurring schedule,
+ * which only advances `lastFiredAt` and leaves `nextFireAt` empty).
+ */
+function automaticClaimStillOwnsSchedule(claimed: Schedule, current: Schedule): boolean {
+  if (current.status !== 'active' || current.manual || current.nextFireAt !== undefined) {
+    return false;
+  }
+  if (
+    claimed.scheduleRevision !== undefined &&
+    current.scheduleRevision !== undefined &&
+    current.scheduleRevision !== claimed.scheduleRevision
+  ) {
+    const concurrentRunNowOnly =
+      current.recurring &&
+      current.updatedAt === claimed.updatedAt &&
+      current.cronExpr === claimed.cronExpr &&
+      current.timezone === claimed.timezone &&
+      current.intervalMs === claimed.intervalMs &&
+      current.expireAt === claimed.expireAt &&
+      current.lastFiredAt !== claimed.lastFiredAt;
+    if (!concurrentRunNowOnly) return false;
+  }
+  return true;
+}
+
 export class Scheduler extends EventEmitter {
   private readonly storage: ScheduleStorage;
   private readonly replanStorage: ScheduleRowStorage;
@@ -2233,25 +2262,35 @@ export class Scheduler extends EventEmitter {
       }
       this.silencedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
-      const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
-      const retryAt = finishedAt + deferral.retryMs;
-      const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, retryAt),
-        ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
-      }));
-      if (updated && updated.status === 'active') {
-        this.activeSchedules.set(updated.id, updated);
+      const prevDeferral = this.consecutiveDeferrals.get(schedule.id);
+      const retryMs = computeDeferredRetryMs(deferRetryMs ?? 60_000, (prevDeferral?.count ?? 0) + 1);
+      const retryAt = finishedAt + retryMs;
+      const { current, written } = await this.updateSchedulingSnapshot(schedule.id, (row) => {
+        if (!automaticClaimStillOwnsSchedule(schedule, row)) return null;
+        return {
+          nextFireAt: beforeDeadline(row, retryAt),
+          ...(hasExpired(row, finishedAt) ? { status: 'expired' as const } : {}),
+        };
+      });
+      const latest = written ?? current;
+      if (latest && latest.status === 'active') {
+        this.activeSchedules.set(latest.id, latest);
       } else this.activeSchedules.delete(schedule.id);
+      const deferral = written
+        ? this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason)
+        : null;
       // 'deferred' 配对先前的 'fired',让 UI 清掉 ephemeral running 态(不留可见 run);
-      // 'changed' 让列表 revalidate 新的 nextFireAt。
+      // 仅当旧认领仍持有排期并写入了重试时间时发 'changed' 让列表 revalidate。
       this.emitEvent({
         type: 'deferred',
         scheduleId: schedule.id,
         runId,
         ...(deferReason ? { deferReason } : {}),
-        consecutiveDeferrals: deferral.count,
+        ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
-      this.emitScheduleChanged(schedule.id, updated?.status === 'expired' ? updated : undefined);
+      if (written) {
+        this.emitScheduleChanged(schedule.id, written.status === 'expired' ? written : undefined);
+      }
       return;
     }
     // pause/delete/stop 已在对应边界清零 consecutiveDeferrals;仅非外部中断(含守卫 abort)才清零,
@@ -2375,12 +2414,14 @@ export class Scheduler extends EventEmitter {
 
     const finish = () =>
       this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs,
-        replanInterruptedQueue && !stallAborted);
+        replanInterruptedQueue && !stallAborted, skippedPersisted);
     if (skippedPersisted) {
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
       const updated = await finish();
-      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
+      if (updated) {
+        this.emitScheduleChanged(schedule.id, updated.status !== schedule.status ? updated : undefined);
+      }
     }
   }
 
@@ -2392,8 +2433,12 @@ export class Scheduler extends EventEmitter {
     finish: () => Promise<Schedule | null>,
   ): Promise<void> {
     let updated: Schedule | null = null;
+    let finishFailed = false;
     try {
       updated = await finish();
+    } catch (err) {
+      finishFailed = true;
+      throw err;
     } finally {
       // The terminal run has already been persisted. Subscribers need its
       // outcome even when replanning fails and no timing patch is available.
@@ -2414,24 +2459,27 @@ export class Scheduler extends EventEmitter {
           : {}),
         ...(preRunCheckSucceeded ? { preRunCheckSucceeded: true } : {}),
       });
-      const statusChanged = updated?.status !== schedule.status;
-      if (statusChanged || recoversPotentialFailure) {
+      const statusChanged = updated !== null && updated.status !== schedule.status;
+      if (statusChanged || finishFailed || recoversPotentialFailure) {
         this.emitScheduleChanged(schedule.id, statusChanged ? updated : undefined);
       }
     }
   }
 
   /** A scheduling patch is derived from a row snapshot. Re-read and recompute
-   * after a concurrent claim/edit/completion instead of overwriting it. */
+   * after a concurrent claim/edit/completion instead of overwriting it.
+   * Returning `null` from `buildPatch` skips the write without dropping the live row. */
   private async updateSchedulingSnapshot(
     id: string,
-    buildPatch: (current: Schedule) => Partial<Schedule>,
-  ): Promise<Schedule | null> {
+    buildPatch: (current: Schedule) => Partial<Schedule> | null,
+  ): Promise<{ current: Schedule | null; written: Schedule | null }> {
     for (;;) {
       const current = await this.storage.get(id);
-      if (!current) return null;
-      const updated = await this.storage.update(id, buildPatch(current), current);
-      if (updated) return updated;
+      if (!current) return { current: null, written: null };
+      const patch = buildPatch(current);
+      if (!patch) return { current, written: null };
+      const updated = await this.storage.update(id, patch, current);
+      if (updated) return { current: updated, written: updated };
     }
   }
 
@@ -2444,30 +2492,48 @@ export class Scheduler extends EventEmitter {
     plannedFireAt?: number,
     scheduledIntervalMs?: number,
     interruptedAutomaticRun = false,
+    skippedRun = false,
   ): Promise<Schedule | null> {
     // Update the schedule row (schedules table — different from schedule_runs above).
     // lastFinishedAt 跟随终态写入：success/failed 都算"跑完了一次"，UI 列表
     // "Last X ago" 用本字段，避免显示出 fired vs finished 间的间隙感。
     //
     // 重排前必须重读 DB 行：run 进行中 schedule 可能已被 update()（典型：任务内
-    // agent 调 schedule_update 自适应降档改 cron）。用 fire 时刻的快照重排会把
-    // 刚改好的新节奏覆盖回旧值。快照冲突后重新判定归属及 Once 消费状态。
-    const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
-      if (interruptedAutomaticRun && (current.status !== 'active' || !current.recurring || current.manual ||
-          current.nextFireAt !== undefined)) return {};
+    // agent 调 schedule_update 自适应降档改 cron，或另一实例恢复了有效新定义）。
+    // 只有旧认领仍拥有当前排期时才改写排期/触发字段；快照冲突后重新判定归属及 Once 消费状态。
+    const { current, written } = await this.updateSchedulingSnapshot(schedule.id, (row) => {
+      const onlyDeadlineChangedDuringCompletion =
+        source === 'automatic' &&
+        !skippedRun &&
+        !interruptedAutomaticRun &&
+        row.status === 'active' &&
+        !row.manual &&
+        row.lastFiredAt === schedule.lastFiredAt &&
+        row.expireAt !== schedule.expireAt &&
+        row.cronExpr === schedule.cronExpr &&
+        row.timezone === schedule.timezone &&
+        row.intervalMs === schedule.intervalMs &&
+        row.recurring === schedule.recurring &&
+        row.prompt === schedule.prompt;
+      const automaticOwnsSchedule =
+        source === 'automatic' &&
+        (automaticClaimStillOwnsSchedule(schedule, row) || onlyDeadlineChangedDuringCompletion);
+      if (interruptedAutomaticRun && (!automaticOwnsSchedule || !row.recurring)) return null;
+      // A skipped automatic run (e.g. guard-blocked or preRunHook exit 2) whose claim was
+      // already superseded by a newer restore/edit must keep its own skipped run history
+      // without touching the newer schedule's status, nextFireAt, or trigger timestamps.
+      if (skippedRun && source === 'automatic' && !automaticOwnsSchedule) return null;
       // runNow records its fire before dispatch; automatic fire records it on
-      // completion. Recovery must yield ownership to a recorded or newer fire.
-      const ownsSchedule = source === 'automatic' || (source === 'recovery' &&
-        !current.manual && (current.lastFiredAt === undefined || current.lastFiredAt < firedAt));
+      // completion only while its claim still owns the row. Recovery yields to newer fires.
+      const ownsSchedule = automaticOwnsSchedule || (source === 'recovery' &&
+        !row.manual && (row.lastFiredAt === undefined || row.lastFiredAt < firedAt));
       const patch: Partial<Schedule> = { lastFinishedAt: finishedAt };
       if (ownsSchedule) {
-        patch.lastFiredAt = interruptedAutomaticRun
-          ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
-          : firedAt;
-        if (current.recurring) {
+        patch.lastFiredAt = Math.max(row.lastFiredAt ?? firedAt, firedAt);
+        if (row.recurring) {
           let nextAt: number;
-          if (current.intervalMs !== undefined) {
-            const intervalMs = current.intervalMs;
+          if (row.intervalMs !== undefined) {
+            const intervalMs = row.intervalMs;
             // When an automatic interval run was delayed past its planned fire time (e.g. sleep
             // or maxConcurrentRuns backlog drain) and finished quickly, realign to its original
             // createdAt phase at least intervalMs/2 ahead so drained tasks re-stagger instead of
@@ -2480,48 +2546,49 @@ export class Scheduler extends EventEmitter {
               finishedAt - firedAt < intervalMs / 2;
             nextAt = delayedByBacklog
               ? nextIntervalFire(
-                  current.createdAt <= finishedAt ? current.createdAt : plannedFireAt,
+                  row.createdAt <= finishedAt ? row.createdAt : plannedFireAt,
                   intervalMs,
                   finishedAt + Math.floor(intervalMs / 2),
                 )
               : finishedAt + intervalMs;
           } else {
-            nextAt = nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone);
+            nextAt = nextCronOrMonthlyFire(row.cronExpr, finishedAt, row.timezone);
           }
-          patch.nextFireAt = beforeDeadline(current, nextAt);
-        } else if (current.status !== 'paused') {
+          patch.nextFireAt = beforeDeadline(row, nextAt);
+        } else if (row.status !== 'paused') {
           patch.status = 'expired';
           patch.nextFireAt = undefined;
         }
       } else if (
         source === 'pr-watch' &&
-        current.status === 'active' &&
-        current.recurring &&
-        !current.manual &&
-        current.nextFireAt !== undefined &&
-        sameSingleWatchedPr(current, watchTrigger)
+        row.status === 'active' &&
+        row.recurring &&
+        !row.manual &&
+        row.nextFireAt !== undefined &&
+        sameSingleWatchedPr(row, watchTrigger)
       ) {
         // Merge duplicate checks ONLY when a PR-status watch run just checked the exact
         // single PR this schedule's fallback timer watches (and no independent webhookTrigger
         // is attached). Ordinary webhook + interval tasks keep their independent timer untouched.
-        if (current.intervalMs !== undefined) {
-          patch.nextFireAt = beforeDeadline(current, finishedAt + current.intervalMs);
-        } else if (current.nextFireAt <= finishedAt) {
+        if (row.intervalMs !== undefined) {
+          patch.nextFireAt = beforeDeadline(row, finishedAt + row.intervalMs);
+        } else if (row.nextFireAt <= finishedAt) {
           patch.nextFireAt = beforeDeadline(
-            current,
-            nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone),
+            row,
+            nextCronOrMonthlyFire(row.cronExpr, finishedAt, row.timezone),
           );
         }
       }
-      if (current.status === 'expired' || (current.status === 'active' && hasExpired(current, finishedAt))) {
+      if (row.status === 'expired' || (row.status === 'active' && hasExpired(row, finishedAt))) {
         patch.status = 'expired';
         patch.nextFireAt = undefined;
       }
       return patch;
     });
-    if (updated?.status === 'active') this.activeSchedules.set(updated.id, updated);
+    const latest = written ?? current;
+    if (latest?.status === 'active') this.activeSchedules.set(latest.id, latest);
     else this.activeSchedules.delete(schedule.id);
-    return updated;
+    return written;
   }
 
   // Force-fire a schedule now.
@@ -2763,23 +2830,41 @@ export class Scheduler extends EventEmitter {
       }
       this.silencedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
-      const deferral = options?.deferToCaller
-        ? null
-        : this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
-      const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
+      const prevDeferral = this.consecutiveDeferrals.get(schedule.id);
+      const retryMs = options?.deferToCaller
+        ? (deferRetryMs ?? 60_000)
+        : computeDeferredRetryMs(deferRetryMs ?? 60_000, (prevDeferral?.count ?? 0) + 1);
+      const retryAt = finishedAt + retryMs;
       // 还原 lastFiredAt:runNow 在 fire 前已乐观写 lastFiredAt=firedAt(让 UI 立刻
       // 反映"刚跑了一次");但顺延意味着没真跑,必须撤销这次乐观写,恢复到 fire 前的
       // schedule.lastFiredAt。否则:① 顺延却显示成"已触发",违背"顺延不留可见记录";
       // ② 对 recurring=false 的 Once 任务,lastFiredAt 一旦落地,重启时
       // computeNextFireAt 会因 lastFiredAt 已设而返回 undefined → 顺延的重试被吞掉。
-      const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, options?.deferToCaller ? current.nextFireAt : retryAt),
-        ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
-        ...(current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
-      }));
-      if (updated && updated.status === 'active') {
-        this.activeSchedules.set(updated.id, updated);
+      let wroteRetryNextFireAt = false;
+      const { current, written } = await this.updateSchedulingSnapshot(schedule.id, (row) => {
+        wroteRetryNextFireAt = false;
+        const samePlan = row.status === 'active' && !row.manual && row.nextFireAt === schedule.nextFireAt;
+        const patch: Partial<Schedule> = {};
+        if (!options?.deferToCaller && samePlan) {
+          patch.nextFireAt = beforeDeadline(row, retryAt);
+          wroteRetryNextFireAt = true;
+        }
+        if (row.status === 'active' && hasExpired(row, finishedAt)) {
+          patch.status = 'expired';
+          patch.nextFireAt = undefined;
+        }
+        if (row.lastFiredAt === firedAt) {
+          patch.lastFiredAt = schedule.lastFiredAt;
+        }
+        return Object.keys(patch).length > 0 ? patch : null;
+      });
+      const latest = written ?? current;
+      if (latest && latest.status === 'active') {
+        this.activeSchedules.set(latest.id, latest);
       } else this.activeSchedules.delete(schedule.id);
+      const deferral = !options?.deferToCaller && written && wroteRetryNextFireAt
+        ? this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason)
+        : null;
       // 'deferred' 配对先前的 'fired'(清 UI running 态、不留可见 run);'changed' revalidate。
       this.emitEvent({
         type: 'deferred',
@@ -2788,7 +2873,9 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
-      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
+      if (written) {
+        this.emitScheduleChanged(schedule.id, written.status !== schedule.status ? written : undefined);
+      }
       return { runId, deferred: true };
     }
     if (!controller.signal.aborted || stallAborted) {
@@ -3713,9 +3800,10 @@ export class Scheduler extends EventEmitter {
       // 归一同款:保持无排期,不强行续命。
       const next = computeNextFireAt(schedule, now);
       if (next === undefined) return;
-      const updated = await this.storage.update(scheduleId, { nextFireAt: next });
+      const updated = await this.storage.update(scheduleId, { nextFireAt: next }, schedule);
+      if (!updated) return;
       // 内存副本同步跟上,不等下一轮 30s DB 同步。
-      if (updated && updated.status === 'active') {
+      if (updated.status === 'active') {
         this.activeSchedules.set(scheduleId, updated);
       }
       this.logger?.info?.('scheduler: rescheduled orphaned claim after sweep', {
