@@ -666,6 +666,11 @@
     {"name": "answer_mark_arrow", "value": "Pfeil"},
     {"name": "answer_mark_point", "value": "Punkt"},
     {"name": "answer_mark_undo", "value": "Rückgängig"},
+    {"name": "worktree_use", "value": "Worktree verwenden"},
+    {"name": "worktree_branch", "value": "Quellbranch"},
+    {"name": "file_source", "value": "Quelltext anzeigen"},
+    {"name": "file_to_task", "value": "Zur aktuellen Aufgabe hinzufügen"},
+    {"name": "file_copy_path", "value": "Pfad kopieren"},
     {"name": "group_manage", "value": "Gruppenverwaltung"},
     {"name": "group_edit_name", "value": "Gruppenname"},
     {"name": "group_invite_bots", "value": "Freunde hinzufügen"},
@@ -741,6 +746,8 @@
     {"name": "feedback_room_actor_invalid", "value": "Die Gruppenidentität ist nicht verfügbar."},
     {"name": "feedback_room_server_owned", "value": "Der Chatdienst verwaltet diese Gruppe."},
     {"name": "group_invite_link", "value": "Einladungslink"},
+    {"name": "feedback_worktree_pending", "value": "Die letzte Worktree-Erstellung wurde nicht bestätigt. Den unbenutzten Worktree aufräumen und erneut versuchen? Geänderte oder verknüpfte Worktrees bleiben erhalten."},
+    {"name": "worktree_retry_cleanup", "value": "Aufräumen und wiederholen"},
     {"name": "feedback_guest_agent_net", "value": "Diese Einladung benötigt Agent-Net. Öffne sie in einem Cindy-Client mit Agent-Net-Unterstützung."},
     {"name": "feedback_schedule_uncertain", "value": "Die Erstellung wurde noch nicht bestätigt. Prüfe die Automationen, bevor du eine weitere erstellst."}
   ]

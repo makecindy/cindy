@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -792,6 +792,13 @@ test('the task file browser reuses its name index, supersedes queued scans and d
     return {url:'file://fixture', dispose:async () => { disposed++; }};
   }};
   try {
+    app.editDraft('existing');
+    app.addFilePathToDraft('project notes/design.md');
+    const draft=app.state.draft;
+    assert.match(draft, /existing\s+@"project notes\/design.md"/);
+    for (const invalid of ['../private','/outside','C:\\private','project notes/design.md']) app.addFilePathToDraft(invalid);
+    assert.equal(app.state.draft,draft);
+    clearTimeout(app.draftTimer);
     const finder = app.taskFileSearch();
     const [guide, logo] = await Promise.all([finder.search('guide',false),finder.search('logo',false)]);
     assert.deepEqual([guide[0].relPath,logo[0].relPath], ['docs/guide.md','public/logo.png']);
@@ -2733,6 +2740,46 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   await assert.rejects(guest.send('after removal'));
 });
 
+// Tier 2. Choosing a non-default branch and losing create's acknowledgement used
+// to let the follow-up create use the original project or silently replace the tree.
+test('new task uses the selected worktree branch and only cleans an uncertain reservation after confirmation',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('new-tree-parity',async()=>assert.fail());
+  const ops=[],trees=[],sessions=[];
+  app.show({device:'fixture-host',linked:true});app.ready=true;
+  let fail=true;
+  app.invoke=async(channel,args)=>{
+    ops.push(channel);
+    if(channel==='worktree:detect-cwd')return {gitInstalled:true,isGitRepo:true,isInsideWorktree:false,supportsRecoveryKeyDiscard:true,repoRoot:'/fixture',currentBranch:'main'};
+    if(channel==='worktree:list-branches')return {branches:['main','review']};
+    if(channel==='local-db:sessions:get-many')return [];
+    if(channel==='maker:get-new-maker-defaults')return {model:'fixture-model',selectedAgentKind:'codex'};
+    if(channel==='worktree:create'){
+      const r=args[0];trees.push(r);
+      assert.equal(r.sourceBranch,'review');
+      if(fail){fail=false;throw Error('lost-worktree-ack');}
+      return {ok:true,meta:{...r,name:'test',path:'/fixture-tree',branch:'work/review',createdAt:'2026-12-01'}};
+    }
+    if(channel==='worktree:cancel-precreated'){assert.equal(args[0].recoveryKey,trees[0].recoveryKey);return {discarded:true};}
+    if(channel==='maker:create-session'){sessions.push(args[0]);return {sessionId:args[0].id};}
+    assert.fail(channel);
+  };
+  app.openTask=async id=>{app.show({task:id});};
+  assert.deepEqual((await app.worktreeChoices('/fixture',true)).branches,['main','review']);
+  const choice={baseRepo:'/fixture',sourceBranch:'review'};
+  const create=key=>app.create('', '/fixture', '', '',true,choice,key);
+  await assert.rejects(create(),/lost-worktree-ack/);
+  await assert.rejects(create(),e=>e.feedbackKey==='worktree_pending');
+  assert.equal(ops.includes('worktree:cancel-precreated'),false);
+  assert.equal(sessions.length,0);
+  const key=await app.pendingWorktreeCleanup();assert.equal(key,trees[0].recoveryKey);
+  await create(key);
+  assert.equal(sessions.length,1);
+  assert.equal(sessions[0].workingDir,'/fixture-tree');
+  assert.equal(sessions[0].id,trees[1].sessionId);
+  assert.equal(ops.filter(c=>c==='worktree:cancel-precreated').length,1);
+});
+
 // Tier 2. Exercise the actual group management controller with separate human
 // and actor IDs. A list of visible buttons cannot detect a wrong acting identity.
 test('group invitations, roles and reactions stay bound to the current group identity', async t=>{
@@ -2885,6 +2932,29 @@ test('manage devices, usage, automations and advertised resources using the conf
   await resources.act('2','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef.id,'2');
   const feedback=await resources.act('','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef,undefined);assert.equal(feedback[0].value,'Saved');
   const count=ops.length;app.authEpoch++;await assert.rejects(resources.act('','label',{choice:'a'}));assert.equal(ops.length,count);
+});
+
+// Tier 2. Opening a project HTML file used to show its source or lose its CSS
+// and scripts. Requests must remain in the opened folder even after leaving the task.
+test('a project HTML page gets guarded local assets and drops requests after navigation',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,HtmlPreview}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#html-assets');
+  const app=new Workspace(()=>{});app.session={id:'owner'};app.show({task:'task',device:'host',taskDirectory:'/project',taskTools:true,linked:true});
+  const reads=[];app.invoke=async(channel,[op])=>{
+    assert.equal(channel,'file-browser:remote-op');assert.equal(op.workdir,'/project/guide');reads.push(op.relPath);
+    return {ok:true,data:{content:op.relPath==='style.css'?'p { color: blue }':'document.title="Ready"'}};
+  };
+  const preview=new HtmlPreview(app,'guide/index.html','<link href="style.css"><script src="page.js"></script>',()=>true);
+  const entry=await preview.read(preview.url,'GET');
+  assert.match(entry.data,/Content-Security-Policy/);assert.ok(entry.data.indexOf('Content-Security-Policy')<entry.data.indexOf('src="page.js"'));
+  for(const url of ['https://other.invalid/style.css',preview.origin+'/.private/data.json',preview.origin+'/bad%2fsecret.css','file:///tmp/fixture.js']){
+    assert.equal(preview.permits(url,false),false);await assert.rejects(preview.read(url,'GET'));
+  }
+  assert.equal(preview.permits(preview.origin+'/page.js',true),false);
+  const [one,two]=await Promise.all([preview.read(preview.origin+'/style.css','GET'),preview.read(preview.origin+'/style.css','GET')]);
+  assert.equal(one.data,two.data);assert.deepEqual(reads,['style.css']);
+  assert.equal((await preview.read(preview.origin+'/page.js','GET')).mime,'text/javascript');
+  app.version++;await assert.rejects(preview.read(preview.origin+'/page.js','GET'));preview.close();
 });
 
 // Tier 2. Verify the actual service error and the locale catalogs. Previously,

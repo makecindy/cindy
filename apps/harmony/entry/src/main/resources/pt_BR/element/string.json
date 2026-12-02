@@ -666,6 +666,11 @@
     {"name": "answer_mark_arrow", "value": "Seta"},
     {"name": "answer_mark_point", "value": "Ponto"},
     {"name": "answer_mark_undo", "value": "Desfazer"},
+    {"name": "worktree_use", "value": "Usar worktree"},
+    {"name": "worktree_branch", "value": "Branch de origem"},
+    {"name": "file_source", "value": "Ver código-fonte"},
+    {"name": "file_to_task", "value": "Adicionar à tarefa atual"},
+    {"name": "file_copy_path", "value": "Copiar caminho"},
     {"name": "group_manage", "value": "Gerenciamento do grupo"},
     {"name": "group_edit_name", "value": "Nome do grupo"},
     {"name": "group_invite_bots", "value": "Adicionar amigos"},
@@ -741,6 +746,8 @@
     {"name": "feedback_room_actor_invalid", "value": "A sua identidade no grupo está indisponível."},
     {"name": "feedback_room_server_owned", "value": "O serviço de chat gere este grupo."},
     {"name": "group_invite_link", "value": "Link de convite"},
+    {"name": "feedback_worktree_pending", "value": "A criação da árvore de trabalho não foi confirmada. Limpar a árvore não utilizada e tentar novamente? As árvores alteradas ou vinculadas serão preservadas."},
+    {"name": "worktree_retry_cleanup", "value": "Limpar e tentar novamente"},
     {"name": "feedback_guest_agent_net", "value": "Este convite requer o Agent-Net. Abra-o em um cliente Cindy compatível com o Agent-Net."},
     {"name": "feedback_schedule_uncertain", "value": "A criação ainda não foi confirmada. Confira suas automações antes de criar outra."}
   ]

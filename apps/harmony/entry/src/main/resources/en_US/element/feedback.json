@@ -195,6 +195,7 @@
     {"name": "feedback_room_history_invalid", "value": "Conversation history could not be loaded."},
     {"name": "feedback_room_actor_invalid", "value": "Your group identity is unavailable."},
     {"name": "feedback_room_server_owned", "value": "The chat service manages this group."},
+    {"name": "feedback_worktree_pending", "value": "The last worktree creation was not confirmed. Clean up its unused worktree and retry? The computer preserves worktrees with changes or an attached task."},
     {"name": "feedback_guest_agent_net", "value": "This invitation requires Agent-Net. Open it in a Cindy client that supports Agent-Net."},
     {"name": "feedback_schedule_uncertain", "value": "Creation has not been confirmed. Check the automations list before creating another."}
   ]

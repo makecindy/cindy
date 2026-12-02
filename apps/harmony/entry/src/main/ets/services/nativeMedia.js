@@ -22,6 +22,24 @@ function previewAsset(path) {
   return { path, url: fileUri.getUriFromPath(path), dispose: () => fs.unlink(path).catch(() => {}) };
 }
 // Small inline media must be seekable for the native audio/video player.
+export async function readPreviewBytes(path, limit) {
+  const file=await fs.open(path,fs.OpenMode.READ_ONLY);
+  try {
+    const {size}=await fs.stat(file.fd);
+    if (!Number.isSafeInteger(size) || size<0 || size>limit) throw Error('PREVIEW_TOO_LARGE');
+    const result=new Uint8Array(size);
+    let offset=0;
+    while(offset<size) {
+      const chunk=new ArrayBuffer(Math.min(size-offset,65536));
+      const received=await fs.read(file.fd,chunk,{offset,length:chunk.byteLength});
+      if(!received) throw Error('READ_FAILED');
+      result.set(new Uint8Array(chunk,0,received),offset);
+      offset+=received;
+    }
+    return result.buffer;
+  } finally {await fs.close(file);}
+}
+
 export async function stageFilePreview(ctx, name, base64) {
   const path = previewPath(ctx, name);
   let file;

@@ -135,7 +135,7 @@ export class TaskFileSearch {
   }
 }
 
-export async function taskMedia(ws, workdir, relPath, kind, isVisible, onCancel) {
+export async function taskMedia(ws, workdir, relPath, kind, isVisible, onCancel, preview) {
   const version = ws.version;
   const guard = () => {
     ws.guard(version);
@@ -144,16 +144,18 @@ export async function taskMedia(ws, workdir, relPath, kind, isVisible, onCancel)
   // Recheck the same file ownership and navigation generation before every transfer step.
   const invoke = async (ch, args) => { guard(); const value = await ws.invoke(ch, args, version); guard(); return value; };
   const op = args => invoke('file-browser:remote-op', [args]);
-  const caps = await op({ op: 'caps', workdir });
+  const readDir = preview?.directory || workdir;
+  const caps = await op({ op: 'caps', workdir:readDir });
   let media;
   if (caps?.fileRead) {
-    const ref = await op({ op: 'fileUrl', workdir, relPath });
+    const ref = await op({ op: 'fileUrl', workdir:readDir, relPath });
     if (ref?.ok !== true || !ref.url?.startsWith('xdt-file://open?')) throw new Error('READ_FAILED');
     media = await invoke(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{ url: ref.url }]);
   } else {
-    media = await exportDeviceFile(op, workdir, relPath);
+    media = await exportDeviceFile(op, readDir, relPath);
   }
   guard();
+  if (preview && (!Number.isSafeInteger(media?.size) || media.size > preview.maxBytes)) throw new Error('PREVIEW_TOO_LARGE');
   let asset;
   if (typeof media?.inlineBase64 === 'string') {
     if (!Number.isSafeInteger(media.size) || media.size < 1 || media.size > FILE_INLINE_MAX_BYTES ||

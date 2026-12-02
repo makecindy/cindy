@@ -12,6 +12,7 @@ const bundle = await build({
   stdin: {
     resolveDir: root,
     contents: `
+      export { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult } from './apps/mobile/src/session/newSessionWorktree.ts';
       export { normalizeRemoteOpDirEntries, buildFileBrowserGridItems, filterFileNameMatches } from './packages/maker-shared/src/fileBrowserGrid.ts';
       export { formatGhostCommandInsertion, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './packages/maker-shared/src/ghostCommand.ts';
       export { readSessionMenuAccountUsage } from './apps/mobile/src/session/readSessionMenuAccountUsage.ts';
@@ -40,7 +41,7 @@ const bundle = await build({
       export { prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer } from './apps/mobile/src/session/sessionReferences.ts';
       export { parseGoalCommand } from './packages/maker-shared/src/goalCommand.ts';
       export { detectComposerPluginTrigger, appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin } from './apps/mobile/src/session/composerPlugins.ts';
-      export { composerSlashInvocationName, detectComposerTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources, insertSlashCommand, insertAtResource } from './packages/maker-shared/src/composerPalette.ts';
+      export { composerSlashInvocationName, detectComposerTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources, insertSlashCommand, insertAtResource, serializeAtResource } from './packages/maker-shared/src/composerPalette.ts';
       export { canUseLocalCodexRateLimitControl } from './apps/mobile/src/session/sessionControls.ts';
       export { summarizeCodexRateLimitReset } from './packages/maker-shared/src/sessionControls.ts';
       export { parseOrcaTeamWorkers } from './packages/maker-shared/src/orcaTeam.ts';
@@ -132,6 +133,8 @@ const bundle = await build({
       export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';
       export { DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
+      export { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from './packages/maker-shared/src/htmlPreviewCsp.ts';
+      export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './config/endpoint.json';
     `,
@@ -205,17 +208,20 @@ const visualAssets = Object.fromEntries(source
     const m = /^export const (MOBILE_\w+) = (".*");$/.exec(line);
     return m ? [[m[1], JSON.parse(m[2])]] : [];
   }));
-for (const kind of ['math','diagram']) {
+const drawio = readFileSync(resolve(root,'apps/desktop/src/renderer/vendor/drawio/viewer-static.min.js'),'utf8');
+for (const kind of ['math','diagram','drawio']) {
   const math = kind === 'math';
-  const library = visualAssets[math ? 'MOBILE_KATEX_JS' : 'MOBILE_MERMAID_JS'];
+  const library = kind==='drawio' ? drawio : visualAssets[math ? 'MOBILE_KATEX_JS' : 'MOBILE_MERMAID_JS'];
   if (!library) throw new Error('Missing mobile visual assets');
-  const render = math
+  const render = kind==='drawio'
+    ? "root.textContent='';const el=document.createElement('div');root.appendChild(el);el.setAttribute('data-mxgraph',JSON.stringify({xml:text,nav:true,resize:true,toolbar:'zoom layers pages','dark-mode':dark?'1':'0','check-visible-state':false}));GraphViewer.createViewerForElement(el);"
+    : math
     ? "window.katex.render(text,root,{displayMode:true,throwOnError:false,trust:false,strict:'warn'});"
     : "mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:dark?'dark':'default',flowchart:{htmlLabels:false},maxTextSize:50000}); const out=await mermaid.render('diagram'+revision,text); if(seq===revision) root.innerHTML=out.svg;";
   const html = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' +
     '<style>html,body{margin:0;background:transparent;font:15px sans-serif}#root{overflow:auto;overflow-wrap:anywhere}svg{max-width:100%;height:auto}pre{white-space:pre-wrap}' +
-    (math ? visualAssets.MOBILE_KATEX_CSS : '') + '</style><div id="root"></div><script>' + library.replace(/<\/script/gi,'<\\/script') +
+    (math ? visualAssets.MOBILE_KATEX_CSS : '') + '</style><div id="root"></div><script>' + (kind==='drawio'?'var mxLoadResources=false;var mxLoadStylesheets=false;':'') + library.replace(/<\/script/gi,'<\\/script') +
     '</script><script>let seq=0;window.paint=async function(text,ink,dark){const revision=++seq;const root=document.getElementById("root");root.textContent=text;root.style.color=ink;try{' +
     render + '}catch{if(seq===revision)root.textContent=text;}};</script>';
   writeFileSync(resolve(rawDir,'answer-'+kind+'.generated.html'),html);

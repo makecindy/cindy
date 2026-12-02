@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-harmony",
-  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/604717f7e66024daac795eb0c188a38f020ba3fd7b7f02152d393c8f9c1b9ac0",
+  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/9c73f0f16cf87aa528b190a38868ca1b6a66f5ad6d35f9d9fd93d7345969aa7a",
   "creationInfo": {
     "created": "2026-11-30T04:53:32Z",
     "creators": [
@@ -11,6 +11,16 @@
     ]
   },
   "packages": [
+    {
+      "name": "drawio viewer (vendored)",
+      "SPDXID": "SPDXRef-Package-ef29a7e5a6f64477",
+      "versionInfo": "30.0.4",
+      "downloadLocation": "https://github.com/jgraph/drawio",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION"
+    },
     {
       "name": "KaTeX WOFF2 fonts",
       "SPDXID": "SPDXRef-Package-a95fa4c65a9b05ae",
@@ -1399,6 +1409,11 @@
     }
   ],
   "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ef29a7e5a6f64477"
+    },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",

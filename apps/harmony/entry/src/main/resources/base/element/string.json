@@ -2391,6 +2391,11 @@
     {"name": "answer_mark_arrow", "value": "箭头"},
     {"name": "answer_mark_point", "value": "打点"},
     {"name": "answer_mark_undo", "value": "撤销"},
+    {"name": "worktree_use", "value": "使用 worktree"},
+    {"name": "worktree_branch", "value": "源分支"},
+    {"name": "file_source", "value": "查看源码"},
+    {"name": "file_to_task", "value": "添加到当前任务"},
+    {"name": "file_copy_path", "value": "复制路径"},
     {"name": "group_manage", "value": "群管理"},
     {"name": "group_edit_name", "value": "群名称"},
     {"name": "group_invite_bots", "value": "邀请伙伴"},
@@ -2456,6 +2461,7 @@
     {"name": "answer_add_row", "value": "添加一行"},
     {"name": "answer_remove_row", "value": "删除这一行"},
     {"name": "manage_delete", "value": "删除"},
-    {"name": "group_invite_link", "value": "邀请链接"}
+    {"name": "group_invite_link", "value": "邀请链接"},
+    {"name": "worktree_retry_cleanup", "value": "清理并重试"}
   ]
 }

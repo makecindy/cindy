@@ -26,7 +26,7 @@ export struct AnswerFormula {
   }
   aboutToDisappear(): void { this.mounted=false; this.revision++; }
   build() {
-    Web({src:this.kind==='math' ? $rawfile('answer-math.generated.html') : $rawfile('answer-diagram.generated.html'),controller:this.controller})
+    Web({src:this.kind==='math' ? $rawfile('answer-math.generated.html') : this.kind==='drawio' ? $rawfile('answer-drawio.generated.html') : $rawfile('answer-diagram.generated.html'),controller:this.controller})
       .id('answer-'+this.kind).width('100%').height(this.boxHeight).backgroundColor(Color.Transparent)
       .darkMode(WebDarkMode.Off).javaScriptAccess(true).domStorageAccess(false).blockNetwork(true).fileAccess(false)
       .onLoadIntercept(event => {

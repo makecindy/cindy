@@ -1,3 +1,8 @@
+import { TaskHtmlView } from './TaskHtmlView';
+import { HtmlPreview } from '../services/htmlPreview';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { MessageBody } from './TaskContent';
+import { AnswerFormula } from './AnswerFormula';
 import { common } from '@kit.AbilityKit';
 import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { filePreview } from '@kit.PreviewKit';
@@ -10,6 +15,10 @@ import { titleTypography } from './titleTypography';
 function previewKind(path: string): string {
   const ext = path.match(/\.[a-z0-9]+$/i)?.[0];
   if (!ext) return 'text';
+  if (/\.(md|markdown)$/i.test(path)) return 'markdown';
+  if (/\.html?$/i.test(path)) return 'html';
+  if (/\.(mmd|mermaid)$/i.test(path)) return 'diagram';
+  if (/\.(drawio(?:\.svg)?|dio)$/i.test(path)) return 'drawio';
   if (ext.toLowerCase() === '.pdf') return 'pdf';
   try {
     const mime = utd.getTypeDescriptor(utd.getUniformDataTypeByFilenameExtension(ext))?.mimeTypes?.[0] || '';
@@ -24,6 +33,10 @@ function previewKind(path: string): string {
 export struct TaskFilesPage {
   workspace?: Workspace;
   close: () => void = () => {};
+  addToDraft: (path:string)=>void=()=>{};
+  @State private rendered:boolean=true;
+  @State private html?:HtmlPreview=undefined;
+  private richFile():boolean {return ['markdown','html','diagram','drawio'].includes(this.kind);}
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @State path: string = '';
   initial?: TaskFileEntry;
@@ -76,6 +89,7 @@ export struct TaskFilesPage {
     this.pdf?.releaseDocument();
     this.pdf = undefined;
     this.asset?.dispose?.();
+    this.html?.close(); this.html=undefined;
     this.asset = undefined;
     return ++this.generation;
   }
@@ -85,8 +99,9 @@ export struct TaskFilesPage {
     this.path = path; this.file = file; this.rows = []; this.content = ''; this.partial = false;
     this.failure = undefined; this.loading = true; this.matchBlocks = [];
     this.kind = file ? previewKind(path) : '';
+    this.rendered=!match?.line;
     try {
-      if (file && this.kind !== 'text') {
+      if (file && this.kind !== 'text' && !this.richFile()) {
         const asset = await this.workspace!.taskMedia(path, this.kind, () => version === this.generation, (abort: () => void) => {
           if (version === this.generation) this.cancelDownload = abort; else abort();
         });
@@ -111,6 +126,8 @@ export struct TaskFilesPage {
           this.rows = directoryRows(this.directoryEntries, this.sort, this.locale);
         }
         this.content = result.text || ''; this.partial = !!result.truncated;
+        if (this.kind==='html' && !this.partial)
+          this.html = new HtmlPreview(this.workspace!,path,this.content,()=>version===this.generation);
         if (match?.line) {
           const lines = this.content.split('\n');
           const at = match.line - 1;
@@ -153,6 +170,9 @@ export struct TaskFilesPage {
     return true;
   }
 
+  private themeInk():string {
+    return '#'+(this.getUIContext().getHostContext()!.resourceManager.getColorSync($r('app.color.ink').id)&0xffffff).toString(16).padStart(6,'0');
+  }
   private async systemPreview(): Promise<void> {
     const source = this.source;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -183,9 +203,21 @@ export struct TaskFilesPage {
       .onClick(() => this.display(layout ? value : this.layout, layout ? this.sort : value))
   }
 
+  @Builder fileMenu() {
+    Menu() {
+      if (this.richFile()) {
+        MenuItem({content:this.rendered?$r('app.string.file_source'):$r('app.string.preview')}).id('task-file-toggle-source').onClick(()=>{this.rendered=!this.rendered;})
+      }
+      MenuItem({content:$r('app.string.file_to_task')}).id('task-file-add-to-task').onClick(()=>this.addToDraft(this.path))
+      MenuItem({content:$r('app.string.file_copy_path')}).onClick(()=>{pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,this.path));})
+    }
+  }
   @Builder
   menu() {
-    if (!this.file && !this.searching) {
+    if (this.file) {
+      Button({type:ButtonType.Circle}){ SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(20).fontColor([$r('app.color.ink')]) }
+        .width(44).height(44).backgroundColor(Color.Transparent).id('task-file-actions').accessibilityText($r('app.string.more_actions')).bindMenu(this.fileMenu)
+    } else if (!this.searching) {
       Row() {
         IconAction({ icon: $r('sys.symbol.magnifyingglass'), label: $r('app.string.task_file_search'), controlId: 'task-file-search',
           onTap: () => { this.origin = this.path; this.searching = true; this.search(); } })
@@ -219,6 +251,12 @@ export struct TaskFilesPage {
     } else if (this.kind === 'audio' || this.kind === 'video') {
       Video({ src: this.source }).id('task-file-player').width('100%').layoutWeight(1).controls(true).autoPlay(false).objectFit(ImageFit.Contain)
         .onError(() => { this.failure = $r('app.string.task_file_binary'); })
+    } else if (this.rendered && this.kind==='markdown') {
+      Scroll(){MessageBody({value:this.content})}.width('100%').layoutWeight(1).align(Alignment.TopStart).padding(12)
+    } else if (this.rendered && ['diagram','drawio'].includes(this.kind)) {
+      Scroll(){AnswerFormula({text:this.content,kind:this.kind,ink:this.themeInk(),dark:this.themeInk().toLowerCase()>'#888888'})}.width('100%').layoutWeight(1)
+    } else if (this.rendered && this.kind==='html' && this.html) {
+      Column(){ TaskHtmlView({preview:this.html}) }.width('100%').layoutWeight(1)
     } else if (this.kind === 'document') {
       PillAction({ label: $r('app.string.open_file'), onTap: () => this.systemPreview() })
     } else {

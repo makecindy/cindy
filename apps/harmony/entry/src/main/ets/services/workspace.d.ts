@@ -15,6 +15,7 @@ export interface RoomReaction { emoji:string; count:number; me:boolean }
 export interface Row { todos?: TodoStep[]; reactions?:RoomReaction[]; prLabel?:string; tokenLabel?:string; costLabel?:string; projectSettings?:boolean; projectName?:string; projectIcon?:string; remoteHostId?:string; tags?:RowTag[]; botId?:string; teammate?:boolean; agentType?:string; duration?:string; rewindable?: boolean; depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
 export interface CreationHost { id:string; bot:boolean; group:boolean }
 export interface Companion { mentioned?:boolean; badge?:string; phase?:string; unreadHint?:boolean; updated?:number; external?:boolean; unread?:number; active?:boolean; failed?:boolean; group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
+export interface WorktreeChoice {baseRepo:string; sourceBranch:string; branches:string[]}
 export interface GroupMember extends Companion { role?: string }
 export interface GroupProfile { managerRole?:string; managerId?:string; self?:string; allowAll?:boolean; allowBots?:boolean; writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
 export interface PreferenceOption extends Row { brand?: PickerBrand; sectionBrand?: PickerBrand; provider?: string; model?: string; activeSource?: boolean; effortNames?: Record<string, string>; supportsFast?: boolean }
@@ -136,7 +137,10 @@ export class Workspace {
   searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;
-  create(title: string, project?: string, firstText?: string, engine?: string, draftOnly?: boolean): Promise<boolean | undefined>;
+  addFilePathToDraft(path:string):void;
+  worktreeChoices(project:string,list?:boolean):Promise<WorktreeChoice | undefined>;
+  pendingWorktreeCleanup():Promise<string>;
+  create(title: string, project?: string, firstText?: string, engine?: string, draftOnly?: boolean, worktree?:WorktreeChoice, cleanupKey?:string): Promise<boolean | undefined>;
   snapshotNew(): NewTaskDraft | undefined;
   beginNew(snapshot?: NewTaskDraft): void;
   leaveNew(confirmDiscard: () => Promise<boolean>): Promise<boolean>;

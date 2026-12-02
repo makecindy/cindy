@@ -666,6 +666,11 @@
     {"name": "answer_mark_arrow", "value": "화살표"},
     {"name": "answer_mark_point", "value": "점"},
     {"name": "answer_mark_undo", "value": "실행 취소"},
+    {"name": "worktree_use", "value": "worktree 사용"},
+    {"name": "worktree_branch", "value": "소스 브랜치"},
+    {"name": "file_source", "value": "소스 보기"},
+    {"name": "file_to_task", "value": "현재 작업에 추가"},
+    {"name": "file_copy_path", "value": "경로 복사"},
     {"name": "group_manage", "value": "그룹 관리"},
     {"name": "group_edit_name", "value": "그룹 이름"},
     {"name": "group_invite_bots", "value": "동반자 추가"},
@@ -741,6 +746,8 @@
     {"name": "feedback_room_actor_invalid", "value": "그룹 참여자 정보를 확인할 수 없습니다."},
     {"name": "feedback_room_server_owned", "value": "이 그룹은 채팅 서비스에서 관리합니다."},
     {"name": "group_invite_link", "value": "초대 링크"},
+    {"name": "feedback_worktree_pending", "value": "이전 작업 트리 생성을 확인할 수 없습니다. 사용하지 않은 트리를 정리하고 다시 시도할까요? 변경되었거나 작업이 연결된 트리는 유지됩니다."},
+    {"name": "worktree_retry_cleanup", "value": "정리 후 다시 시도"},
     {"name": "feedback_guest_agent_net", "value": "이 초대에는 Agent-Net이 필요합니다. Agent-Net을 지원하는 Cindy에서 여세요."},
     {"name": "feedback_schedule_uncertain", "value": "생성 결과를 확인할 수 없습니다. 다시 만들기 전에 자동화 목록을 확인하세요."}
   ]

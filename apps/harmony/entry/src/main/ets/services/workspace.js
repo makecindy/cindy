@@ -2,9 +2,9 @@ import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
 import { HomeManagement } from './homeManagement';
 import { GuestTasks } from './guestTasks';
-import { isMobilePlatform, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
+import { isMobilePlatform, serializeAtResource, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
-import { RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
+import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
 import { queueProjection } from './taskInputActions';
 import { TaskActions } from './taskActions';
@@ -1738,12 +1738,37 @@ export class Workspace {
     const row = await this.invoke('local-db:sessions:get', [task], v);
     if (row?.id === task) this.show({ model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
   }
-  async create(title, project = '', firstText = '', engine = '', draftOnly = false) {
+  addFilePathToDraft(path) {
+    if (!this.state.task || !this.state.taskDirectory || typeof path !== 'string' || !path ||
+        /^[A-Za-z]:|^[\\\\/]|[\x00-\x1f]/.test(path) || path.split(/[\\\\/]/).some(part => !part || part === '..' || part === '.')) return;
+    const token = serializeAtResource({type:'file',relPath:path});
+    const existing=this.state.draft || '';
+    if (!existing.includes(token)) this.editDraft(existing+(existing && !/\s$/.test(existing)?' ':'')+token+' ');
+  }
+  async pendingWorktreeCleanup() {
+    if (!this.session || !this.state.device || this.state.task) return '';
+    const v=this.version;
+    const pending=await this.cache.read(this.key('creation'));
+    this.guard(v);
+    return pending?.treeRequest && !pending.treePath ? pending.treeRequest.recoveryKey : '';
+  }
+  async worktreeChoices(project, list = false) {
+    if (!project || !this.state.linked || this.state.task) return;
+    const v=this.version;
+    const detection=await this.invoke('worktree:detect-cwd',[{cwd:project}],v);
+    const choice=resolveWorktreeEligibility(detection || {},project);
+    if (choice.status !== 'eligible') return;
+    const branches=list ? (await this.invoke('worktree:list-branches',[{baseRepo:choice.baseRepo}],v))?.branches : [];
+    this.guard(v);
+    return {status:choice.status, baseRepo:choice.baseRepo, sourceBranch:choice.sourceBranch,
+      branches:[...new Set([choice.sourceBranch,...(Array.isArray(branches)?branches.filter(branch=>typeof branch==='string' && branch):[])])]};
+  }
+  async create(title, project = '', firstText = '', engine = '', draftOnly = false, worktree, cleanupKey) {
     if (this.creating) return this.creating;
-    this.creating = this.afterUpload(() => this.createTask(title.trim(), project, firstText, engine, draftOnly), true).finally(() => { this.creating = null; });
+    this.creating = this.afterUpload(() => this.createTask(title.trim(), project, firstText, engine, draftOnly, worktree, cleanupKey), true).finally(() => { this.creating = null; });
     return this.creating;
   }
-  async createTask(title, project, firstText, engine, draftOnly) {
+  async createTask(title, project, firstText, engine, draftOnly, worktree, cleanupKey) {
     const version = this.version;
     if (!this.state.linked || this.state.task) throw new Error('请选择执行电脑');
     const key = this.key('creation');
@@ -1751,6 +1776,10 @@ export class Workspace {
     this.guard(version);
     const attachments = this.newDraft ? this.state.attachments.slice() : [];
     const options = {};
+    if (worktree) {
+      if (!project || !worktree.baseRepo || !worktree.sourceBranch) throw feedbackError('action_unavailable');
+      options.worktree={baseRepo:worktree.baseRepo,sourceBranch:worktree.sourceBranch};
+    }
     if (this.newDraft?.model) Object.assign(options, { model: this.newDraft.model,
       provider: this.newDraft.provider || '', agent: this.state.agent });
     if (this.newDraft?.permission) Object.assign(options, { permission: this.newDraft.permission, agent: this.state.agent });
@@ -1789,13 +1818,39 @@ export class Workspace {
         }
       }
       const defaultModel = model === defaults.model && (!intent.options?.model || (intent.options.provider || '') === (defaults.providerId || ''));
-      const result = await this.invoke('maker:create-session', [{ id: intent.id, workspaceKind: intent.project ? 'project' : 'dialogue', ...(intent.project ? { workingDir: intent.project } : {}), agentKind,
+      if (intent.options?.worktree && !intent.treePath) {
+        const selection=intent.options.worktree;
+        const eligible=await this.worktreeChoices(intent.project,true);
+        if (!eligible || eligible.baseRepo!==selection.baseRepo || !eligible.branches.includes(selection.sourceBranch)) {
+          if (!intent.treeRequest) await this.cache.write(key,null);
+          throw feedbackError('action_unavailable');
+        }
+        if (intent.treeRequest) {
+          // The first reply may have been lost. The Host only discards an unbound
+          // reservation with the matching key. Never replay create against an unknown directory.
+          if (cleanupKey !== intent.treeRequest.recoveryKey) throw feedbackError('worktree_pending');
+          const ack=await this.invoke('worktree:cancel-precreated',[{sessionId:intent.id,recoveryKey:intent.treeRequest.recoveryKey}],version);
+          if (ack?.discarded!==true) throw feedbackError('action_unavailable');
+          intent.id=util.generateRandomUUID(true);
+        }
+        intent.treeRequest=buildWorktreeCreateRequest({sessionId:intent.id,eligibility:eligible,sourceBranch:selection.sourceBranch,
+          suggestedName:null,recoveryKey:util.generateRandomUUID(true)});
+        await this.cache.write(key,intent);
+        this.guard(version);
+        const tree=parseWorktreeCreateResult(await this.invoke('worktree:create',[intent.treeRequest],version),intent.treeRequest);
+        if (!tree) throw feedbackError('action_unavailable');
+        if (!tree.ok) { await this.cache.write(key,null); throw new Error(tree.error.message); }
+        intent.treePath=tree.meta.path;
+        await this.cache.write(key,intent);
+        this.guard(version);
+      }
+      const result = await this.invoke('maker:create-session', [{ id: intent.id, workspaceKind: intent.project ? 'project' : 'dialogue', ...(intent.project ? { workingDir: intent.treePath || intent.project } : {}), agentKind,
         model, providerId: (intent.options?.model ? intent.options.provider : defaults.providerId) || undefined, effort: defaultModel ? defaults.effort || '' : '', fastMode: defaultModel ? defaults.fastMode : undefined,
         permissionMode: permissionModeOrAsk(intent.options?.permission || defaults.permissionMode) }], version);
       if (result?.sessionId !== intent.id) throw new Error('电脑返回的任务与创建请求不一致');
     }
     if (intent.title && row?.title !== intent.title) await this.invoke('local-db:sessions:patch-meta', [intent.id, { title: intent.title }], version);
-    const createdRow = { ...row, id: intent.id, title: intent.title || row?.title || '新任务', projectDir: intent.project || row?.projectDir,
+    const createdRow = { ...row, id: intent.id, title: intent.title || row?.title || '新任务', projectDir: row?.projectDir || intent.treePath || intent.project,
       workspaceKind: intent.project ? 'project' : 'dialogue', agentKind: row?.agentKind || intent.engine || this.state.agent };
     this.home?.metadata(this.state.device, intent.id, createdRow);
     const tasks = [homeTask(createdRow), ...this.state.tasks.filter(t => t.id !== intent.id)];

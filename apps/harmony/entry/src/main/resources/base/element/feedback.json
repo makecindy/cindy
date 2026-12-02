@@ -195,6 +195,7 @@
     {"name": "feedback_room_history_invalid", "value": "会话历史暂不可用"},
     {"name": "feedback_room_actor_invalid", "value": "群聊身份不可用"},
     {"name": "feedback_room_server_owned", "value": "群聊由 Chat 服务管理"},
+    {"name": "feedback_worktree_pending", "value": "上次创建工作树的结果尚未确认。是否清理该次创建的未使用工作树并重试？电脑会保留已绑定或有改动的工作树。"},
     {"name": "feedback_guest_agent_net", "value": "此邀请需要 Agent-Net。请在支持 Agent-Net 的 Cindy 客户端中打开。"},
     {"name": "feedback_schedule_uncertain", "value": "创建结果尚未确认，请检查自动化列表后再新建。"}
   ]

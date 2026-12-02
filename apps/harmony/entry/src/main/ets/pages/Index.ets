@@ -26,7 +26,7 @@ import { TaskActionPanel } from './TaskActionPanel';
 import { ProjectEditor, TaskActions, SessionUsage, TaskOption, ModeChoices } from '../services/taskActions';
 import { TaskUsageCard } from './TaskUsageCard';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { TaskFileEntry } from '../services/workspace';
+import { TaskFileEntry, WorktreeChoice } from '../services/workspace';
 import { TaskFilesPage } from './TaskFilesPage';
 import { TaskDesktopPage } from './TaskDesktopPage';
 import { HistorySource } from './HistorySource';
@@ -168,7 +168,29 @@ struct Index {
   @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
   private dragStart: number = 48;
   @State pathInput: string = '';
-  @State project: string = '';
+  @State @Watch('projectChanged') project: string = '';
+  @State private treeChoice?:WorktreeChoice=undefined;
+  @State private useTree:boolean=false;
+  @State private sourceBranch:string='';
+  private treeQuery:number=0;
+  private async projectChanged():Promise<void> {
+    const seq=++this.treeQuery, project=this.project,host=this.view.device;
+    this.treeChoice=undefined;this.useTree=false;this.sourceBranch='';
+    if(!project || !host) return;
+    try {
+      const choice=await this.workspace.worktreeChoices(project);
+      if(seq===this.treeQuery && this.view.device===host && this.project===project){
+        this.treeChoice=choice; this.sourceBranch=choice?.sourceBranch || '';
+      }
+    } catch { /* Older computers do not offer recoverable worktrees. */ }
+  }
+  private async selectWorktree(on:boolean):Promise<void>{
+    const seq=++this.treeQuery,host=this.view.device,project=this.project;
+    if(!on){this.useTree=false;return;}
+    const choice=await this.workspace.worktreeChoices(project,true);
+    if(seq!==this.treeQuery || this.view.device!==host || project!==this.project || !choice) return;
+    this.treeChoice=choice;this.sourceBranch=choice.sourceBranch;this.useTree=true;
+  }
   @State inputOpen: boolean = false;
   @State @Watch('scheduleRoutes') selectedFile: MediaInfo | undefined = undefined;
   @State previewSource: string = '';
@@ -1519,7 +1541,16 @@ struct Index {
     if (!this.view.shareLabel && !text && !this.view.attachments.length && !this.view.uploadPending) return;
     const sharing = !!this.view.shareLabel;
     const version = this.view.shareVersion;
-    const created = await this.workspace.create('', this.project.trim(), text, this.engine, sharing);
+    const cleanupKey = await this.workspace.pendingWorktreeCleanup();
+    if (cleanupKey) {
+      const approved = await new Promise<boolean>((resolve: (v:boolean)=>void): void => {
+        this.getUIContext().showAlertDialog({ message:$r('app.string.feedback_worktree_pending'),
+          primaryButton:{value:$r('app.string.cancel'),action:()=>resolve(false)},
+          secondaryButton:{value:$r('app.string.worktree_retry_cleanup'),action:()=>resolve(true)},cancel:()=>resolve(false) });
+      });
+      if (!approved || cleanupKey !== await this.workspace.pendingWorktreeCleanup()) return;
+    }
+    const created = await this.workspace.create('', this.project.trim(), text, this.engine, sharing, this.useTree && this.treeChoice ? {baseRepo:this.treeChoice.baseRepo, sourceBranch:this.sourceBranch,branches:this.treeChoice.branches} : undefined, cleanupKey);
     if (created && sharing && this.view.shareVersion === version && this.view.shareLabel && this.view.task) {
       await this.workspace.acceptShare();
     }
@@ -2166,6 +2197,20 @@ struct Index {
         OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(() => this.showChoices('engines')), control: 'new-task-engine' })
       }
       OptionRow({ label: $r('app.string.workspace_label'), value: this.project ? this.basename(this.project) : $r('app.string.dialogue'), action: () => { this.panel = 'projects'; }, control: 'new-task-project' })
+      if (this.treeChoice) {
+        Row(){
+          Text($r('app.string.worktree_use')).fontColor($r('app.color.ink')).layoutWeight(1)
+          Toggle({type:ToggleType.Switch,isOn:this.useTree}).id('new-worktree').accessibilityText($r('app.string.worktree_use'))
+            .onChange((on:boolean)=>{ if(on!==this.useTree) this.run(()=>this.selectWorktree(on)); })
+        }.height(44).width('100%')
+      }
+      if (this.useTree && this.treeChoice) {
+        Row(){
+          Text($r('app.string.worktree_branch')).fontColor($r('app.color.ink')).layoutWeight(1)
+          Select(this.treeChoice.branches.map((v:string):SelectOption=>({value:v}))).value(this.sourceBranch)
+            .onSelect((i:number)=>{this.sourceBranch=this.treeChoice?.branches[i] || this.sourceBranch;})
+        }.height(44).width('100%')
+      }
       this.composer()
     }.width('100%').layoutWeight(1).padding({ left: 16, right: 16 })
   }
@@ -2822,7 +2867,9 @@ struct Index {
       SharedGuestPage({workspace:this.workspace, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
     } else if (page === 'task-files') {
       TaskFilesPage({ workspace: this.workspace, initial: this.linkedFile, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
-        locale: this.interfaceLocale, close: () => this.closePanel() })
+        locale: this.interfaceLocale, close: () => this.closePanel(), addToDraft: (path:string) => {
+          this.workspace.addFilePathToDraft(path); this.closePanel(); this.inputOpen=true;
+        } })
     } else if (page === 'task-desktop') {
       TaskDesktopPage({ workspace: this.workspace, close: () => this.closePanel() })
     } else if (page === 'group-profile') {

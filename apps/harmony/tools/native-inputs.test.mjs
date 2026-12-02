@@ -12,7 +12,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
     '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
     './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
-    './nativeMedia': 'export let cleanStaging,pickFile,uploadFile,stageFilePreview,downloadFilePreview;',
+    './nativeMedia': 'export let cleanStaging,pickFile,uploadFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',

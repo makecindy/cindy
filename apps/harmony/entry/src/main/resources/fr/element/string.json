@@ -666,6 +666,11 @@
     {"name": "answer_mark_arrow", "value": "Flèche"},
     {"name": "answer_mark_point", "value": "Point"},
     {"name": "answer_mark_undo", "value": "Annuler"},
+    {"name": "worktree_use", "value": "Utiliser un worktree"},
+    {"name": "worktree_branch", "value": "Branche source"},
+    {"name": "file_source", "value": "Voir la source"},
+    {"name": "file_to_task", "value": "Ajouter à la tâche en cours"},
+    {"name": "file_copy_path", "value": "Copier le chemin"},
     {"name": "group_manage", "value": "Gestion du groupe"},
     {"name": "group_edit_name", "value": "Nom du groupe"},
     {"name": "group_invite_bots", "value": "Ajouter des amis"},
@@ -741,6 +746,8 @@
     {"name": "feedback_room_actor_invalid", "value": "Votre identité dans le groupe est indisponible."},
     {"name": "feedback_room_server_owned", "value": "Le service de chat gère ce groupe."},
     {"name": "group_invite_link", "value": "Lien d'invitation"},
+    {"name": "feedback_worktree_pending", "value": "La création du dernier arbre de travail reste incertaine. Nettoyer cet arbre inutilisé et réessayer ? Les arbres modifiés ou associés à une tâche sont conservés."},
+    {"name": "worktree_retry_cleanup", "value": "Nettoyer et réessayer"},
     {"name": "feedback_guest_agent_net", "value": "Cette invitation nécessite Agent-Net. Ouvrez-la dans une version de Cindy compatible avec Agent-Net."},
     {"name": "feedback_schedule_uncertain", "value": "La création reste à confirmer. Consultez les automatisations avant d’en créer une autre."}
   ]

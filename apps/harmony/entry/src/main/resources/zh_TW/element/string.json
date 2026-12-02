@@ -666,6 +666,11 @@
     {"name": "answer_mark_arrow", "value": "箭頭"},
     {"name": "answer_mark_point", "value": "標點"},
     {"name": "answer_mark_undo", "value": "復原"},
+    {"name": "worktree_use", "value": "使用 worktree"},
+    {"name": "worktree_branch", "value": "來源分支"},
+    {"name": "file_source", "value": "檢視原始碼"},
+    {"name": "file_to_task", "value": "加入目前任務"},
+    {"name": "file_copy_path", "value": "複製路徑"},
     {"name": "group_manage", "value": "群組管理"},
     {"name": "group_edit_name", "value": "群組名稱"},
     {"name": "group_invite_bots", "value": "邀請夥伴"},
@@ -741,6 +746,8 @@
     {"name": "feedback_room_actor_invalid", "value": "無法使用群組身分。"},
     {"name": "feedback_room_server_owned", "value": "此群組由聊天服務管理。"},
     {"name": "group_invite_link", "value": "邀請連結"},
+    {"name": "feedback_worktree_pending", "value": "上次建立工作樹的結果尚未確認。要清理該次建立的未使用工作樹並重試嗎？電腦會保留已連結或有變更的工作樹。"},
+    {"name": "worktree_retry_cleanup", "value": "清理並重試"},
     {"name": "feedback_guest_agent_net", "value": "此邀請需要 Agent-Net。請在支援 Agent-Net 的 Cindy 用戶端開啟。"},
     {"name": "feedback_schedule_uncertain", "value": "尚未確認是否建立成功，請先檢查自動化列表再新增。"}
   ]

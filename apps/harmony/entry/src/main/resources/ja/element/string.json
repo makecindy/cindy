@@ -666,6 +666,11 @@
     {"name": "answer_mark_arrow", "value": "矢印"},
     {"name": "answer_mark_point", "value": "点"},
     {"name": "answer_mark_undo", "value": "元に戻す"},
+    {"name": "worktree_use", "value": "worktree を使用"},
+    {"name": "worktree_branch", "value": "ソースブランチ"},
+    {"name": "file_source", "value": "ソースを表示"},
+    {"name": "file_to_task", "value": "現在のタスクに追加"},
+    {"name": "file_copy_path", "value": "パスをコピー"},
     {"name": "group_manage", "value": "グループ管理"},
     {"name": "group_edit_name", "value": "グループ名"},
     {"name": "group_invite_bots", "value": "仲間を追加"},
@@ -741,6 +746,8 @@
     {"name": "feedback_room_actor_invalid", "value": "グループの参加者情報を確認できません。"},
     {"name": "feedback_room_server_owned", "value": "このグループはチャットサービスが管理します。"},
     {"name": "group_invite_link", "value": "招待リンク"},
+    {"name": "feedback_worktree_pending", "value": "前回の作業ツリー作成を確認できません。未使用の作業ツリーを整理して再試行しますか？変更済みまたは使用中のツリーは保持されます。"},
+    {"name": "worktree_retry_cleanup", "value": "整理して再試行"},
     {"name": "feedback_guest_agent_net", "value": "この招待には Agent-Net が必要です。Agent-Net 対応の Cindy で開いてください。"},
     {"name": "feedback_schedule_uncertain", "value": "作成結果を確認できません。もう一度作成する前に、自動化の一覧を確認してください。"}
   ]

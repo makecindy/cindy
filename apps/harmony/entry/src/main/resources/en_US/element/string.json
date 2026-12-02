@@ -2391,6 +2391,11 @@
     {"name": "answer_mark_arrow", "value": "Arrow"},
     {"name": "answer_mark_point", "value": "Point"},
     {"name": "answer_mark_undo", "value": "Undo"},
+    {"name": "worktree_use", "value": "Use worktree"},
+    {"name": "worktree_branch", "value": "Source branch"},
+    {"name": "file_source", "value": "View source"},
+    {"name": "file_to_task", "value": "Add to current task"},
+    {"name": "file_copy_path", "value": "Copy Path"},
     {"name": "group_manage", "value": "Group management"},
     {"name": "group_edit_name", "value": "Group name"},
     {"name": "group_invite_bots", "value": "Add buddies"},
@@ -2456,6 +2461,7 @@
     {"name": "answer_add_row", "value": "Add row"},
     {"name": "answer_remove_row", "value": "Remove row"},
     {"name": "manage_delete", "value": "Delete"},
-    {"name": "group_invite_link", "value": "Invitation link"}
+    {"name": "group_invite_link", "value": "Invitation link"},
+    {"name": "worktree_retry_cleanup", "value": "Clean up and retry"}
   ]
 }
