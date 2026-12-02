@@ -1,5 +1,6 @@
 import { Agent, createServer, request } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { gzipSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -782,4 +783,94 @@ it('shrinks a 14 MiB rejection with a misleading 100 MB limit and learns the tig
   const before = received.length;
   expect(await send(text, 413)).toBe(error);
   expect(received).toHaveLength(before + 1); // No retry loop when no image can be removed.
+});
+
+// Regression: distinct >8 MiB replaySource must spill to disk instead of pinning
+// RAM while awaiting upstream response, preserve byte-exact 413 retry recovery,
+// and clean up its temp spool immediately once 2xx response headers arrive.
+it('spools oversized replaySource to disk for 413 retry and releases spool on 2xx streaming headers', async () => {
+  const listReplayDirs = async () => new Set((await readdir(tmpdir())).filter(name => name.startsWith('cindy-replay-')));
+  const baselineDirs = await listReplayDirs();
+
+  let mode: '413-then-200' | 'stream-200' = '413-then-200';
+  let releaseStream!: () => void;
+  let notifyStreamHeaders!: () => void;
+  const streamHeadersSent = new Promise<void>(resolve => { notifyStreamHeaders = resolve; });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    if (mode === '413-then-200') {
+      if (received.length === 1) {
+        res.statusCode = 413;
+        res.end('Request size is too large');
+      } else {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: ok\n\n');
+      }
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('event: message_start\ndata: {}\n\n');
+    notifyStreamHeaders();
+    await new Promise<void>(resolve => { releaseStream = resolve; });
+    res.end('event: message_stop\ndata: {}\n\n');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+
+  const compressedByAttempt: number[] = [];
+  const preprocessor: InlineImagePreprocessor = {
+    async prepare({ bytes }) {
+      // Shrink 3.3 MiB PNG -> 600 KiB WebP on attempt 1 so replaySource (>8 MiB)
+      // differs from outBody and triggers disk spooling before forwarding.
+      return { bytes: bytes.subarray(0, 600 * 1024), mimeType: 'image/webp', width: 10, height: 10, changed: true, cacheKey: `spool-${bytes[0]}` };
+    },
+  };
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`,
+    transformRequest: [],
+    requestSizeController: {
+      format: () => 'responses',
+      route: () => ({ modelId: 'gpt-spool-test' }),
+      control: (body, format, policy) => {
+        compressedByAttempt.push(body.length);
+        return controlRequestSize(body, format, { ...policy, modelFamily: 'gpt', preprocessor }, async () => '/tmp/spooled-retry.png');
+      },
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+
+  // 3 x 2.25 MiB raw -> ~9.0 MiB JSON (> 8 MiB REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES).
+  const raw = Buffer.from(JSON.stringify({
+    model: 'gpt-spool-test',
+    stream: true,
+    input: Array.from({ length: 3 }, (_, index) => ({
+      role: 'user',
+      content: [{ type: 'input_image', image_url: `data:image/png;base64,${Buffer.alloc(2_350_000, index + 1).toString('base64')}` }],
+    })),
+  }));
+  expect(raw.length).toBeGreaterThan(8 * 1024 * 1024);
+
+  // 1) 413 retry must read back the exact original raw body from the replay spool.
+  const retryResp = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  expect(retryResp.status).toBe(200);
+  expect(await retryResp.text()).toBe('data: ok\n\n');
+  expect(received).toHaveLength(2);
+  expect(compressedByAttempt).toEqual([raw.length, raw.length]); // Retry replayed full original from disk spool.
+  expect(received[1].length).toBeLessThan(received[0].length);
+
+  // 2) Active 200 SSE stream must release and delete its replay spool before stream ends.
+  mode = 'stream-200';
+  const streamPromise = fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  await streamHeadersSent;
+  await vi.waitFor(async () => {
+    const current = await listReplayDirs();
+    const leaked = [...current].filter(name => !baselineDirs.has(name));
+    expect(leaked).toEqual([]);
+  });
+  releaseStream();
+  const streamResp = await streamPromise;
+  expect(streamResp.status).toBe(200);
+  await streamResp.text();
 });

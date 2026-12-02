@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { controlRequestSize } from '@cindy/anthropic-compat-proxy';
 import { compressImageBuffer } from '@cindy/maker-core/image-compressor';
 import { ImageResizer } from '../../../../../../packages/maker-core/src/agents/shared/image-resizer.js';
 import sharp from 'sharp';
@@ -151,3 +152,50 @@ it.each([{ quality: 95 }, { quality: 85 }, { quality: 95, orientation: 6 }])(
     }
   },
 );
+
+// Unit regression: repeat turns with the same inline base64 PNG must hit the
+// raw-base64 index without invoking sharp or decoding base64 again, while still
+// honoring deniedMimeTypes and runtime disable switches.
+it('hits the raw-base64 cache on repeat controlRequestSize calls without re-encoding or bypassing denial/disable', async () => {
+  let enabled = true;
+  const encode = vi.fn(compressImageBuffer);
+  const processor = createInlineImagePreprocessor(() => enabled, encode);
+  const prepareSpy = vi.spyOn(processor, 'prepare');
+  const png = await sharp({ create: { width: 128, height: 96, channels: 3, background: '#2468ac' } })
+    .png({ compressionLevel: 0 }).toBuffer();
+  const raw = Buffer.from(JSON.stringify({
+    messages: [{ role: 'user', content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } },
+    ] }],
+  }));
+  const route = { providerId: 'openai', modelId: 'gpt-6-astra' };
+  const preserve = async () => '/tmp/unused.png';
+
+  const first = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(first).not.toBeNull();
+  expect(encode).toHaveBeenCalledTimes(1);
+
+  // Second call hits base64Cache directly; Buffer.from(..., 'base64') is skipped.
+  const bufferFromSpy = vi.spyOn(Buffer, 'from');
+  const second = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  const base64DecodeCalls = bufferFromSpy.mock.calls.filter(args => args[1] === 'base64');
+  bufferFromSpy.mockRestore();
+  expect(base64DecodeCalls).toHaveLength(0);
+  expect(second!.body.equals(first!.body)).toBe(true);
+  expect(encode).toHaveBeenCalledTimes(1);
+  expect(prepareSpy).toHaveBeenCalledTimes(2);
+
+  // Runtime disable bypasses the base64 cache immediately.
+  enabled = false;
+  expect(await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve)).toBeNull();
+  enabled = true;
+
+  // Learned WebP denial misses the WebP-allowed entry and encodes PNG instead.
+  const denied = await controlRequestSize(raw, 'anthropic', {
+    allowRemoval: false,
+    preprocessor: processor,
+    route: { ...route, deniedMimeTypes: ['image/webp'] },
+  }, preserve);
+  expect(denied?.body.toString()).toContain('"media_type":"image/png"');
+  expect(encode).toHaveBeenCalledTimes(2);
+});

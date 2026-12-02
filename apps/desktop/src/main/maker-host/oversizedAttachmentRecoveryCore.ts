@@ -220,9 +220,10 @@ function createRequestSizeController(
       }
       let imageCount = 0;
       const countingPreprocessor: InlineImagePreprocessor = {
-        prepare: input => {
+        prepare: async input => {
+          const result = await preprocessor.prepare(input);
           if (input.mimeType.startsWith('image/')) imageCount++;
-          return preprocessor.prepare(input);
+          return result;
         },
         tighten: preprocessor.tighten?.bind(preprocessor),
       };
