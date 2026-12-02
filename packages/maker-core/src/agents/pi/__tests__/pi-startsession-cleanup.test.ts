@@ -370,6 +370,20 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   /**
+   * Quarantine release starts local configHome and runtime-file removal without
+   * awaiting it. Wait for every spawned session's files under agentHome to
+   * disappear before afterEach recursively deletes the enclosing fixture.
+   */
+  async function waitForSpawnedRuntimeCleanup(): Promise<void> {
+    const targets = knobs.spawnedEnvs.flatMap((env) => [
+      env.PI_CODING_AGENT_DIR,
+      env.CINDY_PI_PERMISSION_FILE,
+      env.CINDY_PI_SUBAGENT_RUNTIME_FILE,
+    ]).filter((target): target is string => Boolean(target));
+    await Promise.all(targets.map((target) => waitFor(() => !existsSync(target))));
+  }
+
+  /**
    * Owner ids are `<host pid>:<session-instance scope>`; the pid half is what
    * lets an agent-home-wide sweep tell this process's runs from a concurrent
    * instance's. Fixtures owned by "this handle" must use the same shape.
@@ -679,9 +693,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(stopped).toHaveBeenCalledOnce();
     expect(knobs.spawnedEnvs).toHaveLength(2);
     await handle.close();
-    // Quarantine release starts file cleanup without awaiting it. The old home
-    // must finish removal before afterEach deletes the enclosing fixture.
-    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
+    await waitForSpawnedRuntimeCleanup();
   });
 
   it('reports confirmed startup cleanup only after the proc closes, preserving the RPC error', async () => {
@@ -788,6 +800,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         expect(stat).not.toHaveBeenCalled();
         knobs.closeRejects = false;
         await agent.dispose();
+        await waitForSpawnedRuntimeCleanup();
         return;
       }
       expect(failure).toBeInstanceOf(AgentStartupStoppedError);
@@ -837,7 +850,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(knobs.spawnedEnvs).toHaveLength(2);
     expect(stopped).toHaveBeenCalledOnce();
     await handle.close();
-    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
+    await waitForSpawnedRuntimeCleanup();
   });
 
   it('retries every quarantined startup process during dispose and remains idempotent', async () => {
@@ -862,7 +875,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     expect(knobs.closeCount).toBe(4);
     expect(stopped).toHaveBeenCalledOnce();
-    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
+    expect(knobs.spawnedEnvs).toHaveLength(2);
+    await waitForSpawnedRuntimeCleanup();
+    expect(knobs.spawnedEnvs.every((env) => !existsSync(env.PI_CODING_AGENT_DIR!))).toBe(true);
   });
 
   it('reclaims a startup cleanup entry registered after dispose begins', async () => {
@@ -884,7 +899,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await disposing;
     expect(knobs.closeCount).toBe(2);
     await expect(agent.startSession(opts())).rejects.toThrow(/disposing/);
-    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
+    await waitForSpawnedRuntimeCleanup();
   });
 
   it('shares a late dispose cleanup and fences replacement startup', async () => {
@@ -912,7 +927,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     expect(knobs.spawnedEnvs).toHaveLength(1);
     expect(knobs.closeCount).toBe(2);
-    await waitFor(() => !existsSync(knobs.spawnedEnvs[0]!.PI_CODING_AGENT_DIR!));
+    await waitForSpawnedRuntimeCleanup();
   });
 
   it('does not dispose ctx on the success path (dispose is deferred to close())', async () => {
@@ -3277,7 +3292,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       releaseRemoval();
       // The replacement's orphan sweep can also remove this home. Individual
       // attempts may reject and retry; wait for the result, then drain the I/O.
-      await waitFor(() => !existsSync(quarantinedHome));
+      await waitForSpawnedRuntimeCleanup();
       await Promise.allSettled(pendingRemovals);
     }
     expect(existsSync(quarantinedHome)).toBe(false);
