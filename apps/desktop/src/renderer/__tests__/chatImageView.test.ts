@@ -226,6 +226,25 @@ describe('ChatImageView', () => {
       expect(read).toHaveBeenCalledExactlyOnceWith({ url: src });
     });
 
+    // 2026-12-02: in long image-heavy sessions (e.g. 170+ local PNGs), Chromium's
+    // image decode cache fills up and rejects img.decode() with EncodingError even
+    // after onload succeeded with valid dimensions. Reveal the loaded image so
+    // paint-time decoding renders it instead of flagging healthy images as broken.
+    it('reveals a loaded image with valid dimensions when img.decode() rejects under cache pressure', async () => {
+      const read = vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' });
+      vi.stubGlobal('electronAPI', { readCachedImageAsBase64: read });
+      const src = 'cindy-media://blobs/a.png';
+      render(React.createElement(ChatImageView, { src, filename: 'a.png', variant }));
+      const image = screen.getByAltText('a.png') as HTMLImageElement;
+      Object.defineProperties(image, { naturalWidth: { value: 1280 }, naturalHeight: { value: 720 } });
+      image.decode = vi.fn().mockRejectedValue(new DOMException('The source image cannot be decoded.', 'EncodingError'));
+      fireEvent.load(image);
+      await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+      expect(screen.queryByTestId('image-failure')).toBeNull();
+      expect(image.style.display).toBe('');
+      expect(read).not.toHaveBeenCalled();
+    });
+
     it.each(['xdt-image://images/a.png', 'cindy-media://blobs/a.png'])(
       'confirms missing bytes via preload for %s',
       async (src) => {
@@ -291,10 +310,11 @@ describe('ChatImageView', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  // 2026-11-04: a 77-image remote task requested every image on open and held the
-  // device link for ~2.5 min, stalling the next teammate open. Remote images wait
-  // until their placeholder nears the scrolling viewport; local images are unchanged.
-  it('requests a remote image only near the scroll viewport, keeps it for share, and leaves local images eager', () => {
+  // 2026-11-04 / 2026-12-02: both remote tasks (77+ images saturating device link)
+  // and local image-heavy sessions (170+ PNGs saturating main I/O and Chromium's
+  // decode cache) must defer non-inline images until near the scroll viewport,
+  // while keeping inline data URLs eager and preserving deferred src for share.
+  it('requests remote and local images only near the scroll viewport, keeps them for share, and leaves data URLs eager', () => {
     const observers: { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; disconnect: ReturnType<typeof vi.fn> }[] = [];
     vi.stubGlobal('IntersectionObserver', class {
       readonly disconnect = vi.fn();
@@ -308,27 +328,39 @@ describe('ChatImageView', () => {
     Object.defineProperties(scroller, { scrollHeight: { value: 9000 }, clientHeight: { value: 900 } });
     document.body.appendChild(scroller);
     const remote = 'cindy-remote-media://m/device/far';
+    const localBlob = 'cindy-media://blobs/far.png';
+    const inlineData = 'data:image/png;base64,test';
     const { container } = render(
       React.createElement('div', null,
         React.createElement(ChatImageView, { src: remote, filename: 'far.png', variant: 'tool-output' }),
-        React.createElement(ChatImageView, { src: 'xdt-image://images/near.png', filename: 'local.png', variant: 'tool-output' })),
+        React.createElement(ChatImageView, { src: localBlob, filename: 'local.png', variant: 'tool-output' }),
+        React.createElement(ChatImageView, { src: inlineData, filename: 'inline.png', variant: 'tool-output' })),
       { container: scroller.appendChild(document.createElement('div')) },
     );
     expect(screen.getByAltText('far.png').hasAttribute('src')).toBe(false);
-    expect(screen.getByAltText('local.png').getAttribute('src')).toBe('xdt-image://images/near.png');
-    expect(observers).toHaveLength(1);
-    expect(observers[0].options?.root).toBe(scroller);
-    // Three viewport heights of the scroller, in pixels (rootMargin % would follow its width).
-    expect(observers[0].options?.rootMargin).toBe('2700px 0px');
-    // Sharing before the user scrolled there still includes the image.
-    expect(prepareShareMessageClone(container)?.querySelector('img[alt="far.png"]')?.getAttribute('src')).toBe(remote);
+    expect(screen.getByAltText('local.png').hasAttribute('src')).toBe(false);
+    expect(screen.getByAltText('inline.png').getAttribute('src')).toBe(inlineData);
+    expect(observers).toHaveLength(2);
+    for (const observer of observers) {
+      expect(observer.options?.root).toBe(scroller);
+      // Three viewport heights of the scroller, in pixels (rootMargin % would follow its width).
+      expect(observer.options?.rootMargin).toBe('2700px 0px');
+    }
+    // Sharing before the user scrolled there still includes both remote and local deferred images.
+    const shareClone = prepareShareMessageClone(container);
+    expect(shareClone?.querySelector('img[alt="far.png"]')?.getAttribute('src')).toBe(remote);
+    expect(shareClone?.querySelector('img[alt="local.png"]')?.getAttribute('src')).toBe(localBlob);
 
     act(() => observers[0].callback([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver));
     expect(screen.getByAltText('far.png').hasAttribute('src')).toBe(false);
     act(() => observers[0].callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
     expect(screen.getByAltText('far.png').getAttribute('src')).toBe(remote);
     expect(observers[0].disconnect).toHaveBeenCalled();
-    expect(observers).toHaveLength(1);
+
+    act(() => observers[1].callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(screen.getByAltText('local.png').getAttribute('src')).toBe(localBlob);
+    expect(observers[1].disconnect).toHaveBeenCalled();
+    expect(observers).toHaveLength(2);
     scroller.remove();
   });
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { sanitizeModelGroupSelection, type ModelGroupDeferredChoice, type ModelGroupSelection } from '../../shared/modelGroups.js';
-import { sanitizeModelGroupDeferredChoice } from '../model-groups/sessionBindings.js';
+import { sanitizeModelGroupDeferredChoice, sanitizeTaskEffortLevel, type AppliedModelGroupBinding } from '../model-groups/sessionBindings.js';
 import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -11,7 +11,7 @@ import { sessions } from './schema.js';
 export type SessionModelChoice =
   | { kind: 'manual'; intent: PendingAgentSwitchIntent }
   | { kind: 'route'; selection: ModelGroupSelection; options: ModelGroupDeferredChoice }
-  | { kind: 'applied'; binding: { selection: ModelGroupSelection; pickedKey: string } | null };
+  | { kind: 'applied'; binding: AppliedModelGroupBinding | null };
 
 export interface StoredSessionModelChoice {
   raw: string;
@@ -21,7 +21,7 @@ export interface StoredSessionModelChoice {
 
 export interface SessionModelChoiceCommit {
   expected: string;
-  binding: { selection: ModelGroupSelection; pickedKey: string } | null;
+  binding: AppliedModelGroupBinding | null;
 }
 
 function encode(choice: SessionModelChoice, revision: string = randomUUID()): string {
@@ -47,8 +47,14 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
       if (data.binding === null) return { raw, revision, choice: { kind, binding: null } };
       const selection = sanitizeModelGroupSelection(data.binding?.selection);
       const pickedKey = data.binding?.pickedKey;
-      return selection && typeof pickedKey === 'string' && pickedKey.length > 0
-        ? { raw, revision, choice: { kind, binding: { selection, pickedKey } } } : null;
+      if (!selection || typeof pickedKey !== 'string' || !pickedKey) return null;
+      const binding: AppliedModelGroupBinding = { selection, pickedKey };
+      const options = data.binding.options;
+      if (typeof options?.taskEffort === 'boolean') {
+        const level = options.taskEffort && sanitizeTaskEffortLevel(options.taskEffortLevel);
+        binding.options = { taskEffort: options.taskEffort, ...(level ? { taskEffortLevel: level } : {}) };
+      }
+      return { raw, revision, choice: { kind, binding } };
     }
     return null;
   } catch {

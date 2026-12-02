@@ -78,7 +78,7 @@ import {
 import { writeGuardFields } from '@/session/swipeRowRegistry';
 import { i18n } from '@/i18n';
 import { useTranslation } from 'react-i18next';
-import { useHostModelGroups, useHostModelGroupPickerOptions } from '@/session/hostModelGroups';
+import { useHostModelGroupPickerOptions, useHostModelGroupsState } from '@/session/hostModelGroups';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
@@ -1015,7 +1015,14 @@ export function useOrcaWorkerForm(params: {
 
   const modelGroupsAllowed = params.modelGroupSelectable === true && !sshRemote
     && (!form.executionDeviceId || executionDevices.some(device => device.deviceId === form.executionDeviceId && device.supportsModelGroup === true));
-  const hostGroups = useHostModelGroups(form.executionDeviceId ?? taskHostDeviceId, executionMaker, modelGroupsAllowed && modelPickerOpen);
+  const { payload: rawHostGroupsPayload, unsupported: rawHostGroupsUnsupported } = useHostModelGroupsState(
+    form.executionDeviceId ?? taskHostDeviceId,
+    executionMaker,
+    modelGroupsAllowed && modelPickerOpen,
+  );
+  const hostGroupsPayload = modelGroupsAllowed ? rawHostGroupsPayload : null;
+  const hostGroupsUnsupported = modelGroupsAllowed ? rawHostGroupsUnsupported : false;
+  const hostGroups = hostGroupsPayload?.groups ?? null;
   const selectGroup = useCallback((id: string) => {
     const group = hostGroups?.find((item) => item.id === id);
     if (!group) return false;
@@ -1035,7 +1042,43 @@ export function useOrcaWorkerForm(params: {
     }));
     return true;
   }, [hostGroups]);
-  const modelGroups = useHostModelGroupPickerOptions(hostGroups, form.modelGroup?.id ?? null, selectGroup, t);
+  const attachSourceRoute = useCallback((routeId: string | null) => {
+    if (!routeId) {
+      setForm((current) => (current.modelGroup ? { ...current, modelGroup: undefined } : current));
+      return;
+    }
+    const expanded = hostGroupsPayload?.expandedRoutes.find((item) => item.id === routeId);
+    setForm((current) => ({
+      ...current,
+      // 与 Desktop CreateWorkerPopover 保持一致：附加合并路由时从插件引擎回到内置 Agent，由宿主按路由解析。
+      ...(current.agent === 'acp'
+        ? {
+            agent: agentsRef.current[0] ?? 'claude-code',
+            model: null,
+            modelSelectionExplicit: false,
+          }
+        : {}),
+      modelGroup: { id: routeId, name: expanded?.name ?? routeId },
+    }));
+  }, [hostGroupsPayload]);
+  const activeCustomModelGroupId = form.modelGroup && hostGroups?.some((item) => item.id === form.modelGroup!.id)
+    ? form.modelGroup.id
+    : null;
+  const modelGroupsExtra = useMemo(() => (modelGroupsAllowed
+    ? {
+        sourceRoutesPayload: hostGroupsPayload,
+        unsupported: hostGroupsUnsupported,
+        activeRouteId: form.modelGroup?.id ?? null,
+        onAttach: attachSourceRoute,
+      }
+    : undefined), [attachSourceRoute, form.modelGroup?.id, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed]);
+  const modelGroups = useHostModelGroupPickerOptions(
+    hostGroups,
+    activeCustomModelGroupId,
+    selectGroup,
+    t,
+    modelGroupsExtra,
+  );
   const pluginEnginesAllowed = !sshRemote && !form.executionDeviceId && !!taskHostDeviceId;
   const localPluginEngines = usePluginEngines(
     maker,

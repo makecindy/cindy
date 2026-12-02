@@ -1,6 +1,7 @@
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -82,6 +83,7 @@ import {
   redactSensitiveText,
   parseAgentErrorCode,
   localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import {
   formatRemoteError,
@@ -409,6 +411,8 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
 export function decodeRemoteErrorMessage(msg: string): string {
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
+  const routeGuidance = localizeUnavailableModelGroup(msg, i18n.t);
+  if (routeGuidance) return routeGuidance;
   const subscriptionGuidance = localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   const recovery = sharedTaskRecoveryReason(msg);
@@ -2903,6 +2907,8 @@ export interface SessionChatState {
   oldestMessageId: string | null;
   /** Guard so we only do the initial history fetch once per session slice. */
   historyLoaded: boolean;
+  /** Which source last provided history. An outline mirror is not a successful raw read. */
+  historyReadSource?: HistoryReadSource;
   /** SDK-internal session id; null until the first `init` message of a turn lands. */
   sdkSessionId: string | null;
   /** F-PERM-2: Currently pending permission request; null when none. */
@@ -4689,6 +4695,20 @@ const SOFT_EVICTION_CHECK_INTERVAL_MS = 30_000;
 const REMOTE_TASK_SELF_HEAL_IDLE_MS = 5 * 60_000;
 
 const _lastViewedAt = new Map<string, number>();
+
+/** Retained raw rows can render but cannot confirm a new visit. */
+export type HistoryReadSource = 'outline' | 'raw' | { readonly kind: 'retained' };
+
+function captureRawHistoryConfirmation(sessionId: string) {
+  const atStart = sessions.get(sessionId)?.historyReadSource;
+  const inView = !isRemoteSession(sessionId) || _activeViewSessions.has(sessionId);
+  return (current: HistoryReadSource | undefined): HistoryReadSource => {
+    // The retained marker belongs to one visit boundary. A late read from
+    // before that boundary may update rows, but cannot certify their freshness.
+    if (typeof current === 'object') return inView && current === atStart ? 'raw' : current;
+    return inView ? 'raw' : { kind: 'retained' };
+  };
+}
 let _softEvictionTimerHandle: ReturnType<typeof setInterval> | null = null;
 
 // MEM-OPT-3：用户在本窗口亲手碰过的会话（发过消息 / 主动 Stop）。
@@ -4914,9 +4934,14 @@ function leaveView(sessionId: string): void {
   _activeViewSessions.delete(sessionId);
   const entry = remoteHistoryViews.get(sessionId);
   if (entry) entry.mirrorPaused = true;
-  getRemoteHistoryView(sessionId)?.setActive(false);
+  const view = getRemoteHistoryView(sessionId);
+  view?.setActive(false);
   cancelIdlePlanDiscovery(sessionId);
   _lastViewedAt.set(sessionId, Date.now());
+  if (isRemoteSession(sessionId)) {
+    setState(sessionId, (s) => s.historyReadSource === 'outline' && view?.getSnapshot().ready ? s
+      : { ...s, historyReadSource: { kind: 'retained' } });
+  }
   if (_pendingErrorClearOnLeave.has(sessionId)) {
     _pendingErrorClearOnLeave.delete(sessionId);
     setState(sessionId, (s) => ({
@@ -11504,7 +11529,7 @@ function hasQueuedInput(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   if (!state) return false;
   return hasUnpausedQueuedInput({
-    queuedCount: state.pendingQueue.length,
+    queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
     queuePaused: state.queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,
   });
@@ -13730,8 +13755,11 @@ function createRemoteHistoryView(sessionId: string) {
     const historyUnavailable = isHistoryViewUnavailable(snapshot.error);
     if (snapshot.ready || historyUnavailable) {
       const isLoadingMore = historyUnavailable ? false : view.isLoadingOlder();
-      setState(sessionId, (state) => state.isLoadingMore === isLoadingMore
-        ? state : { ...state, isLoadingMore });
+      setState(sessionId, (state) => {
+        const historyReadSource = snapshot.ready ? 'outline' : state.historyReadSource;
+        return state.isLoadingMore === isLoadingMore && state.historyReadSource === historyReadSource
+          ? state : { ...state, isLoadingMore, historyReadSource };
+      });
     }
     if (historyUnavailable) writeCache = undefined;
     else if (snapshot.ready && !snapshot.loading && !snapshot.error && writeCache) {
@@ -13855,6 +13883,7 @@ function ensureInitialMessages(sessionId: string): void {
   if (_historyFetchInFlight.has(sessionId)) return;
   const historyEpochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const historyOriginAtStart = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const confirmRawHistory = captureRawHistoryConfirmation(sessionId);
   const historyFetchToken = ++_nextHistoryFetchToken;
   _historyFetchToken.set(sessionId, historyFetchToken);
   const isCurrentHistoryLoad = () =>
@@ -14037,6 +14066,7 @@ function ensureInitialMessages(sessionId: string): void {
             ? s.messages.filter((m) => m.cacheHydrated !== true)
             : s.messages,
           historyLoaded: true,
+          historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
         }));
         _historyFetchInFlight.delete(sessionId);
@@ -14082,6 +14112,7 @@ function ensureInitialMessages(sessionId: string): void {
         setState(sessionId, (s) => ({
           ...s,
           historyLoaded: true,
+          historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
         }));
         _historyFetchInFlight.delete(sessionId);
@@ -14231,6 +14262,7 @@ function ensureInitialMessages(sessionId: string): void {
         return {
           ...s,
           historyLoaded: true,
+          historyReadSource: confirmRawHistory(s.historyReadSource),
           messages,
           isFirstMessage: false,
           // 窗口里掺着跳转孤岛时,**本页的下沿**接管游标,不再取"两者中更老的那个"。
@@ -14999,6 +15031,9 @@ function runRemoteReconcile(sessionId: string, opts?: {
   // 过期的 existingIds 覆盖新窗口,还会 bump 代际、把新一次跳转刚拿到的分页锁清掉
   // (那次跳转随即被作废,同时放开了另一个请求去抢游标)(#676 review codex P1)。
   const reconcileEpochAtStart = _messagesEpoch.get(sessionId) ?? 0;
+  const viewAtRead = getRemoteHistoryView(sessionId);
+  const confirmRawHistory = captureRawHistoryConfirmation(sessionId);
+  const readingRawHistory = !viewAtRead || isHistoryViewUnavailable(viewAtRead.getSnapshot().error);
   // 远程回执新鲜度括号:启动记代、成功完成上报(失败不报)。回执只被「入队之后
   // 才启动且成功完成」的对账放行,见 sessionAttentionStore 的门槛说明。
   const syncToken = noteRemoteSessionSyncStarted(sessionId);
@@ -15061,8 +15096,16 @@ function runRemoteReconcile(sessionId: string, opts?: {
         windowApplied = false;
         return;
       }
+      const currentView = getRemoteHistoryView(sessionId);
+      const confirmsRawHistory = readingRawHistory && (!currentView
+        || (currentView === viewAtRead && isHistoryViewUnavailable(currentView.getSnapshot().error)));
       if (collected.length === 0) {
-        if (opts?.hostRecovery) setState(sessionId, s => ({ ...s, historyLoaded: true }));
+        setState(sessionId, (s) => {
+          const historyLoaded = s.historyLoaded || !!opts?.hostRecovery;
+          const historyReadSource = confirmsRawHistory ? confirmRawHistory(s.historyReadSource) : s.historyReadSource;
+          return historyLoaded === s.historyLoaded && historyReadSource === s.historyReadSource ? s
+            : { ...s, historyLoaded, historyReadSource };
+        });
         return;
       }
       const mapped = mapServerMessages(collected).filter(
@@ -15086,6 +15129,8 @@ function runRemoteReconcile(sessionId: string, opts?: {
       // updater 同步执行且下面所有早退都已经结束,在 return 新 state 前失效正好满足两边。
       flushPendingThinkingDeltaOnly(sessionId, true);
       setState(sessionId, (s) => {
+        const historyReadSource = confirmsRawHistory ? confirmRawHistory(s.historyReadSource) : s.historyReadSource;
+        const historyLoaded = s.historyLoaded || !!opts?.hostRecovery;
         // promise 期间可能已开始新 turn(streaming)→ 放弃本次合并,turn 结束会再触发。
         // force 时(stall 看门狗已确认被控端 not-running)放行:此处 isStreaming 是卡死残留。
         // 丢弃合并 = 拉回的窗口没进 UI:置 windowApplied=false,本次不得上报同步完成
@@ -15095,8 +15140,8 @@ function runRemoteReconcile(sessionId: string, opts?: {
         // force signal was coalesced with an earlier repair.
         if (s.isStreaming && opts?.repair && !opts.force) {
           const repaired = mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first');
-          if (repaired === s.messages) return s;
-          return { ...s, messages: repaired };
+          if (repaired === s.messages && historyReadSource === s.historyReadSource) return s;
+          return { ...s, messages: repaired, historyReadSource };
         }
         if (s.isStreaming && !opts?.force) {
           windowApplied = false;
@@ -15129,8 +15174,10 @@ function runRemoteReconcile(sessionId: string, opts?: {
           : mergeAuthoritativeRemoteWindow(mapped, lateArrivals, 'newest-first');
         noteHydration?.(s.messages, messages);
         // 无缺失且无权威字段变化 → 不换引用(视同已应用)。
-        if (messages === s.messages && (s.historyLoaded || !opts?.hostRecovery)) return s;
-        if (isContiguous) return { ...s, messages, historyLoaded: s.historyLoaded || !!opts?.hostRecovery };
+        if (messages === s.messages && historyLoaded === s.historyLoaded) {
+          return historyReadSource === s.historyReadSource ? s : { ...s, historyReadSource };
+        }
+        if (isContiguous) return { ...s, messages, historyLoaded, historyReadSource };
         invalidateMessageHistoryWindow(sessionId);
         const oldestRow = oldestMessageRow(collected, 'newest-first');
         // 保留下来的晚到行是否**可证明**与新窗口连续:
@@ -15181,7 +15228,8 @@ function runRemoteReconcile(sessionId: string, opts?: {
         return {
           ...s,
           messages,
-          historyLoaded: s.historyLoaded || !!opts?.hostRecovery,
+          historyLoaded,
+          historyReadSource,
           oldestMessageId: oldestRow?.id ?? s.oldestMessageId,
           hasMoreMessages: !reachedHistoryStart,
           // 锁归本次重置释放(与 reloadMessages / clear / trim / demote 同规矩):被作废的
