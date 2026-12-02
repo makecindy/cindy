@@ -1496,10 +1496,67 @@ describe('provider share guest routing', () => {
       vi.setSystemTime(Date.now() + 120_001);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(changed).toHaveBeenLastCalledWith([], true);
+      expect(() => resolveRemoteAgentTarget('share:share-1')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
       expect(list).not.toHaveBeenCalled();
       changed.mockClear();
       await vi.advanceTimersByTimeAsync(1_000);
       expect(changed).not.toHaveBeenCalled();
+    } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // G8 expiry / unit: a wall jump observed by either the timer or an access
+  // read is terminal for that receipt, including a later retained projection.
+  // Previous clock tests never corrected the clock after observing expiry.
+  it.each(['timer', 'read'] as const)('latches Guest authority expiry after a wall rollback (%s)', async observation => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const row = received('active');
+    let retained = false;
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => Object.assign([row], {
+      shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }], authoritySource: () => 'fixture',
+      ...(retained ? { authorityIncomplete: true as const, retainedShareIds: [row.shareId] } : {}),
+    }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }); await refreshReceivedShares('loaded');
+      const before = Date.now();
+      vi.setSystemTime(before + 120_001);
+      if (observation === 'timer') await vi.advanceTimersByTimeAsync(1_000);
+      else expect(findReceivedShare(row.shareId)).toBeNull();
+      vi.setSystemTime(before);
+      expect(findReceivedShare(row.shareId)).toBeNull();
+      expect(getReceivedSharesSnapshot().unavailableShareIds).toContain(row.shareId);
+      retained = true;
+      await refreshReceivedShares('retained-after-rollback');
+      expect(findReceivedShare(row.shareId)).toBeNull();
+      retained = false;
+      await refreshReceivedShares('fresh-after-rollback');
+      expect(findReceivedShare(row.shareId)).not.toBeNull();
+    } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // G8 metadata / unit: the IPC region projection must not renew a retained
+  // same-region source. Existing standby coverage used explicit unavailable IDs,
+  // not a retained row that is still inside its two-minute authority budget.
+  it('keeps a mixed-source metadata projection on the oldest usable confirmation', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const rows = [received('active'), { ...received('active'), shareId: 'healthy-share', memberId: 'healthy' }];
+    let partial = false;
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => Object.assign([...rows], {
+      shareBudgets: rows.map(row => ({ shareId: row.shareId, remainingMs: 120_000 })),
+      authoritySource: (id: string) => id,
+      ...(partial ? { authorityIncomplete: true as const, retainedShareIds: ['share-1'] } : {}),
+    }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }); await refreshReceivedShares('initial');
+      const initial = getReceivedSharesSnapshot().regionBudget!.global!;
+      partial = true;
+      await vi.advanceTimersByTimeAsync(1_000); await refreshReceivedShares('partial');
+      const mixed = getReceivedSharesSnapshot().regionBudget!.global!;
+      expect(mixed.id).toBe(initial.id);
+      expect(mixed.remainingMs).toBeLessThanOrEqual(initial.remainingMs - 1_000);
+      expect(findReceivedShare('healthy-share')).not.toBeNull();
+      partial = false;
+      await refreshReceivedShares('all-fresh');
+      expect(getReceivedSharesSnapshot().regionBudget!.global!.order).toBeGreaterThan(initial.order!);
     } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
   });
 

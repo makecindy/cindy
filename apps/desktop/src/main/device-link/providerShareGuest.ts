@@ -136,6 +136,7 @@ interface ViewAnchor {
   region: Region;
   wall: number;
   mono: number;
+  expired?: true;
 }
 
 let runtime: Runtime | null = null;
@@ -169,10 +170,12 @@ function makeViewAnchor(region: Region, wall: number, mono: number): ViewAnchor 
 /** A snapshot budget is measured from the list request start, using both clocks. */
 function viewAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
   const generatedAt = Date.now();
+  if (anchor.expired) return { id: anchor.id, order: anchor.order, remainingMs: 0, generatedAt };
   const remainingMs = Math.max(0, Math.min(
     PROVIDER_METADATA_TRUST_MS - Math.max(0, generatedAt - anchor.wall),
     PROVIDER_METADATA_TRUST_MS - Math.max(0, performance.now() - anchor.mono),
   ));
+  if (remainingMs === 0) anchor.expired = true;
   return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
 }
 
@@ -215,6 +218,10 @@ function confirmedRegions(rt: Runtime): Region[] {
 function membershipConfirmedRegions(rt: Runtime): Region[] {
   return [...(rt.listConfirmed ? [getActiveAuthRealm()] : []),
     ...getMembershipConfirmedCrossRegionReceivedRegions()];
+}
+
+function isShareLocallyUnavailable(rt: Runtime, shareId: string): boolean {
+  return rt.unavailable.has(shareId) || rt.continuity.isUnavailable(shareId);
 }
 
 function unavailableShareIds(rt: Runtime): Set<string> {
@@ -330,7 +337,7 @@ export function parseProviderShareAgentDeviceId(value: string | null | undefined
 
 export function findReceivedShare(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
   if (!runtime || !current(runtime)) return null;
-  if (runtime && (runtime.unavailable.has(shareId) || runtime.continuity.isUnavailable(shareId))) return null;
+  if (runtime && isShareLocallyUnavailable(runtime, shareId)) return null;
   if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
   if (!options?.existingLease && isCrossRegionShareListUnavailable(shareId)) return null;
   return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
@@ -357,7 +364,7 @@ export function findReceivedShareForExecution(shareId: string, options?: { exist
   const share = findReceivedShare(shareId, options);
   if (share) return share;
   if (!options?.existingLease && rt.listUnavailable) return null;
-  if (!rt.unavailable.has(shareId)) return null;
+  if (!isShareLocallyUnavailable(rt, shareId)) return null;
   const retained = allReceived(rt).find(row => row.shareId === shareId && row.status === 'active');
   if (!retained) return null;
   const anchor = rt.confirmedShareViews.get(shareViewKey(retained));
@@ -382,7 +389,7 @@ export function resolveRemoteAgentTarget(agentDeviceId: string): string {
     let hidden = false;
     try { hidden = providerShareHiddenByEncryptedOnly(shareId); } catch { /* unreadable settings/vault: keep the removed verdict */ }
     if (hidden) throw new Error('[REMOTE_AGENT_SHARE_LEGACY_DISABLED] encrypted-only connections block this older share');
-    if (!runtime || !current(runtime) || !runtime.listConfirmed || runtime.unavailable.has(shareId)
+    if (!runtime || !current(runtime) || !runtime.listConfirmed || isShareLocallyUnavailable(runtime, shareId)
       || hasUnconfirmedCrossRegionReceivedList()) {
       throw new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
     }
@@ -404,7 +411,7 @@ export async function resolveRemoteAgentTargetWhenReady(
   if (!shareId) return agentDeviceId;
   const rt = runtime;
   if (!rt || !current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
-  const localUnavailable = () => rt.unavailable.has(shareId) || rt.continuity.isUnavailable(shareId)
+  const localUnavailable = () => isShareLocallyUnavailable(rt, shareId)
     || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
   if (options?.retryDirectory) {
     if (rt.leftShareIds.has(shareId) || (!localUnavailable() && !isCrossRegionShareListUnavailable(shareId))) {
@@ -449,7 +456,7 @@ export async function resolveRemoteAgentTargetWhenReady(
 export function captureProviderShareGroupRecovery(): (agentDeviceIds: readonly string[]) => Promise<void> {
   const rt = runtime;
   // Failed reads suspend selection, but already discovered rows need no new lookup.
-  const needsDiscovery = (id: string) => rt !== null && (rt.unavailable.has(id) || rt.continuity.isUnavailable(id) || !allReceived(rt).some(share => share.shareId === id));
+  const needsDiscovery = (id: string) => rt !== null && (isShareLocallyUnavailable(rt, id) || !allReceived(rt).some(share => share.shareId === id));
   return (agentDeviceIds) => {
     if (!rt || !current(rt)) return Promise.resolve();
     const missing = agentDeviceIds.map(parseProviderShareAgentDeviceId)
@@ -630,19 +637,22 @@ export function refreshReceivedShares(reason: string): Promise<void> {
           rt.listConfirmed = !rt.authorityIncomplete;
           rt.listUnavailable = false;
           rt.fetchedAt = Date.now();
-          rt.viewAnchor = makeViewAnchor(requestedRegion, requestedAt, requestedMono);
+          const requestAnchor = makeViewAnchor(requestedRegion, requestedAt, requestedMono);
+          if (!rt.authorityIncomplete) rt.viewAnchor = requestAnchor;
           const confirmed = new Map<string, ViewAnchor>();
           const retained = new Set(received.retainedShareIds);
           rt.retained = retained;
           for (const id of rt.blockedShareIds) {
-            if (!rt.authorityIncomplete && !unavailable.has(id)
-              || received.some(share => share.shareId === id && !retained.has(id) && !unavailable.has(id))) {
+            if (!rt.authorityIncomplete && !isShareLocallyUnavailable(rt, id)
+              || received.some(share => share.shareId === id && !retained.has(id) && !isShareLocallyUnavailable(rt, id))) {
               rt.blockedShareIds.delete(id);
             }
           }
           for (const share of received) {
             const key = shareViewKey(share);
-            const anchor = rt.unavailable.has(share.shareId) || retained.has(share.shareId) ? rt.confirmedShareViews.get(key) : rt.viewAnchor;
+            const anchor = isShareLocallyUnavailable(rt, share.shareId) || retained.has(share.shareId)
+              ? rt.confirmedShareViews.get(key)
+              : requestAnchor;
             if (anchor) confirmed.set(key, anchor);
           }
           rt.confirmedShareViews = confirmed;
@@ -753,6 +763,28 @@ export function isReceivedSharesReady(): boolean {
   return !!rt && current(rt) && rt.fetchedAt > 0 && isCrossRegionReceivedReady();
 }
 
+function localRegionBudget(rt: Runtime, unavailable: ReadonlySet<string>): Partial<Record<Region, ProviderShareRegionBudget>> {
+  if (rt.fetchedAt <= 0) return {};
+  const activeRegion = getActiveAuthRealm();
+  const usable = rt.received.filter(share => !unavailable.has(share.shareId));
+  if (usable.length > 0) {
+    const anchors: ViewAnchor[] = [];
+    for (const share of usable) {
+      const anchor = rt.confirmedShareViews.get(shareViewKey(share));
+      if (!anchor || anchor.region !== activeRegion) return {};
+      anchors.push(anchor);
+    }
+    const oldest = anchors.reduce((a, b) => (a.order <= b.order ? a : b));
+    const budget = viewAnchorBudget(oldest);
+    const remainingMs = Math.min(...anchors.map(anchor => viewAnchorBudget(anchor).remainingMs));
+    return { [activeRegion]: { ...budget, remainingMs } };
+  }
+  if (rt.viewAnchor && rt.viewAnchor.region === activeRegion) {
+    return { [activeRegion]: viewAnchorBudget(rt.viewAnchor) };
+  }
+  return {};
+}
+
 export function getReceivedSharesSnapshot(recovery?: ProviderShareFavoriteRecovery): ProviderShareReceivedSnapshot {
   const rt = runtime;
   const valid = !!rt && current(rt);
@@ -768,11 +800,11 @@ export function getReceivedSharesSnapshot(recovery?: ProviderShareFavoriteRecove
     ensureCrossRegionReceivedForFavorites(recovery.regions);
   }
   const loadedRegions = valid ? confirmedRegions(rt) : [];
-  const localBudget = valid && rt.viewAnchor && rt.viewAnchor.region === getActiveAuthRealm()
-    && rt.fetchedAt > 0 ? { [rt.viewAnchor.region]: viewAnchorBudget(rt.viewAnchor) } : {};
+  const unavailableSet = valid ? unavailableShareIds(rt) : new Set<string>();
+  const localBudget = valid ? localRegionBudget(rt, unavailableSet) : {};
   const regionBudget = valid ? { ...localBudget, ...getConfirmedCrossRegionRegionBudgets() } : {};
   const received = valid ? allReceived(rt) : [];
-  const unavailable = valid ? [...unavailableShareIds(rt)] : [];
+  const unavailable = [...unavailableSet];
   return {
     ownerStamp,
     receivedChangeSequence,

@@ -42,9 +42,20 @@ const providerListLog = createLogger('provider-share:authority');
 interface ProviderListHealth {
   revision: number;
   evidenceRevision?: number;
-  confirmed?: { wall: number; mono: number };
+  confirmed?: { wall: number; mono: number; expired?: true };
   failed?: { wall: number; mono: number };
   failures: number;
+}
+
+function remainingAuthorityGraceMs(
+  confirmed: ProviderListHealth['confirmed'],
+  at?: { wall: number; mono: number },
+): number {
+  if (!confirmed || confirmed.expired) return 0;
+  const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
+    - Math.max(0, (at?.wall ?? Date.now()) - confirmed.wall, (at?.mono ?? performance.now()) - confirmed.mono));
+  if (remaining === 0) confirmed.expired = true;
+  return remaining;
 }
 
 function isTransientProviderListFailure(error: unknown): boolean {
@@ -729,7 +740,7 @@ export function captureAgentNetProviderShareMemberCommit(memberId: string, route
     const isCurrent = status === 'removed' ? removalCurrent : matchesCached;
     return { member, isCurrent, allowsResume: () => resume && isCurrent() && !!next?.confirmed
       && state.providerListHealth.get(key) === next && next.revision === (revision ?? 0) + 1
-      && Math.max(0, Date.now() - next.confirmed.wall, performance.now() - next.confirmed.mono) < PROVIDER_SHARE_AUTHORITY_GRACE_MS };
+      && remainingAuthorityGraceMs(next.confirmed) > 0 };
   };
 }
 
@@ -848,7 +859,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     values[i] = result;
     const health = { ...currentHealth };
     if (result.status === 'fulfilled') {
-      health.confirmed = requested; health.failed = undefined; health.failures = 0;
+      health.confirmed = { wall: requested.wall, mono: requested.mono }; health.failed = undefined; health.failures = 0;
       health.evidenceRevision = revisions[i];
     } else {
       health.failed ??= requested; health.failures++;
@@ -859,15 +870,14 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       providerListLog.warn('provider share authority read failed', {
         source: source.route ? 'agent-net' : 'device-link', received,
         failureDurationMs: Math.max(0, Date.now() - health.failed.wall, performance.now() - health.failed.mono),
-        retainedSnapshot: !!health.confirmed && Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono) < PROVIDER_SHARE_AUTHORITY_GRACE_MS,
+        retainedSnapshot: remainingAuthorityGraceMs(health.confirmed) > 0,
       });
     }
     state.providerListHealth.set(source.key, health);
     if (result.status === 'fulfilled') state.lists.set(source.key, result.value as unknown[]);
     if (received && health.confirmed && result.status === 'rejected' && isTransientProviderListFailure(result.reason)) state.unavailableProviderOrigins.add(source.key);
     else state.unavailableProviderOrigins.delete(source.key);
-    const remaining = health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-      - Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono)) : 0;
+    const remaining = remainingAuthorityGraceMs(health.confirmed);
     const ids = new Set<string>();
     if (!remaining) {
       for (const item of state.lists.get(source.key) ?? []) ids.add((item as { shareId: string }).shareId);
@@ -946,8 +956,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   let retryAfterMs = 60_000;
   for (const source of sources) {
     const key = source.key, health = state.providerListHealth.get(key)!;
-    const remaining = health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-      - Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono)) : 0;
+    const requestedBudget = remainingAuthorityGraceMs(health.confirmed, requested);
+    const remaining = Math.min(remainingAuthorityGraceMs(health.confirmed), requestedBudget);
     if (remaining > 0) usable.add(key);
     if (health.failed || health.revision > (health.evidenceRevision ?? 0)) {
       failedSources.add(key);
@@ -957,8 +967,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       // A longstanding outage must not slow the first retry of a new failure.
       if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
     }
-    sourceBudgets.set(key, health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-      - Math.max(0, requested.wall - health.confirmed.wall, requested.mono - health.confirmed.mono)) : 0);
+    sourceBudgets.set(key, remaining > 0 ? requestedBudget : 0);
     nextHealth.set(key, health);
   }
   const expectedSources = expectedSourceKeys();

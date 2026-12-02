@@ -50,9 +50,24 @@ export class ProviderShareListContinuity {
   constructor(private readonly expired: () => void) {}
 
   update(list: ProviderShareListing<unknown>, wall: number, mono: number): void {
-    this.budgets = new Map(list.shareBudgets?.map(item => [item.shareId, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs)]));
+    const previousElapsed = this.latchExpired();
+    const retained = new Set(list.retainedShareIds);
+    const next = new Map<string, number>();
+    for (const item of list.shareBudgets ?? []) {
+      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs));
+      const previous = this.budgets.get(item.shareId);
+      const bounded = retained.has(item.shareId) && previous !== undefined
+        ? Math.min(Math.max(0, previous - previousElapsed), incoming)
+        : incoming;
+      next.set(item.shareId, bounded);
+    }
+    for (const id of retained) {
+      if (this.budgets.get(id) === 0 && !next.has(id)) next.set(id, 0);
+    }
+    this.budgets = next;
     this.wall = wall;
     this.mono = mono;
+    this.latchExpired();
     this.schedule();
   }
 
@@ -60,7 +75,7 @@ export class ProviderShareListContinuity {
    * finish. Rebase every other budget without adding any time to it. */
   confirm(shareIds: readonly string[], confirmedAt: ConfirmedAt): void {
     if (!shareIds.length) return;
-    const elapsed = this.elapsed(), wall = Date.now(), mono = performance.now();
+    const elapsed = this.latchExpired(), wall = Date.now(), mono = performance.now();
     this.budgets = new Map([...this.budgets].map(([id, budget]) => [id, Math.max(0, budget - elapsed)]));
     this.wall = wall;
     this.mono = mono;
@@ -101,20 +116,30 @@ export class ProviderShareListContinuity {
     return Math.max(0, Date.now() - this.wall, performance.now() - this.mono);
   }
 
-  private nextExpiry(): number | undefined {
+  /** Once either clock closes a budget, zero it so a later wall rollback cannot reopen it. */
+  private latchExpired(): number {
     const elapsed = this.elapsed();
+    for (const [id, budget] of this.budgets) {
+      if (budget > 0 && budget <= elapsed) this.budgets.set(id, 0);
+    }
+    return elapsed;
+  }
+
+  private nextExpiry(): number | undefined {
+    const elapsed = this.latchExpired();
     const remaining = [...this.budgets.values()].map(budget => budget - elapsed).filter(value => value > 0);
     return remaining.length ? Math.min(...remaining) : undefined;
   }
 
   unavailable(): ReadonlySet<string> {
-    const elapsed = this.elapsed();
+    const elapsed = this.latchExpired();
     return new Set([...this.budgets].filter(([, budget]) => budget <= elapsed).map(([id]) => id));
   }
 
   isUnavailable(shareId: string): boolean {
+    const elapsed = this.latchExpired();
     const budget = this.budgets.get(shareId);
-    return budget !== undefined && budget <= this.elapsed();
+    return budget !== undefined && budget <= elapsed;
   }
 
   stop(): void { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }

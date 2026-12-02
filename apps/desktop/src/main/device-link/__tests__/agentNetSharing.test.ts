@@ -1329,6 +1329,8 @@ it('retains a verified legacy authority briefly without confirming partial reads
     expect(partial.unavailableShareIds ?? []).not.toContain(row.shareId);
     clock.mockReturnValue(start + 120_001);
     expect((await providerShareApi.listOwned()).unavailableShareIds).toContain(row.shareId);
+    clock.mockReturnValue(start);
+    expect((await providerShareApi.listOwned()).unavailableShareIds).toContain(row.shareId);
     state.card.mockResolvedValue({ shares: [] });
     expect(await providerShareApi.listOwned()).toEqual([]);
   } finally { clock.mockRestore(); }
