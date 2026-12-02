@@ -301,3 +301,40 @@ fn migrate_rebinds_udp_socket_keeps_connection_alive_and_redirects_existing_wait
     assert_eq!(second["udpPort"].as_u64().unwrap() as u16, new_port);
     let _ = old_port;
 }
+
+#[test]
+fn native_engines_connect_directly_over_ipv6_and_report_udp_port_v6() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    // Skip cleanly on hosts where IPv6 loopback is disabled.
+    if std::net::UdpSocket::bind("[::1]:0").is_err() { return; }
+    let enhanced = |seed: u8, id: &str| {
+        create(&json!({"seed":URL_SAFE_NO_PAD.encode([seed;32]),"context":"native-v6-unit",
+            "deviceId":id,"enhancedTransport":true})).unwrap()
+    };
+    let mut a = enhanced(51, "native-v6-a");
+    let mut b = enhanced(53, "native-v6-b");
+    let ia = command(&mut a, json!({"op":"identity"}));
+    let ib = command(&mut b, json!({"op":"identity"}));
+    assert!(ia["features"].as_array().unwrap().iter().any(|f| f == "ipv6-udp"));
+    let port_v6_b = ib["udpPortV6"].as_u64().expect("b udpPortV6") as u16;
+    assert_ne!(port_v6_b, 0);
+    command(&mut a, json!({"op":"admit","peers":[{"key":ib["transportKey"],"link":1}]}));
+    command(&mut b, json!({"op":"admit","peers":[{"key":ia["transportKey"],"link":1}]}));
+    let id = command(&mut a, json!({"op":"connect","key":ib["transportKey"],
+        "address":{"address":"::1","port":port_v6_b}}));
+    until(&mut a, &mut b, |pa, pb| pa["connections"].as_array().unwrap().iter().any(|c| c["established"] == true)
+        && pb["connections"].as_array().unwrap().iter().any(|c| c["established"] == true));
+    let stream = command(&mut a, json!({"op":"openStream","id":id}));
+    let payload = b"direct-over-ipv6";
+    assert_eq!(command(&mut a, json!({"op":"write","id":id,"stream":stream,"data":URL_SAFE_NO_PAD.encode(payload)})), payload.len());
+    let mut received = Vec::new();
+    until(&mut a, &mut b, |_, pb| {
+        for connection in pb["connections"].as_array().unwrap() {
+            for chunk in connection["data"].as_array().unwrap() {
+                received.extend(URL_SAFE_NO_PAD.decode(chunk["data"].as_str().unwrap()).unwrap());
+            }
+        }
+        received.len() == payload.len()
+    });
+    assert_eq!(received, payload);
+}

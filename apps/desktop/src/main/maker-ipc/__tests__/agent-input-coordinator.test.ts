@@ -2332,7 +2332,7 @@ function createHarness(opts?: {
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
-  isLocalMixedPoolWorkerInput?: AgentInputCoordinatorDeps['isLocalMixedPoolWorkerInput'];
+  claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
 }) {
@@ -2550,8 +2550,8 @@ function createHarness(opts?: {
     ...(opts?.providerGroupSwitchCandidate
       ? { providerGroupSwitchCandidate: opts.providerGroupSwitchCandidate }
       : {}),
-    ...(opts?.isLocalMixedPoolWorkerInput
-      ? { isLocalMixedPoolWorkerInput: opts.isLocalMixedPoolWorkerInput }
+    ...(opts?.claimExternalAutomaticRecovery
+      ? { claimExternalAutomaticRecovery: opts.claimExternalAutomaticRecovery }
       : {}),
     noteSessionClearBoundary,
     // Same wiring as register.ts; it only ever annotates collaboration messages.
@@ -6166,7 +6166,13 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'continue in text' });
   });
 
-  it('keeps retry recovery compatible with the legacy bridge image error', async () => {
+  it.each([
+    { source: 'Claude Messages', strip: false, error: JSON.stringify({ type: 'error', error: {
+      type: 'invalid_request_error', code: 'unsupported_feature', feature: "input content part 'input_image'",
+      message: 'Remove the image or select a model connection that supports image input.',
+    } }) },
+    { source: 'legacy Responses', strip: true, error: unsupportedChatBridgeImageError('input_image') },
+  ])('preserves the retry attachment policy for $source', async ({ error, strip }) => {
     const h = createHarness();
     const sid = 'retry-unsupported-image-legacy-error';
     h.setHasAssistantProgressAfter(async () => false);
@@ -6187,14 +6193,16 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.enqueue(sid, item);
     await flush();
     h.setRunning(false);
-    h.coordinator.onTurnEvent(sid, 'error', unsupportedChatBridgeImageError('input_image'));
+    h.coordinator.onTurnEvent(sid, 'error', error);
     await flush();
 
     await h.coordinator.retryLastError(sid);
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'describe this' });
+    const original = h.sendToAgent.mock.calls[0]?.[1];
+    expect(original).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) });
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual(strip ? { type: 'user', content: 'describe this' } : original);
   });
 
   // Unit regression: host retry gets a new input id but must still reply to the question's channel.
@@ -15699,8 +15707,15 @@ describe('Orca report durable recovery', () => {
   // a hand-written retry timer would miss pending-token and retry-budget bugs.
   function wireHostReportRecovery(h: ReturnType<typeof createHarness>, workerInputs = new WeakSet<object>()) {
     const botFallbackInputs = new WeakSet<object>();
+    const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
     const scheduledQuotaInputs = new WeakSet<object>();
-    const runtimeFallback = vi.fn(async () => ({ session: null, outcome: 'unchanged' as const }));
+    const runtimeFallback = vi.fn(
+      async (): Promise<{
+        session: Session | null;
+        outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
+        sourceSwitch?: { from: string; to: string };
+      }> => ({ session: null, outcome: 'unchanged' }),
+    );
     const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: mocks.logger, random: () => 0.5 });
     const book = new AutoResumeBookkeeping({
       persistSuppressedError: vi.fn(), markOutcome: vi.fn(),
@@ -15709,7 +15724,9 @@ describe('Orca report durable recovery', () => {
     });
     const host = createInterruptedTurnAutoResumeHooks<Session>({
       inputCoordinator: h.coordinator, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
-      botFallbackInputs, scheduledQuotaInputs, workerInputs, saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
+      botFallbackInputs, scheduledQuotaInputs, workerInputs,
+      modelGroupInputs: { get: opts => modelGroupInputs.get(opts), isInterruptedTurnAutoResumeEnabled: () => true },
+      saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
       getStableSessionForTurnBoundary: () => null,
       pendingContinuationOnlyAutoResumeRebuilds: new Map<Session, number>(),
       maybeApplySessionRuntimeFallback: runtimeFallback,
@@ -15731,7 +15748,7 @@ describe('Orca report durable recovery', () => {
       `return ({${source.slice(automaticStart, automaticEnd)}}).onAutomaticEnqueue;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
     ).outputText)(...Object.values(deps)));
-    return { runtimeFallback, botFallbackInputs, scheduledQuotaInputs, workerInputs };
+    return { runtimeFallback, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs };
   }
 
   // 2026-11-17: a worker can lose the runtime after an irreversible tool has
@@ -16121,7 +16138,6 @@ describe('Orca report durable recovery', () => {
     workerInputs.add(item.createOpts);
     const h = createHarness({
       workerInputs,
-      isLocalMixedPoolWorkerInput: () => true,
       providerGroupSwitchCandidate: () => 'overload',
     });
     const runtime = { instanceId: 'worker-runtime' };
@@ -16138,6 +16154,125 @@ describe('Orca report durable recovery', () => {
       autoResumePending: { groupSwitchPending: { cause: 'overload' } },
       recovery: { kind: 'active-turn' },
     });
+  });
+
+  // Regression: direct Lead->Worker assignments previously only promoted exact
+  // stream-EOF and local-mixed-pool failures, dropping normal disconnect retries,
+  // smart-routing failover, and cross-computer provider-group switches.
+  it.each([
+    ['network 502', 'HTTP 502 Bad Gateway', { errorStatus: 502 }, false, 'apply direct fix'],
+    ['SSE truncation', 'API Error: Connection closed mid-response.', { sdkError: 'server_error' }, true, CONTINUE_AFTER_ERROR_PROMPT],
+    ['reconnect stalled', 'Model connection has been retrying for 120s without making progress.', { reason: 'codex_reconnect_stalled' }, false, 'The model connection stalled during reconnection'],
+    ['upstream overload', 'Selected model is at capacity', { reason: 'upstream-overload', errorStatus: 529 }, true, CONTINUE_AFTER_ERROR_PROMPT],
+  ] as const)(
+    'auto-resumes a direct Worker assignment after %s',
+    async (_label, errorMessage, signals, hasProgress, expectedText) => {
+      vi.useFakeTimers();
+      try {
+        const workerInputs = new WeakSet<object>();
+        const h = createHarness({ workerInputs });
+        wireHostReportRecovery(h, workerInputs);
+        h.setHasAssistantProgressAfter(async () => hasProgress);
+        const runtime = { instanceId: 'worker-direct' };
+        h.setTurnSessionIdentity(runtime);
+        h.setTurnGeneration(1);
+        const item = makeItem('direct-assignment', 'apply direct fix');
+        item.createOpts.orcaRole = 'worker';
+        workerInputs.add(item.createOpts);
+        h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+        h.coordinator.onTurnEvent('worker', 'error', errorMessage, signals,
+          { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+        expect(h.coordinator.isAutoResumePending('worker')).toBe(true);
+        expect(h.coordinator.getProjection('worker').error).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain(expectedText);
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it('auto-switches a direct Worker assignment bound to smart routing and supports provider-group failover', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerInputs = new WeakSet<object>();
+      const h = createHarness({ workerInputs });
+      const { modelGroupInputs, runtimeFallback } = wireHostReportRecovery(h, workerInputs);
+      runtimeFallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } });
+      h.setHasAssistantProgressAfter(async () => true);
+      const runtime = { instanceId: 'worker-group' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      const item = makeItem('direct-routed', 'implement feature');
+      item.createOpts.orcaRole = 'worker';
+      workerInputs.add(item.createOpts);
+      modelGroupInputs.set(item.createOpts, 'enabled');
+      h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+      h.coordinator.onTurnEvent('worker', 'error', 'usage limit reached',
+        { sdkError: 'rate_limit', usageLimit: true },
+        { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      expect(h.coordinator.isAutoResumePending('worker')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runtimeFallback).toHaveBeenCalledOnce();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      const pgWorkerInputs = new WeakSet<object>();
+      const pgHarness = createHarness({
+        workerInputs: pgWorkerInputs,
+        providerGroupSwitchCandidate: () => 'usage-limit',
+      });
+      const pgItem = makeItem('direct-pg', 'run cross-computer pool task');
+      pgItem.createOpts.orcaRole = 'worker';
+      pgWorkerInputs.add(pgItem.createOpts);
+      const pgRuntime = { instanceId: 'worker-pg' };
+      pgHarness.setTurnSessionIdentity(pgRuntime);
+      pgHarness.setTurnGeneration(1);
+      pgHarness.coordinator.rememberDirectWorkerInput(pgRuntime, 1, pgItem, pgHarness.coordinator.getInputAbortSignal('worker-pg'));
+      pgHarness.coordinator.onTurnEvent('worker-pg', 'error', 'account quota exceeded',
+        { usageLimit: true }, { sessionInstanceId: pgRuntime.instanceId, sessionTurnGeneration: 1 });
+      await flush();
+      expect(pgHarness.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+      expect(pgHarness.coordinator.getProjection('worker-pg')).toMatchObject({
+        error: null,
+        autoResumePending: { groupSwitchPending: { cause: 'usage-limit' } },
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('recovers a pending-steer direct Worker turn after a transient network error before steer persistence finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerInputs = new WeakSet<object>();
+      const h = createHarness({ workerInputs });
+      wireHostReportRecovery(h, workerInputs);
+      h.setHasAssistantProgressAfter(async () => true);
+      const runtime = { instanceId: 'worker-steer' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      h.setRunning(true);
+      const assignment = makeItem('assignment-steer', 'implement parser');
+      assignment.createOpts.orcaRole = 'worker';
+      workerInputs.add(assignment.createOpts);
+      h.coordinator.rememberDirectWorkerInput(runtime, 1, assignment, h.coordinator.getInputAbortSignal('worker'));
+      const savingSteer = deferred<void>();
+      const releaseSteer = deferred<void>();
+      mocks.createMessage.mockImplementationOnce(async () => {
+        savingSteer.resolve();
+        await releaseSteer.promise;
+        return {};
+      });
+      const steer = makeItem('steer-mid-turn', 'also handle empty input');
+      const steerPromise = h.coordinator.steerControlInput('worker', { item: steer }, { session: runtime, turnGeneration: 1 });
+      await savingSteer.promise;
+      h.setRunning(false);
+      h.coordinator.onTurnEvent('worker', 'error', 'HTTP 502 Bad Gateway', { errorStatus: 502 },
+        { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      expect(h.coordinator.isAutoResumePending('worker')).toBe(true);
+      releaseSteer.resolve();
+      await steerPromise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    } finally { vi.useRealTimers(); }
   });
 
   // Unit regression: the real coordinator must give a remote Bot Schedule quota
@@ -19239,6 +19374,38 @@ describe('usage-limit wait (ordinary tasks)', () => {
       }
     },
   );
+
+  // 测试价值：验证供应商组外部恢复预算耗尽未能登记 hold 时，过载错误立刻回退交给自动续跑/智能路由接管，
+  // 且投影不闪现红横幅（error 保持 null）；此前 preferProviderGroup 跳过 onResumableTurnError 后若
+  // claimExternalAutomaticRecovery 返回 false 会直接漏接报错。生产入口 AgentInputCoordinator.onTurnEvent；
+  // 最小失败输入为 providerGroupSwitchCandidate='overload' + claimExternalAutomaticRecovery=false；tier: unit。
+  it('falls back to resumable auto-resume when provider-group overload cannot claim a switch hold', async () => {
+    const sid = 'provider-group-overload-budget-fallback';
+    const claimExternalAutomaticRecovery = vi.fn(() => false);
+    const h = createHarness({
+      providerGroupSwitchCandidate: () => 'overload',
+      claimExternalAutomaticRecovery,
+    });
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover(INFO);
+    h.coordinator.enqueue(sid, makeItem('u1', 'keep going'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Selected model is at capacity. Please try a different model.',
+      { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' },
+    );
+
+    const projection = latestProjection(h.projections);
+    expect(claimExternalAutomaticRecovery).toHaveBeenCalledTimes(1);
+    expect(h.onResumableTurnError).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProviderGroupSwitchHoldId(sid)).toBeNull();
+    expect(projection.autoResumePending).toEqual(INFO);
+    expect(projection.error).toBeNull();
+    expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+  });
 
   // Standard regression: both recovery shapes must shed the dead FireContext before
   // auto/manual/cancelled-wait dispatch, or a later ordinary error loses manual Retry.

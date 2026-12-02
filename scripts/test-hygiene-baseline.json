@@ -671,12 +671,6 @@
     "apps/desktop/src/renderer/__tests__/rewindDraftAttachments.test.ts": {
       "sourceReads": 3
     },
-    "apps/desktop/src/renderer/__tests__/rolePillWorkerCountSummary.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/renderer/__tests__/rolePillWorkerErrorIndicator.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/renderer/__tests__/scheduleDefaultModel.test.ts": {
       "resetModules": 1
     },

@@ -5466,3 +5466,233 @@ describe('official hook plugin engine (acp) sessions', () => {
     );
   });
 });
+
+/*
+ * 测试价值（官方 Hook 外部 IM 出站 cindy-ui 降级）
+ * - 生产入口与可观察结果：createMakerHookSessionRunner().run / watchContinuation；
+ *   官方 Telegram / Slack / Feishu / Discord / X 的终稿、流式进度、output-limit 截断、
+ *   续跑/后台回报与图片附件均输出可读 Markdown，绝不透传原始 cindy-ui JSON；会话原始事件保持完整。
+ * - 依据：外部 IM 不具备 cindy-ui 渲染能力，原公式 hook 出站未接入投影导致 Telegram 等渠道直出 JSON。
+ * - 覆盖缺口：既有用例未覆盖官方 hook 任意渠道的 cindy-ui 终稿/流式/图片附件/空组件回退/续跑。
+ * - 最小失败输入：向 session 事件流发出含 cindy-ui 围栏的 text 事件；tier：unit（纯内存，无外部 IO）。
+ */
+describe('official hook external-IM cindy-ui degradation', () => {
+  function makeManualSession(id: string) {
+    const listeners = new Set<(ev: AgentEvent) => void>();
+    return {
+      ...makePermissionModeFake(),
+      id,
+      getStatus: () => 'active' as const,
+      workDir: 'D:/repo',
+      onEvent(cb: (ev: AgentEvent) => void) {
+        listeners.add(cb);
+        h.eventCbs.set(id, (ev: AgentEvent) => {
+          for (const listener of listeners) listener(ev);
+        });
+        return () => {
+          listeners.delete(cb);
+          if (listeners.size === 0) h.eventCbs.delete(id);
+        };
+      },
+      onStatusChange(cb: (status: 'active' | 'aborting' | 'closed' | 'error') => void) {
+        h.statusCbs.set(id, cb);
+        return () => {
+          h.statusCbs.delete(id);
+        };
+      },
+      setInteractionListener(listener: (req: unknown) => Promise<unknown>) {
+        h.interactionListeners.set(id, listener);
+      },
+      send: vi.fn(
+        async (
+          _msg: unknown,
+          opts: {
+            beforeProviderStart?: () => Promise<void> | void;
+            onAccepted?: () => Promise<void>;
+          },
+        ) => {
+          await opts.beforeProviderStart?.();
+          await opts.onAccepted?.();
+          return {};
+        },
+      ),
+    };
+  }
+
+  async function flush(times = 30): Promise<void> {
+    for (let i = 0; i < times; i++) await Promise.resolve();
+  }
+
+  const richReply = '```cindy-ui\n' + [
+    { version: 1, seq: 1, op: 'create', id: 'h', kind: 'heading', props: { text: '状态总览', level: 2 } },
+    { seq: 2, op: 'create', id: 'm', kind: 'markdown', props: { text: '- 第一项\n- 第二项\n\n查看 [文档](https://example.com/doc)' } },
+    { seq: 3, op: 'create', id: 'c', kind: 'code', props: { language: 'bash', text: 'pnpm test' } },
+    { seq: 4, op: 'create', id: 's', kind: 'steps', props: { items: [{ label: '构建', status: 'done' }, { label: '发布', status: 'current' }] } },
+    { seq: 5, op: 'create', id: 'b', kind: 'badge', props: { label: '状态', text: '健康' } },
+    { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
+  ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
+
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'x'] as const)(
+    'degrades cindy-ui final replies for official %s while keeping native session events intact',
+    async (im) => {
+      const manual = makeManualSession('sess-new');
+      const nativeEvents: AgentEvent[] = [];
+      manual.onEvent((ev) => nativeEvents.push(ev));
+      fakeMaker.createSession.mockImplementationOnce(async () => manual);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const pending = runner.run(baseReq({ source: { im, userText: 'status' } as never }));
+      await flush();
+
+      const event = { type: 'text', data: { text: richReply, isFinal: true } } as unknown as AgentEvent;
+      h.eventCbs.get('sess-new')!(event);
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null } as unknown as AgentEvent);
+      const outcome = await pending;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('## 状态总览');
+      expect(outcome.finalText).toContain('- 第一项\n- 第二项');
+      expect(outcome.finalText).toContain('[文档](https://example.com/doc)');
+      expect(outcome.finalText).toContain('```bash\npnpm test\n```');
+      expect(outcome.finalText).toContain('✓ 构建\n● 发布');
+      expect(outcome.finalText).toContain('状态: 健康');
+      expect(outcome.finalText).toContain('[打开看板](https://example.com/board)');
+      expect(outcome.finalText).not.toContain('cindy-ui');
+      expect(outcome.finalText).not.toContain('"op"');
+      // Cindy 原生端订阅的原始会话事件保持原样，不受外部 IM 降级影响。
+      expect(nativeEvents[0]).toBe(event);
+      expect((nativeEvents[0]?.data as { text?: string })?.text).toBe(richReply);
+    },
+  );
+
+  it.each(['telegram', 'slack'] as const)(
+    'degrades streamed cindy-ui progress snapshots without leaking partial opening fence or JSON (%s)',
+    async (im) => {
+      vi.useFakeTimers();
+      try {
+        fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-new'));
+        const progress: string[] = [];
+        const runner = createMakerHookSessionRunner({ log });
+        const pending = runner.run(baseReq({
+          source: { im, userText: 'hi' } as never,
+          onProgress: (frame) => progress.push(frame),
+        }));
+        await flush();
+
+        const emit = h.eventCbs.get('sess-new')!;
+        emit({ type: 'text', data: { text: '```cindy', isFinal: false } } as unknown as AgentEvent);
+        await vi.advanceTimersByTimeAsync(1_500);
+        emit({ type: 'text', data: { text: '-ui\n{"version":1,"seq":1', isFinal: false } } as unknown as AgentEvent);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(progress).toEqual([]);
+
+        emit({
+          type: 'text',
+          data: {
+            text: ',"op":"create","id":"h","kind":"heading","props":{"text":"检查中"}}\n',
+            isFinal: false,
+          },
+        } as unknown as AgentEvent);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(progress.at(-1)).toBe('### 检查中');
+        expect(progress.join('\n')).not.toContain('cindy-ui');
+        expect(progress.join('\n')).not.toContain('"version"');
+
+        emit({ type: 'text', data: { text: '```', isFinal: false } } as unknown as AgentEvent);
+        emit({ type: 'done', data: null } as unknown as AgentEvent);
+        const outcome = await pending;
+        expect(outcome.finalText).toBe('### 检查中');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('materializes cindy-ui image nodes into attachments without false incomplete notice', async () => {
+    const sourcePath = '/private/task/chart.png';
+    const mediaUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const materializeSpy = vi
+      .spyOn(taskImages, 'materializeTaskImageTextResult')
+      .mockImplementation(async (_id, text) => {
+        const replacements = new Map([[sourcePath, mediaUrl]]);
+        return { text: rewriteTaskImageReferences(text, replacements), replacements, failures: [] };
+      });
+    const readSpy = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('png-bytes'));
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-new'));
+      const runner = createMakerHookSessionRunner({ log });
+      const pending = runner.run(baseReq({ source: { im: 'telegram', userText: 'chart' } as never }));
+      await flush();
+
+      const imageOnlyRich = '```cindy-ui\n'
+        + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'img', kind: 'image', props: { src: sourcePath, alt: '' } })
+        + '\n```';
+      h.eventCbs.get('sess-new')!({ type: 'text', data: { text: imageOnlyRich, isFinal: true } } as unknown as AgentEvent);
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null } as unknown as AgentEvent);
+      const outcome = await pending;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.attachments).toHaveLength(1);
+      expect(outcome.finalText).toBe('');
+      expect(outcome.finalText).not.toContain('cindy-ui');
+    } finally {
+      materializeSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
+
+  it('falls back to localized notice for unreadable cindy-ui and degrades output-limit & watchContinuation', async () => {
+    setMainLocale('en');
+    // 1. Unreadable cindy-ui-only final
+    fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-new'));
+    const runner = createMakerHookSessionRunner({ log });
+    const p1 = runner.run(baseReq({ source: { im: 'telegram', userText: 'bad' } as never }));
+    await flush();
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '```cindy-ui\ninvalid\n```', isFinal: true } } as unknown as AgentEvent);
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null } as unknown as AgentEvent);
+    const out1 = await p1;
+    expect(out1.finalText).toBe('Some content could not be displayed.');
+
+    // 2. output-limit terminal error carries degraded partial text
+    fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-limit'));
+    const p2 = runner.run(baseReq({ sessionId: 'sess-limit', source: { im: 'feishu', userText: 'long' } as never }));
+    await flush();
+    h.eventCbs.get('sess-limit')!({
+      type: 'text',
+      data: {
+        text: '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"已生成前半段"}}\n```\n\n```cindy-',
+        isFinal: false,
+      },
+    } as unknown as AgentEvent);
+    h.eventCbs.get('sess-limit')!({
+      type: 'error',
+      data: { message: 'output limit', reason: 'output-limit', isTerminal: true },
+    } as unknown as AgentEvent);
+    const out2 = await p2;
+    expect(out2.status).toBe('error');
+    expect(out2.finalText).toBe('已生成前半段');
+    expect(out2.finalText).not.toContain('cindy-ui');
+
+    // 3. watchContinuation (turn.reopen & backgroundResults) degrades cindy-ui
+    fakeMaker.getSession.mockReset();
+    fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-cont'));
+    const onEnd = vi.fn();
+    runner.watchContinuation!({
+      sessionId: 'sess-cont',
+      workingDir: 'D:/repo',
+      source: { im: 'telegram' },
+      onClaim: () => {},
+      onProgress: () => {},
+      onEnd,
+      onAbandon: () => {},
+    } as never);
+    h.eventCbs.get('sess-cont')!({ type: 'text', data: { text: richReply, isFinal: true } } as unknown as AgentEvent);
+    h.eventCbs.get('sess-cont')!({ type: 'done', data: null } as unknown as AgentEvent);
+    await flush();
+    expect(onEnd).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'ok',
+      finalText: expect.stringContaining('## 状态总览'),
+    }));
+    expect(onEnd.mock.calls[0]?.[0]?.finalText).not.toContain('cindy-ui');
+  });
+});

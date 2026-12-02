@@ -123,6 +123,7 @@ export function OrcaWorkerFormView({
   const selectedPluginEngine = usePluginEngineFor(
     form.agent === 'acp' ? deviceId : null,
     form.agent === 'acp' ? form.model?.providerId : null,
+    form.agentDeviceId,
   );
   const modelLabel = form.modelGroup?.name
     ?? (form.agent === 'acp'
@@ -378,6 +379,7 @@ function OrcaTeamWorkerRow({
   const pluginEngine = usePluginEngineFor(
     worker.pluginEngineProviderId ? deviceId : null,
     worker.pluginEngineProviderId ?? null,
+    worker.agentDeviceId,
   );
   const pluginModel = worker.pluginEngineProviderId
     ? (worker.model === PLUGIN_ENGINE_DEFAULT_MODEL

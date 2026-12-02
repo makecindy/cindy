@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "도구 훅은 로컬 Claude Code와 Pi만 지원합니다.",
     "title": "작업 플러그인",
     "description": "이 작업에 사용할 플러그인을 선택하세요. 변경 사항은 다음 메시지부터 적용됩니다.",
-    "unsupported": "요청별 처리는 로컬 Pi에서만 지원됩니다. 이 작업의 엔진은 지원하지 않습니다.",
+    "unsupported": "요청별 처리는 로컬 Pi, Claude Code 및 Codex에서 지원됩니다. 이 작업의 엔진 또는 실행 위치에서는 지원하지 않습니다.",
     "failed": "설정을 불러오거나 저장하지 못했습니다. 이 패널을 다시 열어 재시도하세요."
   },
   "sharedTaskRecovery": {
@@ -33,7 +33,7 @@
       "denied": "접근이 거부되었거나 원격 제어가 꺼져 있습니다. 재시도로 이 제한을 우회할 수 없습니다.",
       "model": "이 세션에서는 공유 제공자 또는 모델이 허용되지 않습니다.",
       "budget": "제공자가 사용량 한도 또는 할당량 부족을 보고했습니다. 컴퓨터를 바꿔도 같은 할당량을 사용할 수 있습니다.",
-      "capacity": "세션 또는 연결 리소스가 한도에 도달했습니다. 사용하지 않는 세션을 닫거나 다른 컴퓨터를 선택하세요.",
+      "capacity": "공유 제공자의 세션 또는 연결 용량이 가득 찼습니다. 잠시 후 다시 시도하거나 다른 제공자, 모델 또는 컴퓨터로 전환하세요.",
       "unsupported": "실행 컴퓨터가 필요한 공유 세션 기능을 지원하지 않습니다.",
       "authorization": "실행 권한을 설정할 수 없습니다. 실행 컴퓨터가 오프라인이라는 뜻은 아닙니다.",
       "history": "원래 세션 위치를 사용할 수 없습니다. 네이티브 기록을 다른 컴퓨터에서 바로 열 수 없습니다.",
@@ -4698,6 +4698,7 @@
         "enableProvider": "이 제공자 활성화",
         "icon": "연결 아이콘",
         "appearance": "이름 및 아이콘",
+        "resetName": "기본 이름으로 되돌리기",
         "ownImage": "이미지 선택",
         "imageError": "10 MB 이하의 PNG, JPG 또는 WebP 이미지를 선택하세요.",
         "connectionIcon": {
@@ -8866,7 +8867,6 @@
         "search": "플러그인 검색",
         "clearSearch": "플러그인 검색 지우기",
         "secondaryTabsAria": "플러그인 페이지 섹션",
-        "overviewTab": "개요",
         "addPlugin": "플러그인 추가",
         "addPluginAria": "플러그인 추가 옵션",
         "githubInstall": {
@@ -9150,6 +9150,60 @@
         "cancel": "취소"
       },
       "installConsent": {
+        "purposeTitle": "설치 후 할 수 있는 일",
+        "risksTitle": "고위험 권한과 영향",
+        "retainedRisks": "업데이트 후 유지되는 고위험 권한",
+        "noPurpose": "제작자가 이 플러그인의 용도를 설명하지 않았습니다.",
+        "changedSummary": "추가 또는 변경",
+        "removedSummary": "삭제",
+        "summaryMore": "{{items}} 외 {{remaining}}개",
+        "changedRisks": "이번 업데이트에서 추가 또는 변경된 위험",
+        "riskScopeExpanded": "이전 버전에도 있던 위험입니다. 이번 업데이트로 이 위험과 관련된 권한이 변경됩니다.",
+        "runInBackground": "활성화하면 백그라운드에서 자동 시작",
+        "runTaskCommands": "작업에서 명령 실행",
+        "runRemoteCommands": "연결된 기기에서 명령 실행",
+        "riskOutcomes": {
+          "localProgram": "접근 가능한 파일을 변경하거나 삭제",
+          "taskControl": "작업을 삭제하거나 작업 권한을 완화",
+          "safetySettings": "파일 복구용 스냅샷 끄기"
+        },
+        "riskConsequences": {
+          "localProgram": "프로그램은 내 시스템 계정으로 인터넷에 연결하거나 다른 프로그램을 시작할 수 있습니다.",
+          "residentProgram": "플러그인을 활성화하면 창을 열지 않아도 백그라운드 프로그램이 자동으로 시작됩니다.",
+          "residentProgramAdded": "이전에도 이 기기에서 프로그램을 실행할 수 있었습니다. 이제 활성화하면 창을 열지 않아도 백그라운드 프로그램이 자동으로 시작됩니다.",
+          "residentProgramRetained": "기존 백그라운드 프로그램은 활성화할 때 창을 열지 않아도 계속 자동으로 시작됩니다.",
+          "taskEngine": "플러그인이 제공하는 작업 엔진을 선택하면 엔진이 자체적으로 명령을 실행하고 프로젝트 파일을 덮어쓸 수 있습니다.",
+          "remoteCommands": "플러그인이 설정된 SSH 연결로 명령을 실행할 수 있습니다. 이 명령은 원격 컴퓨터의 파일을 수정하거나 삭제하고 서비스를 시작하거나 중지할 수 있습니다.",
+          "computerControl": "플러그인이 사용자를 대신해 클릭하거나 문자를 입력할 수 있습니다. 이를 통해 앱 설정을 변경하거나 양식을 제출하고 콘텐츠를 삭제할 수 있습니다.",
+          "browserNativeProgram": "브라우저 확장 프로그램에서 플러그인에 포함된 프로그램을 실행할 수 있습니다.",
+          "browserExtensionConnection": "이 확장 프로그램을 사용하려면 먼저 연결하고 ‘내 브라우저’를 선택하세요.",
+          "browserControl": "Cindy가 브라우저를 사용하면 로그인된 계정으로 게시물을 올리거나, 사이트 설정을 변경하거나, 데이터를 삭제할 수 있습니다.",
+          "userFiles": "폴더를 선택하면 플러그인이 그 안의 파일과 하위 폴더를 덮어쓰거나 삭제할 수 있습니다. 변경할 때마다 확인을 요청하지 않습니다.",
+          "taskControl": "권한이 완화되면 이전에는 승인이 필요했던 동작을 작업이 직접 수행할 수 있습니다.",
+          "automationControl": "플러그인이 자동화를 변경하거나 시작해 사용자가 자리를 비운 동안 작업을 실행할 수 있습니다. 각 작업은 부여된 권한으로 파일을 수정하거나 연결된 서비스를 사용하며 모델 할당량를 소비할 수 있습니다.",
+          "safetySettings": "작업이 파일을 덮어쓰면 Cindy에 복원할 스냅샷이 없을 수 있습니다.",
+          "unrestrictedTasks": "플러그인이 전체 접근 권한을 가진 작업을 자체적으로 생성할 수 있습니다. 해당 작업은 동작마다 확인을 요청하지 않고 명령을 실행하거나 파일을 수정하고 삭제할 수 있습니다.",
+          "nativeCredentials": "프로그램은 저장한 인증 정보({{names}})를 읽고 저장하거나 외부로 보낼 수도 있습니다."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "기기 및 파일",
+          "accountsAndNetwork": "계정 및 네트워크",
+          "tasksAndModels": "작업 및 AI",
+          "codeAndBackground": "코드 및 백그라운드 동작",
+          "interfaceAndNotifications": "화면 및 알림"
+        },
+        "allEngines": "지원되는 모든 엔진",
+        "promptFragmentScope": "{{id}} · 순서 {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "자동화 트리거 제공",
+        "routineEventsConsentDetail": "이 플러그인의 이벤트를 선택하면 자동화 트리거로 사용할 수 있습니다.",
+        "connectedAccount": "{{name}} 계정 연결 또는 사용 ({{host}})",
+        "taskFilesAccess": "플러그인 파일 관리 및 호출 중 작업 폴더 접근",
+        "taskFilesAccessDetail": "플러그인은 자체 파일을 읽고, 나열하고, 쓰고, 삭제할 수 있습니다. AI가 호출하는 동안에는 작업 폴더도 읽고, 나열하고, 감시할 수 있습니다. 작업 폴더에 쓰거나 삭제하려면 작업 권한이 필요합니다. 호출이 끝나면 감시가 중지됩니다.",
+        "runPluginCode": "플러그인 코드 실행",
+        "toolWithoutConfirmation": "AI가 일부 플러그인 도구를 확인 없이 사용",
+        "browserRunsLocalProgram": "브라우저를 통해 로컬 프로그램 실행",
+        "runLocalProgram": "이 기기에서 프로그램 실행",
         "installTitle": "플러그인 \"{{name}}\"을(를) 설치할까요?",
         "updateTitle": "플러그인 \"{{name}}\"을(를) 업데이트할까요?",
         "installMeta": "버전 {{version}} · {{source}}",
@@ -9180,7 +9234,13 @@
         "localOidcUnavailable": "이 개발 사본은 조직 인증을 사용할 수 없습니다. 테스트하려면 Forge에서 현재 조직을 명시하여 설치하세요.",
         "personalTarget": "개인",
         "sourceChanged": "이 업데이트는 로컬 소스로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
-        "otherCopies": "같은 이름의 플러그인이 {{count}}개 더 있습니다. 덮어쓰거나 비활성화하지 않습니다. 별도 사본에는 독립적인 계정 연결이 필요합니다."
+        "otherCopies": "같은 이름의 플러그인이 {{count}}개 더 있습니다. 덮어쓰거나 비활성화하지 않습니다. 별도 사본에는 독립적인 계정 연결이 필요합니다.",
+        "originRepository": "저장소 {{repository}}",
+        "originRepositoryRef": "저장소 {{repository}} ({{ref}})",
+        "originLocalFolder": "로컬 폴더",
+        "originSourceChanged": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요. 위에 표시된 저장소를 신뢰하는 경우에만 계속하세요.",
+        "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
+        "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요."
       },
       "trust": {
         "official": "Cindy 공식 플러그인",
@@ -9261,6 +9321,8 @@
         "hostTools_handoffDetail": "Cindy의 작업 도구로 기존 작업에 메시지를 보낼 수 있습니다. 현재 작업 정보가 필요한 작업은 대상 작업을 명시해야 합니다.",
         "hostTools_usage": "사용량 및 컴퓨터 그룹 상태 읽기",
         "hostTools_usageDetail": "현재 Cindy 계정에 연결된 이 컴퓨터의 Claude/Codex 계정 ID, 요금제, 할당량 기간과 업데이트 시간을 읽습니다. 이 컴퓨터와 같은 계정에서 허용된 다른 컴퓨터에 기록된 일별·모델별 사용량, 예상 비용, 컴퓨터 그룹 설정과 상태, 볼 수 있는 구성원·기기의 ID, 이름과 아바타도 읽습니다. 구독 로그인 이메일, 계정 디렉터리, 내부 지문, 인증 정보나 파일은 읽을 수 없으며 계정이나 설정도 변경할 수 없습니다. 접근할 수 있는 작업의 할당량도 읽습니다. 같은 계정에서 허용된 다른 컴퓨터와 할당량 보기가 허용된 공유 제공자가 포함됩니다.",
+        "hostTools_github": "GitHub PR 및 작업 연결",
+        "hostTools_githubDetail": "이 컴퓨터 또는 같은 Cindy 계정에 연결된 다른 컴퓨터에서 GitHub PR의 상태, 변경 사항 및 세부 정보를 읽고, 작업과 PR 사이의 연결을 찾거나 관리합니다.",
         "hostTools_settings": "앱 설정",
         "hostTools_settingsDetail": "Cindy의 설정 도구로 앱 설정을 읽고 변경할 수 있습니다. 비밀 값은 반환되지 않으며 민감한 정보는 직접 입력해야 합니다.",
         "hostTools_scheduler": "자동화 관리",
@@ -9347,11 +9409,11 @@
         "subscribeStartTurn": "선택한 작업에서 답변 전에 모델을 선택할 수 있음",
         "subscribeStartTurnDetail": "작업에서 이 플러그인을 선택한 경우에만 현재 메시지를 읽고 연결된 모델, 추론 강도 및 Fast를 선택할 수 있습니다. 오류는 작업 설정에 따라 처리하며 작업을 대신 승인할 수는 없습니다.",
         "subscribeModelRequest": "선택한 작업의 각 모델 요청을 처리할 수 있음",
-        "subscribeModelRequestDetail": "작업에서 이 플러그인을 선택한 경우에만 모델 요청을 읽고 모델, 매개변수 및 내용을 조정할 수 있습니다. 현재 로컬 Pi만 지원하며 오류는 작업 설정에 따라 처리합니다. 연결 인증 정보는 포함되지 않습니다.",
+        "subscribeModelRequestDetail": "작업에서 이 플러그인을 선택한 경우에만 로컬 Pi, Claude Code, Codex에서 모델로 보내는 전체 대화 컨텍스트, 도구 출력 및 매개변수(대용량 데이터 포함)를 읽고 다시 쓸 수 있습니다. 오류는 작업 설정에 따라 처리됩니다. 연결 인증 정보는 포함되지 않습니다.",
         "subscribeToolCall": "선택한 작업의 도구 호출을 처리할 수 있음",
         "subscribeToolCallDetail": "엔진이 지원하는 범위에서 도구 매개변수를 읽고 변경하거나 거부할 수 있습니다. 사용자를 대신해 작업을 승인할 수는 없습니다.",
         "subscribeToolResult": "선택한 작업의 도구 결과를 처리할 수 있음",
-        "subscribeToolResultDetail": "결과를 읽고 엔진이 지원하는 범위에서 컨텍스트를 추가하거나 결과를 바꿀 수 있습니다. 이미 실행한 작업은 취소하지 않습니다.",
+        "subscribeToolResultDetail": "대용량 출력을 포함한 전체 도구 결과를 읽고 엔진이 지원하는 범위에서 컨텍스트를 추가하거나 결과를 바꿀 수 있습니다. 이미 실행한 작업은 취소하지 않습니다.",
         "subscribeStartTask": "새 작업의 모델을 선택할 수 있음",
         "subscribeStartTaskDetail": "새 작업에서 이 플러그인의 모델을 고르면 첫 메시지를 읽고 연결된 모델 중 하나를 고릅니다. 이 단계는 첫 메시지를 보내기 전에 한 번만 실행됩니다.",
         "card": "메시지 카드 렌더링",
@@ -9423,6 +9485,7 @@
         "uiHost": "Cindy에 인터페이스 및 호스트 작업 제공",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "플러그인 페이지 표시({{scope}})",
           "view": "“{{name}}” 리소스로 {{scope}} 페이지 표시",
           "resource": "{{kind}} 리소스 “{{name}}” 사용",
           "contribution": "{{position}}에 {{kind}} 표시",
@@ -9871,8 +9934,6 @@
         "skip": "건너뛰기"
       },
       "publish": {
-        "section": "내 게시",
-        "action": "플러그인 게시…",
         "confirmTitle": "{{name}} 게시",
         "confirmDescription": "확인하면 현재 조직으로 업로드가 시작됩니다.",
         "org": "조직",
@@ -9881,33 +9942,25 @@
         "size": "크기",
         "confirm": "게시",
         "cancel": "취소",
-        "disabled": "이 조직은 구성원 게시를 켜지 않았습니다. 관리자에게 문의하세요.",
-        "loadFailed": "게시 목록을 불러올 수 없습니다",
-        "startFailed": "게시를 시작할 수 없습니다",
-        "empty": "아직 게시 기록이 없습니다",
-        "unknownPlugin": "플러그인",
-        "uploading": "게시 중",
-        "badge": {
-          "validating": "검사 중",
-          "processing": "처리 중",
-          "pending": "검토 대기",
-          "approved": "게시됨",
-          "rejected": "거절됨",
-          "failed": "실패",
-          "expired": "만료됨"
+        "denied": {
+          "title": "이 플러그인은 게시할 수 없습니다",
+          "forbidden": "조직에서 구성원 게시가 꺼져 있거나 게시 권한이 없습니다. 관리자에게 문의하세요.",
+          "archived": "이 플러그인은 보관되어 새 버전을 게시할 수 없습니다.",
+          "commonManaged": "이 플러그인은 관리자가 일괄 관리하므로 여기에서 게시하거나 변경할 수 없습니다.",
+          "repositoryManaged": "이 플러그인은 코드 저장소에서 게시됩니다. 새 버전은 저장소에서 게시하세요."
         },
-        "stage": {
-          "confirming": "확인 대기",
-          "hashing": "파일 검사 중",
-          "preparing": "업로드 생성 중",
-          "uploading": "업로드 중",
-          "committing": "제출 중",
-          "processing": "처리 중",
-          "succeeded": "완료",
-          "failed": "실패",
-          "expired": "만료됨",
-          "cancelled": "취소됨",
-          "cancelledTracking": "추적을 멈췄습니다. 서버는 계속 처리 중입니다."
+        "progress": {
+          "title": "팀 공유 게시 진행 상황",
+          "dismiss": "이 결과 닫기",
+          "publishing": "{{name}} 게시 중…",
+          "uploading": "{{name}} 업로드 중 · {{percent}}%",
+          "submitted": "{{name}} {{version}} 심사를 요청했습니다",
+          "published": "{{name}} {{version}}을(를) 게시했습니다",
+          "failed": "{{name}}을(를) 게시하지 못했습니다. 잠시 후 다시 시도하세요.",
+          "networkUnreachable": "{{name}}을(를) 게시하지 못했습니다: 네트워크에 연결할 수 없습니다. 다시 시도할 수 있습니다.",
+          "versionExists": "{{name}} {{version}}: 이미 심사를 요청한 버전입니다. 버전 번호를 변경하고 업데이트를 설치한 후 다시 심사를 요청하세요.",
+          "notAllowed": "{{name}} 게시되지 않음: 이 플러그인은 지금 게시할 수 없습니다",
+          "expired": "{{name}} 업로드가 만료되었습니다. 다시 게시하세요."
         }
       },
       "retirement": {
@@ -10066,7 +10119,8 @@
           "superseded": "이후 제출로 대체됨",
           "legacy_unverified": "과거 수정본 확인 불가",
           "current": "처리 결과 미확인",
-          "cancelled": "취소됨"
+          "cancelled": "취소됨",
+          "failed": "업로드 실패"
         },
         "reason": "처리 사유",
         "rejectionReason": "반려 사유",
@@ -10142,7 +10196,15 @@
           "RELEASE_NOTES_REQUIRED": "아직 심사에 제출되지 않았습니다. 플러그인 소스의 ghost.json.releaseNotes에 업데이트 내용을 작성하고, 업데이트한 플러그인을 설치한 후 심사를 요청하세요.",
           "VERSION_ALREADY_SUBMITTED": "이미 심사를 요청한 버전입니다. 버전 번호를 변경하고 업데이트를 설치한 후 다시 심사를 요청하세요.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "다른 버전이 심사 중입니다. 먼저 해당 심사를 확인하거나 취소하세요.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "요약을 표시한 뒤 설치된 플러그인이 변경되었습니다. 새로고침하고 다시 확인하세요."
+          "CONTRIBUTION_PACKAGE_CHANGED": "요약을 표시한 뒤 설치된 플러그인이 변경되었습니다. 새로고침하고 다시 확인하세요.",
+          "PLUGIN_DISABLED_BY_ADMIN": "관리자가 게시를 중단했습니다. 관리자만 다시 게시할 수 있습니다",
+          "PLUGIN_REVIEW_REQUIRED": "심사를 통과한 버전이 아직 없어 게시할 수 없습니다.",
+          "PLUGIN_REVIEW_FINAL": "이 버전은 이미 심사가 끝나 심사 요청을 취소할 수 없습니다.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "심사 상태가 바뀌었습니다. 새로고침한 후 다시 시도하세요.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "지금은 공개 범위를 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "지금은 구성원을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+          "PLUGIN_MAINTAINER_EXISTS": "이미 유지 관리자인 구성원입니다.",
+          "COMMON_PLUGIN_MANAGED": "이 플러그인은 관리자가 일괄 관리하므로 여기에서 게시하거나 변경할 수 없습니다."
         },
         "installForAccount": "처음 선택한 플러그인 설치를 찾을 수 없습니다. 현재 계정에서 플러그인을 다시 선택하고 확인한 후 심사를 요청하세요.",
         "releaseSha": "릴리스 패키지 SHA-256",
@@ -10159,7 +10221,9 @@
           "approvalRequired": "플러그인 권한이 아직 승인되지 않았습니다. 이 상세 화면에서 먼저 권한 확인을 완료하세요.",
           "installationUnavailable": "이 플러그인 설치를 사용할 수 없습니다. 원래 플러그인 상세를 다시 여세요.",
           "sourceUnverified": "이 플러그인의 설치 출처를 확인할 수 없습니다. 직접 개발한 로컬 플러그인을 여세요.",
-          "publishingPermissionRequired": "이 계정에는 이 플러그인을 심사에 제출할 권한이 없습니다."
+          "publishingPermissionRequired": "이 계정에는 이 플러그인을 심사에 제출할 권한이 없습니다.",
+          "teamReviewing": "이 버전은 심사 중입니다",
+          "teamOtherReviewing": "{{version}} 버전이 심사 중입니다"
         },
         "intro": "공개 마켓용 플러그인의 게시, 업데이트 및 심사 상태 관리",
         "pluginColumn": "플러그인",
@@ -10190,7 +10254,45 @@
         "cancelReviewCompleted": "심사가 취소되었습니다. 현재 게시된 버전에는 영향이 없습니다.",
         "cancelReviewAlreadyFinal": "심사가 이미 완료되어 취소되지 않았습니다. 아래에 실제 결과가 표시됩니다.",
         "submitFailed": "제출 실패",
-        "viewDetails": "상세 보기"
+        "viewDetails": "상세 보기",
+        "publishTo": "게시 대상",
+        "pluginList": "플러그인",
+        "target": {
+          "team": "팀 공유",
+          "teamHint": "{{org}} 구성원이 설치할 수 있습니다",
+          "publicHint": "모든 Cindy 사용자가 설치할 수 있습니다",
+          "public": "공개 마켓"
+        },
+        "next": "다음",
+        "teamStartFailed": "게시를 시작할 수 없습니다. 잠시 후 다시 시도하세요.",
+        "team": {
+          "delist": "게시 중단",
+          "list": "게시",
+          "delistTitle": "「{{name}}」의 게시를 중단할까요?",
+          "delistDescription": "구성원에게 이 플러그인이 보이지 않고 새로 설치할 수도 없습니다. 이미 설치한 플러그인은 계속 쓸 수 있지만 업데이트를 받지 않습니다. 나중에 다시 게시할 수 있습니다.",
+          "delistedVersion": "게시 중단 · {{version}}",
+          "delistedByAdminVersion": "게시 중단 · {{version}}. 관리자가 게시를 중단했으며 관리자만 다시 게시할 수 있습니다.",
+          "listTitle": "플러그인 게시",
+          "listDescription": "이 플러그인을 게시할까요? 게시하면 사용 정책에 맞는 구성원이 사용할 수 있습니다.",
+          "edit": "편집",
+          "localDevelopment": "{{version}} · 로컬 개발",
+          "save": "저장",
+          "editAudienceTitle": "공개 범위 편집",
+          "saveImpact": "저장하면 {{audience}}이(가) 설치할 수 있습니다. 범위 밖의 구성원은 설치한 플러그인을 유지하지만 더 이상 업데이트를 받지 않습니다.",
+          "audienceChangedElsewhere": "공개 범위가 다른 곳에서 변경되어 최신 범위로 업데이트했습니다. 다시 확인하세요.",
+          "maintainers": "유지 관리자",
+          "self": " (나)",
+          "addMaintainer": "유지 관리자 추가",
+          "add": "추가",
+          "searchMaintainer": "구성원 또는 부서 검색",
+          "removeMaintainer": "제거",
+          "removeMaintainerTitle": "유지 관리자 {{name}} 님을 제거할까요?",
+          "removeMaintainerDescription": "나중에 다시 추가할 수 있습니다.",
+          "role": {
+            "creator": "만든 사람",
+            "maintainer": "유지 관리자"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "파일 읽는 중",
@@ -10199,6 +10301,61 @@
         "importing": "파일 가져오는 중",
         "finished": "파일 작업 종료",
         "importFinished": "파일 가져오기 종료"
+      },
+      "audience": {
+        "title": "공개 범위",
+        "all": "전체 구성원",
+        "allMembersOf": "{{org}} 전체 구성원",
+        "specified": "부서 및 구성원 지정",
+        "choose": "부서 또는 구성원 선택",
+        "add": "추가",
+        "keepCurrent": "현재 범위 유지",
+        "requireOne": "부서 또는 구성원을 하나 이상 선택하세요",
+        "tooMany": "{{kind}}은(는) 최대 {{max}}개까지입니다(현재 {{count}}개). 먼저 줄이세요.",
+        "notFound": "찾을 수 없음",
+        "ambiguous": "동명이인이 여러 명입니다. 선택기에서 고르세요",
+        "unresolvedLabel": "일치하지 않은 이름",
+        "selectedLabel": "선택한 범위",
+        "roleLabels": {
+          "owner": "소유자",
+          "admin": "관리자",
+          "finance": "재무",
+          "department_manager": "부서 관리자",
+          "member": "일반 구성원"
+        },
+        "picker": {
+          "title": "공개 범위 선택",
+          "search": "부서, 구성원 이름 또는 이메일 검색",
+          "departments": "부서",
+          "members": "구성원",
+          "emails": "이메일",
+          "roles": "역할",
+          "included": "포함됨",
+          "loadMore": "더 보기",
+          "retry": "다시 시도",
+          "loading": "불러오는 중…",
+          "loadFailed": "불러오지 못했습니다",
+          "noMembers": "일치하는 구성원이 없습니다",
+          "addEmail": "이메일로 추가 {{email}}",
+          "selected": "{{count}}개 선택됨",
+          "clear": "모두 지우기",
+          "noneSelected": "아직 선택하지 않았습니다",
+          "remove": "{{name}} 제거",
+          "unknownDepartment": "삭제된 부서",
+          "memberId": "구성원 {{id}}",
+          "searchMembersOnly": "이름이나 이메일로 구성원 검색",
+          "expand": "{{name}} 펼치기",
+          "collapse": "{{name}} 접기",
+          "cancel": "취소",
+          "done": "완료",
+          "confirm": "확인"
+        },
+        "namesMore": "{{names}} 외 총 {{count}}개",
+        "separator": ", ",
+        "blocked": "요청한 공개 범위로 게시할 수 없습니다",
+        "blockedLocked": "이 플러그인의 공개 범위를 변경할 수 없거나 지금 읽을 수 없습니다. 취소한 뒤 범위 없이 게시하거나 플러그인 작성자에게 변경을 요청하세요.",
+        "blockedLegacyRoles": "이 플러그인의 현재 공개 범위에 이전 역할 조건이 포함되어 있어 게시 중에는 변경할 수 없습니다. 취소한 뒤 범위 없이 게시하고, 이후 플러그인 세부 정보에서 변경하세요.",
+        "legacyRolesNote": "현재 공개 범위에 이전 역할 조건이 포함되어 있습니다. 게시 후 플러그인 세부 정보에서 범위를 변경하세요."
       }
     },
     "mcp": {
@@ -12076,6 +12233,7 @@
       "scanToOpen": "스캔하여 Cindy 앱을 열고 같은 계정으로 로그인",
       "scanAnother": "다른 기기 스캔",
       "scanAnotherHint": "다른 휴대폰에서 Cindy 열기",
+      "scanAnotherToLogin": "다른 기기에서 로그인",
       "myDevices": "내 기기",
       "deviceOffline": "오프라인",
       "allowControl": "동일 계정 기기에서 이 컴퓨터를 제어하도록 허용",
@@ -12299,7 +12457,7 @@
       "pinFailed": "동반자 고정 상태를 변경하지 못했습니다.",
       "hideFailed": "동반자 숨김 상태를 변경하지 못했습니다.",
       "moreActions": "{{name}} 추가 작업",
-      "viewIcons": "아이콘",
+      "viewIcons": "아바타",
       "showCollapsedTeammateAvatars": "접었을 때 아바타 표시",
       "sectionExpand": "동반자 펼치기",
       "showLess": "접기",
@@ -15886,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "엔진이 전환되었지만 새 엔진 시작에 실패했습니다. 메시지를 보낼 때 자동으로 재시도됩니다",
+        "waitingForCompaction": "컨텍스트 압축이 끝나면 모델 전환을 예약합니다…",
         "failed": "엔진 전환 실패: 적용되지 않음",
         "deferred": "전환 예약됨: 다음 메시지를 보낼 때 {{agent}} · {{model}}(으)로 전환됩니다"
       }
@@ -18945,6 +19104,7 @@
           }
         },
         "unresolved": "미해결 리뷰 코멘트: {{count}}건",
+        "checksFailed": "실패한 검사: {{count}}개",
         "summaryAria": "PR #{{number}} 요약 보기",
         "unresolvedLabel": "미해결 리뷰 코멘트",
         "checks": "검사",
@@ -19444,6 +19604,16 @@
       "boundPluginEngineTaskLocationRecovery": "연결된 작업의 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 작업의 엔진을 지원되는 컴퓨터로 옮기거나 지원되는 작업을 연결하세요.",
       "boundPluginEngineModelRecovery": "자동화의 모델 설정이 연결된 작업의 플러그인 엔진과 맞지 않습니다. 자동화가 작업의 모델을 따르도록 설정하세요.",
       "queueWaitTimeoutRecovery": "대기 시간이 초과되어 프롬프트가 전송되지 않았습니다. 대상 세션이 유휴 상태가 되면 {{action}}을 선택하여 실행하세요.",
+      "automationHost": {
+        "notSelected": "이 플러그인의 자동화 호스트를 아직 선택하지 않았습니다.",
+        "mismatch": "실행을 시도한 컴퓨터가 선택된 자동화 호스트가 아닙니다.",
+        "leaseDenied": "자동화 호스트에서 이번 실행에 대한 허가를 받지 못했습니다.",
+        "unavailable": "자동화 호스트를 확인할 수 없습니다.",
+        "targetInvalid": "선택한 자동화 호스트에서 이 작업을 실행하세요.",
+        "contextChanged": "실행을 시작하기 전에 실행 환경이 변경되었습니다.",
+        "selectedDevice": "선택한 호스트: {{name}}",
+        "attemptedDevice": "실행을 시도한 컴퓨터: {{id}}"
+      },
       "status": {
         "running": "실행 중",
         "success": "성공",
@@ -19655,7 +19825,8 @@
         "onFailure": {
           "allow": "평소대로 실행",
           "skip": "이번 실행 건너뛰기",
-          "block": "중지하고 실패로 기록"
+          "block": "중지하고 실패로 기록",
+          "skip-optimization": "최적화를 건너뛰고 계속"
         }
       },
       "validation": {
@@ -21601,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "읽지 않은 업데이트",
+      "identifier": "Worker ID",
+      "copyIdentifier": "Worker ID 복사",
+      "identifierCopied": "Worker ID를 복사했습니다",
+      "identifierCopyFailed": "Worker ID를 복사하지 못했습니다.",
+      "deviceLabel": "실행 기기",
+      "modelLabel": "모델",
+      "statusAwaiting": "조치 필요",
+      "status": {
+        "idle": "유휴",
+        "running": "실행 중",
+        "done": "완료",
+        "error": "오류"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "전체 Worker {{totalCount}} · 실행 중 {{activeCount}}",
@@ -21618,9 +21802,8 @@
       "scrollWorkersRight": "다음 Worker 보기",
       "scrollWorkersLeftEdge": "이미 첫 Worker를 표시하고 있습니다",
       "scrollWorkersRightEdge": "이미 마지막 Worker를 표시하고 있습니다",
-      "errorBadge": "오류",
       "errorBadgeAria": "오류가 발생한 Worker가 있습니다",
-      "awaitingBadgeAria": "회신을 기다리는 Worker가 있습니다",
+      "awaitingBadgeAria": "조치가 필요한 Worker가 있습니다",
       "executionDevice": "{{device}}에서 실행",
       "deviceUnreachable": "상태를 가져올 수 없음",
       "unknownDevice": "다른 컴퓨터",
@@ -22460,7 +22643,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -23547,6 +23732,7 @@
     },
     "viewLimit": "열린 페이지가 너무 많습니다. 다른 페이지를 화면 밖으로 스크롤하거나 접으면 이 페이지가 자동으로 열립니다.",
     "pluginRevoked": "플러그인이 비활성화되거나 변경되어 이 페이지를 사용할 수 없습니다.",
+    "invalidCspDomain": "앱의 콘텐츠 보안 정책에 잘못된 도메인이 포함되어 있어 미리보기가 차단되었습니다.",
     "pluginCspRejected": "페이지에서 선언되지 않은 도메인을 요청하여 로드를 차단했습니다.",
     "filesOnExecutionComputer": "파일 내용은 실행 컴퓨터에서 확인하세요",
     "awaitingApproval": "승인을 기다리고 있어요",
@@ -23638,7 +23824,9 @@
         "offline": "오프라인입니다. 그 컴퓨터에서 Cindy를 열면 옮길 수 있습니다",
         "remote-control-off": "먼저 그 컴퓨터에서 ‘동일 계정 기기의 이 컴퓨터 제어 허용’을 켜 주세요",
         "control-disabled": "이 컴퓨터에서 그 컴퓨터 제어가 꺼져 있습니다. ‘원격 연결’에서 다시 켤 수 있습니다"
-      }
+      },
+      "thisComputer": "이 컴퓨터",
+      "refresh": "새로고침"
     },
     "reading": "‘{{name}}’의 설정을 읽는 중…",
     "errors": {
@@ -23715,7 +23903,9 @@
       "sshDescription": "이 컴퓨터에서 새 SSH 키를 만들고 \"{{name}}\"이(가) 이 서버들에 추가합니다(그 컴퓨터에서도 허용 필요). 이후 서버마다 연결을 확인합니다. 개인 키는 각 컴퓨터를 벗어나지 않습니다.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 인증 정보는 \"키\"와 함께 복사할 수 있습니다",
-      "checklistDescriptionWithKeys": "로그인 상태와 시스템 권한은 원래 컴퓨터에 남습니다. 키는 ‘{{name}}’에서 허용한 후에만 복사됩니다. 옮긴 뒤 이 목록에 따라 나머지를 완료하세요."
+      "checklistDescriptionWithKeys": "로그인 상태와 시스템 권한은 원래 컴퓨터에 남습니다. 키는 ‘{{name}}’에서 허용한 후에만 복사됩니다. 옮긴 뒤 이 목록에 따라 나머지를 완료하세요.",
+      "partialSections": "그 컴퓨터의 일부 내용은 이번에 읽지 못했습니다({{sections}}). 읽은 내용만 아래에 표시합니다.",
+      "skillLocalTransfer": "‘{{name}}’에서 암호화하여 전송(상대 컴퓨터에서 확인 필요)"
     },
     "permissions": {
       "title": "플러그인 권한 확인",
@@ -23763,7 +23953,16 @@
       "SSH_HOST_NOT_FOUND": "다른 컴퓨터에 이 서버가 더 이상 없습니다",
       "SSH_AUTH_FAILED": "키는 추가되었지만 서버가 이 컴퓨터의 연결을 거부했습니다",
       "SSH_CONNECT_FAILED": "이 컴퓨터에서 서버에 연결할 수 없습니다. 다른 컴퓨터의 네트워크에서만 접근 가능할 수 있습니다",
-      "SSH_KEY_FILE_NOT_FOUND": "이 컴퓨터에서 새 키 파일을 찾을 수 없습니다"
+      "SSH_KEY_FILE_NOT_FOUND": "이 컴퓨터에서 새 키 파일을 찾을 수 없습니다",
+      "SKILL_TOO_LARGE": "스킬 압축 파일이 10 MB 제한을 초과했습니다. 직접 복사해 주세요",
+      "SKILL_NOT_FOUND": "그 컴퓨터에서 이 스킬을 찾을 수 없습니다",
+      "SKILL_INVALID": "스킬 패키지 형식이 올바르지 않아 자동으로 가져올 수 없습니다",
+      "SKILL_INVALID_NAME": "스킬 이름이 가져오기 형식과 맞지 않습니다. 직접 복사해 주세요",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 메타데이터가 불완전합니다. 직접 복사해 주세요",
+      "SKILL_MISSING_SKILL_MD": "스킬 패키지에 SKILL.md가 없습니다",
+      "SKILL_CONFLICT_USER_OWNED": "이 컴퓨터에 같은 이름의 스킬이 이미 있습니다",
+      "SKILL_TRANSFER_FAILED": "그 컴퓨터에서 이 스킬을 전송하지 못했습니다. 직접 복사해 주세요",
+      "SKILL_BUSY": "이 스킬이 다른 설치 작업에서 사용 중입니다. 잠시 후 다시 시도하세요"
     },
     "checklist": {
       "done": "완료됨",
@@ -23842,7 +24041,17 @@
         "action": "원격 연결 열기"
       },
       "startAll_one": "차례로 완료({{count}}개)",
-      "startAll_other": "차례로 완료({{count}}개)"
+      "startAll_other": "차례로 완료({{count}}개)",
+      "local-mcp": {
+        "title": "이 컴퓨터에서 로컬 MCP ‘{{name}}’ 설정",
+        "detail": "로컬 MCP 서버는 기존 컴퓨터에서 실행됩니다. 이 컴퓨터에서 별도로 설치하고 실행하세요",
+        "action": "도구 열기"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "외관",
@@ -23864,7 +24073,16 @@
       "modelCatalogOverrides": "모델 매개변수 조정",
       "modelPriceOverrides": "모델 단가",
       "autoUpdate": "유휴 상태일 때 업데이트 설치",
-      "updateChannel": "베타 채널"
+      "updateChannel": "베타 채널",
+      "displayLanguage": "표시 언어",
+      "appShortcuts": "단축키",
+      "screenshotTranslation": "스크린샷 번역 언어",
+      "browserBackend": "브라우저 엔진",
+      "lspMode": "LSP 코드 분석",
+      "sharedGlobalSkills": "Agent 간 전역 스킬 공유",
+      "pluginEnginePrefs": "플러그인 엔진 및 모델",
+      "providerFastPolicy": "빠른 모드",
+      "pluginConcurrency": "플러그인 동시 실행 한도"
     },
     "settings": {
       "title": "마이그레이션 지원",
@@ -23895,8 +24113,21 @@
         "notice": "직접 새 컴퓨터를 설정하는 중이 아니라면 거부하세요.",
         "more": "외 {{count}}개",
         "allow": "허용",
-        "deny": "거부"
+        "deny": "거부",
+        "skills": "로컬 스킬(암호화하여 그 컴퓨터로 복사하며, 이 컴퓨터의 스킬은 그대로 유지됩니다):"
       }
+    },
+    "sections": {
+      "settings": "설정",
+      "rendererPrefs": "화면 환경설정",
+      "plugins": "플러그인",
+      "skills": "스킬",
+      "mcpServers": "MCP",
+      "providers": "모델 제공자",
+      "builtinTools": "기본 제공 도구",
+      "access": "접근 설정",
+      "hints": "연결 안내",
+      "sshHosts": "SSH 서버"
     }
   },
   "featureIntro": {
@@ -24356,8 +24587,8 @@
         "hint": "많이 남았고 곧 초기화되는 구독 할당량부터 써서 낭비하지 않습니다. 할당량을 읽을 수 없는 소스는 뒤로 갑니다."
       },
       "order": {
-        "title": "순서대로",
-        "hint": "앞의 소스를 쓸 수 없을 때만 다음 소스를 씁니다."
+        "title": "순서대로 사용",
+        "hint": "항상 맨 앞 소스를 먼저 쓰고, 쓸 수 없을 때만 다음으로 넘어가며 회복되면 다시 돌아옵니다."
       },
       "rotate": {
         "title": "번갈아",
@@ -24368,7 +24599,7 @@
         "hint": "할당량이 남은 구독을 먼저 써서 추가 비용이 들지 않습니다. 나머지는 표시 가격이 낮은 순서이며, 가격이 없는 소스는 뒤로 갑니다."
       },
       "drain": {
-        "title": "다 쓰고 다음으로",
+        "title": "하나를 다 쓰고 다음으로",
         "hint": "지난번 소스를 할당량이 다 떨어지거나 쓸 수 없을 때까지 계속 쓰고, 그다음 소스로 넘어갑니다. 앞의 소스가 회복돼도 되돌아가지 않습니다."
       },
       "headroom": {
@@ -24376,8 +24607,8 @@
         "hint": "남은 할당량 비율이 가장 높은 소스를 먼저 씁니다(주간 할당량이 있으면 그것을 봅니다). 할당량을 읽을 수 없는 소스는 뒤로 갑니다."
       },
       "weighted": {
-        "title": "가중치",
-        "hint": "새 작업을 각 소스의 가중치 비율대로 번갈아 배분합니다. 쓸 수 없는 소스는 이번에 빠집니다."
+        "title": "비율대로 배분",
+        "hint": "새 작업을 각 소스의 비율에 따라 번갈아 배분합니다. 쓸 수 없는 소스는 이번 차례에서 제외됩니다."
       }
     },
     "picker": {
@@ -24392,7 +24623,11 @@
       "quotaOf": "한도: {{name}}",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
-      "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다."
+      "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
+      "autoTab": "자동",
+      "routeDefault": "경로 기본",
+      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
+      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",
@@ -24415,7 +24650,7 @@
       "drainNext": "이전 소스를 다 썼거나 쓸 수 없어 이 소스로 바꿈",
       "headroom": "남은 할당량이 가장 많음",
       "headroomQuota": "할당량이 {{left}}% 남아 다른 어떤 소스보다 많음",
-      "weighted": "가중치에 따라 이번 차례",
+      "weighted": "비율에 따라 이번 차례",
       "noVision": "메시지에 이미지가 있는데 이 소스는 이미지를 볼 수 없음",
       "exceptionImage": "메시지에 이미지가 있어 이미지를 볼 수 있는 소스 중에서 선택",
       "exceptionImageFallback": "메시지에 이미지가 있지만 이미지를 볼 수 있는 소스가 없어 평소대로 선택",
@@ -24457,7 +24692,7 @@
       "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
-      "weightHint": "가중치 배분일 때 가중치가 클수록 새 작업을 더 많이 받습니다. 1–1000.",
+      "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",
       "sources": "쓸 수 있는 소스",
       "sourcesEmpty": "서로 다른 모델을 함께 넣을 수 있습니다 · 실제로 쓴 모델은 작업에 표시됩니다 · 아래에서 연결된 모델 추가",
       "sourcesEmptyMerged": "아직 소스가 없습니다. 아래에서 연결된 제공자를 추가하세요.",

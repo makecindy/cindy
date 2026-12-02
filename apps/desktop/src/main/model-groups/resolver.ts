@@ -15,8 +15,8 @@ import {
   expandMergedSources,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
-  modelGroupEffortChain,
   modelGroupWeight,
+  resolveModelGroupCandidateEffort,
   type ModelGroupAppliedException,
   type ModelGroupCandidate,
   type ModelGroupResolveRequest,
@@ -53,6 +53,11 @@ export interface ModelGroupLocalAccountFact {
   payAsYouGo?: boolean;
 }
 
+export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  scopedTo?: string | null;
+  models?: readonly string[];
+}
+
 export interface ModelGroupResolverDeps {
   billingUnavailable?(providerId: string): boolean;
   config(): ModelGroupsConfig;
@@ -78,7 +83,7 @@ export interface ModelGroupResolverDeps {
    * 各订阅来源当前的额度窗口，键是 modelGroupQuotaKey：本机的按供应商连接 ID，别的电脑上的再加那台的设备 id。
    * 本机连接的额度不会拿去给别的电脑上同 ID 的连接用。
    */
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>>;
   /**
    * 本机近 14 天用量画像（纯内存读，绝不上传）：
    * 正式选路时同步 0ms 返回；仅 dryRun（「试一下」）冷启动时允许短等预热。
@@ -92,7 +97,7 @@ export interface ModelGroupResolverDeps {
    * 本机多账号订阅池里单个账号此刻的事实（由拆平后的扁平候选使用）：
    * 是否可用（已登录、未暂停、支持此模型）以及给用户看的账号显示名。
    */
-  localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind): ModelGroupLocalAccountFact | null;
+  localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null;
   /** Unqualified local sources use their own connection's current health. */
   localCandidateAvailable?(view: ProviderView, agent: AgentKind): boolean;
   /**
@@ -379,9 +384,17 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const engine = key && engineList ? engineList.find((item) => item.key === key) : undefined;
         const modelEntry = engine?.models.find((item) => item.id === candidate.model);
         const modelName = modelEntry?.displayName ?? candidate.model;
-        const sourceName = engine?.name ?? candidate.providerId;
-        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId))
-          ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+        const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
+          ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
+          : null;
+        const baseSourceName = engine?.name ?? candidate.providerId;
+        const sourceName = accountFact?.label && accountFact.label !== baseSourceName
+          ? `${baseSourceName} · ${accountFact.label}`
+          : baseSourceName;
+        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
+          ?.filter((window) => window.models !== undefined
+            ? window.models.includes(candidate.model)
+            : !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
           .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
         const locationAllowed = !agentDeviceId
           || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
@@ -396,10 +409,14 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed
+          && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+        const sourceRunning = candidate.accountId
+          ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
+          : running;
+        const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const effort = available
-          ? modelGroupEffortChain(route, candidate, context)
-            .find((value) => isPluginEngineEffort(value) && !!modelEntry?.efforts?.includes(value))
+          ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
           : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = detail?.imageInput === true;
@@ -410,7 +427,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           sourceName,
           windows: windows && windows.length > 0 ? windows : null,
           ...(needsPrice ? { price: null } : {}),
-          ...(running > 0 ? { running } : {}),
+          ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
           acceptsImage,
         };
       }
@@ -473,9 +490,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       return {
         available,
         ...(() => {
+          const supportedEfforts = available
+            ? (model?.efforts ?? []).filter((value) =>
+                isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents),
+              )
+            : [];
           const effort = available
-            ? modelGroupEffortChain(route, candidate, context)
-              .find((value) => isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents))
+            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;
           return effort ? { effort } : {};
         })(),

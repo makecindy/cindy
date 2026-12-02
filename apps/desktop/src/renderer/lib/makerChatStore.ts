@@ -891,6 +891,7 @@ export interface AgentStatus {
   /** Model-picker metadata is replaceable until a runtime snapshot arrives. */
   contextWindowFromRuntime?: boolean;
   isRunning: boolean;
+  manualCompact?: boolean;
   startedAt: number | null;
   /**
    * Start clock of the turn that is current. Written to that turn's own
@@ -1092,6 +1093,8 @@ export interface PendingIssueConfirm {
  */
 export interface PendingGhostGrantConfirm {
   requestId: string;
+  /** 远程提交等待宿主回执期间锁定按钮，避免丢失回执前过早移除卡片。 */
+  submitting?: boolean;
   ghostId: string;
   ghostName: string;
   /**
@@ -2421,6 +2424,7 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
     state.pendingIssueConfirm !== null ||
     state.pendingRenameSessionsConfirm !== null ||
     state.pendingGhostGrantConfirm !== null ||
+    state.pendingGhostGrantConfirmQueue.length > 0 ||
     state.pendingRemoteDesktopConfirmation !== null ||
     state.pendingRemoteDesktopConfirmationQueue.length > 0 ||
     state.queueAbortPending ||
@@ -2954,6 +2958,8 @@ export interface SessionChatState {
   pendingRenameSessionsConfirm: PendingRenameSessionsConfirm | null;
   /** ghost_grant_confirm: ghost_call 过户 workdir 外文件的确认卡片; null when none. */
   pendingGhostGrantConfirm: PendingGhostGrantConfirm | null;
+  /** 同一会话内其余待确认的 ghost_grant_confirm，按首次收到顺序等待展示。 */
+  pendingGhostGrantConfirmQueue: PendingGhostGrantConfirm[];
   /** Device Link 控制端上的 Desktop-only 只读确认提示; null when none. */
   pendingRemoteDesktopConfirmation: PendingRemoteDesktopConfirmation | null;
   /** 同一会话内其余 Desktop-only 只读确认，按首次收到顺序等待展示。 */
@@ -3265,6 +3271,7 @@ function createInitialState(): SessionChatState {
     pendingInputHandoff: null,
     pendingRenameSessionsConfirm: null,
     pendingGhostGrantConfirm: null,
+    pendingGhostGrantConfirmQueue: [],
     pendingRemoteDesktopConfirmation: null,
     pendingRemoteDesktopConfirmationQueue: [],
     planViewerState: 'expanded',
@@ -3357,6 +3364,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingInputHandoff: null,
   pendingRenameSessionsConfirm: null,
   pendingGhostGrantConfirm: null,
+  pendingGhostGrantConfirmQueue: [],
   pendingRemoteDesktopConfirmation: null,
   pendingRemoteDesktopConfirmationQueue: [],
   planViewerState: 'expanded',
@@ -3979,6 +3987,7 @@ function _isSessionBusy(sessionId: string, s: SessionChatState): boolean {
     s.pendingInputHandoff ||
     s.pendingRenameSessionsConfirm ||
     s.pendingGhostGrantConfirm ||
+    s.pendingGhostGrantConfirmQueue.length > 0 ||
     s.pendingRemoteDesktopConfirmation ||
     s.pendingRemoteDesktopConfirmationQueue.length > 0
   );
@@ -7351,6 +7360,7 @@ export function handleStreamEvent(
         pendingIssueConfirm: null,
         pendingRenameSessionsConfirm: null,
         pendingGhostGrantConfirm: null,
+        pendingGhostGrantConfirmQueue: [],
         pendingRemoteDesktopConfirmation: null,
         pendingRemoteDesktopConfirmationQueue: [],
         lastStopWasPrivateReply: (incomingMeta ?? state.lastAgentMeta)?.botPrivateReply === true,
@@ -7548,6 +7558,7 @@ export function handleStreamEvent(
         pendingIssueConfirm: null,
         pendingRenameSessionsConfirm: null,
         pendingGhostGrantConfirm: null,
+        pendingGhostGrantConfirmQueue: [],
         pendingRemoteDesktopConfirmation: null,
         pendingRemoteDesktopConfirmationQueue: [],
         // 失败的群专线回合同样由群聊承接,终态 error 也要保留这份归属。
@@ -7656,8 +7667,21 @@ export function handleStreamEvent(
         return { ...state, pendingRenameSessionsConfirm: null };
       }
       if (state.pendingGhostGrantConfirm?.requestId === data.requestId) {
-        // ghost 过户确认卡被 main 兜底关闭(超时/会话清理),ephemeral 无落库,直接清。
-        return { ...state, pendingGhostGrantConfirm: null };
+        // ghost 过户确认卡被 main 兜底关闭(超时/会话清理),ephemeral 无落库,按队列推进下一张。
+        const [next = null, ...remaining] = state.pendingGhostGrantConfirmQueue;
+        return {
+          ...state,
+          pendingGhostGrantConfirm: next,
+          pendingGhostGrantConfirmQueue: remaining,
+        };
+      }
+      if (state.pendingGhostGrantConfirmQueue.some((item) => item.requestId === data.requestId)) {
+        return {
+          ...state,
+          pendingGhostGrantConfirmQueue: state.pendingGhostGrantConfirmQueue.filter(
+            (item) => item.requestId !== data.requestId,
+          ),
+        };
       }
       if (state.pendingRemoteDesktopConfirmation?.requestId === data.requestId) {
         const [next = null, ...remaining] = state.pendingRemoteDesktopConfirmationQueue;
@@ -8021,6 +8045,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     !state.pendingIssueConfirm &&
     !state.pendingRenameSessionsConfirm &&
     !state.pendingGhostGrantConfirm &&
+    state.pendingGhostGrantConfirmQueue.length === 0 &&
     !state.pendingRemoteDesktopConfirmation &&
     state.pendingRemoteDesktopConfirmationQueue.length === 0 &&
     !state.messages.some((m) => m.isStreaming) &&
@@ -8093,6 +8118,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     pendingInputHandoff: null,
     pendingRenameSessionsConfirm: null,
     pendingGhostGrantConfirm: null,
+    pendingGhostGrantConfirmQueue: [],
     pendingRemoteDesktopConfirmation: null,
     pendingRemoteDesktopConfirmationQueue: [],
     queueAbortPending: false,
@@ -8386,6 +8412,7 @@ function handleStatusUpdate(
       contextWindow: cw,
       contextWindowFromRuntime: hasContextSnapshot || state.agentStatus.contextWindowFromRuntime,
       isRunning: update.isRunning,
+      ...(update.isRunning && update.manualCompact === true ? { manualCompact: true } : {}),
       startedAt,
       lastStartedAt,
       ...mergeLiveGenerationStatus(isTurnStart, update, state.agentStatus),
@@ -9727,11 +9754,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         };
         const current = s.pendingRemoteDesktopConfirmation;
         if (!current) {
+          const withoutSameGrant = removePendingGhostGrantConfirm(s, request.requestId);
           return {
-            ...s,
+            ...withoutSameGrant,
             pendingIssueConfirm: s.pendingIssueConfirm?.requestId === request.requestId ? null : s.pendingIssueConfirm,
             pendingRenameSessionsConfirm: null,
-            pendingGhostGrantConfirm: null,
             pendingRemoteDesktopConfirmation: confirmation,
           };
         }
@@ -9943,15 +9970,73 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     if (request.kind === 'ghost_grant_confirm') {
-      // ephemeral 卡片(同 permission 语义,无 persistId 不落库),直接写 state。
+      // ephemeral 卡片(同 permission 语义,无 persistId 不落库),按首次收到顺序排队,不冲掉并存确认。
       const parsed = parseGhostGrantConfirmRequest(request);
       if (!parsed) return;
-      setState(sessionId, (s) => ({
-        ...s,
-        pendingGhostGrantConfirm: parsed,
-        pendingRemoteDesktopConfirmation: null,
-        pendingRemoteDesktopConfirmationQueue: [],
-      }));
+      setState(sessionId, (s) => {
+        // 如果离线补发曾把同一 requestId 先投影为只读占位，升级为可交互卡时清掉同 ID 占位，保留其它确认。
+        const nextRemoteQueue = s.pendingRemoteDesktopConfirmationQueue.filter(
+          (item) => item.requestId !== parsed.requestId,
+        );
+        const nextRemoteCurrent =
+          s.pendingRemoteDesktopConfirmation?.requestId === parsed.requestId
+            ? (nextRemoteQueue.shift() ?? null)
+            : s.pendingRemoteDesktopConfirmation;
+        const base =
+          nextRemoteCurrent !== s.pendingRemoteDesktopConfirmation ||
+          nextRemoteQueue.length !== s.pendingRemoteDesktopConfirmationQueue.length
+            ? {
+                ...s,
+                pendingRemoteDesktopConfirmation: nextRemoteCurrent,
+                pendingRemoteDesktopConfirmationQueue: nextRemoteQueue,
+              }
+            : s;
+        const mergeGrant = (
+          existing: PendingGhostGrantConfirm,
+          incoming: PendingGhostGrantConfirm,
+        ): PendingGhostGrantConfirm => {
+          const previewByKey = new Map<string, string>();
+          for (const item of existing.items) {
+            if (item.previewDataUrl) {
+              previewByKey.set(`${item.absPath}\0${item.name}\0${item.size}`, item.previewDataUrl);
+            }
+          }
+          return {
+            ...incoming,
+            submitting: existing.submitting,
+            items:
+              previewByKey.size === 0
+                ? incoming.items
+                : incoming.items.map((item) => {
+                    if (item.previewDataUrl) return item;
+                    const preserved = previewByKey.get(`${item.absPath}\0${item.name}\0${item.size}`);
+                    return preserved ? { ...item, previewDataUrl: preserved } : item;
+                  }),
+          };
+        };
+        const current = base.pendingGhostGrantConfirm;
+        if (!current) {
+          return { ...base, pendingGhostGrantConfirm: parsed };
+        }
+        if (current.requestId === parsed.requestId) {
+          return {
+            ...base,
+            pendingGhostGrantConfirm: mergeGrant(current, parsed),
+          };
+        }
+        const queuedIndex = base.pendingGhostGrantConfirmQueue.findIndex(
+          (queued) => queued.requestId === parsed.requestId,
+        );
+        if (queuedIndex >= 0) {
+          const nextQueue = base.pendingGhostGrantConfirmQueue.slice();
+          nextQueue[queuedIndex] = mergeGrant(nextQueue[queuedIndex], parsed);
+          return { ...base, pendingGhostGrantConfirmQueue: nextQueue };
+        }
+        return {
+          ...base,
+          pendingGhostGrantConfirmQueue: [...base.pendingGhostGrantConfirmQueue, parsed],
+        };
+      });
       return;
     }
   };
@@ -12048,6 +12133,7 @@ function reconcilePendingInteractions(
       const authoritativePlanIds = new Set<string>();
       const authoritativeRemoteDesktopConfirmationIds = new Set<string>();
       const authoritativeIssueConfirmIds = new Set<string>();
+      const authoritativeGhostGrantConfirmIds = new Set<string>();
       const authoritativeInputHandoffIds = new Set<string>();
       for (const item of list) {
         const request = item?.request;
@@ -12079,6 +12165,11 @@ function reconcilePendingInteractions(
         ) {
           if (request.kind === 'issue_confirm' && remoteInteractionHandling({ request }) === 'resolvable') {
             authoritativeIssueConfirmIds.add(request.requestId);
+          } else if (
+            request.kind === 'ghost_grant_confirm' &&
+            remoteInteractionHandling({ request }) === 'resolvable'
+          ) {
+            authoritativeGhostGrantConfirmIds.add(request.requestId);
           } else {
             authoritativeRemoteDesktopConfirmationIds.add(request.requestId);
           }
@@ -12143,6 +12234,28 @@ function reconcilePendingInteractions(
         const nextIssueConfirm = (stickyDeviceAtStart || interactionOriginAtStart) &&
           state.pendingIssueConfirm && !authoritativeIssueConfirmIds.has(state.pendingIssueConfirm.requestId)
           ? null : state.pendingIssueConfirm;
+        const nextGhostGrantConfirm =
+          stickyDeviceAtStart || interactionOriginAtStart
+            ? state.pendingGhostGrantConfirm &&
+              authoritativeGhostGrantConfirmIds.has(state.pendingGhostGrantConfirm.requestId)
+              ? state.pendingGhostGrantConfirm
+              : null
+            : state.pendingGhostGrantConfirm;
+        const nextGhostGrantConfirmQueue =
+          stickyDeviceAtStart || interactionOriginAtStart
+            ? state.pendingGhostGrantConfirmQueue.filter((grant) =>
+                authoritativeGhostGrantConfirmIds.has(grant.requestId),
+              )
+            : state.pendingGhostGrantConfirmQueue;
+        const [promotedGhostGrantConfirm = null, ...remainingGhostGrantConfirms] =
+          nextGhostGrantConfirm
+            ? [nextGhostGrantConfirm, ...nextGhostGrantConfirmQueue]
+            : nextGhostGrantConfirmQueue;
+        const ghostGrantQueueChanged =
+          remainingGhostGrantConfirms.length !== state.pendingGhostGrantConfirmQueue.length ||
+          remainingGhostGrantConfirms.some(
+            (grant, index) => grant !== state.pendingGhostGrantConfirmQueue[index],
+          );
         const nextRemoteDesktopConfirmation =
           stickyDeviceAtStart || interactionOriginAtStart
             ? state.pendingRemoteDesktopConfirmation &&
@@ -12181,6 +12294,8 @@ function reconcilePendingInteractions(
           nextPermission === state.pendingPermission &&
           nextInputHandoff === state.pendingInputHandoff &&
           nextIssueConfirm === state.pendingIssueConfirm &&
+          promotedGhostGrantConfirm === state.pendingGhostGrantConfirm &&
+          !ghostGrantQueueChanged &&
           nextCommand === state.pluginSetupCommandInFlight &&
           promotedRemoteDesktopConfirmation === state.pendingRemoteDesktopConfirmation &&
           !remoteQueueChanged
@@ -12201,6 +12316,8 @@ function reconcilePendingInteractions(
           pendingAppPermissions: appPermissions,
           pendingInputHandoff: nextInputHandoff,
           pendingIssueConfirm: nextIssueConfirm,
+          pendingGhostGrantConfirm: promotedGhostGrantConfirm,
+          pendingGhostGrantConfirmQueue: remainingGhostGrantConfirms,
           pendingPluginSetup: nextCurrent,
           pendingPluginSetupQueue: survivingQueue,
           pluginSetupViewerState: currentChanged ? 'expanded' : state.pluginSetupViewerState,
@@ -18664,6 +18781,8 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       parkedProtectedAsks: undefined,
       pendingPlanReview: null,
       pendingIssueConfirm: null,
+      pendingGhostGrantConfirm: null,
+      pendingGhostGrantConfirmQueue: [],
       pendingInputHandoff: null,
       pendingRemoteDesktopConfirmation: null,
       pendingRemoteDesktopConfirmationQueue: [],
@@ -18919,6 +19038,7 @@ function submitQuestionDecision(
       // A winning dismissal from another window/Stop remains authoritative.
       if (state?.pendingAskUser?.requestId !== requestId &&
         state?.pendingIssueConfirm?.requestId !== requestId &&
+        state?.pendingGhostGrantConfirm?.requestId !== requestId &&
         state?.pendingPlanReview?.requestId !== requestId) return;
       log.warn('Question decision receipt unavailable', error);
       // A rejection may mean either an ended request or paused execution.
@@ -18939,6 +19059,7 @@ function submitQuestionDecision(
       const current = sessions.get(sessionId);
       if (current?.pendingAskUser?.requestId !== requestId &&
         current?.pendingIssueConfirm?.requestId !== requestId &&
+        current?.pendingGhostGrantConfirm?.requestId !== requestId &&
         current?.pendingPlanReview?.requestId !== requestId) return;
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     } finally {
@@ -19692,26 +19813,77 @@ function parseGhostGrantConfirmRequest(request: {
   };
 }
 
+function removePendingGhostGrantConfirm(
+  state: SessionChatState,
+  requestId: string,
+): SessionChatState {
+  if (state.pendingGhostGrantConfirm?.requestId === requestId) {
+    const [next = null, ...remaining] = state.pendingGhostGrantConfirmQueue;
+    return {
+      ...state,
+      pendingGhostGrantConfirm: next,
+      pendingGhostGrantConfirmQueue: remaining,
+    };
+  }
+  if (state.pendingGhostGrantConfirmQueue.some((item) => item.requestId === requestId)) {
+    return {
+      ...state,
+      pendingGhostGrantConfirmQueue: state.pendingGhostGrantConfirmQueue.filter(
+        (item) => item.requestId !== requestId,
+      ),
+    };
+  }
+  return state;
+}
+
 /**
- * ghost_grant_confirm: 把过户确认结果回给 main(GhostGrantConfirmBridge)并清
- * pendingGhostGrantConfirm。confirmed=true 表示用户允许本次过户(按本次请求
- * 的文件清单整批生效,不可部分勾选——与 attachments 整批语义一致)。
+ * ghost_grant_confirm: 把过户确认结果回给 main(GhostGrantConfirmBridge)并按队列
+ * 推进下一张卡片。远程会话走 submitQuestionDecision 等宿主回执，失败时对账不丢卡。
+ * confirmed=true 表示用户允许本次过户(按本次请求的文件清单整批生效,不可部分勾选——
+ * 与 attachments 整批语义一致)。
  */
 function respondToGhostGrantConfirm(
   sessionId: string,
+  requestId: string,
   result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
 ): void {
-  if (!sessionId) return;
+  if (!sessionId || !requestId) return;
   const state = getOrCreateState(sessionId);
-  if (!state.pendingGhostGrantConfirm) return;
+  if (
+    state.pendingGhostGrantConfirm?.requestId !== requestId ||
+    state.pendingGhostGrantConfirm.submitting
+  ) {
+    return;
+  }
 
-  const { requestId } = state.pendingGhostGrantConfirm;
+  const device = getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId);
+  if (device) {
+    const setSubmitting = (submitting: boolean) =>
+      setState(sessionId, (current) =>
+        current.pendingGhostGrantConfirm?.requestId === requestId
+          ? {
+              ...current,
+              pendingGhostGrantConfirm: { ...current.pendingGhostGrantConfirm, submitting },
+            }
+          : current,
+      );
+    setSubmitting(true);
+    submitQuestionDecision(
+      sessionId,
+      requestId,
+      { kind: 'ghost_grant_confirm', ...result },
+      () => setState(sessionId, (current) => removePendingGhostGrantConfirm(current, requestId)),
+      device,
+      () => setSubmitting(false),
+    );
+    return;
+  }
+
   bumpInteractionReconcileEpoch(sessionId);
-
-  setState(sessionId, (s) => ({ ...s, pendingGhostGrantConfirm: null }));
+  setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId));
 
   makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
+    .resolveInteraction(requestId, { kind: 'ghost_grant_confirm', ...result })
     .catch((err) => log.error('Failed to respond to ghost grant confirm:', err));
 }
 

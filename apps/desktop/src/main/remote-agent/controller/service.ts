@@ -251,7 +251,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
   // 闲置多久可以让出按那台主人设置的闲置收回时长(打开前与主动让出前从 caps 读)。
   const pools = new Map<string, RemoteConnectionPool>();
   const directTasks = new Map<string, { target: string; agentKind: AgentKind; model: string; reused?: boolean;
-    availability?: boolean; standby?: boolean; directStatusBatch?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
+    availability?: boolean; standby?: boolean; directStatusBatch?: boolean; linkedShareExecutor?: boolean; linkedShareExecutorRequested?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
   type StandbySource = Omit<AgentNetStandbyPlacement, 'admissionId'> & { scope: string; accessEpoch: number; closeEpoch: number;
     ownerCloseEpoch: number; sourceSessionId: string; agentKind: AgentKind; model: string; wallDeadline: number; leaseDeadline: number };
   const standbySources = new Map<string, StandbySource>();
@@ -511,7 +511,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       && findReceivedShareForExecution(shareId)?.status === 'active') {
       const taskKey = `${shareId}:${sessionId}`;
       const cached = directTasks.get(taskKey);
-      if (cached && cached.accessEpoch === providerShareAccessEpoch(shareId) && cached.until > Date.now()
+      const cachedOwner = cached && !cached.linkedShareExecutor && !cached.linkedShareExecutorRequested && !cached.availability
+        && hasLinkedProviderShareGuest(shareId) ? findReceivedShare(shareId) : null;
+      const shouldUpgradeCached = Boolean(cachedOwner?.status === 'active' && (cachedOwner.hostDeviceOnline ?? cachedOwner.hostOnline));
+      if (cached && !shouldUpgradeCached && cached.accessEpoch === providerShareAccessEpoch(shareId) && cached.until > Date.now()
         && cached.wallDeadline > Date.now() && cached.leaseDeadline > performance.now() && cached.agentKind === agentKind && cached.model === opts.model) {
         try {
           // M's grant is memory-only. A process restart can invalidate it even
@@ -649,11 +652,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           const allocationStartedAt = Date.now();
           const allocationStartedMonotonic = performance.now();
           const availability = cloudAllocation;
+          const requestedLinkedExecutor = !availability && hasLinkedProviderShareGuest(shareId);
           const allocation = availability
             ? await allocateShareAvailability(shareId, sessionId, agentKind, opts.model)
             : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
               op: 'allocate', agentKind: agentKind, model: opts.model, sessionId, prepareStandby: true,
-              ...(hasLinkedProviderShareGuest(shareId) ? { linkedShareExecutor: true as const } : {}),
+              ...(requestedLinkedExecutor ? { linkedShareExecutor: true as const } : {}),
             }]);
           let row = allocation && typeof allocation === 'object'
             ? allocation as { deviceId?: unknown; generation?: unknown; directStatusBatch?: unknown; standby?: unknown;
@@ -749,6 +753,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             if (directTasks.size >= 512) directTasks.delete(directTasks.keys().next().value!);
             directTasks.set(taskKey, { target, agentKind: agentKind, model: opts.model, availability,
               directStatusBatch: row?.directStatusBatch === true,
+              ...(row.linkedShareExecutor === true ? { linkedShareExecutor: true } : {}),
+              ...(requestedLinkedExecutor ? { linkedShareExecutorRequested: true } : {}),
               accessEpoch: providerShareAccessEpoch(shareId),
               until: allocationStartedAt + 25 * 60_000,
               authorizedUntil: allocationStartedAt + 29 * 60_000,
@@ -1192,12 +1198,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         const allocationStartedAt = Date.now();
         const allocationStartedMonotonic = performance.now();
         const allocationAccessEpoch = providerShareAccessEpoch(shareId);
+        const requestedLinkedExecutor = !selectedDirectRoute?.availability && hasLinkedProviderShareGuest(shareId);
         const value = selectedDirectRoute?.availability
           ? await allocateShareAvailability(shareId, sessionId, agentKind, model)
           : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
             op: 'allocate', agentKind: agentKind, model, sessionId,
             preferredExecutorDeviceId: targetDeviceId,
-            ...(hasLinkedProviderShareGuest(shareId) ? { linkedShareExecutor: true as const } : {}),
+            ...(requestedLinkedExecutor ? { linkedShareExecutor: true as const } : {}),
           }]);
         const row = value && typeof value === 'object'
           ? value as { deviceId?: unknown; generation?: unknown; standby?: unknown; directStatusBatch?: unknown; linkedShareExecutor?: unknown } : null;
@@ -1228,6 +1235,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         updateStatusGrant(generation, row.directStatusBatch === true);
         directTasks.set(taskKey, { target, agentKind: agentKind, model, availability: selectedDirectRoute?.availability, standby: false,
           directStatusBatch: row.directStatusBatch === true,
+          ...(row.linkedShareExecutor === true ? { linkedShareExecutor: true } : {}),
+          ...(requestedLinkedExecutor ? { linkedShareExecutorRequested: true } : {}),
           accessEpoch: allocationAccessEpoch,
           until: allocationStartedAt + 25 * 60_000,
           authorizedUntil: allocationStartedAt + 29 * 60_000,

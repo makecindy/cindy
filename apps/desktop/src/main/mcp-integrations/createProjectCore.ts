@@ -24,7 +24,7 @@ export async function createProject({
   icon,
   directories,
 }: {
-  callerSessionId: string;
+  callerSessionId?: string;
   workingDir?: string;
   name?: string;
   repositoryUrl?: string;
@@ -38,7 +38,7 @@ export async function createProject({
     icon !== undefined ||
     directories !== undefined
   ) {
-    return withLocalProjectContext(callerSessionId, async ({ owner, assertCurrent }) => {
+    return withLocalProjectContext(callerSessionId, async ({ owner, assertCurrent, preSend }) => {
       assertCurrent();
       const result = await updateProjectInfo(
         {
@@ -53,7 +53,7 @@ export async function createProject({
             ...(directories !== undefined ? { directories } : {}),
           },
         },
-        { kind: 'host', assertCurrent },
+        { kind: 'host', assertCurrent, ...(preSend && { preSend }) },
       );
       if (!result.createdProjectKey?.startsWith('local:'))
         return fail('INTERNAL', 'Project creation result unavailable.');
@@ -62,16 +62,20 @@ export async function createProject({
   }
   const directory = validateLocalProjectDirectory(workingDir);
   if (!directory.ok) return directory;
-  return withLocalProjectContext(callerSessionId, async ({ client, owner, assertCurrent }) => {
+  return withLocalProjectContext(callerSessionId, async ({ client, owner, assertCurrent, preSend }) => {
     const physicalDirectory = await validateExistingLocalProjectDirectory(directory.workingDir);
     if (!physicalDirectory.ok) return physicalDirectory;
     requireCanonicalProjectDirectory(directory.workingDir, physicalDirectory.workingDir);
     assertCurrent();
-    if (!(await upsertRecentWorkdir(directory.workingDir, Date.now(), process.platform, client))) {
+    const registration = [directory.workingDir, Date.now(), process.platform, client] as const;
+    const registered = preSend
+      ? await upsertRecentWorkdir(...registration, preSend)
+      : await upsertRecentWorkdir(...registration);
+    if (!registered) {
       return fail('INTERNAL', 'Could not register the project directory.');
     }
     assertCurrent();
-    await restoreLocalProjectVisibility(directory.workingDir, owner);
+    await restoreLocalProjectVisibility(directory.workingDir, owner, assertCurrent);
     assertCurrent();
     return directory;
   });
