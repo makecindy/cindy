@@ -259,6 +259,7 @@ export interface HostModelGroupRoute {
   providerId: string;
   model: string;
   agentDeviceId?: string;
+  accountId?: string;
   effort?: string;
   fastMode?: true | 'ultrafast';
 }
@@ -287,6 +288,7 @@ export interface HostModelGroupSwitchOffer {
   providerId: string;
   model: string;
   agentDeviceId?: string;
+  accountId?: string;
   effort?: string;
   fastMode?: true | 'ultrafast';
   modelName: string;
@@ -324,6 +326,7 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
     || !model
   ) return null;
   const agentDeviceId = str(route?.agentDeviceId, 256);
+  const accountId = agentDeviceId ? '' : str(route?.accountId, 128);
   const effort = str(route?.effort, 32);
   const fastMode = fastModeOf(route?.fastMode);
   const quota = record(value.quota);
@@ -346,6 +349,7 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
       providerId,
       model,
       ...(agentDeviceId ? { agentDeviceId } : {}),
+      ...(accountId ? { accountId } : {}),
       ...(effort ? { effort } : {}),
       ...(fastMode ? { fastMode } : {}),
     },
@@ -403,6 +407,7 @@ export function parseHostModelGroupSwitchOffer(raw: unknown): HostModelGroupSwit
     return null;
   }
   const agentDeviceId = str(value.agentDeviceId, 256);
+  const accountId = agentDeviceId ? '' : str(value.accountId, 128);
   const effort = str(value.effort, 32);
   const fastMode = fastModeOf(value.fastMode);
   return {
@@ -412,6 +417,7 @@ export function parseHostModelGroupSwitchOffer(raw: unknown): HostModelGroupSwit
     providerId,
     model,
     ...(agentDeviceId ? { agentDeviceId } : {}),
+    ...(accountId ? { accountId } : {}),
     ...(effort ? { effort } : {}),
     ...(fastMode ? { fastMode } : {}),
     modelName: str(value.modelName, 256) || model,
@@ -427,6 +433,7 @@ export function useHostModelGroupSwitchOffer(
   enabled: boolean,
   maker: Pick<MakerTransport, 'getModelGroupSwitchOffer'> | null | undefined,
   refreshKey: string,
+  providerGroupExhausted = false,
 ): HostModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<HostModelGroupSwitchOffer | null>(null);
   useEffect(() => {
@@ -435,7 +442,10 @@ export function useHostModelGroupSwitchOffer(
       return;
     }
     let cancelled = false;
-    void maker.getModelGroupSwitchOffer(sessionId)
+    void maker.getModelGroupSwitchOffer(
+      sessionId,
+      providerGroupExhausted ? { providerGroupExhausted: true } : undefined,
+    )
       .then((raw) => {
         if (!cancelled) setOffer(parseHostModelGroupSwitchOffer(raw));
       })
@@ -443,7 +453,7 @@ export function useHostModelGroupSwitchOffer(
         if (!cancelled) setOffer(null);
       });
     return () => { cancelled = true; };
-  }, [enabled, sessionId, maker, refreshKey]);
+  }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted]);
   return offer;
 }
 
@@ -624,6 +634,7 @@ export function applyHostModelGroupResult(
       route: {
         agentKind: route.agentKind, providerId: route.providerId, model: route.model,
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+        ...(!route.agentDeviceId && route.accountId ? { accountId: route.accountId } : {}),
       },
       ...(options?.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
       ...(options?.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),

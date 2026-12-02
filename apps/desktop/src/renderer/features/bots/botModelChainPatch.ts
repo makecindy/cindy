@@ -5,6 +5,15 @@
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { BotCapabilities } from './botStore';
 
+/** Only the fields owned by a model selection belong in a partial profile update. */
+export function modelSelectionPatch(previous: BotCapabilities, next: BotCapabilities) {
+  const { modelChain, modelChainOverride, modelOverride, harness, model, providerId, effort, fastMode } = next;
+  return {
+    modelChain, modelChainOverride, modelOverride, harness, model, providerId, effort, fastMode,
+    ...(previous.agentDeviceId != null || next.agentDeviceId != null ? { agentDeviceId: next.agentDeviceId ?? null } : {}),
+  };
+}
+
 function scalarMirror(primary: BotModelRoute) {
   // `modelGroup` 只存在 modelChain / modelChainOverride 的路由项里，不泄漏到 capabilities 顶层(远程白名单会拒)。
   const { modelGroup: _group, ...scalar } = primary;
