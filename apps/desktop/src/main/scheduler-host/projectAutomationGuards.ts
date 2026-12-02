@@ -90,6 +90,10 @@ function readBoundedUtf8(targetPath: string): 'missing' | 'unreadable' | { text:
   }
 }
 
+function normalizeProjectKey(physicalDir: string): string {
+  return process.platform === 'win32' ? physicalDir.toLowerCase() : physicalDir;
+}
+
 function parseGuardsText(text: string): Record<string, { pendingDelete: Set<string>; restoreBlocked: Set<string> }> | null {
   let raw: unknown;
   try {
@@ -106,7 +110,14 @@ function parseGuardsText(text: string): Record<string, { pendingDelete: Set<stri
     const restoreBlocked = parseIdArray(entry.restoreBlocked);
     if (!pendingDelete || !restoreBlocked) return null;
     if (pendingDelete.size > 0 || restoreBlocked.size > 0) {
-      projects[dir] = { pendingDelete, restoreBlocked };
+      const key = normalizeProjectKey(dir);
+      const existing = projects[key];
+      if (existing) {
+        for (const id of pendingDelete) existing.pendingDelete.add(id);
+        for (const id of restoreBlocked) existing.restoreBlocked.add(id);
+      } else {
+        projects[key] = { pendingDelete, restoreBlocked };
+      }
     }
   }
   return projects;
@@ -182,7 +193,7 @@ export function createProjectAutomationGuardStore(
     };
     return {
       readProject(physicalDir) {
-        const entry = memory.get(physicalDir);
+        const entry = memory.get(normalizeProjectKey(physicalDir));
         return {
           status: 'ready',
           pendingDelete: new Set(entry?.pendingDelete),
@@ -201,27 +212,29 @@ export function createProjectAutomationGuardStore(
       },
       async addPendingDelete(physicalDir, configId, assertCurrent) {
         assertCurrent?.();
-        getOrCreate(physicalDir).pendingDelete.add(configId);
+        getOrCreate(normalizeProjectKey(physicalDir)).pendingDelete.add(configId);
       },
       async addRestoreBlocked(physicalDir, configId, assertCurrent) {
         assertCurrent?.();
-        getOrCreate(physicalDir).restoreBlocked.add(configId);
+        getOrCreate(normalizeProjectKey(physicalDir)).restoreBlocked.add(configId);
       },
       async clearConfig(physicalDir, configId) {
-        const entry = memory.get(physicalDir);
+        const key = normalizeProjectKey(physicalDir);
+        const entry = memory.get(key);
         if (!entry) return;
         entry.pendingDelete.delete(configId);
         entry.restoreBlocked.delete(configId);
-        prune(physicalDir);
+        prune(key);
       },
       async clearPendingDeletes(physicalDir, configIds) {
-        const entry = memory.get(physicalDir);
+        const key = normalizeProjectKey(physicalDir);
+        const entry = memory.get(key);
         if (!entry) return;
         for (const id of configIds) entry.pendingDelete.delete(id);
-        prune(physicalDir);
+        prune(key);
       },
       async clearProject(physicalDir) {
-        memory.delete(physicalDir);
+        memory.delete(normalizeProjectKey(physicalDir));
       },
     };
   }
@@ -232,6 +245,7 @@ export function createProjectAutomationGuardStore(
     assertCurrent?: () => void,
   ): Promise<void> {
     assertCurrent?.();
+    const projectKey = normalizeProjectKey(physicalDir);
     const file = config!.filePath();
     const scope = config!.scopeKey?.();
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -250,16 +264,16 @@ export function createProjectAutomationGuardStore(
         if (current.status === 'unreadable') {
           throw createGuardError('PROJECT_AUTOMATION_GUARDS_UNREADABLE', 'Project automation guard file is unreadable');
         }
-        const entry = current.projects[physicalDir] ?? {
+        const entry = current.projects[projectKey] ?? {
           pendingDelete: new Set<string>(),
           restoreBlocked: new Set<string>(),
         };
         const changed = updater(entry);
         if (!changed && !current.recoveredFromBackup) return;
         if (entry.pendingDelete.size > 0 || entry.restoreBlocked.size > 0) {
-          current.projects[physicalDir] = entry;
+          current.projects[projectKey] = entry;
         } else {
-          delete current.projects[physicalDir];
+          delete current.projects[projectKey];
         }
         const nextFile = serializeProjects(current.projects);
         const serialized = nextFile ? `${JSON.stringify(nextFile, null, 2)}\n` : null;
@@ -281,7 +295,7 @@ export function createProjectAutomationGuardStore(
     readProject(physicalDir) {
       const current = readGuardsFile(config.filePath());
       if (current.status === 'unreadable') return { status: 'unreadable' };
-      const entry = current.projects[physicalDir];
+      const entry = current.projects[normalizeProjectKey(physicalDir)];
       return {
         status: 'ready',
         pendingDelete: new Set(entry?.pendingDelete),
@@ -318,8 +332,9 @@ export function createProjectAutomationGuardStore(
       // Fast path when no file exists and no guard is recorded: avoid creating a lock file unnecessarily.
       const quick = readGuardsFile(config.filePath());
       if (quick.status === 'missing') return;
+      const key = normalizeProjectKey(physicalDir);
       if (quick.status === 'ready' && !quick.recoveredFromBackup) {
-        const entry = quick.projects[physicalDir];
+        const entry = quick.projects[key];
         if (!entry || (!entry.pendingDelete.has(configId) && !entry.restoreBlocked.has(configId))) return;
       }
       await mutate(physicalDir, (entry) => {
@@ -342,7 +357,7 @@ export function createProjectAutomationGuardStore(
     async clearProject(physicalDir) {
       const quick = readGuardsFile(config.filePath());
       if (quick.status === 'missing') return;
-      if (quick.status === 'ready' && !quick.recoveredFromBackup && !quick.projects[physicalDir]) return;
+      if (quick.status === 'ready' && !quick.recoveredFromBackup && !quick.projects[normalizeProjectKey(physicalDir)]) return;
       await mutate(physicalDir, (entry) => {
         if (entry.pendingDelete.size === 0 && entry.restoreBlocked.size === 0) return false;
         entry.pendingDelete.clear();
