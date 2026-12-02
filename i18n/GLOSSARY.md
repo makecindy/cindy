@@ -636,7 +636,7 @@ Irreversible group termination, distinct from archive, leave and personal list r
 
 ### Group Cindy
 
-每个服务器群自带的那位 Cindy 成员（docs/product-rules/bot-group-chat.md 第 9 节，2026-11-12）：谁 @ 它就在谁自己的电脑上替他做事，不属于任何人，也不是个人伙伴。名字各语言都叫 Cindy，群管理开关与说明里用这个称呼；不叫「群助手」「群伙伴」「默认伙伴」。先登记为 proposed，等 UI 走查后再定。
+每个服务器群自带的那位 Cindy 成员（docs/product-rules/bot-group-chat.md 第 9 节，2026-11-12）：谁 @ 它就在谁自己的电脑上替他做事，不属于任何人，也不是个人伙伴。名字各语言都叫 Cindy，群管理开关与说明里用「群里的 Cindy」。点名列表行尾的角色标签用「群伙伴」（Group buddy），个人伙伴用「伙伴」。先登记为 proposed，等 UI 走查后再定。
 
 ### Main Chat
 
