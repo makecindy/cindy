@@ -9804,12 +9804,12 @@
         "cancel": "취소"
       },
       "library": {
-        "title": "영구 라이브러리",
+        "title": "플러그인 저장 공간",
         "loading": "라이브러리 정보를 불러오는 중…",
         "loadFailed": "라이브러리 정보를 불러오지 못했습니다",
         "refresh": "새로고침",
         "locationLabel": "저장 위치",
-        "locationDefault": "Cindy 관리 위치(시스템 데이터 폴더)",
+        "locationDefault": "Cindy 기본 저장 위치",
         "locationCustomPrefix": "사용자 지정:",
         "usageLabel": "사용량",
         "filesUnit": "개 파일",
@@ -9836,7 +9836,7 @@
         "cloudWarningTitle": "클라우드 동기화 폴더 알림",
         "cloudWarningProceed": "그래도 이 위치 사용",
         "cloudWarningToast": "클라우드 동기화 폴더를 사용 중입니다. 동기화로 데이터베이스 파일이 손상될 수 있으니 조속히 위치를 변경하세요.",
-        "deleteData": "작업 데이터 삭제…",
+        "deleteData": "저장된 데이터 삭제…",
         "deleteBusy": "삭제 중…",
         "deleteConfirmTitle": "이 플러그인의 모든 작업 데이터를 삭제할까요?",
         "deleteConfirmDescription": "이 작업은 플러그인 제거와 별개의 작업입니다. 삭제된 데이터는 휴지통으로 옮겨져 30일간 보관된 후 완전히 삭제됩니다. 제거 또는 재설치로는 이 데이터가 영향을 받지 않습니다.",

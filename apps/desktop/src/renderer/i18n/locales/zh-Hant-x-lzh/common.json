@@ -9790,12 +9790,12 @@
         "cancel": "罷"
       },
       "library": {
-        "title": "久藏之庫",
+        "title": "法器儲藏",
         "loading": "方讀庫之資訊…",
         "loadFailed": "庫之資訊讀取未成",
         "refresh": "重整",
         "locationLabel": "存放之處",
-        "locationDefault": "Cindy 所管之處(系統資料目錄)",
+        "locationDefault": "Cindy 默置之處",
         "locationCustomPrefix": "自擬：",
         "usageLabel": "所佔",
         "filesUnit": "卷",
@@ -9822,7 +9822,7 @@
         "cloudWarningTitle": "雲端同步目錄之警",
         "cloudWarningProceed": "仍用此處",
         "cloudWarningToast": "已用雲端同步目錄；資料庫檔案或因同步遭改寫，宜速易其處",
-        "deleteData": "刪作品資料…",
+        "deleteData": "刪所儲之資料…",
         "deleteBusy": "方刪…",
         "deleteConfirmTitle": "刪此法器之全部作品資料乎？",
         "deleteConfirmDescription": "此與卸除法器為兩事。刪之則資料移入回收站，留存 30 天，期滿徹底清除；卸除或重納法器，皆不影響此等資料。",

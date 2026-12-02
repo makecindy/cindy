@@ -19,14 +19,12 @@ import { Button } from '@/components/ui/button';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
-import { cn } from '@/lib/utils';
+import { SettingsCard } from '@/components/ui/settings-rows';
 import type { PluginBackgroundTask } from '../../../shared/pluginTasks';
 import { PluginLimitedList } from './PluginPermissionList';
 
 const SECTION_CLASS = 'mt-10';
 const HEADING_CLASS = 'text-18 font-medium leading-[1.444] text-[var(--text-primary)]';
-const SURFACE_CLASS =
-  'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 
 export interface PluginBackgroundTasksSectionProps {
   ghostId: string;
@@ -89,19 +87,22 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
         <h2 id="ghost-background-tasks-title" className={HEADING_CLASS}>
           {t('settings.ghosts.backgroundTasks.title')}
         </h2>
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          tone="quiet"
+          size="sm"
+          className="w-7 p-0"
           onClick={() => void refresh()}
           aria-label={t('settings.ghosts.backgroundTasks.refresh')}
-          className="shrink-0 rounded-lg p-1 text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           <RefreshCw size={14} aria-hidden="true" />
-        </button>
+        </Button>
       </div>
-      <p className="mt-1 max-w-[760px] text-13 leading-5 text-[var(--text-secondary)]">
+      <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
         {t('settings.ghosts.backgroundTasks.description')}
       </p>
-      <div className={cn(SURFACE_CLASS, 'mt-4 max-w-[760px] rounded-xl')}>
+      <SettingsCard className="mt-4">
         {loadFailed ? (
           <p className="px-5 py-4 text-13 leading-5 text-[var(--warning-fg)]">
             {t('settings.ghosts.backgroundTasks.loadFailed')}
@@ -155,7 +156,7 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
               </li>
             )} />
         )}
-      </div>
+      </SettingsCard>
     </section>
   );
 }

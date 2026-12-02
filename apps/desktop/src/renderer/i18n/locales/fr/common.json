@@ -9926,12 +9926,12 @@
         "cancel": "Annuler"
       },
       "library": {
-        "title": "Bibliothèque persistante",
+        "title": "Stockage du module",
         "loading": "Chargement des informations de la bibliothèque…",
         "loadFailed": "Échec du chargement des informations de la bibliothèque",
         "refresh": "Actualiser",
         "locationLabel": "Emplacement de stockage",
-        "locationDefault": "Emplacement géré par Cindy (dossier de données du système)",
+        "locationDefault": "Emplacement par défaut de Cindy",
         "locationCustomPrefix": "Personnalisé :",
         "usageLabel": "Espace utilisé",
         "filesUnit": "fichiers",
@@ -9958,7 +9958,7 @@
         "cloudWarningTitle": "Rappel : dossier synchronisé dans le cloud",
         "cloudWarningProceed": "Utiliser cet emplacement quand même",
         "cloudWarningToast": "Un dossier synchronisé dans le cloud est utilisé ; la synchronisation peut corrompre les fichiers de base de données. Envisagez de changer rapidement d'emplacement.",
-        "deleteData": "Supprimer les données de travail…",
+        "deleteData": "Supprimer les données stockées…",
         "deleteBusy": "Suppression…",
         "deleteConfirmTitle": "Supprimer toutes les données de travail de ce plugin ?",
         "deleteConfirmDescription": "Cette opération est distincte de la désinstallation du plugin. Les données supprimées sont déplacées vers un dossier corbeille et conservées 30 jours, puis supprimées définitivement. Désinstaller ou réinstaller le plugin n'affecte pas ces données.",
