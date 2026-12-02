@@ -559,8 +559,8 @@ interface Run {
   activeAt: number;
   /** 控制端最近一次在 poll 里报 hold 的时间(中转时接着报给组内电脑)。 */
   heldAt?: number;
-  /** 本轮发出了异步用户提问卡且控制端尚未发新消息/回答：温和提前回收绝不打断未答提问卡。 */
-  asyncQuestionPendingAt?: number;
+  /** 本轮发出了未答异步用户提问卡的剩余待答计数：温和提前回收绝不打断任意未答提问卡。 */
+  asyncQuestionsPending?: number;
   /** 回到某条消息后、下一轮跑完前：Claude Code 要到下一次发送才截断对话，结束进程会丢掉这次回退。 */
   rewindPending?: boolean;
   /** 按闲置收回结束(收尾的 `closed` 行带 idleReclaimed)。 */
@@ -1495,7 +1495,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             onSettled?.(false);
             return;
           }
-          if (busyForReclaim(run) || run.asyncQuestionPendingAt !== undefined || !canResumeRunAfterReclaim(run)) {
+          if (busyForReclaim(run) || (run.asyncQuestionsPending ?? 0) > 0 || !canResumeRunAfterReclaim(run)) {
             onSettled?.(false);
             return;
           }
@@ -1560,7 +1560,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       } else if (!run.relay && !startingRuns.has(run) && !probingReclaimRuns.has(run)) {
         // 仅统计本机实际驻留进程（中转 run 不在本机起 Agent 子进程）。
         idleLocalCount += 1;
-        if (run.asyncQuestionPendingAt === undefined && canResumeRunAfterReclaim(run)) {
+        if ((run.asyncQuestionsPending ?? 0) === 0 && canResumeRunAfterReclaim(run)) {
           earlyCandidates.push(run);
         }
       }
@@ -1599,23 +1599,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         lruPressureActive = false;
       }
 
-      // 2) 低可用内存危险水位温和提前回收（带进入/退出双阈值迟滞 + 冷却窗口）。
+      // 2) 低可用内存危险水位温和提前回收（带进入/退出双阈值迟滞 + 关闭后冷却窗口）。
       if (idleReclaimPolicy.memoryPressureEnabled) {
         const pressureEligible = earlyCandidates.filter(
           run => !evicted.has(run) && t - run.activeAt >= idleReclaimPolicy.memoryPressureMinIdleMs,
         );
-        if (pressureEligible.length > 0 || memoryPressureActive) {
+        const cooldownElapsed = memoryReclaimInFlight.size === 0
+          && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs;
+        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
           const snapshot = memorySampler.sample(t);
           if (snapshot) {
             const { enterBytes, exitBytes } = memoryDangerThresholds(snapshot.totalBytes, idleReclaimPolicy);
             if (snapshot.availableBytes < enterBytes) memoryPressureActive = true;
             else if (snapshot.availableBytes >= exitBytes) memoryPressureActive = false;
-            if (
-              memoryPressureActive
-              && pressureEligible.length > 0
-              && memoryReclaimInFlight.size === 0
-              && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs
-            ) {
+            if (memoryPressureActive && pressureEligible.length > 0) {
               let taken = 0;
               for (const run of pressureEligible) {
                 if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
@@ -1627,8 +1624,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                   exitMiB: Math.round(exitBytes / (1024 * 1024)),
                 }, (reclaimed) => {
                   memoryReclaimInFlight.delete(run);
-                  // 冷却从进程实际关闭完成起算，给操作系统留足归还 RSS 的窗口并防止两批重叠。
-                  if (reclaimed) lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                  // 冷却从进程实际关闭完成起算，并作废回收前的低内存缓存，确保下一批依据回收后新鲜样本重估。
+                  if (reclaimed) {
+                    lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                    memorySampler.invalidate();
+                  }
                 })) {
                   memoryReclaimInFlight.delete(run);
                   continue;
@@ -2339,7 +2339,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       handle.setInteractionResolver(async (request: InteractionRequest) => {
         if (request.kind === 'ask_user_question' && request.delivery === 'async') {
-          run.asyncQuestionPendingAt = now();
+          run.asyncQuestionsPending = (run.asyncQuestionsPending ?? 0) + Math.max(1, request.questions.length);
         }
         const reply = await reverse(run, { type: 'interaction', request });
         if (reply.type === 'interaction') return reply.result as Awaited<ReturnType<Parameters<AgentSessionHandle['setInteractionResolver']>[0]>>;
@@ -4845,9 +4845,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           || request.method === 'commitRewindFiles' || request.method === 'setModel') {
           run.nativeHistoryCheckpoint = undefined;
         }
-        if (request.method === 'send' || request.method === 'steer' || request.method === 'abort'
-          || request.method === 'commitRewindFiles') {
-          run.asyncQuestionPendingAt = undefined;
+        // abort 不清除未答异步提问卡（Session.abort 显式保留提问卡）；多题异步提问按回答逐卡递减，rewind 整体清零。
+        if ((request.method === 'send' || request.method === 'steer') && run.asyncQuestionsPending) {
+          run.asyncQuestionsPending = Math.max(0, run.asyncQuestionsPending - 1);
+        } else if (request.method === 'commitRewindFiles') {
+          run.asyncQuestionsPending = 0;
         }
         run.activeAt = now();
         void call(run, request.callId, request.method, request.payload);

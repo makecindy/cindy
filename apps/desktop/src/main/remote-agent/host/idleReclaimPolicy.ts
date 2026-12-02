@@ -220,6 +220,7 @@ export function createHostMemorySampler(
   let disposed = false;
   let asyncMode = false;
   let inFlight = false;
+  let generation = 0;
   let lastAttemptAt = -Infinity;
   let cached: { sample: HostMemorySnapshot; at: number } | null = null;
 
@@ -232,23 +233,29 @@ export function createHostMemorySampler(
     return cached.sample;
   };
 
+  const trackAsync = (pending: Promise<HostMemorySnapshot | null>, at: number): void => {
+    const sampleGeneration = generation;
+    inFlight = true;
+    lastAttemptAt = at;
+    void pending
+      .then((raw) => {
+        if (disposed || sampleGeneration !== generation) return;
+        const normalized = normalizeMemorySnapshot(raw);
+        if (normalized) cached = { sample: normalized, at: options.now() };
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (sampleGeneration === generation) inFlight = false;
+      });
+  };
+
   return {
     sample(at: number): HostMemorySnapshot | null {
       if (disposed) return null;
       if (asyncMode) {
         if (!inFlight && at - lastAttemptAt >= options.sampleIntervalMs) {
-          inFlight = true;
-          lastAttemptAt = at;
           try {
-            const pending = Promise.resolve(reader());
-            void pending
-              .then((raw) => {
-                if (disposed) return;
-                const normalized = normalizeMemorySnapshot(raw);
-                if (normalized) cached = { sample: normalized, at: options.now() };
-              })
-              .catch(() => undefined)
-              .finally(() => { inFlight = false; });
+            trackAsync(Promise.resolve(reader()), at);
           } catch {
             inFlight = false;
           }
@@ -263,22 +270,22 @@ export function createHostMemorySampler(
       }
       if (isPromiseLike(result)) {
         asyncMode = true;
-        inFlight = true;
-        lastAttemptAt = at;
-        void result
-          .then((raw) => {
-            if (disposed) return;
-            const normalized = normalizeMemorySnapshot(raw);
-            if (normalized) cached = { sample: normalized, at: options.now() };
-          })
-          .catch(() => undefined)
-          .finally(() => { inFlight = false; });
+        trackAsync(result, at);
         return readCached(at);
       }
       return normalizeMemorySnapshot(result);
     },
+    /** 回收批次完成后作废旧缓存与在途旧采样，确保下一批在冷却后依据回收后的新鲜内存重估。 */
+    invalidate(): void {
+      generation += 1;
+      inFlight = false;
+      cached = null;
+      lastAttemptAt = -Infinity;
+    },
     dispose(): void {
       disposed = true;
+      generation += 1;
+      inFlight = false;
       cached = null;
     },
   };

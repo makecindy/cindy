@@ -956,12 +956,12 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
         input: { command: 'ls' },
       }).catch(() => undefined);
 
-      // 异步提问卡（控制端立即回 dismissed 后挂卡待用户稍后回答）。
+      // 异步提问卡（含 2 道独立问题，控制端立即回 dismissed 后挂卡待用户逐卡回答）。
       const asyncInteraction = asyncQuestion.controlled.askInteraction({
         kind: 'ask_user_question',
         requestId: 'ask-async-1',
         delivery: 'async',
-        questions: [{ question: 'Proceed?' }],
+        questions: [{ question: 'Proceed?' }, { question: 'Target env?' }],
       });
       await settle();
       await h.pollAll();
@@ -997,17 +997,40 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       }
       expect(h.host.runCount()).toBe(10);
 
-      // 用户通过 send 回答异步提问卡并完成后，再闲置满 5 分钟即恢复可回收资格。
+      // abort 保留未答异步提问卡，且 2 道题只回答第 1 题时仍继续保护，直到 2 道题全部答完并再闲置满 5 分钟才可收回。
       await h.host.handle('controller-1', {
         op: 'call',
         runId: asyncQuestion.id,
-        callId: runUuid(99),
+        callId: runUuid(97),
+        method: 'abort',
+        payload: { json: [] },
+      });
+      await settle();
+      await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
+      expect(h.closedRowOf(asyncQuestion.id)).toBeUndefined();
+
+      await h.host.handle('controller-1', {
+        op: 'call',
+        runId: asyncQuestion.id,
+        callId: runUuid(98),
         method: 'send',
         payload: { json: [{ type: 'user', content: 'Yes, proceed' }] },
       });
       asyncQuestion.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
       await settle();
-      // 同步释放冷却与推进 6 分钟，确认 asyncQuestion 最终被无感收回。
+      await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
+      expect(h.closedRowOf(asyncQuestion.id)).toBeUndefined();
+
+      await h.host.handle('controller-1', {
+        op: 'call',
+        runId: asyncQuestion.id,
+        callId: runUuid(99),
+        method: 'send',
+        payload: { json: [{ type: 'user', content: 'Staging' }] },
+      });
+      asyncQuestion.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await settle();
+      // 同步释放冷却与推进 6 分钟，确认 2 张卡全部答完后 asyncQuestion 最终被无感收回。
       mem = { totalBytes: 16 * GIB, availableBytes: 1 * GIB };
       await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
       expect(h.closedRowOf(asyncQuestion.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
@@ -1102,7 +1125,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     }
   });
 
-  it('handles async memory sampling with stale-sample expiry and computes cross-size memory watermarks', async () => {
+  it('invalidates pre-reclaim async memory cache after cooldown and computes cross-size memory watermarks', async () => {
     let calls = 0;
     let nextSample: HostMemorySnapshot | null = { totalBytes: 16 * GIB, availableBytes: 1 * GIB };
     const h = await createHarness({
@@ -1116,9 +1139,9 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
         memoryPressureEnabled: true,
         memoryPressureMinIdleMs: 5 * 60_000,
         memoryPressureEvictBatch: 1,
-        memoryPressureCooldownMs: 0,
+        memoryPressureCooldownMs: 15_000,
         memorySampleIntervalMs: 15_000,
-        memorySampleMaxAgeMs: 30_000,
+        memorySampleMaxAgeMs: 60_000,
       },
     });
     try {
@@ -1132,9 +1155,17 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       expect(h.host.runCount()).toBe(1);
       expect(h.closedRowOf(r1.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
 
-      // 后续采样失败且旧缓存超过 maxAgeMs（30s）后失效：绝不凭过期样本回收 r2。
-      nextSample = null;
-      await h.advanceAndSweep(35_000);
+      // 冷却期内不提前采样；冷却期满后首轮巡检因旧低内存缓存已作废，先发新采样且不凭旧缓存误杀 r2。
+      nextSample = { totalBytes: 16 * GIB, availableBytes: 4 * GIB };
+      await h.advanceAndSweep(10_000);
+      expect(calls).toBe(1);
+      await h.advanceAndSweep(5_000);
+      expect(calls).toBe(2);
+      expect(h.host.runCount()).toBe(1);
+      expect(h.closedRowOf(r2.id)).toBeUndefined();
+
+      // 新鲜样本已回报内存恢复到退出水位以上：退出压力态，后续巡检不再回收 r2。
+      await h.advanceAndSweep(5_000);
       expect(h.host.runCount()).toBe(1);
       expect(h.closedRowOf(r2.id)).toBeUndefined();
     } finally {
