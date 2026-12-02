@@ -108,9 +108,11 @@
     "modelNames.manufacturers.moonshot": "Moonshot",
     "modelNames.manufacturers.openai": "OpenAI",
     "modelNames.manufacturers.qwen": "Alibaba",
+    "modelNames.manufacturers.stepfun": "StepFun",
     "modelNames.manufacturers.tencent": "Tencent",
     "modelNames.manufacturers.voyage": "Voyage",
     "modelNames.manufacturers.xai": "xAI",
+    "modelNames.manufacturers.xiaomi": "Xiaomi",
     "modelNames.manufacturers.zai": "Z.ai"
   },
   "id": {

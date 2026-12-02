@@ -511,7 +511,8 @@
       "view": {
         "card": "Kartu",
         "text": "Teks",
-        "list": "Daftar"
+        "list": "Daftar",
+        "avatars": "Avatar"
       },
       "taskInfoHeading": "Info sesi",
       "taskInfo": {
@@ -589,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "Beralih ke kotak masuk",
         "leaveInbox": "Beralih ke daftar tugas"
+      },
+      "sortByHeading": "Urutkan berdasarkan",
+      "groupHint": {
+        "device": "Paling luar",
+        "dialogue": "Sesi tanpa proyek",
+        "automation": "Eksekusi otomatisasi"
+      },
+      "sortByHint": {
+        "priority": "Yang menunggu kamu lebih dulu",
+        "recency": "Aktivitas terbaru lebih dulu",
+        "created": "Terbaru lebih dulu"
+      },
+      "projectOrderHint": {
+        "custom": "Tekan lama dan seret baris proyek"
+      },
+      "filterSelectedHarnesses": "{{count}} dipilih",
+      "filterVendorPluginHeading": "Dari Plugin",
+      "hideHeading": "Sembunyikan",
+      "hideOptions": {
+        "automations": "Tugas otomatisasi",
+        "taskCreated": "Tugas dari Tugas lain",
+        "teammates": "Tugas teman"
+      },
+      "taskInfoSection": {
+        "identity": "Penanda sesi",
+        "meta": "Detail di sisi kanan - ditampilkan sesuai urutan yang kamu pilih"
       }
     },
     "search": {

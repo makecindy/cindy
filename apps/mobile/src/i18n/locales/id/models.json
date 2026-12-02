@@ -110,10 +110,25 @@
     "quotaResetSoon": "Segera direset",
     "quotaResetIn": "Direset dalam {{duration}}",
     "quotaAverageHint": "Kuota mingguan · Bobot sama per akun",
-    "quotaResetHint": "Dengan laju saat ini, kuota mungkin masih tersisa saat reset: kuning dalam 24 jam, merah dalam 6 jam."
+    "quotaResetHint": "Dengan laju saat ini, kuota mungkin masih tersisa saat reset: kuning dalam 24 jam, merah dalam 6 jam.",
+    "mixed": {
+      "current": "Sedang digunakan",
+      "sources": "Semua sumber",
+      "expiringShort": "Segera kedaluwarsa",
+      "expiringTitle_one": "{{count}} kuota belum terpakai akan kedaluwarsa",
+      "expiringTitle_other": "{{count}} kuota belum terpakai akan kedaluwarsa",
+      "expiringMore_one": "{{count}} lagi",
+      "expiringMore_other": "{{count}} lagi",
+      "expiringHint": "Kuota yang tidak terpakai akan hilang saat direset. Gunakan sekarang.",
+      "memberNote": "{{name}}: {{note}}",
+      "off": "Tidak digunakan",
+      "unreadable": "Kuota tidak dapat dibaca"
+    },
+    "brandTabs": "Filter berdasarkan pembuat"
   },
   "modelGroups": {
     "title": "Grup model",
+    "routing": "Perutean cerdas",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {
@@ -158,7 +173,11 @@
       "chooseUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai; tidak dipilih.",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
-      "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan."
+      "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
+      "autoTab": "Otomatis",
+      "routeDefault": "Pengaturan default rute",
+      "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan default rute \"{{name}}\" tetap tidak berubah",
+      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan default rute \"{{name}}\" tetap tidak berubah"
     },
     "anotherDevice": "Komputer lain",
     "sourceRouteTitle_one": "{{name}} · Rute Pintar ({{count}} sumber)",
