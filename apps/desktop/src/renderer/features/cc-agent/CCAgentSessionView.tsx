@@ -4,7 +4,7 @@ import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
@@ -2065,6 +2065,7 @@ function CCAgentSessionContent({
     queueHeadRetry,
     errorCanContinue,
     errorPersistId,
+    liveErrorPersistedRow,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -6573,6 +6574,10 @@ function CCAgentSessionContent({
   const bannerErrorClientId = showLiveErrorBanner
     ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
     : showErrorTailBanner ? errorTailMsg!.clientId : null;
+  const showSavedPiInterruptedReplies = isLocalPiExecution(session ?? undefined, rightSidebarDeviceLinkDeviceId);
+  const savedInterruptedReply = showSavedPiInterruptedReplies && bannerErrorClientId !== null
+    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId)
+      ?? (liveErrorPersistedRow?.clientId === bannerErrorClientId ? liveErrorPersistedRow : undefined));
   // 与尾部横幅同一组门控：只在任务空闲、没有其它错误或续跑占位时给关掉横幅的结尾失败留重试。
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
@@ -6623,6 +6628,7 @@ function CCAgentSessionContent({
                 <ErrorTailErrorBanner
                   onChooseComputer={sharedTaskRecovery.askAgain}
                   errorText={errorTailText}
+                  savedInterruptedReply={savedInterruptedReply}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
@@ -6702,6 +6708,7 @@ function CCAgentSessionContent({
               <ErrorBanner
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
+                savedInterruptedReply={savedInterruptedReply}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={errorReason}
                 reconnectHandoff={reconnectHandoff}
@@ -6790,6 +6797,7 @@ function CCAgentSessionContent({
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
       messages={timelineMessages}
       activeErrorClientId={bannerErrorClientId}
+      showSavedPiInterruptedReplies={showSavedPiInterruptedReplies}
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}
       activeVoiceCallId={activeVoiceCallId}

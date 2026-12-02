@@ -12,11 +12,12 @@ import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findErrorTailMessage, hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { clearSessionStarting, hasStartingTerminal } from '@/lib/sessionStartingStore';
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
+  aroundClientId: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
   dismissError: vi.fn(async () => ({}) as unknown),
@@ -3800,6 +3801,70 @@ describe('makerChatStore text delta batching', () => {
     await flushPromises();
     expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(true);
   }
+
+  // PR #12790: the active view receives an error-persisted signal, not an error
+  // row. Exercise that actual ingress with an already-saved partial Pi reply.
+  it('identifies a saved Pi reply on the live banner after the error is persisted', async () => {
+    vi.mocked(sessionService.get).mockResolvedValueOnce({
+      agentKind: 'pi', remoteHostId: null, sdkSessionId: null,
+      fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+    } as Session);
+    await reloadHistory([errorTailUserRow]);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentKind).toBe('pi');
+    makerChatStore.enterView(SESSION_ID);
+    onDbMessageCreated?.({ sessionId: SESSION_ID, message: serverMessage({
+      id: 'partial-row', clientId: 'partial', sessionId: SESSION_ID, role: 'assistant',
+      content: 'The saved part', createdAt: '2026-10-16T00:00:02.000Z',
+      agentMeta: { replyToClientId: 'tail-user', turnCompleted: false },
+    }) });
+    const error = { ...persistedErrorRow('pi-error', 'Stream ended without finish_reason',
+      { reason: 'upstream-stream-interrupted' }, '2026-10-16T00:00:03.000Z'),
+      agentMeta: { replyToClientId: 'tail-user' } };
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([error]);
+    onEvent?.({ sessionId: SESSION_ID, persistId: 'pi-error', event: {
+      type: 'error', source: 'pi', data: { isTerminal: true,
+        message: 'Stream ended without finish_reason', reason: 'upstream-stream-interrupted' },
+    } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.some(row => row.clientId === 'pi-error')).toBe(false);
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'pi-error' });
+    await flushPromises();
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(messageService.aroundClientId).toHaveBeenCalledWith(SESSION_ID, 'pi-error', { radius: 0 });
+    expect(state.liveErrorPersistedRow?.clientId).toBe('pi-error');
+    expect(hasSavedPiInterruptedReply(state.messages, state.liveErrorPersistedRow ?? undefined)).toBe(true);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).liveErrorPersistedRow?.clientId).toBe('pi-error');
+    makerChatStore.leaveView(SESSION_ID);
+  });
+
+  // An asynchronous local read must not attach an old owner's or old error's
+  // persisted row to the next banner (or revive a view that has been left).
+  it.each(['replacement', 'leave', 'owner'] as const)(
+    'ignores a persisted Pi error read after %s', async boundary => {
+      vi.mocked(sessionService.get).mockResolvedValueOnce({
+        agentKind: 'pi', remoteHostId: null, sdkSessionId: null,
+        fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+      } as Session);
+      await reloadHistory([errorTailUserRow]);
+      makerChatStore.enterView(SESSION_ID);
+      let resolveRead!: (rows: Message[]) => void;
+      vi.mocked(messageService.aroundClientId).mockReturnValueOnce(new Promise(resolve => { resolveRead = resolve; }));
+      onEvent?.({ sessionId: SESSION_ID, persistId: 'old-error', event: {
+        type: 'error', source: 'pi', data: { isTerminal: true, message: 'old failure' },
+      } });
+      onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'old-error' });
+      expect(messageService.aroundClientId).toHaveBeenCalledOnce();
+      if (boundary === 'replacement') {
+        onEvent?.({ sessionId: SESSION_ID, persistId: 'new-error', event: {
+          type: 'error', source: 'pi', data: { isTerminal: true, message: 'new failure' },
+        } });
+      } else if (boundary === 'leave') makerChatStore.leaveView(SESSION_ID);
+      else setDataOwnerGeneration('owner-b');
+      resolveRead([persistedErrorRow('old-error', 'old failure')]);
+      await flushPromises();
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).liveErrorPersistedRow).toBeNull();
+      if (boundary !== 'leave') makerChatStore.leaveView(SESSION_ID);
+    },
+  );
 
   // PR #10760 review: legacy projections have no persist ID. A location card
   // after the failure must not prevent durable dismissal or revive it on reload.

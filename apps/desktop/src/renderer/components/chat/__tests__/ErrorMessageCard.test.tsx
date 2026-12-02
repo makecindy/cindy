@@ -82,15 +82,21 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
     expect(screen.queryByText(/Failed to authenticate/)).toBeNull();
   });
-  it('shows friendly stream-interrupt copy plus a raw-error expander', () => {
+  // #9861, unit/jsdom: the history card must retain raw details even when the
+  // reopened task already confirmed that this failed reply has saved text.
+  it.each([
+    [false, 'chat.errorBanner.streamInterruptedNoRetry'],
+    [true, 'chat.errorBanner.streamInterruptedSavedReply'],
+  ] as const)('shows stream-interrupt copy plus a raw-error expander (saved text: %s)', (savedInterruptedReply, copy) => {
     render(
       createElement(ErrorMessageCard, {
         message: STREAM_RAW,
         reason: UPSTREAM_STREAM_INTERRUPTED_REASON,
+        savedInterruptedReply,
       }),
     );
 
-    expect(screen.getByText('chat.errorBanner.streamInterruptedNoRetry')).toBeTruthy();
+    expect(screen.getByText(copy)).toBeTruthy();
     expect(screen.queryByText(STREAM_RAW)).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText(STREAM_RAW)).toBeTruthy();
@@ -114,6 +120,21 @@ describe('ErrorMessageCard', () => {
     fireEvent.click(button);
     expect(onRetry).toHaveBeenCalledOnce();
     await act(async () => finish());
+  });
+
+  // #9861 + #14138, unit/jsdom: dismissing the banner must keep the same
+  // continuation action when the failed local Pi reply has saved text.
+  // #9861 + #14138, unit/jsdom: the existing tests cover saved copy and retry
+  // separately. Their combination must keep a working continuation action.
+  it('continues a dismissed interrupted reply whose text was saved', async () => {
+    const onRetry = vi.fn(async () => undefined);
+    render(<ErrorMessageCard message={STREAM_RAW} reason={UPSTREAM_STREAM_INTERRUPTED_REASON} savedInterruptedReply onRetry={onRetry} />);
+
+    expect(screen.getByText('chat.errorBanner.streamInterruptedSavedReply')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.interruptedBanner.continueAction' }));
+    });
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it('does not add retry to failures whose recovery is not a retry', () => {

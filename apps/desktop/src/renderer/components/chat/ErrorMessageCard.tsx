@@ -23,7 +23,7 @@ import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
  */
 
 import { useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { Play, RotateCcw } from 'lucide-react';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -56,6 +56,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
 export function ErrorMessageCard({
   message,
+  savedInterruptedReply,
   reason,
   providerId,
   providerName,
@@ -70,6 +71,7 @@ export function ErrorMessageCard({
   onRetry,
 }: {
   message: string;
+  savedInterruptedReply?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   /**
    * Passed only for the dismissed failure that still ends an idle task. Shown for
@@ -170,6 +172,9 @@ export function ErrorMessageCard({
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
   } else if (isResponsesLiteParallelToolCallsError(decoded)) {
     fallbackText = t('chat.errorBanner.requestFormatError');
+  } else if (savedInterruptedReply) {
+    showRetry = canOfferRetry;
+    fallbackText = t('chat.errorBanner.streamInterruptedSavedReply');
   } else if (isStreamInterrupted) {
     showRetry = canOfferRetry;
     fallbackText = externalProviderName
@@ -271,10 +276,10 @@ export function ErrorMessageCard({
           compact
           loading={retrying}
           onClick={() => void handleRetry(onRetry)}
-          title={t('chat.errorBanner.retryTitle')}
+          title={t(savedInterruptedReply ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
         >
-          <RotateCcw size={12} />
-          {t('chat.errorBanner.retry')}
+          {savedInterruptedReply ? <Play size={12} /> : <RotateCcw size={12} />}
+          {t(savedInterruptedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry')}
         </Button>
       ) : canConfigureAutoReview && parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL'
         ? <AutoReviewRecoveryActions /> : undefined}

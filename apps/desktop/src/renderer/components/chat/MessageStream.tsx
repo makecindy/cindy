@@ -1,3 +1,4 @@
+import { hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -523,6 +524,8 @@ interface MessageStreamProps {
   messages: ChatMessage[];
   /** Exact row owned by a rendered replacement error banner; otherwise keep its history card. */
   activeErrorClientId?: string | null;
+  /** The session view confirmed that Pi runs on this computer. */
+  showSavedPiInterruptedReplies?: boolean;
   /** Dismissed failure that still ends the idle task; only its history card may offer retry. */
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
@@ -3336,6 +3339,7 @@ export function MessageStream({
   onBotReadThrough,
   messages,
   activeErrorClientId = null,
+  showSavedPiInterruptedReplies = false,
   retryErrorClientId = null,
   onRetryError,
   activeVoiceCallId = null,
@@ -7311,6 +7315,8 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        savedInterruptedReply={showSavedPiInterruptedReplies && msg.role === 'error'
+                          && hasSavedPiInterruptedReply(messages, msg)}
                         onRetryError={
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
@@ -7527,6 +7533,7 @@ const MessageItem = memo(function MessageItem({
   isContinuationTurnOwner,
   continuationInFlightProjectionCapability,
   isActiveError,
+  savedInterruptedReply,
   onRetryError,
   localFileRefs,
   assistantAvatar,
@@ -7585,6 +7592,7 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   /** The parent actually renders this exact error in a replacement banner. */
   isActiveError?: boolean;
+  savedInterruptedReply?: boolean;
   /** Retry entry for this exact error's history card; see MessageStream.retryErrorClientId. */
   onRetryError?: () => Promise<void>;
   localFileRefs: readonly KnownLocalFileRef[];
@@ -7798,6 +7806,7 @@ const MessageItem = memo(function MessageItem({
       return (
         <ErrorMessageCard
           message={message.content}
+          savedInterruptedReply={savedInterruptedReply}
           reason={message.errorReason}
           providerId={message.errorProviderId}
           providers={errorProviderDirectory}
