@@ -535,10 +535,10 @@ export interface OrcaTeamServiceDeps {
   getWorkerQueuePaused(sessionId: string): boolean;
   /** 目标队列是否有用户停点(held):给排队回执说明「本条不会自动执行」。 */
   getWorkerQueueHeld(sessionId: string): boolean;
-  /** 把队列停点挂到指定条目(宿主侧同步操作)。 */
-  holdQueuedMessage(sessionId: string, clientId: string): void;
-  /** 清掉目标队列上的停点(宿主侧同步操作)。 */
-  releaseQueueHold(sessionId: string): void;
+  /** 把队列停点挂到指定条目(宿主侧操作;异步实现时等持久化闸门收口)。 */
+  holdQueuedMessage(sessionId: string, clientId: string): void | Promise<void>;
+  /** 清掉目标队列上的停点(宿主侧操作;异步实现时等持久化闸门收口)。 */
+  releaseQueueHold(sessionId: string): void | Promise<void>;
   sendAutoBridgeToLead(
     leadSessionId: string,
     message: string,

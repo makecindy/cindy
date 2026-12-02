@@ -59,10 +59,10 @@ export interface SessionQueueControlDeps {
    * or 'locked' while the user is editing it.
    */
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
-  /** 把停点移到这条消息上（至多一个，已有的停点被清掉）。 */
-  holdQueuedMessage(sessionId: string, clientId: string): void;
+  /** 把停点移到这条消息上（至多一个，已有的停点被清掉）。实现可以异步：宿主以异步持久化闸门收口。 */
+  holdQueuedMessage(sessionId: string, clientId: string): void | Promise<void>;
   /** 清掉目标队列上的停点；队列没有停点时无操作。 */
-  releaseQueueHold(sessionId: string): void;
+  releaseQueueHold(sessionId: string): void | Promise<void>;
 }
 
 export type SessionQueueAuthorization = (
@@ -261,7 +261,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
         };
       }
       await params.beforeMutation?.();
-      deps.holdQueuedMessage(params.sessionId, params.queuedMessageId);
+      await deps.holdQueuedMessage(params.sessionId, params.queuedMessageId);
       // coordinator 对「刚好开始投递」的那一帧是静默拒绝的，回读确认，别让调用方
       // 以为挂上了停点、实际队列还在往前跑。
       const latest = await deps.getSnapshot(params.sessionId);
@@ -284,7 +284,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       const snapshot = await deps.getSnapshot(params.sessionId);
       if ('errorCode' in snapshot) return snapshot;
       await params.beforeMutation?.();
-      deps.releaseQueueHold(params.sessionId);
+      await deps.releaseQueueHold(params.sessionId);
       return { ok: true, released: true };
     },
   };

@@ -212,6 +212,25 @@ describe('session queue control service', () => {
     expect(releaseQueueHold).toHaveBeenCalledWith('s');
   });
 
+  // 宿主把停点写在持久化闸门里（先暂停、写快照、再放行）：服务必须等它收口
+  // 再报成功，否则保存失败时调用方以为解掉了，队列却还在暂停。
+  it('waits for an asynchronous release to settle before reporting success', async () => {
+    let settled = false;
+    const service = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [{ ...queued(), held: true as const }], consumingClientIds: [] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      releaseQueueHold: async () => {
+        await Promise.resolve();
+        settled = true;
+      },
+    });
+
+    await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
+    expect(settled).toBe(true);
+  });
+
   it('sets and clears the stop point through the same authorize boundary', async () => {
     let item = queued();
     const holdQueuedMessage = vi.fn(() => {

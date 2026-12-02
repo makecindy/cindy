@@ -449,8 +449,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
       (!expected || coordinator().hasQueuedItemWhere(id, item => item === expected)) && coordinator().replaceQueuedMessage(id, clientId, next),
     mergeQueuedMessages: (id, ids, build) => coordinator().mergeQueuedMessagesAtomically(id, ids, build).merged,
     getWorkerQueueHeld: id => coordinator().getProjection(id).pendingQueue.some(item => item.held === true),
-    holdQueuedMessage: (id, clientId) => coordinator().hold(id, clientId),
-    releaseQueueHold: id => coordinator().releaseHold(id),
+    // 与界面同一条持久化闸门:暂停 → 改队列 → 等快照写完 → 再放行。
+    holdQueuedMessage: (id, clientId) => ports.input.setHold(id, clientId),
+    releaseQueueHold: id => ports.input.setHold(id, null),
   } satisfies Pick<OrcaTeamServiceDeps, 'getSessionQueueSnapshot' | 'ensureWorkerQueueRestored' |
     'removeQueuedMessage' | 'replaceQueuedMessage' | 'mergeQueuedMessages' |
     'getWorkerQueueHeld' | 'holdQueuedMessage' | 'releaseQueueHold'>;

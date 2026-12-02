@@ -200,8 +200,8 @@ export interface SessionControlServiceDeps {
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
-  holdQueuedMessage(sessionId: string, clientId: string): void;
-  releaseQueueHold(sessionId: string): void;
+  holdQueuedMessage(sessionId: string, clientId: string): void | Promise<void>;
+  releaseQueueHold(sessionId: string): void | Promise<void>;
   createId(): string;
 }
 
