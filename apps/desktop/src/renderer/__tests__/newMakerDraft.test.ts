@@ -2442,9 +2442,68 @@ describe('Bot default model write-through', () => {
     expect(reloadedCache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
     expect(reloadedCache.getSelectedAppDefaultRoute(ownerScope)).toEqual(remoteClaude);
 
-    // Clearing agentDeviceId on remote disconnect restores the saved local Codex vendor on the draft.
+    // Ordinary transient disconnect: an offline paired computer remains in selectableDevices, so the draft keeps
+    // the explicit remote target (send fails closed / prompts user) while local-only callers stay on local Codex.
+    const { toSelectableDevices } = await import('@/hooks/useControllableDevices');
+    const pairedOffline = toSelectableDevices([{
+      deviceId: 'imac-1',
+      name: 'Studio Mac',
+      platform: 'darwin',
+      app: 'cindy',
+      appVersion: '1.0.0',
+      lastSeenAt: '2026-12-01T00:00:00Z',
+      busy: false,
+      isSelf: false,
+      online: false,
+      controlEnabled: true,
+      remoteControlEnabled: false,
+    }]);
+    expect(pairedOffline.map((d) => d.deviceId)).toContain('imac-1');
+    expect(reloadedDraft.getDraft().agentDeviceId).toBe('imac-1');
+    expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(remoteClaude);
+    expect(reloadedDraft.readLocalBuiltinFallbackRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
+
+    // Manual return to local restores the original local Codex default.
     reloadedDraft.patchDraft({ agentDeviceId: null, agentDeviceName: null });
     expect(reloadedDraft.getDraft().vendor).toBe('codex');
+    expect(reloadedDraft.getDraft().remoteModelChoice).toBeUndefined();
+    expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
+
+    // Target removed (unpaired or online with remoteControlEnabled=false): no longer in selectableDevices,
+    // so NewMakerDraftRoute's unavailable-device cleanup clears agentDeviceId and restores local Codex.
+    reloadedDraft.patchDraft({
+      agentDeviceId: 'imac-1',
+      agentDeviceName: 'Studio Mac',
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        deviceName: 'Studio Mac',
+        vendor: 'cc',
+        model: 'claude-opus-4-7',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    const revokedDevices = toSelectableDevices([{
+      deviceId: 'imac-1',
+      name: 'Studio Mac',
+      platform: 'darwin',
+      app: 'cindy',
+      appVersion: '1.0.0',
+      lastSeenAt: '2026-12-01T00:00:00Z',
+      busy: false,
+      isSelf: false,
+      online: true,
+      controlEnabled: true,
+      remoteControlEnabled: false,
+    }]);
+    expect(revokedDevices.some((d) => d.deviceId === 'imac-1')).toBe(false);
+    if (!revokedDevices.some((d) => d.deviceId === reloadedDraft.getDraft().agentDeviceId)) {
+      reloadedDraft.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    }
+    expect(reloadedDraft.getDraft().vendor).toBe('codex');
+    expect(reloadedDraft.getDraft().agentDeviceId).toBeNull();
+    expect(reloadedDraft.getDraft().remoteModelChoice).toBeUndefined();
     expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
   });
 

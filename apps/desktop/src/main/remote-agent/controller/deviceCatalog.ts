@@ -20,7 +20,7 @@ type RemoteInvoke = (
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { liveProviderMetadata?: true; ownFreshness?: true },
+  options?: { liveProviderMetadata?: true; ownFreshness?: true; preSend?: () => void },
 ) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -75,16 +75,18 @@ export async function readDeviceProviderCatalog(
   invoke: RemoteInvoke,
   deviceId: string,
   /** `ownFreshness`: the caller caches the result itself and needs each read to reach the host. */
-  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean } = {},
+  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean; preSend?: () => void } = {},
 ): Promise<DeviceProviderCatalogRead> {
   const args = [
     { capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] },
   ];
-  const result = options.live
-    ? await invoke(deviceId, 'maker:provider:list', args, { liveProviderMetadata: true })
-    : options.ownFreshness
-      ? await invoke(deviceId, 'maker:provider:list', args, { ownFreshness: true })
-      : await invoke(deviceId, 'maker:provider:list', args);
+  const invokeOptions: { liveProviderMetadata?: true; ownFreshness?: true; preSend?: () => void } = {
+    ...(options.live ? { liveProviderMetadata: true } : options.ownFreshness ? { ownFreshness: true } : {}),
+    ...(options.preSend ? { preSend: options.preSend } : {}),
+  };
+  const result = Object.keys(invokeOptions).length > 0
+    ? await invoke(deviceId, 'maker:provider:list', args, invokeOptions)
+    : await invoke(deviceId, 'maker:provider:list', args);
   if (!result.ok) {
     throw Object.assign(new Error(result.error?.message ?? 'provider list unavailable'), { code: result.error?.code });
   }
@@ -160,20 +162,25 @@ export async function readRemoteProviderRoute(route: {
 /** Read visible, remote-invocation-enabled built-in providers for one execution location, preserving stale metadata. */
 export async function readRemoteVisibleProviders(
   deviceId: string,
-  options: { live?: boolean } = {},
+  options: { live?: boolean; preSend?: () => void } = {},
 ): Promise<DeviceProviderCatalogRead> {
   const { remoteBackgroundInvoke } = await import('../../device-link');
   return readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId, {
     visibleOnly: true,
     ...(options.live ? { live: true } : {}),
+    ...(options.preSend ? { preSend: options.preSend } : {}),
   });
 }
 
 /** Read the authorized plugin engine catalog for one execution location. */
-export async function readRemotePluginEngines(deviceId: string, options: { live?: boolean } = {}) {
+export async function readRemotePluginEngines(deviceId: string, options: { live?: boolean; preSend?: () => void } = {}) {
   const { remoteBackgroundInvoke } = await import('../../device-link');
-  const reply = options.live
-    ? await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], { liveProviderMetadata: true })
+  const invokeOptions: { liveProviderMetadata?: true; preSend?: () => void } = {
+    ...(options.live ? { liveProviderMetadata: true } : {}),
+    ...(options.preSend ? { preSend: options.preSend } : {}),
+  };
+  const reply = Object.keys(invokeOptions).length > 0
+    ? await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], invokeOptions)
     : await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
   if (!reply.ok) {
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');

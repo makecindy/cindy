@@ -768,4 +768,49 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       vi.unstubAllGlobals();
     }
   });
+
+  // 依据：PR #14634 第五轮复审 P2 回归（插件调用 get/set_app_default_model 等待远程建链期间被停用，须经 preSend 在发送前拦截且不吞掉撤权错误）。
+  // 覆盖缺口：此前 inspectAppDefaultModel / changeAppDefaultModel 未把同步授权检查沿内置和 ACP 两条目录路径传给发送边界。
+  // 最小失败输入（unit）：等待内置/ACP 目录期间撤销插件权限，断言 preSend 抛出且底层发包和默认模型派发均未触发。
+  it.each(['inspect', 'set-builtin', 'set-acp'] as const)(
+    'aborts %s before sending remote catalog requests when plugin preSend is revoked mid-wait',
+    async (mode) => {
+      let authorized = true;
+      const preSend = () => {
+        if (!authorized) throw new Error('PLUGIN_DISABLED');
+      };
+      const waitGate = Promise.withResolvers<void>();
+      const wireSend = vi.fn();
+      const dispatch = vi.fn();
+      configureAppDefaultModelSelection(dispatch);
+
+      host.remoteProviders.mockImplementation(async (_deviceId: string, options?: { preSend?: () => void }) => {
+        options?.preSend?.();
+        await waitGate.promise;
+        options?.preSend?.();
+        wireSend('builtin');
+        return { views: [remoteBuiltinProvider], stale: false };
+      });
+      host.remotePlugin.mockImplementation(async (_deviceId: string, options?: { preSend?: () => void }) => {
+        options?.preSend?.();
+        await waitGate.promise;
+        options?.preSend?.();
+        wireSend('acp');
+        return [remoteAcpEngine];
+      });
+
+      const pending = mode === 'inspect'
+        ? inspectAppDefaultModel({ agentDeviceId: 'imac-1', preSend })
+        : mode === 'set-builtin'
+          ? changeAppDefaultModel(JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']), undefined, () => {}, undefined, preSend)
+          : changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']), undefined, () => {}, undefined, preSend);
+
+      authorized = false;
+      waitGate.resolve();
+
+      await expect(pending).rejects.toThrow('PLUGIN_DISABLED');
+      expect(wireSend).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
 });

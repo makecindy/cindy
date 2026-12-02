@@ -328,7 +328,13 @@ async function readLocalSelection(options: { includeLocations?: boolean } = {}) 
 
 async function readRemoteSelection(
   agentDeviceId: string,
-  options: { includeLocations?: boolean; scope?: 'all' | 'builtin' | 'acp'; includeDeviceName?: boolean; live?: boolean } = {},
+  options: {
+    includeLocations?: boolean;
+    scope?: 'all' | 'builtin' | 'acp';
+    includeDeviceName?: boolean;
+    live?: boolean;
+    preSend?: () => void;
+  } = {},
 ) {
   if (!isValidAgentDeviceId(agentDeviceId)) throw new Error('无效的模型位置');
   const owner = activeOwnerScopeKey();
@@ -336,6 +342,7 @@ async function readRemoteSelection(
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('账号已变化，请重新查询');
   };
   assertOwner();
+  options.preSend?.();
   const scope = options.scope ?? 'all';
   const shareId = parseShareId(agentDeviceId);
   const shareProviderId = shareId ? locationDeps?.findShareProviderId?.(shareId) : undefined;
@@ -348,15 +355,26 @@ async function readRemoteSelection(
     throw new Error('该模型位置不支持所选引擎，请重新查询可用模型');
   }
 
+  const preSend = options.preSend
+    ? () => {
+      assertOwner();
+      options.preSend!();
+    }
+    : undefined;
+  const remoteReadOptions = {
+    ...(options.live ? { live: true } : {}),
+    ...(preSend ? { preSend } : {}),
+  };
+
   const [builtinResult, pluginResult, locations] = await Promise.all([
     wantBuiltin
-      ? readRemoteVisibleProviders(agentDeviceId, { live: options.live }).then(
+      ? readRemoteVisibleProviders(agentDeviceId, remoteReadOptions).then(
         catalog => ({ ok: true as const, catalog }),
         error => ({ ok: false as const, error }),
       )
       : Promise.resolve(null),
     wantPlugin
-      ? readRemotePluginEngines(agentDeviceId, { live: options.live }).then(
+      ? readRemotePluginEngines(agentDeviceId, remoteReadOptions).then(
         engines => ({ ok: true as const, engines }),
         error => ({ ok: false as const, error }),
       )
@@ -364,6 +382,7 @@ async function readRemoteSelection(
     options.includeLocations || options.includeDeviceName ? readLocationsSafe() : Promise.resolve(undefined),
   ]);
   assertOwner();
+  options.preSend?.();
 
   const builtinFresh = builtinResult?.ok === true && (!options.live || !builtinResult.catalog.stale);
   const pluginOk = pluginResult?.ok === true;
@@ -410,12 +429,14 @@ export async function inspectAppDefaultModel(options: {
   agentDeviceId?: string | null;
   includeLocations?: boolean;
   live?: boolean;
+  preSend?: () => void;
 } = {}): Promise<AppDefaultModelInspection> {
   const targetDeviceId = normalizeRequestedDeviceId(options.agentDeviceId);
   if (targetDeviceId) {
     const state = await readRemoteSelection(targetDeviceId, {
       includeLocations: options.includeLocations,
       live: options.live,
+      preSend: options.preSend,
     });
     return {
       current: state.current,
@@ -556,8 +577,15 @@ export async function validateTaskModel(route: BotModelRoute): Promise<boolean> 
 }
 
 /** Wait for a fresh owner-fenced mirror after the real setter persisted the selected route. */
-export async function changeAppDefaultModel(id: string, effort?: string, assertCaller: () => void | Promise<void> = () => {}, fastMode?: boolean | 'ultrafast') {
+export async function changeAppDefaultModel(
+  id: string,
+  effort?: string,
+  assertCaller: () => void | Promise<void> = () => {},
+  fastMode?: boolean | 'ultrafast',
+  preSend?: () => void,
+) {
   await assertCaller();
+  preSend?.();
   const parsed = parseAppDefaultModelChoiceId(id);
   const selfId = locationDeps?.getSelfDeviceId?.();
   if (!parsed || (parsed.agentDeviceId && selfId && parsed.agentDeviceId === selfId)) {
@@ -568,6 +596,7 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
       scope: parsed.harness === 'acp' ? 'acp' : 'builtin',
       includeDeviceName: parsed.harness !== 'acp',
       live: true,
+      preSend,
     })
     : await readLocalSelection();
   await assertCaller();
