@@ -236,6 +236,108 @@ export interface HostPluginListPorts {
   isBotToolsetAvailable?(input: BotToolsetContext & { toolsetId: string }): boolean;
 }
 
+export interface HostDefaultClaudeSubscriptionUsageDeps {
+  activeOwnerScopeKey(): string;
+  isProfileHeld(): boolean;
+  hasClaudeNativeLogin(): boolean;
+  currentAccountFingerprint(): string | null;
+  readCachedSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  readLive(options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  syncForCredentialChange(): Promise<void>;
+  markActivity(): void;
+  triggerRefresh(options: { manual?: boolean; activity?: boolean }): void;
+}
+
+/**
+ * Production guard for default Claude subscription usage reads & refreshes on Node Host.
+ * While Desktop holds the profile (`profileHold`), reads fail closed (`null`) if the Claude
+ * login disconnected, switched account, or the cached snapshot lacks a matching fingerprint,
+ * and defer `syncForCredentialChange()` until hold release.
+ */
+export function createHostDefaultClaudeSubscriptionUsagePort(
+  deps: HostDefaultClaudeSubscriptionUsageDeps,
+) {
+  let lastOwner = deps.activeOwnerScopeKey();
+  let lastFingerprint: string | null | undefined;
+  let invalidationPending = false;
+
+  const noteRecorded = () => {
+    lastOwner = deps.activeOwnerScopeKey();
+    lastFingerprint = deps.hasClaudeNativeLogin() ? (deps.currentAccountFingerprint() ?? '') : null;
+  };
+
+  const syncIfAccountChanged = async (): Promise<void> => {
+    const currentOwner = deps.activeOwnerScopeKey();
+    const currentFp = deps.hasClaudeNativeLogin() ? (deps.currentAccountFingerprint() ?? '') : null;
+    const ownerChanged = currentOwner !== lastOwner;
+    const fpChanged = lastFingerprint !== undefined && currentFp !== lastFingerprint;
+    if (ownerChanged || fpChanged) {
+      invalidationPending = true;
+    }
+    if (invalidationPending) {
+      if (deps.isProfileHeld()) return;
+      lastOwner = currentOwner;
+      lastFingerprint = currentFp;
+      invalidationPending = false;
+      await deps.syncForCredentialChange().catch(() => {});
+      return;
+    }
+    lastOwner = currentOwner;
+    lastFingerprint = currentFp;
+  };
+
+  const readSnapshot = async (
+    providerId?: string,
+    options?: { fresh?: boolean },
+  ): Promise<ClaudeSubscriptionUsageSnapshot | null> => {
+    if (providerId && providerId !== 'anthropic') return null;
+    const currentOwner = deps.activeOwnerScopeKey();
+    const loggedIn = deps.hasClaudeNativeLogin();
+    const currentFp = loggedIn ? deps.currentAccountFingerprint() : null;
+    if (lastFingerprint === undefined) {
+      lastOwner = currentOwner;
+      lastFingerprint = loggedIn ? (currentFp ?? '') : null;
+    }
+    if (deps.isProfileHeld()) {
+      if (
+        !loggedIn
+        || !currentFp
+        || invalidationPending
+        || currentOwner !== lastOwner
+        || currentFp !== lastFingerprint
+      ) {
+        invalidationPending = true;
+        return null;
+      }
+      if (options?.fresh === true) return null;
+      const cached = await deps.readCachedSnapshot();
+      if (!cached || !cached.accountFingerprint || cached.accountFingerprint !== currentFp) {
+        return null;
+      }
+      return cached;
+    }
+    await syncIfAccountChanged();
+    return deps.readLive(options);
+  };
+
+  const triggerRefresh = (
+    providerId?: string,
+    options?: { source?: 'turn' | 'poll' | 'manual' },
+  ): void => {
+    if (providerId && providerId !== 'anthropic') return;
+    if (deps.isProfileHeld()) return;
+    const source = options?.source ?? 'turn';
+    const refreshOpts = source === 'manual' ? { manual: true } : { activity: source === 'turn' };
+    void syncIfAccountChanged().then(() => {
+      if (deps.isProfileHeld()) return;
+      if (source === 'turn') deps.markActivity();
+      deps.triggerRefresh(refreshOpts);
+    });
+  };
+
+  return { noteRecorded, syncIfAccountChanged, readSnapshot, triggerRefresh };
+}
+
 export interface HostUsageAndPluginsRegisterArgs {
   registry: ReturnType<typeof createInvokeRegistry>;
   current(): boolean;

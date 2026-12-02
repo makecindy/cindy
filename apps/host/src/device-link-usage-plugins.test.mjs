@@ -30,7 +30,10 @@ import {
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../desktop/src/shared/controlledModelCatalog.ts';
-import { GHOST_COMPOSER_LIST_CHANNEL } from '../../desktop/src/shared/ghostComposer.ts';
+import {
+  GHOST_COMPOSER_LIST_CHANNEL,
+  projectGhostComposerEntries,
+} from '../../desktop/src/shared/ghostComposer.ts';
 import {
   DEFAULT_ACCOUNT_USAGE_SCOPE,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
@@ -53,20 +56,27 @@ import {
 import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
 import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.ts';
-import { readStoredAccountUsage, writeStoredAccountUsage } from '../../desktop/src/main/usage/accountUsageStorage.ts';
+import {
+  accountUsageStorageKey,
+  readStoredAccountUsage,
+  writeStoredAccountUsage,
+} from '../../desktop/src/main/usage/accountUsageStorage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
 import {
+  createHostDefaultClaudeSubscriptionUsagePort,
   resolveHostPooledCodexAuthEnv,
   resolveHostPooledCodexAuthState,
 } from './device-link-usage-plugins.ts';
 import {
+  readClaudeSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
   recordCodexAccountUsageSnapshot,
   recordCodexTurnUsage,
   recordTurnSpend,
   recordXaiSubscriptionUsageSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.ts';
+import { activeOwnerScopeKey } from '../../desktop/src/main/appSessionState.ts';
 import { bindUsageBroadcastPorts } from '../../desktop/src/main/usageBroadcastPorts.ts';
 import { setActiveLedgerCurrency } from '../../desktop/src/main/usage/ledgerCurrency.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
@@ -92,11 +102,22 @@ const opened = await openOwnerDatabase({
   drizzleDir: layout.drizzleDir,
   sqliteVecExtPath: layout.sqliteVecPath,
 });
-const dbClient = createDbClientForHandle({
+const rawDbClient = createDbClientForHandle({
   db: opened.db,
   drizzle: opened.drizzle,
   dispose: async () => opened.db.close(),
 });
+let onBeforeAccountUsageQueryOneReturn = null;
+const dbClient = {
+  ...rawDbClient,
+  async queryOne(sql, params) {
+    const row = await rawDbClient.queryOne(sql, params);
+    if (onBeforeAccountUsageQueryOneReturn && typeof sql === 'string' && sql.includes('account_usage_snapshots')) {
+      await onBeforeAccountUsageQueryOneReturn(sql, params, row);
+    }
+    return row;
+  },
+};
 setCurrentDbClient(dbClient, OWNER_ID);
 setActiveLedgerCurrency('USD');
 bindUsageBroadcastPorts({
@@ -118,6 +139,7 @@ let apiKeyPresent = true;
 const codexRateLimitReads = [];
 let onBeforeCodexRateLimitReturn = null;
 let onReadCodexAccountIdentity = null;
+let claudeSubscriptionReaderOverride = null;
 let orgAccount = true;
 let enterpriseEndpoint = 'https://model-access.test';
 let enterpriseQuotaPayload = {
@@ -213,6 +235,13 @@ before(async () => {
       readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
       readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
       triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+      readClaudeSubscriptionUsageSnapshot: async (providerId, options) => {
+        if (claudeSubscriptionReaderOverride) {
+          return claudeSubscriptionReaderOverride(providerId, options);
+        }
+        if (providerId && providerId !== 'anthropic') return null;
+        return options?.fresh === true ? null : readClaudeSubscriptionUsageSnapshot();
+      },
       codexRateLimits: {
         isOpenAiSubscriptionProviderId: (id) => id === 'openai-legacy-1',
         readRateLimits: async (providerId) => {
@@ -673,6 +702,32 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
 
 test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 work and validate inputs', async () => {
   const iconTag = composerIconRef(sampleGhost.iconDataUrl);
+  // Existing approved plugin parity (#11084): Desktop projection and Host remote composer list
+  // expose the same approved plugin; legacy callers receive inline iconDataUrl (no iconRef),
+  // cold modern callers receive iconRef + iconDataUrl, and warm modern callers omit known icons.
+  const desktopEntries = projectGhostComposerEntries([sampleGhost], []);
+  assert.equal(desktopEntries.length, 1);
+  assert.equal(desktopEntries[0].manifest.id, 'art');
+  assert.equal(desktopEntries[0].iconDataUrl, sampleGhost.iconDataUrl);
+
+  const legacyComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir],
+  });
+  assert.equal(legacyComposerList.ok, true, JSON.stringify(legacyComposerList));
+  assert.equal(legacyComposerList.result.length, 1);
+  assert.equal(legacyComposerList.result[0].manifest.id, 'art');
+  assert.equal(legacyComposerList.result[0].iconRef, undefined, 'legacy controller must not receive iconRef');
+  assert.equal(legacyComposerList.result[0].iconDataUrl, sampleGhost.iconDataUrl, 'legacy controller must receive inline icon');
+
+  const coldModernComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1 }],
+  });
+  assert.equal(coldModernComposerList.ok, true, JSON.stringify(coldModernComposerList));
+  assert.equal(coldModernComposerList.result[0].iconRef, iconTag);
+  assert.equal(coldModernComposerList.result[0].iconDataUrl, sampleGhost.iconDataUrl, 'cold modern controller must receive inline icon');
+
   const composerList = await controller.invoke('host', {
     channel: GHOST_COMPOSER_LIST_CHANNEL,
     args: [sampleProjectDir, { iconRefs: 1, knownIcons: [iconTag] }],
@@ -1032,6 +1087,157 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
   });
   assert.equal(removedSessionScoped.ok, true, JSON.stringify(removedSessionScoped));
   assert.equal(removedSessionScoped.result, null);
+});
+
+test('issue #14821 profileHold regressions: held Claude account switch never leaks old snapshot, and mid-write hold aborts writeStoredAccountUsage', async () => {
+  // 1. Read under profileHold: Account A leaves cached snapshot -> Desktop takes hold & switches
+  // to Account B -> normal maker:usage:claude-subscription read returns null (never A's snapshot);
+  // after hold release, syncForCredentialChange runs and Account B's fresh snapshot is returned.
+  let claudeLoggedIn = true;
+  let claudeFp = 'fp-claude-a';
+  let syncCalls = 0;
+  const snapshotA = {
+    fiveHour: { utilization: 31, resetsAt: 1_900_000_000 },
+    sevenDay: { utilization: 12, resetsAt: 1_900_100_000 },
+    source: 'oauth-endpoint',
+    updatedAt: Date.now(),
+    accountFingerprint: 'fp-claude-a',
+  };
+  const snapshotB = {
+    fiveHour: { utilization: 77, resetsAt: 1_900_200_000 },
+    sevenDay: { utilization: 44, resetsAt: 1_900_300_000 },
+    source: 'oauth-endpoint',
+    updatedAt: Date.now(),
+    accountFingerprint: 'fp-claude-b',
+  };
+  await recordClaudeSubscriptionUsageSnapshot(snapshotA);
+  const claudePort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => Boolean(held),
+    hasClaudeNativeLogin: () => claudeLoggedIn,
+    currentAccountFingerprint: () => claudeFp,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: async () => (claudeFp === 'fp-claude-b' ? snapshotB : snapshotA),
+    syncForCredentialChange: async () => {
+      syncCalls += 1;
+      await recordClaudeSubscriptionUsageSnapshot(snapshotB);
+    },
+    markActivity: () => {},
+    triggerRefresh: () => {},
+  });
+  claudePort.noteRecorded();
+  claudeSubscriptionReaderOverride = (providerId, options) => claudePort.readSnapshot(providerId, options);
+  try {
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    // Same account while held still serves verified snapshot A.
+    const sameAccountHeld = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(sameAccountHeld.ok, true, JSON.stringify(sameAccountHeld));
+    assert.equal(sameAccountHeld.result?.fiveHour?.utilization, 31);
+
+    // Desktop switches Claude account from A -> B while profile is held; SQLite still holds A.
+    claudeFp = 'fp-claude-b';
+    const switchedHeld = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(switchedHeld.ok, true, JSON.stringify(switchedHeld));
+    assert.equal(switchedHeld.result, null, 'must never return Account A snapshot after switching to B while held');
+    assert.equal(syncCalls, 0, 'must not sync/write while held');
+
+    // Desktop releases hold: next read flushes deferred invalidation and returns Account B.
+    held = null;
+    const afterRelease = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(afterRelease.ok, true, JSON.stringify(afterRelease));
+    assert.equal(syncCalls, 1, 'deferred syncForCredentialChange must run after hold lifts');
+    assert.equal(afterRelease.result?.fiveHour?.utilization, 77);
+    assert.equal(afterRelease.result?.accountFingerprint, 'fp-claude-b');
+
+    // Disconnecting Claude during hold also fails closed (null).
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    claudeLoggedIn = false;
+    const loggedOutHeld = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(loggedOutHeld.ok, true);
+    assert.equal(loggedOutHeld.result, null);
+  } finally {
+    claudeSubscriptionReaderOverride = null;
+    held = null;
+  }
+
+  // 2. Write under profileHold: during pooled Codex reset post-redemption persistence, Desktop
+  // acquires profileHold AFTER writeStoredAccountUsage's SELECT and BEFORE its DB write.
+  // The snapshot row must stay unchanged and no SUBSCRIPTION_ACCOUNTS_CHANGED push may fire.
+  const midWriteAcctId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000033`;
+  await updatePool('openai', pool => ({
+    ...pool,
+    disconnected: false,
+    accounts: [
+      ...pool.accounts.filter(a => a.id !== midWriteAcctId),
+      { id: midWriteAcctId, paused: false, weight: 1, lastConfirmedIdentity: 'pooled@example.com' },
+    ],
+  }));
+  const initialSnapshot = {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        limitName: 'Codex',
+        updatedAt: 1_700_000_000_000,
+        primary: { usedPercent: 14, windowMinutes: 300, resetsAt: 1_900_000_000 },
+        secondary: null,
+        planType: 'pro',
+      },
+    },
+    accountFingerprint: codexAccountDisplayKey('pooled@example.com', 'acct-pooled999999'),
+    updatedAt: 1_700_000_000_000,
+  };
+  await writeStoredAccountUsage('openai', midWriteAcctId, initialSnapshot);
+
+  const limitsBefore = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: [`openai-account:${midWriteAcctId}`],
+  });
+  assert.equal(limitsBefore.ok, true, JSON.stringify(limitsBefore));
+  assert.ok(limitsBefore.result.resetOffer?.idempotencyKey);
+
+  pushes.length = 0;
+  let interceptedSelect = false;
+  const expectedStorageKey = accountUsageStorageKey('openai', midWriteAcctId);
+  onBeforeAccountUsageQueryOneReturn = (_sql, params) => {
+    if (Array.isArray(params) && params[0] === expectedStorageKey) {
+      interceptedSelect = true;
+      held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop acquired profile mid-write';
+    }
+  };
+  try {
+    const resetRes = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+      args: [limitsBefore.result.resetOffer.idempotencyKey, `openai-account:${midWriteAcctId}`],
+    });
+    assert.equal(resetRes.ok, true, JSON.stringify(resetRes));
+    assert.equal(interceptedSelect, true, 'must intercept SELECT inside writeStoredAccountUsage');
+    const rowAfter = await readStoredAccountUsage('openai', midWriteAcctId);
+    assert.equal(
+      rowAfter?.appServerBuckets?.codex?.primary?.usedPercent,
+      14,
+      'snapshot row must remain unchanged when profileHold starts between SELECT and write',
+    );
+    assert.equal(
+      pushes.some(p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED && p.payload?.resetAccountId === midWriteAcctId),
+      false,
+      'must not emit SUBSCRIPTION_ACCOUNTS_CHANGED after profileHold',
+    );
+  } finally {
+    onBeforeAccountUsageQueryOneReturn = null;
+    held = null;
+  }
 });
 
 test('round-4 regressions: codexResetProviderId preserves legacy connection IDs, and mid-flight profileHold or controller revocation aborts before consumeResetCredit', async () => {
