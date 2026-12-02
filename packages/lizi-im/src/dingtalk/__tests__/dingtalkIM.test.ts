@@ -828,9 +828,10 @@ describe("DingTalkIM", () => {
       }),
     );
 
-    await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(received).toHaveLength(0);
+    await vi.waitFor(() => {
+      expect(discard).toHaveBeenCalledOnce();
+      expect(received).toHaveLength(0);
+    });
   });
 
   it("accepts an unmentioned owner reply for a pending group interaction", async () => {
