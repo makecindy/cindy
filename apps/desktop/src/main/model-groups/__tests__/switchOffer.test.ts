@@ -27,6 +27,7 @@ import {
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
+import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer, isModelGroupRecoverySource, type ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null }));
@@ -933,6 +934,78 @@ describe('model group session bindings', () => {
       }
     },
   );
+
+  // Unit, #14225: a deleted choice wedged the original queue head; an existing route
+  // with no usable source must still block it and identify that route.
+  it.each(['missing', 'unavailable'] as const)('handles a saved route resolving to %s', async outcome => {
+    const store = testModelChoiceStore(() => 'owner');
+    const id = 'saved-route';
+    const selection = { type: 'route', id: 'old' } as const;
+    await store.write(id, { kind: 'route', selection, options: {} });
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: outcome === 'missing' ? [] : [{
+        ...route('order'), id: selection.id, name: 'My route', candidates: [{ ...CANDIDATES[0], off: true }],
+      }] }),
+      views: async () => [], agents: () => ['pi'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const send = runModelGroupBeforeSend({
+      readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
+      resolveDeferredSelection: request => resolver.resolve(request),
+      applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
+    }, id);
+    if (outcome === 'missing') {
+      await expect(send).resolves.toEqual({ switched: false });
+      expect(await store.read(id)).toBeNull();
+    } else {
+      await expect(send).rejects.toThrow(/My route.*off/);
+      expect((await store.read(id))?.choice.kind).toBe('route');
+    }
+  });
+
+  // #14699 review, unit: the plain-route cases above cannot represent a model
+  // whose expanded entry vanishes while the saved supplier route still exists.
+  // Use the real expansion, resolver and send guard so a disconnect cannot send
+  // the message on the old model or erase a selection that can recover.
+  it('keeps the saved expanded route and blocks sending when its only source disconnects', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const id = 'saved-expanded-route';
+    const provider = {
+      id: 'acct-b', name: 'B', source: 'user', connected: true, agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
+    } as unknown as ProviderView;
+    const config: ModelGroupsConfig = {
+      routes: [],
+      sourceRoutes: [{ id: 'merged', name: 'Merged', strategy: 'order', sources: [{ providerId: provider.id }] }],
+    };
+    let views = [provider];
+    const readConfig = () => effectiveModelGroupsConfig(config, {
+      views, agents: ['codex'], available: () => true,
+    }, { forSelected: true });
+    const selection = { type: 'route', id: readConfig().routes[0]!.id } as const;
+    const raw = await store.write(id, { kind: 'route', selection, options: {} });
+    views = [{ ...provider, connected: false }];
+    const resolver = createModelGroupResolver({
+      config: readConfig, views: async () => views, agents: () => ['codex'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const send = () => runModelGroupBeforeSend({
+      readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
+      resolveDeferredSelection: resolver.resolve, applySameEngineRoute,
+      performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
+    }, id);
+    await expect(send()).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*Route unavailable:/);
+    expect((await store.read(id))?.raw).toBe(raw);
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+
+    views = [provider];
+    await send();
+    expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: provider.id, modelChoiceCommit: expect.objectContaining({ expected: raw }),
+    }));
+  });
 
   // #13658 review (unit): the task row has only the base route, but recovery needs
   // to recognize the binding and preserve the suffix when the provider has several accounts.
