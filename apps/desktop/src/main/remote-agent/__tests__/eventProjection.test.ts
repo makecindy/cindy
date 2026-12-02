@@ -620,27 +620,123 @@ it('preserves native image bytes and marks source-local paths across the control
 });
 
 /**
- * 回归：v0.1.155 性能报告 CN-KYEH-YGRJ / CN-PWJZ-9JN8 中，`URL_TEXT` 第二分支
- * `[a-z][a-z0-9+.-]*://` 在超长无 `://` 字母数字/Base64/JSON 字符串上发生 O(N²) 回溯，
- * 阻塞 Electron 主进程数十至上百秒。
- * - 生产入口与可观察结果：经 `RemoteEventProjection.project`（含流式 `text` 与 `tool_result_full`）
- *   及 `localText` 投影大载荷，验证线性毫秒级耗时，同时 URL/Markdown/四斜杠/中文标点/自定义 scheme 边界语义不变。
- * - 现有覆盖缺口：既有测试仅覆盖短文本，未覆盖 200KB+ 无 `://` 负载、含 `://` 对抗串、大流式分片（含 `/`、`f`、`h`、`x`、`c`、重复未闭合 scheme 及上万条已结束文件 URL / Markdown 链接）、
- *   以及 `1-file://` / `foofile://` / `FILE://` / `file://(x)` / 外链嵌套 `file://` 等 scheme 边界。
- * - 最小失败输入：200KB 连续 `[A-Za-z0-9+.-]` 文本、同长度 JSON 载荷，或数千条重复已结束 `file://` / Markdown 链接流式文本。
- * - tier：unit（纯内存与临时目录，无真实等待）。
- * - 实测耗时：本文件 63 条用例总耗时约 7.8s，新增 3 条用例耗时均在毫秒至百毫秒级。
+ * 远程文件变更事件含约 10 万字符单行 Base64（ASCII JSON 编码后几乎不含 `/`）时，旧 `URL_TEXT` 正则
+ * `[a-z][a-z0-9+.-]*://` 会在每个字母位置重复扫描整段，同步阻塞主进程数秒；`splitMarkdownLinkTarget`
+ * 的尾部空白与括号标题正则在长水平空白上亦有同类二次方回溯。
+ * - 生产入口：createRemoteAgentHandle().onEvent -> RemoteEventProjection.project -> localValue -> localText
+ * - 现有覆盖缺口：相邻用例均为短文本，未覆盖长 Base64 diff（含/不含 URL）、长空白 Markdown 链接与 scheme 边界
+ * - 最小失败输入：约 100k 单行 ASCII JSON Base64 的 Codex file_change diff，以及 80k 空格的 file:// Markdown 链接
+ * - tier：unit（内存与临时目录，无真实等待）
  */
-describe('linear URL projection and scheme boundaries', () => {
-  it('projects large alnum/Base64, JSON, adversarial :// and streamed chunks in linear time', () => {
+describe('linear-time URL scanning in remote event projection', () => {
+  const longBase64 = Buffer.from(
+    JSON.stringify({ items: Array.from({ length: 1600 }, (_, index) => ({ id: index, status: 'ok', text: 'receipt-' + index })) }),
+    'utf8',
+  ).toString('base64');
+
+  it.each([
+    ['without URLs', false],
+    ['with URLs and shadow paths alongside Base64', true],
+  ] as const)('projects a 100k single-line Base64 file_change diff linearly (%s)', async (_label, withUrls) => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const receiptVirtual = virtual + '/receipt.json';
+    const receiptLocal = path.join(real, 'receipt.json');
+    const externalUrl = 'https://example.com/a(b)' + virtual + '/untouched.txt';
+    const diff = withUrls
+      ? ['+' + externalUrl, '+' + longBase64, '+' + remoteFileUrl(receiptVirtual), '+' + virtual + '/notes.txt'].join('\n')
+      : '+' + longBase64;
+    const expectedDiff = withUrls
+      ? ['+' + externalUrl, '+' + longBase64, '+' + pathToFileURL(receiptLocal).href, '+' + written(path.join(real, 'notes.txt'))].join('\n')
+      : '+' + longBase64;
+    const event: AgentEvent = {
+      type: 'tool_use',
+      source: 'codex',
+      data: {
+        toolUseId: 'fc-1',
+        toolName: 'file_change',
+        input: { changes: [{ kind: { type: 'add' }, path: receiptVirtual, diff }] },
+      },
+    };
+    const started = performance.now();
+    controller.onEvent(event);
+    const elapsed = performance.now() - started;
+    controller.onClosed('closed');
+    const output: AgentEvent[] = [];
+    for await (const item of controller.handle.events()) output.push(item);
+    expect(output[0]?.data).toMatchObject({
+      toolUseId: 'fc-1',
+      toolName: 'file_change',
+      input: { changes: [{ kind: { type: 'add' }, path: receiptLocal, diff: expectedDiff }] },
+    });
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('preserves URL scheme and punctuation boundaries during linear URL scanning', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const remoteFile = virtual + '/report.txt';
+    const localFileUrl = pathToFileURL(path.join(real, 'report.txt')).href;
+    const remoteUrl = remoteFileUrl(remoteFile);
+    const nestedExternal = 'https://example.com/?u=' + remoteUrl;
+    const parenExternal = 'https://example.com/doc(v1)' + virtual + '/stay.txt';
+    const prefixedScheme = 'afile://' + remoteFile;
+    const reply = [
+      '+' + remoteUrl,
+      '123' + remoteUrl,
+      prefixedScheme,
+      remoteUrl + '，中文',
+      parenExternal,
+      nestedExternal,
+      'file:// ' + remoteUrl,
+    ].join('\n');
+    const [output] = await eventsFrom(controller, [
+      { type: 'text', source: 'codex', data: { text: reply, isFinal: true } },
+    ]);
+    expect(text(output)).toBe([
+      '+' + localFileUrl,
+      '123' + localFileUrl,
+      prefixedScheme,
+      localFileUrl + '，中文',
+      parenExternal,
+      nestedExternal,
+      'file:// ' + localFileUrl,
+    ].join('\n'));
+  });
+
+  it('avoids trailing-space backtracking in Markdown file link target splitting', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { controller } = setup(virtual);
+    const spaces = ' '.repeat(80_000);
+    const reply = `[a](file:///other/path${spaces}x)\n[b](file:///other/path${spaces}))`;
+    const started = performance.now();
+    controller.onEvent({ type: 'text', source: 'codex', data: { text: reply, isFinal: true } });
+    const elapsed = performance.now() - started;
+    controller.onClosed('closed');
+    const output: AgentEvent[] = [];
+    for await (const item of controller.handle.events()) output.push(item);
+    expect(text(output[0]!)).toBe(reply);
+    expect(elapsed).toBeLessThan(1000);
+  });
+});
+
+/**
+ * 回归：流式投影 `pendingPathIndex` 与大 JSON 载荷的线性复杂度保护。
+ * - 生产入口与可观察结果：经 `RemoteEventProjection.project`（流式 `text` 分片）与 `localText`
+ *   投影大流式文本、重复未闭合/已结束文件 URL 与 Markdown 链接及大 JSON，验证线性耗时且还原语义不变。
+ * - 现有覆盖缺口：上方 `linear-time URL scanning` 仅测 `isFinal: true` / `tool_use` 路径，未覆盖
+ *   流式 `pendingPathIndex`（重复未闭合 scheme、上千条重复已结束 `file://` 与 Markdown 链接、跨 delta 链接）
+ *   及 `mapJsonPathText` 大 JSON 载荷和大小写/非文件回退 scheme 边界。
+ * - 最小失败输入：15,000 次重复未闭合 `https://`、数千条重复已结束 `file://` / Markdown 链接流式文本。
+ * - tier：unit（纯内存与临时目录，无真实等待）。
+ */
+describe('linear streaming path projection and large JSON payloads', () => {
+  it('projects large streamed chunks, repeated unended prefixes and large JSON linearly', () => {
     const virtual = '/Users/agent/workspace';
     const { real, workspace } = setup(virtual);
     const projection = new RemoteEventProjection(workspace);
     const localA = path.join(real, 'a.ts');
-    const localB = path.join(real, 'b.png');
     const localUrlA = pathToFileURL(localA).href;
-    const localXdtB = 'xdt-file:' + pathToFileURL(localB).href.slice('file:'.length);
-
     const blob200k = 'Ab0+.-'.repeat(33_334).slice(0, 200_000);
     const streamBody = 'f/h/x/c/Ab0+9Z'.repeat(14_286).slice(0, 200_000);
     const repeatedUnended = 'https://'.repeat(15_000);
@@ -649,19 +745,9 @@ describe('linear URL projection and scheme boundaries', () => {
       data: blob200k,
       url: 'https://example.com/path/(v1)[::1]',
     });
-    const mixedLog = `前文 [代码](file://${virtual}/a.ts) ` + blob200k
-      + ` 结束 file:////${virtual.slice(1)}/a.ts，媒体 xdt-file://${virtual}/b.png 与 https://example.com/(ok)`;
-    const adversarial = ('a'.repeat(10_000) + ':// ').repeat(20) + `file://${virtual}/a.ts`;
-    const parenWhitespace = `[x](file:///Users/other/a.ts${' '.repeat(60_000)}(a)b())`;
 
     const started = performance.now();
-    const projectedBlob = projection.project({
-      type: 'tool_result_full', source: 'claude-code', data: { toolUseId: 't1', fullText: blob200k },
-    });
     const projectedJson = localText(jsonPayload, workspace);
-    const projectedMixed = localText(mixedLog, workspace);
-    const projectedAdversarial = localText(adversarial, workspace);
-    const projectedParen = localText(parenWhitespace, workspace);
     const streamed = [
       ...projection.project({
         type: 'text', source: 'claude-code', data: { text: `${streamBody} [link](   `, isFinal: false, agentMessageId: 'stream-1' },
@@ -676,19 +762,12 @@ describe('linear URL projection and scheme boundaries', () => {
     ].map(text).join('');
     const elapsed = performance.now() - started;
 
-    expect((projectedBlob[0].data as { fullText: string }).fullText).toBe(blob200k);
     expect(JSON.parse(projectedJson)).toEqual({
       file: localA,
       data: blob200k,
       url: 'https://example.com/path/(v1)[::1]',
     });
-    expect(projectedMixed).toBe(
-      `前文 [代码](${localUrlA}) ${blob200k} 结束 ${localUrlA}，媒体 ${localXdtB} 与 https://example.com/(ok)`,
-    );
-    expect(projectedAdversarial).toBe(('a'.repeat(10_000) + ':// ').repeat(20) + localUrlA);
-    expect(projectedParen).toBe(parenWhitespace);
     expect(streamed).toBe(`${streamBody} [link](   ${localUrlA}) ${repeatedUnended}`);
-    // 修复前仅 blob200k + jsonPayload + mixedLog 即需 ~29 秒；修复后线性耗时仅数十毫秒（宽阈值避免 CI 抖动）。
     expect(elapsed).toBeLessThan(3000);
   });
 
@@ -725,34 +804,25 @@ describe('linear URL projection and scheme boundaries', () => {
     expect(bareOut).toBe(repeatedEndedBare);
     expect(delimitedOut).toBe(`${localUrlA} `.repeat(500));
     expect(markdownOut).toBe(repeatedEndedMarkdown);
-    // 线性处理 8,500 条已结束链接在本机仅需数十毫秒；留足共享 Windows CI 抖动余量（默认 unit 单测超时 5s）。
+    // 线性处理 8,500 条已结束链接在本机仅需约百毫秒；留足共享 Windows CI 抖动余量。
     expect(elapsed).toBeLessThan(4000);
   });
 
-  it('preserves scheme boundary semantics across file, xdt-*, uppercase, digit-prefixed and non-file URLs', () => {
+  it('preserves uppercase, xdt-* and fallback scheme boundaries', () => {
     const virtual = '/Users/agent/workspace';
     const { real, workspace } = setup(virtual);
-    const localA = path.join(real, 'a.ts');
-    const localUrlA = pathToFileURL(localA).href;
+    const localUrlA = pathToFileURL(path.join(real, 'a.ts')).href;
     const xdtImageLocal = 'xdt-image:' + pathToFileURL(path.join(real, 'pic.png')).href.slice('file:'.length);
     const xdtAudioRemote = 'xdt-audio://local/?path=' + encodeURIComponent(`${virtual}/clip.mp3`);
     const xdtAudioLocal = new URL(xdtAudioRemote);
     xdtAudioLocal.searchParams.set('path', path.join(real, 'clip.mp3'));
 
     const cases: Array<[string, string]> = [
-      [`1-file://${virtual}/a.ts，继续`, `1-${localUrlA}，继续`],
       [`FILE://${virtual}/a.ts）`, `${localUrlA}）`],
       [`XDT-IMAGE://${virtual}/pic.png。`, `${xdtImageLocal}。`],
       [`音频：${xdtAudioRemote}；`, `音频：${xdtAudioLocal.href}；`],
-      // 非 file/xdt-* scheme（含前缀粘连或嵌套在外部 URL 内）保持原样，不按本地路径改写。
-      [`foofile://${virtual}/a.ts`, `foofile://${virtual}/a.ts`],
-      [`a-file://${virtual}/a.ts`, `a-file://${virtual}/a.ts`],
-      [`https://example.com/?next=file://${virtual}/a.ts`, `https://example.com/?next=file://${virtual}/a.ts`],
       [`https://[::1]:8080/api(v1)/${virtual}/a.ts`, `https://[::1]:8080/api(v1)/${virtual}/a.ts`],
-      // file:// 后紧跟括号停顿符时回退通用 URL 分支，整段保持原样且不误拆括号内路径。
       [`file://(${virtual}/a.ts)`, `file://(${virtual}/a.ts)`],
-      // 裸 `://` 或数字开头无字母的假 scheme 不误伤紧随其后的正常路径或 URL。
-      [`123://foo file://${virtual}/a.ts`, `123://foo ${localUrlA}`],
       [`foo:// bar://baz file://${virtual}/a.ts`, `foo:// bar://baz ${localUrlA}`],
     ];
     for (const [input, expected] of cases) {

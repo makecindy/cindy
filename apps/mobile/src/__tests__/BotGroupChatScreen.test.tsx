@@ -482,7 +482,6 @@ import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
-import { resetMobileBotGroupMentionRecencyForTests } from '@/session/botGroupMentionRecency';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
@@ -573,7 +572,6 @@ beforeEach(() => {
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
-  resetMobileBotGroupMentionRecencyForTests();
   h.management = null;
   h.cloudRows = null;
   h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
@@ -1882,11 +1880,11 @@ describe('group composer', () => {
     expect(node.textContent).toContain('好的，我看看');
   });
 
-  it('offers 所有人 first, inserts a picked teammate and sends the resolved mentions', async () => {
-    await render(group({ openPlan: null }));
+  it('lists legacy local buddies before 所有人 and sends the picked buddy', async () => {
+    await render(parseBotGroupChatData(group({ openPlan: null }))!);
     await type('请 @');
     const options = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map((entry) => entry.getAttribute('data-testid'));
-    expect(options).toEqual(['botGroup.mention.all', 'botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman']);
+    expect(options).toEqual(['botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
     await click('botGroup.mention.abu');
     expect(h.row.value).toBe('请 @阿布 ');
     await type('请 @阿布 写代码');
@@ -2217,15 +2215,14 @@ describe('group composer', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
   });
 
-  // Unit UI regression (bot-group-chat.md): mobile `@` picker ranks recent own mentions first
-  // (seeded from loaded own messages and updated on send), then managers with trailing role tags,
-  // companions, other humans, and sinks self. Enabled group Cindy leads all members.
-  it('orders mobile @ mention candidates by own recency, managers with role tags, companions, and sinks self', async () => {
+  it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {
     h.chat.server = true;
     const data = group({
       openPlan: null,
       serverBacked: true,
       assistantEnabled: true,
+      supportsMentionAudiences: true,
+      allowMentionAllBots: true,
       members: [
         { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
         { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
@@ -2244,48 +2241,46 @@ describe('group composer', () => {
     await render(data, 'ready', undefined, '');
     await type('@');
     const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
-    expect(optionIds()).toEqual([
-      'botGroup.mention.all',
+    const expectedOrder = [
+      'botGroup.mention.allBots',
       'botGroup.mention.cindy',
-      'botGroup.mention.h-alice',
-      'botGroup.mention.owner-chris',
-      'botGroup.mention.admin-timon',
       'botGroup.mention.bot-mine',
       'botGroup.mention.bot-other',
-      'botGroup.mention.h-bob',
+      'botGroup.mention.all',
       'botGroup.mention.self-me',
-    ]);
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.h-alice',
+    ];
+    expect(optionIds()).toEqual(expectedOrder);
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
-    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.cindy')?.getAttribute('aria-label')).toBe('Cindy, groupChat.mention.groupBuddyTag');
+    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.mention.groupBuddyTag');
     expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
-    // Queue admission alone leaves the order intact; confirmed history promotes Bob.
     await type('@Bob 看看');
     await click('botGroup.composer.send');
     await type('@');
-    expect(optionIds().slice(1, 4)).toEqual(['botGroup.mention.cindy', 'botGroup.mention.h-alice', 'botGroup.mention.owner-chris']);
+    expect(optionIds()).toEqual(expectedOrder);
     await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
       createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
-    expect(optionIds().slice(0, 5)).toEqual([
-      'botGroup.mention.all',
-      'botGroup.mention.cindy',
-      'botGroup.mention.h-bob',
-      'botGroup.mention.h-alice',
-      'botGroup.mention.owner-chris',
-    ]);
+    expect(optionIds()).toEqual(expectedOrder);
     // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
     await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
     expect(optionIds()).not.toContain('botGroup.mention.cindy');
     await type('@Cindy');
     expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
+    expect(byId('botGroup.mentionDivider')).toBeNull();
   });
 
   // §9, unit: the server returns separate main and topic pages. No local send
   // has populated the picker when the user's first mention came from another device.
-  it('keeps main and topic mentions in timestamp order when switching mobile pages', async () => {
+  it('keeps roster order when main and topic messages mention different members', async () => {
     const data = group({ serverBacked: true, openPlan: null });
     const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
     const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
@@ -2297,7 +2292,7 @@ describe('group composer', () => {
     const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
       .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
       .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
-    expect(order()).toEqual(['abu', 'xiaoman', 'mimi']);
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
     await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
     await type('@');
     expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
