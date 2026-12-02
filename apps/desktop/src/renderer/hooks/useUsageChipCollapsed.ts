@@ -2,14 +2,24 @@ import { useCallback, useEffect, useState } from 'react';
 
 const STORAGE_KEY = 'usageChip.collapsed';
 const CHANGE_EVENT = 'usage-chip-collapsed-changed';
+let memoryPreference: boolean | null = null;
+let canPersistPreference = true;
 
 /** Only the display preference is persisted; quota data and session identity are not stored. */
 export function getUsageChipCollapsed(): boolean {
+  // 写不进去时（配额满、隐私模式）以本次会话内的选择为准，不回落到默认值。
+  if (!canPersistPreference) return memoryPreference ?? true;
   try {
     return localStorage.getItem(STORAGE_KEY) !== 'false';
   } catch {
-    return true;
+    return memoryPreference ?? true;
   }
+}
+
+/** Test-only: drop the in-memory preference so each case starts from storage again. */
+export function __resetUsageChipCollapsedForTests(): void {
+  memoryPreference = null;
+  canPersistPreference = true;
 }
 
 /** Task and plugin-engine usage chips share one local collapse preference (#14690). */
@@ -20,14 +30,20 @@ export function useUsageChipCollapsed() {
     setCollapsedState(next);
     try {
       localStorage.setItem(STORAGE_KEY, String(next));
+      canPersistPreference = true;
+      memoryPreference = null;
     } catch {
-      // The in-memory preference still works when storage is unavailable.
+      // Keep this session's choice even if the chip remounts without storage.
+      canPersistPreference = false;
+      memoryPreference = next;
     }
     window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: next }));
   }, []);
 
   useEffect(() => {
-    const sync = () => setCollapsedState(getUsageChipCollapsed());
+    const sync = () => {
+      setCollapsedState(getUsageChipCollapsed());
+    };
     const onChange = (event: Event) => {
       if (event instanceof CustomEvent && typeof event.detail === 'boolean') {
         setCollapsedState(event.detail);

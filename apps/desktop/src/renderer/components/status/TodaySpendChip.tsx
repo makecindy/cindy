@@ -1831,6 +1831,7 @@ export function TodaySpendChip({
       ) : (
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
+    summaryNode ??= labelNode;
   } else if (usesCodexQuotaForm || usesXaiQuotaForm || isClaudeSubscription || usesProviderAccountUsageForm) {
     // DeepSeek 余额形态无窗口段：chip 主指标直接显示余额（与 GPT credits 同层）。
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
@@ -1850,7 +1851,7 @@ export function TodaySpendChip({
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
     // Prefer the nearest quota window or balance over the task's cumulative spend.
-    summaryNode = windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
+    summaryNode ??= windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
     // 订阅形态没有可展示的额度窗口、也没有金额时（典型：SSH 远程 Codex —— 账号快照
     // 读不到、反向隧道计费为 0），回退展示会话已记录的 token；与下方 codex-api 分支
     // 同一把尺子（#12149）：有额度或金额保持原展示，都没有而有 token 显示会话 token，
@@ -1886,13 +1887,15 @@ export function TodaySpendChip({
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
     // Select the summary after token/empty-state fallbacks have reached the label.
+    // 已有额度窗口或余额时不改写：chipSegments[0] 可能是 API Key 段，
+    // 优先级按上面的窗口/余额优先。
     if (chipSegments.length > 0) {
-      summaryNode = chipSegments[0];
+      summaryNode ??= chipSegments[0];
     } else if (codexQuotaEmptyState) {
       summaryNode = t(codexQuotaEmptyState === 'no-usage'
         ? 'todaySpend.codex.noUsageLabel' : 'todaySpend.codex.unavailableLabel');
     } else {
-      summaryNode = summaryNode ?? DEFAULT_MONEY_SYMBOL;
+      summaryNode = summaryNode ?? labelNode;
     }
     // SSH 远程(remoteHostId)没有账号快照镜像,只显示价值估算;device-link 远程的
     // accountUsage / xai / claude 快照均已在上方切到被控端镜像,与本机同一套卡片渲染。
@@ -2035,7 +2038,7 @@ export function TodaySpendChip({
     // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
     labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
-    summaryNode = mixedBalanceSegments(mixed, t)[0] ?? sessionSegment ?? null;
+    summaryNode = mixedBalanceSegments(mixed, t)[0] ?? sessionSegment ?? labelNode;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
