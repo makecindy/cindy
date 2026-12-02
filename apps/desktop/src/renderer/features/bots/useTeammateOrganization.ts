@@ -1,7 +1,9 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
-import { emptyTeammateOrganization, parseTeammateOrganization, reduceTeammateOrganization, type TeammateOrganizationAction } from './teammateOrganization';
+import { useCompanionCloud } from './companionCloudStore';
+import { emptyTeammateOrganization, migrateTeammateOrganizationKeys, parseTeammateOrganization, reduceTeammateOrganization,
+  teammateCloudOrganizationAliases, type TeammateOrganizationAction } from './teammateOrganization';
 
 const key = 'sidebar.teammateOrganization.v1';
 const listeners = new Map<string, Set<() => void>>();
@@ -10,13 +12,20 @@ function readOrganization(ownerId: string): string | null {
   return localStorage.getItem(sidebarOwnerStorageKey(key, ownerId));
 }
 
-export function updateTeammateOrganization(owner: DataOwnerGeneration, action: TeammateOrganizationAction): boolean {
+export function updateTeammateOrganization(
+  owner: DataOwnerGeneration,
+  action: TeammateOrganizationAction | null,
+  aliases: ReadonlyMap<string, string> = new Map(),
+): boolean {
   if (!owner.dataOwnerId || !isDataOwnerGenerationCurrent(owner)) return false;
   let previous;
   try { previous = parseTeammateOrganization(readOrganization(owner.dataOwnerId)); }
   catch { return false; }
   if (!previous) return false;
-  const next = reduceTeammateOrganization(previous, action);
+  const migrated = migrateTeammateOrganizationKeys(previous, aliases);
+  const mapped = action && 'key' in action ? { ...action, key: aliases.get(action.key) ?? action.key } : action;
+  const next = mapped ? reduceTeammateOrganization(migrated, mapped) : migrated;
+  if (mapped && next === migrated) return false;
   if (next === previous || !writeSidebarOwnerStorage(key, owner.dataOwnerId, JSON.stringify(next))) return false;
   for (const listener of listeners.get(owner.dataOwnerId) ?? []) listener();
   return true;
@@ -24,6 +33,8 @@ export function updateTeammateOrganization(owner: DataOwnerGeneration, action: T
 
 export function useTeammateOrganization(ownerId: string | null) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
+  const verifiedCloud = useCompanionCloud(true);
+  const aliases = useMemo(() => teammateCloudOrganizationAliases(verifiedCloud), [verifiedCloud]);
   const { subscribe, getSnapshot } = useMemo(() => {
     let cached: string | null | undefined;
     const getSnapshot = () => {
@@ -57,9 +68,13 @@ export function useTeammateOrganization(ownerId: string | null) {
     return { subscribe, getSnapshot };
   }, [ownerId]);
   const raw = useSyncExternalStore(subscribe, getSnapshot, () => null);
-  const organization = useMemo(() => parseTeammateOrganization(raw) ?? emptyTeammateOrganization, [raw]);
-  const update = useCallback((action: TeammateOrganizationAction) => {
-    return owner.dataOwnerId === ownerId && updateTeammateOrganization(owner, action);
-  }, [owner, ownerId]);
+  const saved = useMemo(() => parseTeammateOrganization(raw) ?? emptyTeammateOrganization, [raw]);
+  const organization = useMemo(() => migrateTeammateOrganizationKeys(saved, aliases), [saved, aliases]);
+  useEffect(() => {
+    if (owner.dataOwnerId === ownerId && organization !== saved) updateTeammateOrganization(owner, null, aliases);
+  }, [owner, ownerId, organization, saved, aliases]);
+  const update = useCallback((action: TeammateOrganizationAction, expectedOwner = owner) => {
+    return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(expectedOwner, action, aliases);
+  }, [owner, ownerId, aliases]);
   return { organization, update };
 }

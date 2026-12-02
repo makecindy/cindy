@@ -104,7 +104,7 @@ import {
 import { toast } from '@/lib/toast';
 import { TeammateFolderDialog, TeammateFolderList, type TeammateFolderDialogRequest } from './TeammateFolders';
 import { teammateFolderPath, teammateOrganizationKey, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
-import { updateTeammateOrganization, useTeammateOrganization } from './useTeammateOrganization';
+import { useTeammateOrganization } from './useTeammateOrganization';
 import {
   BotModelSelectionRequiredError,
   canonicalBotSessionId,
@@ -953,7 +953,7 @@ export function TeammatesSection() {
       {folderDialog && isDataOwnerGenerationCurrent(folderDialog.owner) && (
         <TeammateFolderDialog request={folderDialog.request} organization={organization}
           close={() => setFolderDialog(null)}
-          submit={action => updateTeammateOrganization(folderDialog.owner, action)}
+          submit={action => updateOrganization(action, folderDialog.owner)}
           restoreFocus={() => {
             if (!isDataOwnerGenerationCurrent(folderDialog.owner)) return;
             if (folderDialog.origin?.isConnected && !folderDialog.origin.closest('[inert]')) folderDialog.origin.focus();

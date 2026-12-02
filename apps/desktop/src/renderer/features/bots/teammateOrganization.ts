@@ -42,6 +42,58 @@ export function teammateOrganizationKey(
   return taskBotKey(bot);
 }
 
+/** Only the verified home and the exact roster ID can claim a device-scoped record. */
+export function teammateCloudOrganizationAliases(cloud: CompanionCloudSnapshot): ReadonlyMap<string, string> {
+  const aliases = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  if (!cloud.enabled) return aliases;
+  for (const actor of cloud.actors) {
+    const deviceId = actor.homeDeviceId;
+    if (!deviceId || !actor.id || !actor.externalId) continue;
+    const canonical = JSON.stringify(['cloud', actor.id, null]);
+    const sources = [taskBotKey({ id: actor.externalId, deviceId })];
+    if (deviceId === cloud.selfDeviceId) sources.unshift(taskBotKey({ id: actor.externalId }));
+    for (const source of sources) {
+      if (aliases.has(source) && aliases.get(source) !== canonical) ambiguous.add(source);
+      aliases.set(source, canonical);
+    }
+  }
+  for (const source of ambiguous) aliases.delete(source);
+  return aliases;
+}
+
+export function migrateTeammateOrganizationKeys(
+  state: TeammateOrganization,
+  aliases: ReadonlyMap<string, string>,
+): TeammateOrganization {
+  if (!aliases.size) return state;
+  const activeAliases = [...aliases].filter(([key]) => Object.hasOwn(state.membership, key) ||
+    state.pins.includes(key) || state.legacyUnpinned.includes(key));
+  if (!activeAliases.length) return state;
+  const membership = { ...state.membership };
+  const explicitPins = new Set([...state.pins, ...state.legacyUnpinned].filter(key => !aliases.has(key)));
+  const pins = new Set(state.pins.filter(key => !aliases.has(key)));
+  const unpinned = new Set(state.legacyUnpinned.filter(key => !aliases.has(key)));
+  for (const [source, target] of activeAliases) {
+    if (Object.hasOwn(membership, source)) {
+      membership[target] ??= membership[source]!;
+      delete membership[source];
+    }
+    if (explicitPins.has(target)) continue;
+    if (state.pins.includes(source)) pins.add(target);
+    else if (state.legacyUnpinned.includes(source)) unpinned.add(target);
+  }
+  const keepPinOrder = (keys: readonly string[], accepted: Set<string>) => [...new Set(keys.flatMap(key => {
+    const target = aliases.get(key);
+    if (target && explicitPins.has(target)) return [];
+    const resolved = target ?? key;
+    return accepted.has(resolved) ? [resolved] : [];
+  }))];
+  for (const key of pins) unpinned.delete(key);
+  return { ...state, membership, pins: keepPinOrder(state.pins, pins),
+    legacyUnpinned: keepPinOrder(state.legacyUnpinned, unpinned) };
+}
+
 export function teammateFolderPath(folders: readonly TeammateFolder[], id: string | null | undefined): TeammateFolder[] {
   const path: TeammateFolder[] = [];
   const seen = new Set<string>();

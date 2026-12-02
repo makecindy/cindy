@@ -239,6 +239,23 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it('keeps an existing folder and manual pin when the cloud identity arrives', async () => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem('sidebar.teammateOrganization.v1.owner.fixture-owner', JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { '[null,"writer"]': 'work' }, pins: ['[null,"writer"]'], legacyUnpinned: [],
+    }));
+    const view = await renderSidebar();
+    const pins = () => screen.getByRole('region', { name: 'bots.folders.pinned' });
+    expect(pins().textContent).toContain('Writer');
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    view.rerender(<TeammatesSection />);
+    expect(pins().textContent).toContain('Writer');
+    expect(screen.getByText('bots.folders.membersPinned')).toBeTruthy();
+  });
+
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     const view = await renderSidebar();

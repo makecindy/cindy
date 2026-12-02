@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { EMPTY_COMPANION_CLOUD_SNAPSHOT } from '../../../../shared/companionCloud';
-import { parseTeammateOrganization, reduceTeammateOrganization, teammateFolderPath, teammateOrganizationKey, teammatePinnedKeys } from '../teammateOrganization';
+import { parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases, teammateFolderPath, teammateOrganizationKey, teammatePinnedKeys } from '../teammateOrganization';
 import { updateTeammateOrganization } from '../useTeammateOrganization';
 import { readSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 
@@ -94,5 +94,35 @@ describe('teammate sidebar organization', () => {
     const state = reduceTeammateOrganization(load('owner-a'), add('work'));
     const grouped = reduceTeammateOrganization(state, { type: 'move-buddy', key: stable, folderId: 'work' });
     expect(grouped.membership[teammateOrganizationKey(peer, moved)]).toBe('work');
+  });
+
+  it('migrates only verified device keys, keeping canonical overrides and explicit unpins', () => {
+    const owner = getDataOwnerGeneration();
+    const local = '[null,"same"]';
+    const unrelated = '["other","same"]';
+    const remote = '["peer","remote"]';
+    const cloudLocal = '["cloud","actor-local",null]';
+    const cloudRemote = '["cloud","actor-remote",null]';
+    const cloud = { ...EMPTY_COMPANION_CLOUD_SNAPSHOT, enabled: true, selfDeviceId: 'here', actors: [
+      { id: 'actor-local', externalId: 'same', homeDeviceId: 'here', name: 'Same', avatar: null },
+      { id: 'actor-remote', externalId: 'remote', homeDeviceId: 'peer', name: 'Same', avatar: null },
+    ] };
+    const aliases = teammateCloudOrganizationAliases(cloud);
+    for (const id of ['old-folder', 'new-folder']) updateTeammateOrganization(owner, add(id));
+    updateTeammateOrganization(owner, { type: 'move-buddy', key: local, folderId: 'old-folder' });
+    updateTeammateOrganization(owner, { type: 'move-buddy', key: cloudLocal, folderId: 'new-folder' });
+    updateTeammateOrganization(owner, { type: 'move-buddy', key: unrelated, folderId: 'old-folder' });
+    updateTeammateOrganization(owner, { type: 'pin', key: local, pinned: true, legacy: [] });
+    updateTeammateOrganization(owner, { type: 'pin', key: cloudLocal, pinned: false, legacy: [cloudLocal] });
+    updateTeammateOrganization(owner, { type: 'pin', key: remote, pinned: false, legacy: [remote] });
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(true);
+    expect(load('owner-a').membership).toEqual({ [cloudLocal]: 'new-folder', [unrelated]: 'old-folder' });
+    expect(teammatePinnedKeys(load('owner-a'), [cloudLocal, cloudRemote])).toEqual([]);
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(false);
+    expect(updateTeammateOrganization(owner, { type: 'move-buddy', key: local, folderId: 'old-folder' }, aliases)).toBe(true);
+    expect(load('owner-a').membership[cloudLocal]).toBe('old-folder');
+    setDataOwnerGeneration('owner-b');
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(false);
+    expect(load('owner-b').membership).toEqual({});
   });
 });
