@@ -40,12 +40,12 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
 describe('remote history preserves original folding', () => {
   // Unit #14561: cold projection can prove advancement across identity domains
   // without keeping or loading activity details, even beyond the previous leaf.
-  it.each(['live work start', 'nonadjacent reply'] as const)(
+  it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
     'proves cold history advancement from a %s', async (start) => {
       const question = row(0, 'user', 'Work');
-      const first = start === 'live work start' ? thought(1) : row(1, 'assistant', 'First reply');
+      const first = start === 'nonadjacent reply' ? row(2, 'assistant', 'First reply') : thought(2);
       const live = { ...first, id: `history-live:${first.clientId}` };
-      const rows = [question, live];
+      const rows = start === 'prior folded work' ? [question, thought(1), live] : [question, live];
       const { view, details } = harness(rows, false, true);
       const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
         history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
@@ -56,12 +56,12 @@ describe('remote history preserves original folding', () => {
         const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
           readingTail: window([question]).readingTail };
         expect(saved.readingTail?.clientId).toBe(first.clientId);
-        rows[1] = first;
+        rows[rows.length - 1] = first;
         await view.refresh();
         expect(shouldRestoreMobileReadingPosition(saved, window([question]).readingTail)).toBe(true);
 
-        if (start === 'nonadjacent reply') rows.push(row(2, 'assistant', 'Another reply'));
-        rows.push(call(3));
+        if (start !== 'live work start') rows.push(row(3, 'assistant', 'Another reply'));
+        rows.push(call(4));
         await view.refresh();
         const current = window([question]).readingTail;
         expect(current?.storedId).toBe(rows.at(-1)?.id);
@@ -72,6 +72,34 @@ describe('remote history preserves original folding', () => {
       }
     },
   );
+
+  // Unit #14561: /context is visible in the raw list, but cannot become
+  // the identity a later confirmed work summary is compared with.
+  it('uses the last host message before a local card as the reading tail', async () => {
+    const question = row(0, 'user', 'Work');
+    const answer = row(1, 'assistant', 'First reply');
+    const card = { ...row(2, 'system', ''), id: 'mobile-system-context-1', clientId: 'mobile-system-context-1' };
+    const rows = [question, answer];
+    const { view, details } = harness(rows, false, true);
+    const window = () => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages: [question, answer, card],
+        streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages: [question, answer, card], options: { sessionId: 'session' } },
+    });
+    try {
+      const saved = { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: window().readingTail };
+      expect(saved.readingTail?.clientId).toBe(answer.clientId);
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window().readingTail)).toBe(true);
+      rows.push(thought(3));
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window().readingTail)).toBe(false);
+      expect(details).not.toHaveBeenCalled();
+    } finally {
+      view.setActive(false);
+    }
+  });
 
   // Unit #14561: the cold outline lacks the raw work row, but a displayed
   // optimistic user message is still the same reading tail after persistence.

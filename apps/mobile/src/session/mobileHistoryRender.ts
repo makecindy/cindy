@@ -114,6 +114,7 @@ export function buildMobileSessionRenderWindow({
   });
   const readingTail = resolveHistoryReadingTail(
     history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,
+    row => row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-'),
   );
   let items = insertMobileForkOriginItem(
     historyItems,

@@ -94,11 +94,23 @@ function outlineContainsEarlier<T extends HistoryMessageSource>(
       const candidate = outlineEndpoint(leaf, index);
       if (!candidate) continue;
       if (beforeTail && (sameIdentity(candidate, previous) === true
-        || (previous.clientId && previous.clientId === candidate.range?.anchorClientId))) return true;
+        || (previous.clientId && previous.clientId === candidate.range?.anchorClientId)
+        || (candidate.range && previous.range && candidate.range.count >= previous.range.count
+          && sameRangeStart(candidate.range, previous.range)))) return true;
       beforeTail = true;
     }
   }
   return false;
+}
+
+type TailRange = NonNullable<HistoryReadingTail['range']>;
+
+function sameRangeStart(a: TailRange, b: TailRange): boolean {
+  if (a.key !== b.key) return false;
+  if (a.firstId === b.firstId) return true;
+  if (!a.anchorClientId || a.anchorClientId !== b.anchorClientId) return false;
+  const liveAnchor = `history-live:${a.anchorClientId}`;
+  return a.firstId === liveAnchor || b.firstId === liveAnchor;
 }
 
 /** The outline and the rendered overlay supply order, never the device clock. */
@@ -144,12 +156,8 @@ export function historyReadingTailChanged(previous?: HistoryReadingTail, current
   if (hasPredecessor(current, previous)) return true;
   const before = previous.range;
   const after = current.range;
-  if (before && after && before.key === after.key && after.count !== before.count) {
-    const liveAnchor = before.anchorClientId && before.anchorClientId === after.anchorClientId
-      ? `history-live:${before.anchorClientId}` : undefined;
-    if (before.firstId === after.firstId || before.firstId === liveAnchor || after.firstId === liveAnchor) {
-      return after.count > before.count;
-    }
+  if (before && after && after.count !== before.count && sameRangeStart(before, after)) {
+    return after.count > before.count;
   }
   return same === false || current.hasEarlier?.(previous) === true;
 }
