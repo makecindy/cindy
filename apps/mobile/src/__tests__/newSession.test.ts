@@ -23,6 +23,7 @@ import {
   type NewSessionRuntime,
   buildNewSessionCreatePreview,
   buildRecentWorkspaceOptions,
+  buildNewSessionProjectOptions,
   applyRemoteAgentPick,
   applyPluginEnginePick,
   resolveNewSessionSkillDraft,
@@ -2052,6 +2053,60 @@ describe('new session model', () => {
     expect(pickInitialNewSessionWorkspace('/explicit', recentWorkspaces, '/repo/third')).toBeNull();
     expect(pickInitialNewSessionWorkspace('', recentWorkspaces, null)).toBe('/repo/latest');
     expect(pickInitialNewSessionWorkspace('', recentWorkspaces, '   ')).toBe('/repo/latest');
+  });
+
+  // #13362, unit: 手机归档任务时把该任务移出本地会话,项目下的任务全部归档后,
+  // 只从会话推导的项目候选就没有这个项目了(新建页选不到它)。被控端登记的项目
+  // 目录与任务归档无关,合并后新建页仍能选到并在该项目下新建任务。
+  it('keeps a registered project in the project list after all of its tasks are archived (#13362)', () => {
+    // 会话侧已没有这个项目(任务全部归档,手机把它们移出了本地会话)。
+    expect(buildNewSessionProjectOptions({ sessions: [] })).toEqual([]);
+
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      registered: [{ path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+    });
+
+    expect(options).toEqual([{
+      workingDir: '/repo/app',
+      title: 'app',
+      sessionCount: 0,
+      lastActivityAt: '2026-01-01T00:05:00.000Z',
+    }]);
+    // 新建页默认落在最近用过的项目上,登记项同样可作为落点。
+    expect(pickInitialNewSessionWorkspace('', options)).toBe('/repo/app');
+  });
+
+  it('deduplicates registered projects against session projects by project directory (#13362)', () => {
+    const options = buildNewSessionProjectOptions({
+      sessions: [remoteSession('app', {
+        workingDir: '/repo/app',
+        deviceLinkDeviceId: 'mac-a',
+        userSendAt: '2026-01-01T00:01:00.000Z',
+      })],
+      registered: [
+        { path: '/repo/app', lastUsedAt: '2026-01-01T00:09:00.000Z' },
+        // 同一个项目的不同写法(末尾斜杠)不得变成两条。
+        { path: '/repo/app/', lastUsedAt: '2026-01-01T00:09:00.000Z' },
+        { path: '/repo/other', lastUsedAt: '2026-01-01T00:02:00.000Z' },
+      ],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/app', '/repo/other']);
+    // 会话侧已有的项目保留它的标题与任务数,只补上更近的活跃时间。
+    expect(options[0]).toMatchObject({
+      title: 'app', sessionCount: 1, lastActivityAt: '2026-01-01T00:09:00.000Z',
+    });
+    expect(options[1]).toMatchObject({ title: 'other', sessionCount: 0 });
+  });
+
+  it('keeps the whole registered project list instead of truncating it to the quick picks (#13362)', () => {
+    const registered = Array.from({ length: 8 }, (_, index) => ({
+      path: `/repo/p${index}`,
+      lastUsedAt: `2026-01-01T00:0${index}:00.000Z`,
+    }));
+
+    expect(buildNewSessionProjectOptions({ sessions: [], registered })).toHaveLength(8);
   });
 
   it('normalizes create results and can synthesize a fallback session row', () => {

@@ -536,6 +536,58 @@ export function buildRecentWorkspaceOptions(
     .slice(0, Math.max(0, limit));
 }
 
+/** 被控端登记的项目行(`local-db:recent-workdirs:list` 的返回元素)。 */
+export interface RegisteredProjectRow {
+  path: string;
+  lastUsedAt: string;
+}
+
+/**
+ * 新建页的项目候选 = 会话推导的最近项目 + 被控端登记的项目目录(按项目目录去重)。
+ *
+ * 手机归档任务时把该任务移出本地会话,项目下的任务全部归档后,只从会话推导的清单里
+ * 就没有这个项目了,新建页选不到它(#13362)。被控端登记的项目目录与任务归档无关,
+ * 合并后这个项目仍能被选中新建任务。
+ *
+ * 完整清单不受快捷项的条数上限约束(快捷选择由调用方另取前几条)。
+ */
+export function buildNewSessionProjectOptions(input: {
+  sessions: readonly RemoteSession[];
+  deviceId?: string;
+  projectAliases?: ProjectAliasDisplayIndex;
+  registered?: readonly RegisteredProjectRow[];
+}): RecentWorkspaceOption[] {
+  const byPath = new Map<string, RecentWorkspaceOption>();
+  for (const option of buildRecentWorkspaceOptions(
+    input.sessions,
+    input.deviceId,
+    Number.POSITIVE_INFINITY,
+    input.projectAliases,
+  )) {
+    byPath.set(normalizeProjectOrderPath(option.workingDir), { ...option });
+  }
+  for (const row of input.registered ?? []) {
+    const path = row.path?.trim();
+    if (!path) continue;
+    const lastActivityAt = typeof row.lastUsedAt === 'string' ? row.lastUsedAt : '';
+    const key = normalizeProjectOrderPath(path);
+    const current = byPath.get(key);
+    if (current) {
+      // 同一个项目目录:保留会话侧的标题与任务数,只把更近的活跃时间补上。
+      if (lastActivityAt > current.lastActivityAt) current.lastActivityAt = lastActivityAt;
+      continue;
+    }
+    byPath.set(key, {
+      workingDir: path,
+      title: projectTitle(path),
+      sessionCount: 0,
+      lastActivityAt,
+    });
+  }
+  return [...byPath.values()]
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir));
+}
+
 type NewSessionDefaultModel = {
   id: string;
   efforts: readonly string[];

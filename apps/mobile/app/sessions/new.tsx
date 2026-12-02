@@ -50,6 +50,7 @@ import {
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
+  useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
@@ -271,7 +272,7 @@ import {
   defaultPermissionModeForNewSessionAgent,
   resolvePermissionModeForNewSessionAgent,
   buildRemoteCreateSessionOptions,
-  buildRecentWorkspaceOptions,
+  buildNewSessionProjectOptions,
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
@@ -669,16 +670,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const projectInfo = useProjectInfoSnapshots().get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const liveWorkspaces = useMemo(
-    () => buildRecentWorkspaceOptions(
-      sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
-      selectedDeviceId,
-      6,
+  // 项目候选 = 会话推导的最近项 + 被控端登记的项目目录(按项目目录去重)。
+  // 只从会话推导时,项目下的任务全部归档后这个项目会从新建页消失(#13362);
+  // 被控端登记的项目目录与任务归档无关,合并后仍能选到。
+  const registeredProjects = useRegisteredProjects(selectedDeviceId, invoke);
+  const projectOptions = useMemo(
+    () => buildNewSessionProjectOptions({
+      sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
+      deviceId: selectedDeviceId,
       projectAliases,
-    ),
-    [selectedDeviceId, sessions, projectAliases],
+      registered: registeredProjects,
+    }),
+    [selectedDeviceId, sessions, projectAliases, registeredProjects],
   );
-  const recentWorkspaces = liveWorkspaces.length ? liveWorkspaces : cachedWorkspaces ?? liveWorkspaces;
+  // 完整项目清单不被快捷项的 6 条上限截断;快捷选择另取前 6 条。
+  const recentWorkspaces = projectOptions.length ? projectOptions : cachedWorkspaces ?? projectOptions;
+  const workspaceQuickPicks = recentWorkspaces.slice(0, 6);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
   }));
@@ -6413,14 +6420,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       <ActivityIndicator color={colors.textSecondary} size="small" />
                     ) : null}
                 </View>
-                {recentWorkspaces.length > 0 ? (
+                {workspaceQuickPicks.length > 0 ? (
                   <ScrollView
                     horizontal
                     contentContainerStyle={styles.workspaceQuickPickRow}
                     keyboardShouldPersistTaps="handled"
                     showsHorizontalScrollIndicator={false}
                   >
-                    {recentWorkspaces.map((workspace) => (
+                    {workspaceQuickPicks.map((workspace) => (
                       <Pressable
                         accessibilityLabel={t('session.new.selectProjectNamed', { title: workspace.title })}
                         accessibilityRole="button"

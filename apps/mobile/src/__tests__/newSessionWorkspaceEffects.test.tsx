@@ -14,10 +14,11 @@ import {
 } from '@/session/newSession';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
-import { useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace } from '@/session/useNewSessionWorkspace';
+import { useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
+import type { RegisteredProjectRow } from '@/session/newSession';
 
 vi.mock('@/session/newSessionPreferenceStore', () => ({
   readNewSessionPreferences: vi.fn(),
@@ -350,5 +351,39 @@ describe('new session workspace page effects', () => {
     await page.resolvePreferences('project', 'b', { a: '/projects/old-a', b: '/projects/b' }, { a: 'dialogue', b: 'project' });
     expect(page.current.selectedDeviceId).toBe('a');
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
+  });
+});
+
+// #13362, unit: 归档任务会把它移出手机本地会话,项目下的任务全部归档后,只从会话
+// 推导的新建页项目清单就没有这个项目了。被控端登记的项目目录(local-db:recent-workdirs:list)
+// 与任务归档无关,新建页靠它补齐项目候选。
+describe('new task page reads the host project catalog', () => {
+  async function mountRegisteredProjects(invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>) {
+    let rows: RegisteredProjectRow[] = [];
+    function Harness() {
+      rows = useRegisteredProjects('a', invoke);
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness)); });
+    return { get rows() { return rows; } };
+  }
+
+  it('surfaces the projects the archived tasks left behind', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('a', 'local-db:recent-workdirs:list', []);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
+  it('leaves the session-derived projects in place when the host cannot answer', async () => {
+    // 老被控端没有这个 channel:读失败不能把新建页的项目清单清空。
+    const invoke = vi.fn(async () => { throw new Error('CHANNEL_NOT_ALLOWED'); });
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.rows).toEqual([]);
   });
 });

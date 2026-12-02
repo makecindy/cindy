@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type Dispatch,
   type RefObject,
   type SetStateAction,
@@ -13,12 +14,14 @@ import {
   type NewSessionDraft,
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
+  type RegisteredProjectRow,
   type buildRecentWorkspaceOptions,
 } from "./newSession";
 import {
   readNewSessionPreferences,
   saveNewSessionPreferences,
 } from "./newSessionPreferenceStore";
+import type { DeviceLinkInvokeOptions } from "../device-link/DeviceLinkContext";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
 
@@ -408,6 +411,69 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
 > {
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
   selectWorkingDir: (path: string) => void;
+}
+
+/** 被控端「最近项目」登记表:与桌面 folder picker 同源,任务归档不会让它消失。 */
+const REGISTERED_PROJECTS_CHANNEL = "local-db:recent-workdirs:list";
+
+/** 读不到时的稳定空列表:避免每次渲染都换引用,拖动调用方的 memo。 */
+const NO_REGISTERED_PROJECTS: RegisteredProjectRow[] = [];
+
+/** 设备链路读取(与 DeviceLinkContextValue.invoke 同签名)。 */
+export type RegisteredProjectsInvoke = (
+  deviceId: string,
+  channel: string,
+  args?: unknown[],
+  opts?: DeviceLinkInvokeOptions,
+) => Promise<unknown>;
+
+function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
+  if (!Array.isArray(value)) return [];
+  const rows: RegisteredProjectRow[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const { path, lastUsedAt } = item as { path?: unknown; lastUsedAt?: unknown };
+    if (typeof path !== "string" || !path.trim()) continue;
+    if (typeof lastUsedAt !== "string") continue;
+    rows.push({ path, lastUsedAt });
+  }
+  return rows;
+}
+
+/**
+ * 读取被控端登记的项目目录。
+ *
+ * 手机上归档任务会把任务从本地会话里移走,项目下的任务全部归档后,只从会话推导的
+ * 项目清单就少了这个项目,新建页选不到它(#13362)。被控端登记的项目目录与任务归档
+ * 无关,新建页用它补齐项目候选。读不到(老被控端没有这个 channel)时返回空列表,
+ * 页面照旧只显示会话推导出的项目。
+ */
+export function useRegisteredProjects(
+  deviceId: string | undefined,
+  invoke: RegisteredProjectsInvoke,
+): RegisteredProjectRow[] {
+  const [state, setState] = useState<{
+    deviceId: string;
+    rows: RegisteredProjectRow[];
+  } | null>(null);
+  useEffect(() => {
+    if (!deviceId) return;
+    let disposed = false;
+    void invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []).then(
+      (result) => {
+        if (!disposed) setState({ deviceId, rows: parseRegisteredProjects(result) });
+      },
+      () => {
+        if (!disposed) setState({ deviceId, rows: [] });
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [deviceId, invoke]);
+  // 换电脑时旧电脑的行不能留在清单里。
+  if (!state || state.deviceId !== deviceId) return NO_REGISTERED_PROJECTS;
+  return state.rows;
 }
 
 /** Apply the initial directory only after the default computer has settled. */
