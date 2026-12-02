@@ -241,6 +241,8 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 - 独立完成一项工作：`cindy.tasks.create` 新建普通任务，再用 `send` 开始执行。保存 taskId 后可继续同一任务。
 - 需要更新插件页面：查询 `getRun/listRuns` 与 `readMessages`；没有默认回叫，不自动唤醒伙伴或 Agent。
 
+任务权限、模型设置及后续管理见 §4.11.4，可调用 `ghost_forge_guide({section:"4.11.4"})` 读取。
+
 用户界面统一叫「新建任务」「打开任务」「继续任务」。任务能使用什么模型、工具和权限，由普通任务配置与用户授权决定。
 插件身份／业务关联在调用方保存，不把普通任务做成另一种产品对象。伙伴的完成回叫只属于伙伴自己的流程。
 
@@ -252,7 +254,7 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 
 插件需要向项目、已有任务或伙伴投递内容时，使用独立的 `cindy.targets`（仅本机 Desktop 逻辑页，需要同时声明并获批 `agent.tasks: true` 与独立的 `agent.targets: true`）。先检查 `typeof cindy.targets?.list === 'function'`；旧客户端没有此入口，不调用私有 IPC 或自动改投别处。Host 只提供查询、解析和投递；选择 UI、临时选择及固定目标配置由插件自己维护。独立权限 `agent:targets` 会在既有安装/更新确认中展示；旧 tasks 批准和历史未知字段不授予目标访问。缺新批准只阻止新接口，首次调用复用既有宿主确认，不影响旧插件能力。
 
-- `list({targetKind:'project'|'task'|'bot'})`：返回 `{targets:[{kind,id,label,detail}]}`，只含本机可用目标的名称和目录/说明，不含消息历史。插件可自行搜索和展示列表，最近活动只用于排序。
+- `list({targetKind:'project'|'task'|'bot'})`：返回 `{targets:[{kind,id,label,detail,alias?}]}`，只含本机可用目标的名称和目录/说明，不含消息历史。插件可自行搜索和展示列表，最近活动只用于排序。项目的 `label` 优先用用户在 Cindy 侧栏设置的名称；用户改过名时 `alias` 为该名称，`label` 与它一致；未改过名或别名读取失败时没有 `alias`，`label` 回退目录名。`detail` 始终为目录路径。认项目请用 `id`，不要依赖 `label`、`alias` 匹配。
 - `resolve({target:{kind,id}})`：复核已保存或本次选择的目标，返回最新 `{kind,id,label,detail}`。只查询，不创建任务、不打开 UI、不保存绑定；固定目标失效返回 TARGET_UNAVAILABLE，不自动替换。插件可将 `{kind,id}` 存入自己的配置。project 的 id 是 Cindy 已有项目目录，task/bot 的 id 是任务/伙伴标识。
 - `resolve({session:sessionId})`：按会话查询同样的目标元数据。普通可用任务返回 `kind:'task'`，伙伴主对话返回 `kind:'bot'` 且 `id` 为伙伴 ID；伙伴的其他会话、失效或不可用会话返回 `TARGET_UNAVAILABLE`。`session` 与 `target` 必须二选一，同时传入返回 `INVALID_PARAMS`；只查询，不创建或切换会话。
 - `send({target:{kind,id},requestKey,text,context?,title?,autoTitle?,route?,permissionMode?,delivery?,attachments?})`：直接指定目标，Host 当次复核。project 在目录中新建普通任务，可传统一模型目录的 route 和已授权范围内的 permissionMode；task/bot 沿用接收方模型、权限、目录，不接受 route 或 permissionMode。`delivery` 为 `queue | steer`，缺省 queue；project 不接受 steer。steer 尝试同轮注入，不停止当前轮，空闲或插话暂不可用时入队。返回 `{taskId,accepted:true,delivery:"queue"|"steer"}` 表示实际接受路径，不表示执行完成。筛查拒绝返回 DELIVERY_REJECTED，不入队重试；ACK 未知返回 DELIVERY_UNCERTAIN，不得换键重发。不开放读取任意任务历史或改模。
@@ -349,6 +351,10 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
   （例如只为主人本人的提问开启）。
 - `followUps` 只在为 `true` 时参与幂等摘要，不带它的请求与旧版一样。旧 Host 没有该能力时不要传（会被当作未知字段拒绝），
   这时结果仍只留在 Cindy。
+
+## 4.11.4 插件任务的权限与管理
+
+任务创建、目标选择与投递见 §4.11.3。
 
 ### 新建任务的权限选择（可选）
 
