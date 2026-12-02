@@ -17,11 +17,22 @@
 ```bash
 mkdir -p ~/.config/systemd/user
 cp apps/host/cindy-host.service ~/.config/systemd/user/
+# 无头/无自动登录会话的机器必须启用 linger,否则重启后无人登录时 cindy-host 不自启(#13531)。
+loginctl enable-linger "$USER"
 systemctl --user daemon-reload
 systemctl --user enable cindy-host
 systemctl --user start cindy-host
 systemctl --user status cindy-host
 ```
+
+`enable` 只是把单元挂到 user manager 的 default.target,而 user manager 默认**在该用户首次
+登录时才启动**。无头云主机或没有图形自动登录会话的机器重启后无人登录,user manager 不启动,
+cindy-host 也就不会被拉起——实例「运行中」但设备持续离线(#13531)。`loginctl enable-linger`
+让 logind 在开机时即为该用户启动 user manager,单元无需登录即可自启。`Restart=always` 只覆盖
+启动后的崩溃,补不了「开机未拉起」。启用 linger 提示权限不足时由管理员执行
+`loginctl enable-linger <用户名>`;移除自启后如需还原可 `loginctl disable-linger <用户名>`。
+有图形自动登录会话的机器会因登录会话拉起 user manager,表现可能正常,但仍建议启用 linger
+以免登录会话缺失时退化为重启后离线。
 
 调试日志：
 
