@@ -26,6 +26,7 @@ import {
 import {
   createSessionQueueControlService,
   type QueuedSteerOutcome,
+  type SessionQueueHoldReleaseResult,
   type SessionQueueMoveResult,
   type SessionQueueSteerResult,
 } from './sessionQueueControl.js';
@@ -38,6 +39,8 @@ export type SessionQueuedMessageControlResult =
       | 'NOT_FOUND'
       | 'QUEUED_MESSAGE_NOT_FOUND'
       | 'MESSAGE_CONSUMING'
+      | 'MESSAGE_HELD'
+      | 'QUEUE_HELD_BOUNDARY'
       | 'NOT_AUTHORIZED'
       | 'INVALID_ARGS'
       | 'UNSUPPORTED_CAPABILITY'
@@ -197,6 +200,8 @@ export interface SessionControlServiceDeps {
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
+  holdQueuedMessage(sessionId: string, clientId: string): void | Promise<void>;
+  releaseQueueHold(sessionId: string): void | Promise<void>;
   createId(): string;
 }
 
@@ -207,6 +212,8 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     removeQueuedMessage: deps.removeQueuedMessage,
     steerQueuedMessage: deps.steerStoredQueuedMessage,
     moveQueuedMessage: deps.moveQueuedMessage,
+    holdQueuedMessage: deps.holdQueuedMessage,
+    releaseQueueHold: deps.releaseQueueHold,
   });
 
   async function ensureTarget(sessionId: string): Promise<Failure<'NOT_FOUND'> | null> {
@@ -379,6 +386,55 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
         authorize: (item) =>
           plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
+      });
+    },
+
+    /** 把队列停点移到这条消息上；权限口径与插话/排序一致。 */
+    async holdQueuedMessage(params: {
+      callerSessionId?: string;
+      targetSessionId: string;
+      queuedMessageId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+    }): Promise<SessionQueuedMessageControlResult | Failure<'NOT_FOUND'>> {
+      const missing = await ensureTarget(params.targetSessionId);
+      if (missing) return missing;
+      // 插件调用没有自己的队列，与插话/排序一致：停点放到目标队列，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      return queueControl.hold({
+        sessionId: params.targetSessionId,
+        queuedMessageId: params.queuedMessageId,
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
+        authorize: (item) =>
+          plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
+      });
+    },
+
+    /** 解掉目标队列的停点；session 调用只解自己的队列，插件调用与设置停点同权限。 */
+    async releaseQueueHold(params: {
+      callerSessionId?: string;
+      targetSessionId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+    }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
+      const missing = await ensureTarget(params.targetSessionId);
+      if (missing) return missing;
+      // 插件没有自己的队列：与 hold/插话/排序 一致，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      if (!plugin && params.callerSessionId !== params.targetSessionId) {
+        return {
+          ok: false,
+          errorCode: 'NOT_AUTHORIZED',
+          message: 'only the session that owns the queue can release its stop point',
+        };
+      }
+      return queueControl.releaseHold({
+        sessionId: params.targetSessionId,
+        beforeMutation: combineInputGuards(
+          params.beforeMutation,
+          assertTaskActionCurrent,
+          plugin ? async () => plugin.assertCurrent() : undefined,
+        ),
       });
     },
 

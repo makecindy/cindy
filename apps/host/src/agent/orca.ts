@@ -448,8 +448,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
     replaceQueuedMessage: (id, clientId, next, expected) =>
       (!expected || coordinator().hasQueuedItemWhere(id, item => item === expected)) && coordinator().replaceQueuedMessage(id, clientId, next),
     mergeQueuedMessages: (id, ids, build) => coordinator().mergeQueuedMessagesAtomically(id, ids, build).merged,
+    getWorkerQueueHeld: id => coordinator().getProjection(id).pendingQueue.some(item => item.held === true),
+    // 与界面同一条持久化闸门:暂停 → 改队列 → 等快照写完 → 再放行。
+    holdQueuedMessage: (id, clientId) => ports.input.setHold(id, clientId),
+    releaseQueueHold: id => ports.input.setHold(id, null),
   } satisfies Pick<OrcaTeamServiceDeps, 'getSessionQueueSnapshot' | 'ensureWorkerQueueRestored' |
-    'removeQueuedMessage' | 'replaceQueuedMessage' | 'mergeQueuedMessages'>;
+    'removeQueuedMessage' | 'replaceQueuedMessage' | 'mergeQueuedMessages' |
+    'getWorkerQueueHeld' | 'holdQueuedMessage' | 'releaseQueueHold'>;
   function workerDispatchResult(result: DispatchOrcaInterAgentMessageResult) {
     return result.ok ? { ...result, targetTitle: result.targetTitle ?? null,
       targetLastUserSendAt: result.targetLastUserSendAt ?? null } : result;

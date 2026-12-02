@@ -84,6 +84,10 @@ export function createHostSessionControl(ports: {
       const plugin = getPluginHostToolCaller();
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
+    // 停点必须走宿主队列的持久化闸门(与界面 mutate 同一条路径):先暂停执行、
+    // 等快照写好再放行;保存失败时队列保持暂停,不会先把消息发出去。
+    holdQueuedMessage: (sessionId, clientId) => ports.input.setHold(sessionId, clientId),
+    releaseQueueHold: sessionId => ports.input.setHold(sessionId, null),
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,
@@ -309,6 +313,10 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.steerQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
     moveQueuedMessage: (params: Parameters<typeof service.moveQueuedMessage>[0]) =>
       write(params.targetSessionId, check => service.moveQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
+    holdQueuedMessage: (params: Parameters<typeof service.holdQueuedMessage>[0]) =>
+      write(params.targetSessionId, check => service.holdQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
+      write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     isSelfDeviceId: ports.isSelfDeviceId,
   };
   return { ...controlled, readLocalActivity: activity };
