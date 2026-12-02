@@ -5825,7 +5825,45 @@
       "title": "Animasi balasan",
       "label": "Teks muncul bertahap",
       "hint": "Teks balasan baru muncul bertahap ketika aktif dan langsung tampil ketika nonaktif. Efek ini tidak dipakai jika sistem mengurangi animasi.",
-      "toggleAria": "Alihkan efek teks balasan muncul bertahap"
+      "toggleAria": "Alihkan efek teks balasan muncul bertahap",
+      "runningIndicator": {
+        "label": "Animasi status",
+        "hint": "Animasi di samping status di atas kotak input saat Cindy membalas. Animasi berubah di setiap langkah. Gambar diam ditampilkan jika sistem mengurangi animasi.",
+        "aria": "Pilih animasi status",
+        "options": {
+          "sparkle": "Kilau",
+          "orb": "Bola cahaya",
+          "cat": "Kucing piksel"
+        }
+      },
+      "sparkleColor": {
+        "label": "Warna kilau",
+        "presets": {
+          "orange": "Oranye hangat",
+          "crimson": "Merah tua",
+          "ocean": "Samudra",
+          "aurora": "Aurora",
+          "violet": "Ungu",
+          "silver": "Perak"
+        }
+      },
+      "orbColor": {
+        "label": "Warna bola",
+        "presets": {
+          "crimson": "Merah tua",
+          "aurora": "Aurora",
+          "ocean": "Samudra",
+          "sunset": "Senja",
+          "mint": "Mint",
+          "silver": "Perak"
+        }
+      },
+      "colorPicker": {
+        "hue": "Rona",
+        "hex": "Warna hex",
+        "custom": "Warna kustom",
+        "customSelected": "Warna kustom: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9283,7 +9321,9 @@
         "originLocalFolder": "Folder lokal",
         "originSourceChanged": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui. Lanjutkan hanya jika kamu memercayai repositori yang ditampilkan di atas.",
         "sourceChangedIsolated": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui.",
-        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui."
+        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui.",
+        "runningEngineTasksWarning": "Tugas aktif yang menggunakan engine Plugin ini: {{count}}. Memperbarui akan memulai ulang engine dan menghentikan sementara tugas-tugas tersebut.",
+        "confirmUpdateRunningEngine": "Hentikan dan perbarui"
       },
       "trust": {
         "official": "Plugin resmi Cindy",
@@ -12880,6 +12920,7 @@
         "allHint": "Hanya manusia",
         "label": "Sebut Rekan",
         "allBots": "Semua Rekan",
+        "groupBuddyTag": "Rekan grup",
         "allBotsHint": "Hanya Rekan"
       },
       "composer": {

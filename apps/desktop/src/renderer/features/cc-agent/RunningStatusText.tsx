@@ -1,0 +1,57 @@
+/**
+ * RunningStatusText — 运行状态栏文字随「状态动画」样式的配色与动画(DESIGN.md §2 Orb / Pixel Cat
+ * status palette)。运行状态栏与设置里的预览共用。
+ *
+ * - 闪光:文字与星星都取 --status-bar-accent;选了闪光颜色时 useSparkleAccent 改写这个变量,
+ *   呼吸(.status-bar-shimmer)与完成(.status-bar-done)自然跟着换色。
+ * - 光球:运行中 65% 主文字色 + 主文字色扫光(.status-text-sweep);完成时实色主文字色。
+ * - 像素猫:奶油琥珀(.status-text-cat);运行中末尾省略号拆成三个依次小跳的点。
+ */
+
+import { useMemo, type CSSProperties, type ReactNode } from 'react';
+
+import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import { useSparkleColorPreference, type RunningIndicatorStyle } from '@/hooks/useRunningIndicatorPreference';
+import { resolveSparkleColor } from './lib/runningIndicatorPalette';
+
+export type RunningTextState = 'active' | 'done';
+
+export function runningTextClass(style: RunningIndicatorStyle, state: RunningTextState): string | undefined {
+  if (style === 'orb') return state === 'active' ? 'status-text-sweep' : 'text-[var(--text-primary)]';
+  if (style === 'cat') return 'status-text-cat';
+  return undefined;
+}
+
+/** 闪光颜色:改写 --status-bar-accent 的 style;默认思考橙或非闪光样式时返回 undefined。 */
+export function useSparkleAccent(style: RunningIndicatorStyle): CSSProperties | undefined {
+  const isDark = useIsDarkMode();
+  const { color } = useSparkleColorPreference();
+  return useMemo(() => {
+    const accent = style === 'sparkle' ? resolveSparkleColor(color, isDark) : null;
+    return accent ? ({ '--status-bar-accent': accent } as CSSProperties) : undefined;
+  }, [style, color, isDark]);
+}
+
+/** 像素猫运行中的文字:末尾省略号拆成三个依次小跳的点(.status-dots-hop);其它情况原样显示。 */
+export function RunningText({
+  style,
+  state,
+  text,
+}: {
+  style: RunningIndicatorStyle;
+  state: RunningTextState | null;
+  text: string;
+}): ReactNode {
+  const ellipsis = style === 'cat' && state === 'active' ? /(?:\.{3}|…)$/.exec(text) : null;
+  if (!ellipsis) return text;
+  return (
+    <>
+      {text.slice(0, ellipsis.index)}
+      <span className="status-dots-hop" aria-hidden>
+        <i>.</i>
+        <i>.</i>
+        <i>.</i>
+      </span>
+    </>
+  );
+}

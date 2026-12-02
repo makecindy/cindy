@@ -20,6 +20,7 @@ import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudConte
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 /**
  * CCAgentSessionView
@@ -110,17 +111,13 @@ import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-work
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
 import {
-  Activity,
   AlertCircle,
   ArrowDown,
   ArrowLeft,
   Brain,
-  Check,
   CircleDashed,
   CornerUpLeft,
-  Layers,
   Monitor,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -203,6 +200,7 @@ import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
+import { useInViewport } from '@/hooks/useInViewport';
 import {
   MessageStream,
   RENDER_WINDOW_INITIAL_ITEMS,
@@ -334,6 +332,7 @@ import {
   type UnifiedCommand,
 } from '@/lib/slashCommands';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPreference';
 import * as sessionService from '@/lib/sessionService';
 import { emitRefresh } from '@/lib/sessionsBus';
 import type { Session } from '@/lib/ccAgent.types';
@@ -474,6 +473,9 @@ import {
   resolveComposerRuntimeStatus,
 } from './lib/queuedInputStatus';
 import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
+import { resolveRunningIndicatorPhase } from './lib/runningIndicatorPhase';
+import { RunningIndicator } from './RunningIndicator';
+import { RunningText, runningTextClass, useSparkleAccent } from './RunningStatusText';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
@@ -2950,6 +2952,10 @@ function CCAgentSessionContent({
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
   // 队列里还有没派发的输入 → 会话不是空闲(#11299)。气泡已经标了「排队中」,
+  const visiblePendingQueue = useMemo(
+    () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [pendingQueue],
+  );
   // 底部状态栏不能按空闲收起,否则「气泡说排队、会话说空闲」两边矛盾。
   // 用户 Stop 暂停的队列是有意搁置,不算等待;已经在跑 / 在准备 / 有后台任务 /
   // 有 workflow 时各有各的状态文案,排队提示让位。
@@ -2961,7 +2967,7 @@ function CCAgentSessionContent({
     backgroundTasksActive,
     hasRunningWorkflow: runningWorkflow !== null,
     hasQueuedInput: hasUnpausedQueuedInput({
-      queuedCount: pendingQueue.length,
+      queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
     }),
@@ -6563,8 +6569,8 @@ function CCAgentSessionContent({
   }, [pendingAskUser, timelineMessages]);
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
     const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
-    const index = pendingQueue.findIndex((entry) => entry.clientId === message.clientId);
-    let entry: QueuedMessage | undefined = pendingQueue[index];
+    const visibleIndex = visiblePendingQueue.findIndex((entry) => entry.clientId === message.clientId);
+    let entry: QueuedMessage | undefined = visiblePendingQueue[visibleIndex];
     if (retained) {
       const { images, files } = parseUserContent(retained.item.persistedContent);
       entry = { ...retained.item, chatMessage: {
@@ -6578,13 +6584,16 @@ function CCAgentSessionContent({
       void makerChatStore.mutateUnsentInput(sessionId, { action, clientId: retained.item.clientId, generation: retained.generation })
         .catch(() => toast.error(t('newChat.remoteOutbox.other')));
     };
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={index} count={pendingQueue.length}
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       retainedUnsent={!!retained}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
-      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue} onMove={moveQueueItem}
+      onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
+      onMove={(clientId, visibleTargetIndex) => {
+        moveQueueItem(clientId, mapVisibleQueueTargetIndex(pendingQueue, visiblePendingQueue, visibleTargetIndex));
+      }}
       onRetryDelivery={(clientId) => {
         if (retained) mutate('retry');
         else if (sessionId) void makerChatStore.retryRemotePendingMessage(sessionId, clientId);
@@ -6784,11 +6793,11 @@ function CCAgentSessionContent({
       footer={<>
         {queueNotices}
         {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
-        {queuePaused && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
+        {queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
           <span>{t('newChat.pendingQueue.pausedFooter')}</span>
           <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
         </div>}
-        {steerUnsupported && pendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
+        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}
           </div>
@@ -7234,6 +7243,7 @@ function CCAgentSessionContent({
                     remoteBackground.stopping
                   }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  viewVisible={viewVisible}
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
                     // cindy_exec 后台命令没有逐个停止的本机任务:与插件引擎一样关闭任务进程,执行器随之
@@ -8095,6 +8105,7 @@ export function RunningStatusBar({
   centeredSlot,
   composerHeaderRef,
   suppressContent = false,
+  viewVisible: viewVisibleProp = true,
   sessionKey = null,
   clockDeviceId = null,
   clockOnline = true,
@@ -8130,7 +8141,7 @@ export function RunningStatusBar({
   sideTaskRunning?: boolean;
   /**
    * 后台子任务模式:turn 已结束但该会话 CC 子进程仍在调模型(后台子 agent 持续
-   * 消耗用量)。true 时状态栏保持点亮:左段换 Activity 图标 + 后台运行文案(shimmer
+   * 消耗用量)。true 时状态栏保持点亮:左段换后台阶段的状态动画 + 后台运行文案(shimmer
    * 呼吸沿用),右段把 elapsed / tokens 换成「全部停止」入口 —— 上一轮的残留计时 /
    * 计数在此语义下都是误导信息。替代原独立横幅(2026-07-13 假停止治理)。
    */
@@ -8166,6 +8177,8 @@ export function RunningStatusBar({
   composerHeaderRef?: Ref<HTMLDivElement>;
   /** 交互卡接管 composer 时立即隐藏旧运行文案/token，只保留折叠呼吸灯。 */
   suppressContent?: boolean;
+  /** 会话视图是否可见(rail 收起等入口);面板撑满等没上报的隐藏,由状态栏自己的视口检测兜住。 */
+  viewVisible?: boolean;
   /** 会话身份：速度历史按它做进程内缓存，切任务再切回图表不清零。 */
   sessionKey?: string | null;
   clockDeviceId?: string | null;
@@ -8176,6 +8189,11 @@ export function RunningStatusBar({
 }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  // 设置 → 外观 → 回复动效 → 状态动画:左侧图标按样式与运行阶段换动作,文字配色见 RunningStatusText。
+  // 文字的 cadenced 呼吸只在闪光下保留;光球 / 像素猫自己的动画已足够醒目。
+  const { style: indicatorStyle } = useRunningIndicatorPreference();
+  const shimmerText = indicatorStyle === 'sparkle';
+  const sparkleAccent = useSparkleAccent(indicatorStyle);
   // `showContent` controls whether real content is rendered. During the short
   // linger/fade window we keep the row's height stable; once it is fully idle the
   // component returns null below so the composer does not retain an empty line.
@@ -8202,6 +8220,10 @@ export function RunningStatusBar({
     }
   }, [visible]);
 
+  // 不可见(rail 收起、面板撑满、被 0 宽容器裁掉)时图标和文字动画一并停:既看入口上报,也看自己是否真在视口。
+  const [rowEl, setRowEl] = useState<HTMLDivElement | null>(null);
+  const inViewport = useInViewport(rowEl);
+  const viewVisible = viewVisibleProp && inViewport;
   const isHidden = suppressContent || (!showContent && !visible);
   const elapsed = useTurnElapsed({
     sessionId: sessionKey,
@@ -8235,11 +8257,12 @@ export function RunningStatusBar({
   // 只剩长驻服务:任务已经做完,不再呼吸,免得看起来还在干活。
   const backgroundServiceOnly =
     backgroundTasksRunning && backgroundBashOnlyCount > 0 && backgroundBashWorkCount === 0;
-  // F-COMPACT-1: when SDK is auto-summarizing the conversation, give the
-  // status bar a distinct icon so the user can tell "Compacting..." apart
-  // from "Thinking..." — both share the shimmer animation by design, but
-  // the icon answers "what is it doing right now".
-  const isCompacting = typeof status === 'string' && status.toLowerCase().startsWith('compact');
+  // 运行中且不是「只剩长驻服务」:文字取强调色,闪光模式下按产出呼吸。
+  // 压缩上下文 / 后台子任务的区分(F-COMPACT-1)由状态动画按阶段换动作表达。
+  const statusActive = !isHidden && viewVisible && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly;
+  // 完成那一刻(隐藏时一律摘动画类,见左段 className 注释)。
+  const showDone = !isHidden && isDone;
+  const textState = statusActive ? 'active' : showDone ? 'done' : null;
 
   const elapsedText = elapsed === null ? null : formatSessionDuration(Math.floor(elapsed / 1000) * 1000, t, {
     minimumSeconds: 0,
@@ -8264,10 +8287,10 @@ export function RunningStatusBar({
     }
   }, []);
   useEffect(() => {
-    // suppressContent 或 reduced-motion 期间 shimmer 类/动画被摘，
+    // suppressContent、会话视图不可见或 reduced-motion 期间 shimmer 类/动画被摘，
     // onAnimationEnd 不会到来。立即清零播放态，确保运行期关闭减弱动效后
     // 下一次真实动静能重新触发呼吸，不必等 visible 先变 false。
-    if (!visible || suppressContent || reducedMotion || reconnecting || queuedWaiting) {
+    if (!visible || !viewVisible || suppressContent || reducedMotion || reconnecting || queuedWaiting || !shimmerText) {
       // 运行结束把播放态清零,下一轮 turn 的首次动静立即触发而不是误判在播。
       shimmerPlayingRef.current = false;
       shimmerPendingRef.current = false;
@@ -8281,10 +8304,12 @@ export function RunningStatusBar({
     setShimmerCycle((n) => n + 1);
   }, [
     visible,
+    viewVisible,
     suppressContent,
     reducedMotion,
     reconnecting,
     queuedWaiting,
+    shimmerText,
     status,
     tokenUsage,
     outputTokens,
@@ -8361,6 +8386,7 @@ export function RunningStatusBar({
 
   return (
     <div
+      ref={setRowEl}
       data-composer-status-row
       className={cn(
         'group/composer-status mx-auto grid select-none grid-cols-[minmax(0,1fr)_auto] items-center',
@@ -8370,59 +8396,53 @@ export function RunningStatusBar({
       style={{ width: inputWidth }}
     >
       {showRuntime && <div
-        // cadenced shimmer:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
-        // 左段只有 icon + 一行文字,1.5s 一次的重挂载成本可忽略。
-        key={shimmerCycle}
-        onAnimationEnd={handleShimmerEnd}
         className={cn(
           // min-w-0(非 shrink-0):让内部 status span 的 truncate 真正生效 —— status 可变长
           // (turn-start 带用户名 / tool 进度长串),窄宽时左段截断而非把右段顶出界。
           'col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 py-1.5 pl-2 group-has-[[data-header-control]:not(:empty)]/composer-status:max-w-[40%]',
           isHidden && 'group-has-[[data-header-control]:not(:empty)]/composer-status:hidden',
-          reconnecting && 'text-[var(--status-bar-accent)]',
-          // 隐藏时一律摘所有动画类:动画即便 visibility:hidden 不画也照算样式/合成层，
+          (reconnecting || statusActive) && 'text-[var(--status-bar-accent)]',
+          // 隐藏时一律摘动画类:动画即便 visibility:hidden 不画也照算样式/合成层，
           // 长期累积会复刻 0f8fa84 那次 breathing 在 :root 的内存泄漏。
-          // 非隐藏时 done 与 shimmer 区别对待:
-          // - shimmer 现在是 cadenced 一次性呼吸(1 → 0.45 → 1),终态回满不会盖住
-          //   fadeStyle 的 inline opacity;linger / fade 阶段照旧摘掉,保证淡出干净。
-          // - done 是 0.4s 一次性 pop(keyframe 已去掉 opacity、只动 transform)，turn
-          //   结束那一刻(isDone 必伴随 !visible)要弹一下，故保持 !isHidden gate;
-          //   不动 opacity 所以不会盖 fade。
-          isHidden
-            ? ''
-            : isDone
-              ? 'status-bar-done'
-              : visible && !queuedWaiting && !reconnecting && !backgroundServiceOnly
-                ? 'status-bar-shimmer'
-                : '',
+          // 完成:闪光整段取强调色,对勾自己淡入;光球 / 猫在自己的动画里收尾。整段不缩放——
+          // 段落很宽,以中心缩放会让图标往左一跳。
+          showDone && shimmerText && 'status-bar-done',
         )}
-        style={fadeStyle}
+        // 闪光颜色改写 --status-bar-accent:星星、呼吸与完成都取这个变量,一处生效。
+        style={textState && sparkleAccent ? { ...fadeStyle, ...sparkleAccent } : fadeStyle}
         aria-hidden={isHidden}
         data-running-status-label
       >
         {reconnecting ? (
           <Spinner size={14} />
-        ) : isDone ? (
-          <Check size={14} className="shrink-0" strokeWidth={2.5} />
-        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」的转圈区分开 ——
-        // 一个在等,一个在干活(#11299)。
-        queuedWaiting ? (
+        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
+        // 一个在等,一个在干活(#11299)。等待时不放状态动画。
+        queuedWaiting && !isDone ? (
           <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
-        ) : // 后台子任务模式换 Activity 图标(与 Compacting 换 Layers 同一设计逻辑:
-        // 图标回答"现在在干嘛")。优先于 isCompacting —— 后者按残留 status 文本
-        // 判断,turn 在 compact 阶段结束时会错配出 Layers + 后台文案。
-        backgroundTasksRunning ? (
-          <Activity size={14} className="shrink-0 -translate-y-px" />
-        ) : isCompacting ? (
-          <Layers size={14} className="shrink-0 -translate-y-px" />
         ) : (
-          // -translate-y-px: lucide Sparkles' visual center sits slightly below
-          // its geometric center (the lower-right tail biases mass downward),
-          // so flex items-center alignment looks off — nudging the icon up 1px
-          // restores optical alignment with the text baseline.
-          <Sparkles size={14} className="shrink-0 -translate-y-px" />
+          // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
+          // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
+          // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
+          <RunningIndicator
+            variant={indicatorStyle}
+            phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
+            reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
+          />
         )}
-        <span className="truncate text-13 font-medium">{displayStatus}</span>
+        <span
+          // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
+          // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
+          key={shimmerCycle}
+          onAnimationEnd={handleShimmerEnd}
+          data-running-status-text
+          className={cn(
+            'truncate text-13 font-medium',
+            statusActive && shimmerText && 'status-bar-shimmer',
+            textState && runningTextClass(indicatorStyle, textState),
+          )}
+        >
+          <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
+        </span>
       </div>}
       {centeredSlot && <ComposerCenterGroup>{centeredSlot}</ComposerCenterGroup>}
       {composerHeaderRef && <div ref={composerHeaderRef}
