@@ -6373,6 +6373,73 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    // PR #14735 review / unit: plain-text IM replies that parse as JSON scalars or objects (e.g. "1",
+    // "true", '{"ok":true}') must normalize to plain text during auto-review restoration so earlier
+    // owner authorization and restrictions are kept, while turns with real attachments still reset.
+    it.each(['1', 'true', '{"ok":true}'])('preserves prior owner intent when IM owner replies with plain-text %j', async (replyText) => {
+      const priorHistory = [
+        {
+          clientId: 'prev-owner-1',
+          role: 'user',
+          createdAt: 1,
+          content: '帮我给 Ricky 发飞书消息，不要发群里',
+          agentMeta: { autoReviewUserText: '帮我给 Ricky 发飞书消息，不要发群里', delivery: 'turn' },
+        },
+        {
+          clientId: 'prev-owner-2',
+          role: 'user',
+          createdAt: 2,
+          content: 'true',
+          agentMeta: { autoReviewUserText: 'true', delivery: 'turn' },
+        },
+      ];
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readAutoReviewHistory: async () => priorHistory,
+        readGatewayKey: readXdGatewayApiKey,
+        interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+        pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      try {
+        const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+        const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          userMessageId: `msg-auto-review-scalar-${replyText}`,
+          text: replyText,
+          attachments: [],
+          requesterIsOwner: true,
+        });
+        const sendOpts = harness.send.mock.calls[0]?.[1];
+        expect(await sendOpts?.resolveAutoReviewUserIntent?.()).toEqual({
+          earlierUserMessages: ['帮我给 Ricky 发飞书消息，不要发群里', 'true'],
+          currentUserMessage: replyText,
+        });
+        harness.emit({ type: 'done', data: {} });
+        await localRunner.disposeAllSessions();
+      } finally {
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+      }
+    });
+
     // Test value (unit): reproduces single-account BYOK Smart Routing overload on Personal IM.
     // Even with interruptedTurnsResume=false, zero-output + in-turn overload retry must immediately
     // switch cross-engine (codex -> acp) BEFORE acquiring the send lock, survive session:closed during

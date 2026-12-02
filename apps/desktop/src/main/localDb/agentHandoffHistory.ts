@@ -94,10 +94,13 @@ async function readHistoryPage(
   const page = rows.reverse()
     .map((r) => {
       let content: unknown = r.content;
-      try {
-        content = JSON.parse(r.content);
-      } catch {
-        // 与 messageToCamel 同口径:非法 JSON 保留原字符串
+      const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
+      if (r.role !== 'user' || trimmedContent.startsWith('{') || trimmedContent.startsWith('[')) {
+        try {
+          content = JSON.parse(r.content);
+        } catch {
+          // 与 messageToCamel 同口径:非法 JSON 保留原字符串
+        }
       }
       let agentMeta: Record<string, unknown> | null = null;
       if (r.agentMeta) {

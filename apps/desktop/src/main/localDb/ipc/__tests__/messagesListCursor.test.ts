@@ -505,6 +505,35 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  // PR #14735 review / db: IM & official hook persist plain text directly via safeStringify, so replies
+  // like "1" / "true" / "null" are stored as raw TEXT scalars in SQLite. readHistoryPage must keep them
+  // as strings (not JS primitives) while continuing to parse serialized JSON object/array envelopes.
+  it('keeps bare JSON-scalar user rows as strings in authorization history while parsing structured envelopes', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+      const insertRaw = sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
+         VALUES (?, ?, 's1', 'user', ?, NULL, ?, ?, NULL)`,
+      );
+      insertRaw.run('m1', 'm1', '帮我给 Ricky 发消息', JSON.stringify({ autoReviewUserText: '帮我给 Ricky 发消息', delivery: 'turn' }), 1);
+      insertRaw.run('m2', 'm2', '1', JSON.stringify({ autoReviewUserText: '1', delivery: 'turn' }), 2);
+      insertRaw.run('m3', 'm3', 'true', JSON.stringify({ autoReviewUserText: 'true', delivery: 'turn' }), 3);
+      insertRaw.run('m4', 'm4', JSON.stringify({ text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] }),
+        JSON.stringify({ autoReviewUserText: '看图', delivery: 'turn' }), 4);
+
+      const page = await readAutoReviewHistoryPage('s1');
+      expect(page.messages.map((m) => m.content)).toEqual([
+        '帮我给 Ricky 发消息',
+        '1',
+        'true',
+        { text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
+      ]);
+      const hostRows = await listMessagesForAgentHandoff('s1', null, undefined, 'authorization');
+      expect(hostRows.map((m) => m.content)).toEqual(page.messages.map((m) => m.content));
+    } finally { sqlite.close(); }
+  });
+
   it('continues through rows with the same timestamp using insertion order', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');

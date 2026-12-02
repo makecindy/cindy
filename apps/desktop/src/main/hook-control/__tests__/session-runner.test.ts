@@ -5895,6 +5895,63 @@ describe('official hook plugin engine (acp) sessions', () => {
       mockHookAutoReviewHistory = null;
     }
   });
+
+  // PR #14735 review / unit: official hook numeric/boolean/JSON plain-text replies ("1", "true",
+  // '{"ok":true}') must normalize to plain text before restoring auto-review intent so prior owner
+  // authorization and restrictions are preserved across turns.
+  it.each(['1', 'true', '{"ok":true}'])('preserves prior owner intent when official hook owner replies %j', async (replyText) => {
+    mockHookAutoReviewHistory = [
+      {
+        clientId: 'prev-tg-1',
+        role: 'user',
+        createdAt: 1,
+        content: '帮我给 Ricky 起草飞书消息，不要发群里',
+        agentMeta: { autoReviewUserText: '帮我给 Ricky 起草飞书消息，不要发群里', delivery: 'turn' },
+      },
+      {
+        clientId: 'prev-tg-2',
+        role: 'user',
+        createdAt: 2,
+        content: '1',
+        agentMeta: { autoReviewUserText: '1', delivery: 'turn' },
+      },
+    ];
+    let resolvedIntent: unknown;
+    try {
+      const session = makeFakeSession(`sess-tg-scalar-${replyText}`);
+      session.send.mockImplementation(async (_msg: unknown, opts?: {
+        beforeProviderStart?: () => Promise<void> | void;
+        onAccepted?: () => Promise<void> | void;
+        resolveAutoReviewUserIntent?: () => Promise<unknown>;
+      }) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        resolvedIntent = await opts?.resolveAutoReviewUserIntent?.();
+        queueMicrotask(() => {
+          h.eventCbs.get(session.id)?.({ type: 'text', data: { text: '已发送', isFinal: true } });
+          h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+        });
+        return { accepted: true, sessionId: session.id };
+      });
+      fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: session.id,
+        source: { im: 'telegram', userText: replyText } as never,
+        userText: replyText,
+        prompt: replyText,
+      }));
+
+      expect(outcome.status).toBe('ok');
+      expect(resolvedIntent).toEqual({
+        earlierUserMessages: ['帮我给 Ricky 起草飞书消息，不要发群里', '1'],
+        currentUserMessage: replyText,
+      });
+    } finally {
+      mockHookAutoReviewHistory = null;
+    }
+  });
 });
 
 /*

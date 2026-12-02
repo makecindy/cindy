@@ -2096,7 +2096,7 @@ export function createMakerHookSessionRunner(
                     const history = await readHookAutoReviewHistory(session.id).catch(() => []);
                     return restoreAutoReviewUserIntent(history, {
                       clientId: turnChangeAnchorClientId,
-                      content: userMessageContent,
+                      content: typeof userMessageContent === 'string' ? { text: userMessageContent } : userMessageContent,
                       authoredText: userText,
                     });
                   },
@@ -2455,7 +2455,7 @@ export function createMakerHookSessionRunner(
                         if (hadAnyOutput) return restoreAutoReviewUserIntent(history);
                         return restoreAutoReviewUserIntent(history, {
                           clientId: turnChangeAnchorClientId,
-                          content: userMessageContent,
+                          content: typeof userMessageContent === 'string' ? { text: userMessageContent } : userMessageContent,
                           authoredText: userText,
                         });
                       },

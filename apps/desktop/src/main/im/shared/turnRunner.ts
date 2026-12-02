@@ -2236,9 +2236,10 @@ export function createTurnRunner(
                 const history = await readAutoReviewHistory(rowId).catch(() => []);
                 const prePersisted =
                   item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+                const persistedContent = buildPersistedUserContent(item.text, item.attachments);
                 return restoreAutoReviewUserIntent(history, {
                   clientId: prePersisted?.clientId ?? '',
-                  content: buildPersistedUserContent(item.text, item.attachments),
+                  content: typeof persistedContent === 'string' ? { text: persistedContent } : persistedContent,
                   authoredText: item.text,
                 });
               },
@@ -4734,9 +4735,10 @@ export function createTurnRunner(
                 if (turn.hadOutput) return restoreAutoReviewUserIntent(history);
                 const prePersisted =
                   item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+                const persistedContent = buildPersistedUserContent(item.text, item.attachments);
                 return restoreAutoReviewUserIntent(history, {
                   clientId: prePersisted?.clientId ?? '',
-                  content: buildPersistedUserContent(item.text, item.attachments),
+                  content: typeof persistedContent === 'string' ? { text: persistedContent } : persistedContent,
                   authoredText: item.text,
                 });
               },

@@ -387,10 +387,15 @@ export function createAutoReviewIntentProjection() {
 
   function readAutoReviewUserText(content: unknown, wireText?: string): string | null {
     if (typeof content === "string") {
+      const raw = content;
+      const trimmed = raw.trimStart();
+      if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+        return wireText !== undefined && raw !== wireText ? null : raw;
+      }
       try {
-        content = JSON.parse(content);
+        content = JSON.parse(raw);
       } catch {
-        return content as string;
+        return wireText !== undefined && raw !== wireText ? null : raw;
       }
     }
     if (!content || typeof content !== "object" || Array.isArray(content))
