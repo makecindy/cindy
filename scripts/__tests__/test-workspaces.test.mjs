@@ -1333,13 +1333,22 @@ test("filterRunsByWorkspace selects by manifest name or cwd and supports exclude
 	);
 });
 
-test("expandWorkspacePatterns supports nested workspace package roots", () => {
+test("expandWorkspacePatterns supports nested roots and excludes standalone packages", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-patterns-"));
 	try {
 		const pkg = path.join(root, "vendor", "protocols", "protocol-a");
 		fs.mkdirSync(pkg, { recursive: true });
 		fs.writeFileSync(path.join(pkg, "package.json"), '{"name":"protocol-a"}\n');
 		assert.deepEqual(expandWorkspacePatterns(root, ["vendor/protocols/*"]), [
+			"vendor/protocols/protocol-a",
+		]);
+		const docs = path.join(root, "apps", "docs");
+		fs.mkdirSync(docs, { recursive: true });
+		fs.writeFileSync(path.join(docs, "package.json"), '{"name":"docs"}\n');
+		const patterns = parseWorkspacePatterns(
+			"packages:\n  - apps/*\n  - '!apps/docs'\n  - vendor/protocols/*\n",
+		);
+		assert.deepEqual(expandWorkspacePatterns(root, patterns), [
 			"vendor/protocols/protocol-a",
 		]);
 	} finally {
