@@ -353,7 +353,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     body: string;
   }> = [];
   // 权限测试用的脚本化响应队列:非空时按序出队,空了回落默认 pong 文本。
-  const scriptedResponses: Array<string | { status: number }> = [];
+  const scriptedResponses: Array<string | { status: number; message?: string }> = [];
   let validateRequest: ((body: any) => string | undefined) | undefined;
 
   beforeAll(async () => {
@@ -379,7 +379,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const scripted = scriptedResponses.shift();
         if (scripted && typeof scripted !== 'string') {
           res.writeHead(scripted.status, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: { type: 'api_error', message: 'fixture temporarily unavailable' } }));
+          res.end(JSON.stringify({ error: { type: 'api_error', message: scripted.message ?? 'fixture temporarily unavailable' } }));
           return;
         }
         res.writeHead(200, {
@@ -930,7 +930,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
   // #8887, integration: the real runtime generates the retry lifecycle after
   // a completed tool request, a real HTTP 502 and successful recovery.
-  it('preserves paid request usage across a real native 502 retry', { timeout: 60_000 }, async () => {
+  it.each([
+    { label: 'ordinary 502', message: 'fixture temporarily unavailable' },
+    { label: '502 mentioning a body limit', message: 'Upstream request failed: decoded body exceeds 50331648 bytes' },
+  ])('preserves paid request usage across a real native 502 retry ($label)', { timeout: 60_000 }, async ({ message }) => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-retry-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixtureFile, 'fixture');
@@ -938,7 +941,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     let handle: AgentSessionHandle | undefined;
     try {
       scriptedResponses.push(anthropicToolUseBody('read', { path: fixtureFile }),
-        { status: 502 }, anthropicStreamBody('recovered'));
+        { status: 502, message }, anthropicStreamBody('recovered'));
       handle = await new PiAgent(buildDeps()).startSession({
         sessionId: 'usage-native-retry', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
       });
@@ -957,6 +960,69 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  // #13374, integration: exercise the real Pi dispatch and native retry tree.
+  // A tiny synthetic 400 with the gateway wrapper exercises both the opaque
+  // cache fallback and native backoff, which the existing 413 case cannot.
+  it.each([
+    { status: 400, message: 'Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes', attempts: 1, oversized: true },
+    { status: 400, message: 'Upstream request failed: BadRequest.TooLarge', attempts: 1, oversized: true },
+    { status: 400, message: 'Upstream request failed: Exceeded limit on max bytes to request body: 16777216', attempts: 1, oversized: true },
+    { status: 400, message: 'Upstream request failed: Failed to buffer the request body: length limit exceeded', attempts: 1, oversized: true },
+    { status: 400, message: 'invalid parameter', attempts: 2, oversized: false },
+    { status: 413, message: 'length limit exceeded', attempts: 1, oversized: true },
+    { status: 413, message: 'Upstream request failed: length limit exceeded', attempts: 1, oversized: true },
+  ])('handles a provider rejection without ordinary retries for body limits ($message)', { timeout: 15_000 }, async ({
+    status, message, attempts, oversized,
+  }) => {
+    const deps = buildDeps();
+    deps.resolvePiGatewayModelApi = () => 'openai-completions';
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-body-limit-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    let entryId: string | undefined;
+    const prompt = { type: 'user' as const, content: 'Small synthetic prompt.' };
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'body-limit-probe', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      // Bound the regression case even if the old runtime retries: the fourth
+      // response would succeed, which cannot satisfy the failed-turn assertion.
+      scriptedResponses.push(...Array.from({ length: 3 }, () => ({ status, message })));
+      const events: AgentEvent[] = [];
+      const collectDone = async (session: AgentSessionHandle) => {
+        for await (const event of session.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      };
+      const done = collectDone(handle);
+      await handle.send(prompt, { onTranscriptUserEntry: id => { entryId = id; } });
+      const outcome = await done;
+      expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(entryId).toBeTruthy();
+      if (oversized) {
+        const reportedError = events.find(event => event.type === 'error')?.data as { message?: string } | undefined;
+        expect(reportedError?.message).toContain(String(status));
+        expect(reportedError?.message).toContain(message.replace(/^Upstream request failed:\s*/, ''));
+        await expect(handle.send(prompt, { retryTranscriptUserEntryId: entryId })).rejects.toThrow(
+          /PI_REQUEST_BODY_RECOVERY_EXHAUSTED/,
+        );
+        expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      } else {
+        scriptedResponses.length = 0;
+        const retryDone = collectDone(handle);
+        await handle.send(prompt, { retryTranscriptUserEntryId: entryId });
+        expect(await retryDone).toMatchObject({ status: 'completed' });
+        expect(seenRequests.slice(offset)).toHaveLength(attempts + 1);
+      }
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;

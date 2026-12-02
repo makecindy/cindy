@@ -1,3 +1,4 @@
+import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type {
@@ -181,13 +182,13 @@ export function piRetryBranch(data: unknown, entryId: string): {
 } | null {
   const tree = normalizePiSessionTree(data);
   const entries = rawNodeMap(data);
-  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY);
+  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY, PI_REQUEST_BODY_LIMIT_400);
 }
 
 // Also embedded in the Pi bridge. Inspect references to native branch entries
 // in place so no message or tool result is serialized into the RPC response.
 export function piRetryActiveBranch(
-  branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string,
+  branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string, bodyLimit400: RegExp,
 ): { parentId: string | null; requestTooLarge: boolean } | null {
   const index = branch.findIndex(entry => entry.id === entryId);
   if (index < 0) return null;
@@ -212,9 +213,9 @@ export function piRetryActiveBranch(
       throw new Error('Pi retry would discard output or session state');
     }
     hasFailedResponse = true;
-    requestTooLarge ||= /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(
-      typeof message.errorMessage === 'string' ? message.errorMessage : '',
-    );
+    const error = typeof message.errorMessage === 'string' ? message.errorMessage : '';
+    requestTooLarge ||= bodyLimit400.test(error)
+      || /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(error);
   }
   if (!hasFailedResponse) throw new Error('Pi retry has no failed response');
   return { parentId: typeof entry.parentId === 'string' ? entry.parentId : null, requestTooLarge };
