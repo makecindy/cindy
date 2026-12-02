@@ -5748,7 +5748,45 @@
       "title": "回覆動畫",
       "label": "文字漸顯",
       "hint": "回覆中的新文字逐漸顯示。關閉後直接顯示；系統開啟減少動態效果時不啟用。",
-      "toggleAria": "切換回覆文字漸顯效果"
+      "toggleAria": "切換回覆文字漸顯效果",
+      "runningIndicator": {
+        "label": "狀態動畫",
+        "hint": "回覆過程中，輸入框上方狀態旁的動畫，會隨目前步驟變換動作；系統開啟減少動態效果時顯示靜態畫面。",
+        "aria": "選擇狀態動畫",
+        "options": {
+          "sparkle": "閃光",
+          "orb": "光球",
+          "cat": "像素貓"
+        }
+      },
+      "sparkleColor": {
+        "label": "閃光顏色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "緋紅",
+          "ocean": "海洋",
+          "aurora": "極光",
+          "violet": "紫羅蘭",
+          "silver": "銀白"
+        }
+      },
+      "orbColor": {
+        "label": "光球顏色",
+        "presets": {
+          "crimson": "緋紅",
+          "aurora": "極光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "銀白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色碼",
+        "custom": "自訂顏色",
+        "customSelected": "自訂顏色：{{color}}"
+      }
     },
     "personalization": {
       "title": "個人化",

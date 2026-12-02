@@ -5748,7 +5748,45 @@
       "title": "应答动效",
       "label": "字渐现",
       "hint": "应答中之新文字渐次显现。阖则径显；系统打开减少动态效果时不启。",
-      "toggleAria": "切换应答文字渐显之效"
+      "toggleAria": "切换应答文字渐显之效",
+      "runningIndicator": {
+        "label": "状态动画",
+        "hint": "应答之际，输入框上方状态旁之动画，随当前步骤易其动作；系统打开减少动态效果时示静态之画。",
+        "aria": "择状态动画",
+        "options": {
+          "sparkle": "闪光",
+          "orb": "光球",
+          "cat": "像素猫"
+        }
+      },
+      "sparkleColor": {
+        "label": "闪光之色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "aurora": "极光",
+          "violet": "紫罗兰",
+          "silver": "银白"
+        }
+      },
+      "orbColor": {
+        "label": "光球之色",
+        "presets": {
+          "crimson": "绯红",
+          "aurora": "极光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色值",
+        "custom": "自定之色",
+        "customSelected": "自定之色：{{color}}"
+      }
     },
     "personalization": {
       "title": "个性",
