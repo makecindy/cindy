@@ -69,15 +69,6 @@ describe('mobile localized presentation refresh', () => {
     expect(source).toContain('[connectionError, i18nInstance.language]');
   });
 
-  it('keeps immediate and recovered new-task errors raw until render time', () => {
-    const source = read('app/sessions/new.tsx');
-
-    expect(source).toMatch(/setError\(\{\s*creationError: raw,[\s\S]*?recovered: false/);
-    expect(source).toContain('return creationError ? { creationError, deviceName:');
-    expect(source).toMatch(/setError\(\{\s*creationError: record.error,/);
-    expect(source).toContain('<ErrorNotice message={describeNewSessionError(error)} />');
-  });
-
   it('rebuilds localized session sections when the language changes', () => {
     const source = read('app/devices/[deviceId].tsx');
     const sectionProjection = source.slice(

@@ -234,6 +234,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   registerModelGroupStartBridge({
     resolve: (request) => runtime.resolver.resolve(request),
+    commit: (decisionId) => runtime.resolver.commit(decisionId),
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     prepare: sessionStart.prepare,
     attach: sessionStart.attach,

@@ -8,6 +8,8 @@ import { selectPluginRecommendationBatch } from './lib/PluginRecommendationSlots
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   parseRemoteResourceChangedPayload,
 } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -18,10 +20,11 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
-import { extractIpcError } from '@/utils/ipcError';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 import {
+  GHOST_INSTALL_CONSENT_TEXT_CLASS,
   GhostInstallConsentContent,
   ghostInstallConsentSourceLabel,
 } from '@/cindy-brain/GhostInstallConsentHost';
@@ -128,7 +131,7 @@ export function RemotePluginCatalogSource({
   const [originFilter, setOriginFilter] = usePluginCatalogState(catalogMemory, 'originFilter');
   const [searchScope, setSearchScope] = usePluginCatalogState(catalogMemory, 'searchScope');
   const [status, setStatus] = useState<
-    'readFailed' | 'unknown' | 'changed' | 'actionFailed' | null
+    'readFailed' | 'updateRequired' | 'unknown' | 'changed' | 'actionFailed' | null
   >(null);
   const [unsupported, setUnsupported] = useState(false);
   const [legacy, setLegacy] = useState<LegacyManagedPlugin[] | null>(null);
@@ -203,8 +206,12 @@ export function RemotePluginCatalogSource({
           force: revalidateCatalog && !samePluginValue(previousMarket, catalogMemory.remoteSnapshot?.market),
         });
       }
-    } catch {
-      if (writable() && revision === readRevision.current) setStatus('readFailed');
+    } catch (error) {
+      if (writable() && revision === readRevision.current) setStatus(
+        extractRemoteOptionalReadMiss(error, REMOTE_RESOURCE_MANIFEST_CHANNEL)
+          || extractRemoteOptionalReadMiss(error, REMOTE_RESOURCE_LIST_CHANNEL)
+          ? 'updateRequired' : 'readFailed',
+      );
     }
   }, [device.deviceId, i18n.language, invoke, writable, catalogMemory, browserCache, setSnapshot, setCatalogPaging, setTodayPool, setTodayLoaded]);
   usePluginMarketForegroundRefresh(() => { if (active) return refresh(false); }, refreshAt);
@@ -212,7 +219,7 @@ export function RemotePluginCatalogSource({
     if (!active || !online || !writable() || !catalogPaging) return;
     let alive = true;
     if (catalogMemory.todayLoaded && Date.now() - catalogMemory.recommendationsAt < PLUGIN_CATALOG_REFRESH_MS) return;
-    void invoke('snapshot', { read: 'recommendations' }).then(value => {
+    void invoke('snapshot', { read: 'recommendations', query: { publishers: 'public' } }).then(value => {
       if (alive && writable()) {
         const items = parsePluginManagementRecommendations(value);
         setTodayPool(previous => samePluginValue(previous, items) ? previous : items);
@@ -401,7 +408,8 @@ export function RemotePluginCatalogSource({
                   {t(pluginSourceWarningKey(consent.installationSource)!)}
                 </p>}
                 <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
-                  capabilityOnly={consent.purpose === 'ui-capability'} />
+                  capabilityOnly={consent.purpose === 'ui-capability'} originSourceChanged={consent.originSourceChanged === true}
+                  originSource={consent.originSource} />
               </>,
               confirmText: t(
                 consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : consent.facts.kind === 'install'
@@ -410,6 +418,7 @@ export function RemotePluginCatalogSource({
               ),
               cancelText: t('settings.ghosts.installConsent.cancel'),
               maxWidth: 460,
+              textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,
               contentSelectable: true,
             },
             abort.signal,
@@ -459,14 +468,14 @@ export function RemotePluginCatalogSource({
   }, [online, poll, receipt?.operationId]);
   useEffect(() => {
     if (!status || !active || !current()) return;
-    const message = t('settings.ghosts.remote.' + status);
-    const options = { action: {
+    const message = t('settings.ghosts.remote.' + status, { device: device.name });
+    const options = { action: status === 'updateRequired' ? undefined : {
       label: t('settings.ghosts.remote.refresh'),
       onClick: () => { if (writable()) { if (operation.current) void poll(); else void refresh(); } },
     } };
     const id = status === 'unknown' ? toast.warning(message, options) : toast.error(message, options);
     return () => toast.dismiss(id);
-  }, [status, active, current, writable, poll, refresh, t]);
+  }, [status, active, current, writable, poll, refresh, t, device.name]);
   const begin = useCallback(
     async (
       kind: string,
@@ -596,7 +605,7 @@ export function RemotePluginCatalogSource({
       if (attachment && writable())
         await begin('install-file', target, undefined, attachment.attachment);
     } catch {
-      if (current()) setStatus('readFailed');
+      if (current()) setStatus('actionFailed');
     } finally {
       preparing.current = false;
       if (current()) setPreparingUi(false);
@@ -857,6 +866,11 @@ export function RemotePluginCatalogSource({
       {t('settings.ghosts.remote.publishOnTarget', { device: device.name })}
     </p>
   ) : null;
+  const fileInstallUnavailable = snapshot?.installFile === false ? (
+    <p className="mb-3 text-13 text-[var(--text-secondary)]">
+      {t('settings.ghosts.remote.fileInstallUnavailable', { device: device.name })}
+    </p>
+  ) : null;
   const publicationProgress = publicationReceipt ? (
     <div role="status" className="mb-3 flex items-center gap-3 text-13 text-[var(--text-secondary)]">
       <p>{t(!online || publicationReadFailed ? 'settings.ghosts.remote.unknown' : 'settings.ghosts.contribution.loading')}</p>
@@ -1014,9 +1028,12 @@ export function RemotePluginCatalogSource({
           onClick: () => setPublicationDialog({}),
           disabled: !online || publicationPending,
         } : undefined,
-        notice: publicationUnavailable || publicationProgress ? <>{publicationUnavailable}{publicationProgress}</> : undefined,
-        headerActions: unsupported || !supportsFileInstall ? undefined : (
-          <GhostPluginActions disabled={busy || !snapshot} installTarget={device.name} onInstall={() => void installFile()} />
+        notice: fileInstallUnavailable || publicationUnavailable || publicationProgress
+          ? <>{fileInstallUnavailable}{publicationUnavailable}{publicationProgress}</> : undefined,
+        headerActions: unsupported ? undefined : (
+          <span className={supportsFileInstall ? undefined : 'invisible'} aria-hidden={!supportsFileInstall}>
+            <GhostPluginActions disabled={busy || !snapshot || !supportsFileInstall} installTarget={device.name} onInstall={() => void installFile()} />
+          </span>
         ),
         installedTotal: snapshot?.ghosts.length ?? 0,
         installedCount: unsupported ? (legacy ? filteredLegacy.length : undefined) : filteredGhosts?.length,

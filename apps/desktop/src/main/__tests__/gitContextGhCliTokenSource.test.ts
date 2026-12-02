@@ -263,6 +263,7 @@ describe('GitLab CLI credentials', () => {
     expect(await source.readTokenDetailed('two.example.com')).toEqual({
       ok: false,
       reason: 'glab-not-logged-in',
+      authExpired: true,
     });
     source.invalidateNegativeCache();
     expect((await source.readTokenDetailed('two.example.com')).ok).toBe(true);

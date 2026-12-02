@@ -18,13 +18,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   applyHostModelGroupResult,
+  stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
   parseHostModelGroupSwitchOffer,
@@ -90,6 +93,98 @@ describe('the host computer\'s model groups over device-link', () => {
     }
   });
 
+  // P0-3 / unit: unlike an account switch, a push retires only one host's in-flight answer.
+  // The first post-push callers must share one replacement; an idle host is not queried.
+  it('discards a pre-push read and shares a single follow-up without touching another host', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const result = (id: string) => ({ routes: [{ id, name: id }] });
+    let settleOld!: (value: unknown) => void;
+    let settleNew!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockResolvedValueOnce(result('shown'))
+      .mockImplementationOnce(() => new Promise(resolve => { settleOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { settleNew = resolve; }));
+    try {
+      await readHostModelGroups('other', { listModelGroups: async () => result('other') });
+      await readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
+      const old = readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
+      const next = readHostModelGroups('desk', { listModelGroups });
+      markHostModelGroupsStale('desk');
+      const another = readHostModelGroups('desk', { listModelGroups });
+      expect(listModelGroups).toHaveBeenCalledTimes(2);
+      settleOld(result('obsolete'));
+      expect(await old).toBe(false);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('shown');
+      settleNew(result('new'));
+      await Promise.all([next, another]);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
+      markHostModelGroupsStale('desk');
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
+      expect(cachedHostModelGroups('other')?.[0].id).toBe('other');
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: a transient failure is not a successful TTL read. Two concurrent
+  // picker reads must share the failure, then a new read can recover without a second push.
+  it('retains the displayed groups on a failed refresh and allows an immediate single-flight retry', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const listModelGroups = vi.fn().mockResolvedValueOnce({ routes: [{ id: 'shown', name: 'Shown' }] })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ routes: [{ id: 'next', name: 'Next' }] });
+    const read = () => readHostModelGroups('desk', { listModelGroups });
+    try {
+      await read();
+      const shown = cachedHostModelGroupsPayload('desk');
+      markHostModelGroupsStale('desk');
+      expect(await Promise.all([read(), read()])).toEqual([false, false]);
+      expect(cachedHostModelGroupsPayload('desk')).toBe(shown);
+      expect(await Promise.all([read(), read()])).toEqual([true, true]);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('next');
+      expect(await read()).toBe(false);
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: an idle picker can have a snapshot without scheduled catalog work.
+  // Forgetting that peer must retire both an in-flight read and a caller waiting behind it.
+  it('cannot restore a forgotten host from an in-flight read or a queued reread', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const refresh = createDeviceCatalogRefresh({ readProviders: vi.fn(), readCapabilities: vi.fn(), connectionEpoch: () => 1 });
+    const result = { routes: [{ id: 'shown', name: 'Shown' }] };
+    let finish!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockResolvedValueOnce(result)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(result);
+    const read = () => readHostModelGroups('desk', { listModelGroups });
+    try {
+      await read();
+      refresh.notify('desk', 'groups');
+      const old = read();
+      refresh.notify('desk', 'groups');
+      const queued = read();
+      refresh.cancel('desk');
+      expect(cachedHostModelGroups('desk')).toBeNull();
+      finish(result);
+      expect(await Promise.all([old, queued])).toEqual([false, false]);
+      expect(cachedHostModelGroups('desk')).toBeNull();
+      expect(listModelGroups).toHaveBeenCalledTimes(2);
+    } finally {
+      refresh.dispose();
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
   it('keeps each account\'s modes apart and drops a late answer from the previous account', async () => {
     resetHostModelGroupsCacheForTests();
     const daily = { routes: [{ id: 'daily', name: 'Daily', strategy: 'order', candidates: [] }] };
@@ -127,6 +222,36 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(opts).not.toHaveProperty('agentDeviceId');
   });
 
+  // 2026-12-01 回归：模型组/合并路由选到远程插件引擎(acp + agentDeviceId)时，
+  // applyHostModelGroupRoute 必须同步把 agentDeviceId 写进 pluginEngine，否则 buildRemoteCreateSessionOptions 会丢掉远程设备。
+  it('preserves agentDeviceId when a host model group routes to a remote plugin engine', () => {
+    const acpRemote = parseHostModelGroupResult({
+      outcome: 'routed',
+      groupName: 'Smart',
+      decisionId: 'd-acp',
+      modelName: 'Gemini 3 Pro',
+      sourceName: 'Antigravity',
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+        model: 'gemini-3-pro',
+        effort: 'high',
+        agentDeviceId: 'mac-studio',
+      },
+      why: 'order',
+      trace: [],
+    });
+    const opts = buildRemoteCreateSessionOptions(applyHostModelGroupRoute(draft, acpRemote));
+    expect(opts).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'mac-studio',
+    });
+  });
+
   it.each([
     { name: 'unknown outcome', raw: { outcome: 'picked' } },
     { name: 'routed without a usable route', raw: { ...routed, route: { agentKind: 'acp', providerId: 'x', model: 'y' } } },
@@ -147,6 +272,19 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(maker.commitModelGroupDecision).toHaveBeenCalledWith('d2');
     expect(maker.bindModelGroupSession).not.toHaveBeenCalled();
     expect(maker.writeModelGroupRouteNote).toHaveBeenCalledWith({ sessionId: 's1', note: { pluginName: 'Daily', outcome: 'kept' } });
+  });
+
+  // unit: an existing task's picker saves a route for the next send; the preview's
+  // device and model never appear in this write. New tasks still bind concrete sources.
+  it('sends the existing-task bind request and requires the host acknowledgment', async () => {
+    const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
+    await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
+      effort: 'high', fastMode: false, location: { agentDeviceId: null },
+    })).resolves.toBe(true);
+    expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'task', selection: { type: 'route', id: 'daily' },
+      deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
+    });
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -237,10 +375,14 @@ describe('host model group strategies', () => {
       const remoteMap = new Map([
         ['mac-2', [{ id: 'p2', name: 'P2', agents: ['claude-code'], connected: true, models: { 'claude-code': [{ id: 'claude-opus', name: 'Opus', efforts: ['high'] }] }, routing: {} }] as any],
       ]);
-      const merged = withMobileSourceRouteProviders(localProviders, payload, undefined, remoteMap);
-      expect(merged.providers.map((p) => p.id)).toEqual(['sroute:sr1']);
+      const merged = withMobileSourceRouteProviders(localProviders, payload, remoteMap);
+      // 2026-11-30 用户裁决：合并后的条目排在前面(选择器把它收进「智能路由」那一块)，成员照常各列一项。
+      expect(merged.providers.map((p) => p.id)).toEqual(['sroute:sr1', 'p1']);
       expect(isMobileSourceRouteProviderId('sroute:sr1')).toBe(true);
-      expect(merged.hidesRemote('mac-2', 'p2')).toBe(true);
+      expect(merged.mergedOf('p2', 'claude-opus', 'mac-2')).toEqual({ providerId: 'sroute:sr1', modelId: 'claude-opus' });
+      // 只记着一个成员的选择留在成员自己那一项；选着那条路由才显示成合并后的条目。
+      expect(merged.shownAs('p1')).toBeNull();
+      expect(merged.shownAs('p1', 'sr1:claude-opus')).toBe('sroute:sr1');
       expect(merged.hit('sroute:sr1', 'claude-opus')?.route.id).toBe('sr1:claude-opus');
       expect(implicitMobileSourceRouteSelection(payload, { providerId: 'p1', model: 'claude-opus' })).toEqual({ type: 'route', id: 'sr1:claude-opus' });
     } finally {
@@ -255,7 +397,19 @@ describe('host model group strategies', () => {
       parentName: 'Claude Pool',
       isSourceRoute: true,
       autoSwitch: true,
-    })).toMatchObject({ routeName: 'Claude Pool', isSourceRoute: true, autoSwitch: true });
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    })).toMatchObject({
+      routeName: 'Claude Pool',
+      isSourceRoute: true,
+      autoSwitch: true,
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    });
 
     expect(parseHostModelGroupSwitchOffer({
       selection: { type: 'route', id: 'daily' },
@@ -328,10 +482,12 @@ describe('host model group strategies', () => {
       }],
     });
     const remote = new Map([['share:s1', [provider('openai')]]]);
-    const listed = withMobileSourceRouteProviders([provider('openai'), provider('own-gpt')], payload, undefined, remote);
-    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'own-gpt']);
-    expect(listed.shownAs('own-gpt')).toBeNull();
-    expect(listed.hidesRemote('share:s1', 'openai')).toBe(false);
+    const listed = withMobileSourceRouteProviders([provider('openai'), provider('own-gpt')], payload, remote);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai', 'own-gpt']);
+    // 取消参与的成员不算这条合并的供应商的成员：存下的选择不会被找回到合并后的那一行。
+    expect(listed.mergedOf('own-gpt', 'gpt-6')).toBeNull();
+    expect(listed.mergedOf('openai', 'gpt-6', 'share:s1')).toBeNull();
+    expect(listed.mergedOf('openai', 'gpt-6')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6' });
     expect(implicitMobileSourceRouteSelection(payload, { providerId: 'own-gpt', model: 'gpt-6' })).toBeNull();
     expect(implicitMobileSourceRouteSelection(payload, { providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
   });
@@ -364,23 +520,17 @@ describe('host model group strategies', () => {
       }],
     });
     const remote = new Map([['share:s1', [provider('openai', 'gpt-6')]]]);
-    const detached = withMobileSourceRouteProviders(
+    const listed = withMobileSourceRouteProviders(
       [provider('openai', 'gpt-6'), provider('byok-1', 'byok/gpt-6')],
       payload,
-      { providerId: 'openai', modelId: 'gpt-6', agentDeviceId: 'share:s1', keepMember: true },
       remote,
     );
-    expect(detached.hidesRemote('share:s1', 'openai')).toBe(false);
-    expect(detached.shownAs('openai', null, 'share:s1')).toBeNull();
-
-    const managed = withMobileSourceRouteProviders(
-      [provider('openai', 'gpt-6'), provider('byok-1', 'byok/gpt-6')],
-      payload,
-      { providerId: 'byok-1', modelId: 'byok/gpt-6', keepMember: false },
-      remote,
-    );
-    expect(managed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
-    expect(managed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
+    // 没有托管、运行在分享上的任务留在成员自己那一项。
+    expect(listed.shownAs('openai', null, 'share:s1')).toBeNull();
+    // 成员照常各列一项；托管中落在带前缀的成员上时，合并条目里对应的是代表模型。
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai', 'byok-1']);
+    expect(listed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
+    expect(listed.mergedOf('byok-1', 'byok/gpt-6')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6' });
   });
 
   // 测试价值
@@ -409,16 +559,16 @@ describe('host model group strategies', () => {
           { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus' },
         ],
       }],
-    }), undefined, undefined, (name, members) => `${name} · ${members}`);
-    expect(listedWith(false).providers.map((item) => item.name)).toEqual(['Anthropic · 2']);
-    expect(listedWith(true).providers.map((item) => item.name)).toEqual(['Anthropic · 1']);
+    }), undefined, (name, members) => `${name} · ${members}`);
+    expect(listedWith(false).providers.map((item) => item.name)).toEqual(['Anthropic · 2', 'Anthropic']);
+    expect(listedWith(true).providers.map((item) => item.name)).toEqual(['Anthropic · 1', 'Anthropic']);
     // 选中的仍是这一家自己的成员；引擎那一项手机不列。
     expect(listedWith(false).hit('sroute:auto:anthropic', 'claude-opus')?.candidate.providerId).toBe('anthropic');
   });
 
-  // 与桌面相同：路由只剩被隐藏的模型时，原成员不能重新列在手机选择器里。
+  // 与桌面相同：路由只剩被隐藏的模型时，合并后的条目仍在(空的)，成员照常各列一项(2026-11-30 起成员不再被收起)。
   // 真实入口为 withMobileSourceRouteProviders；此前没有零可见模型用例。最小输入：一个来源、一条 hidden child。Tier: unit。
-  it('keeps a merged member folded when all expanded models are hidden', () => {
+  it('keeps the merged entry, now empty, when all expanded models are hidden', () => {
     const own = {
       id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
       connected: true, routing: { codex: {} }, models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
@@ -429,7 +579,7 @@ describe('host model group strategies', () => {
         candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] }],
     });
     const listed = withMobileSourceRouteProviders([own], payload);
-    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai']);
     expect(listed.hit('sroute:auto:openai', 'gpt-6')).toBeNull();
   });
 
@@ -492,5 +642,29 @@ describe('host model group strategies', () => {
     expect(
       listed.isModelVisible('sroute:auto:openai', 'byok/gpt-6', 'codex', () => false),
     ).toBe(false);
+  });
+
+  // 2026-12-02 用户反馈（PR #14390）：连接旧主机时，自动合成路由名若仍带单账号邮箱，手机端也剥离后再拼来源数，手工路由保持原名。Tier: unit。
+  it('strips single-account email from auto source route names while preserving manual names', () => {
+    const xai = {
+      id: 'xai', name: 'xAI · dashhuang@gmail.com', source: 'builtin', agents: ['pi'], auth: { method: 'oauth' },
+      connected: true, logoKind: 'xai', routing: { pi: {} },
+      models: { pi: [{ id: 'grok-4.7', name: 'Grok 4.7', defaultEnabled: true, efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com', sources: [{ providerId: 'xai' }, { providerId: 'xai', agentDeviceId: 'mac-2' }] },
+        { id: 'manual:team', name: '团队 xAI', sources: [{ providerId: 'xai' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:auto', name: 'Grok 4.7', parent: { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com' }, candidates: [{ agentKind: 'pi', providerId: 'xai', model: 'grok-4.7' }] },
+        { id: 'src:manual', name: 'Grok 4.7', parent: { id: 'manual:team', name: '团队 xAI' }, candidates: [{ agentKind: 'pi', providerId: 'xai', model: 'grok-4.7' }] },
+      ],
+    });
+    const remote = new Map([['mac-2', [{ ...xai, name: 'xAI' }]]]);
+    const listed = withMobileSourceRouteProviders([xai], payload, remote, (name, count) => `${name} · 智能路由（${count} 个来源）`);
+    expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 智能路由（2 个来源）');
+    expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队 xAI · 智能路由（1 个来源）');
   });
 });

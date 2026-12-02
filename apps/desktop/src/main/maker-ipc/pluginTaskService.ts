@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Session } from '@cindy/maker-core';
+import type { UpdatePluginPageTask } from '@cindy/plugin-protocol';
 import { normalizeWorkingDirForComparison } from '../../shared/workingDir.js';
 import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '../../shared/ghost.js';
-import type { PluginImProjectOverride, PluginTaskMessageRelay, PluginTaskPermissionMode, PluginTaskRoute, PluginTaskRun, PluginTaskView, PluginTeamPlan } from '../../shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginImProjectOverride, PluginTaskMessageRelay, PluginTaskPermissionMode, PluginTaskRoute, PluginTaskRun, PluginTaskView, PluginTeamPlan } from '../../shared/pluginTasks.js';
 import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS, PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { readMessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
@@ -24,7 +25,7 @@ export interface PluginTaskReceipt {
    * imPermission: a user-confirmed looser permission for one plugin and IM project (targetId).
    * followUp: a task (targetId) that run `requestKey`'s turn opened; see openFollowUp.
    */
-  operation: 'create' | 'send' | 'target' | 'imPermission' | 'followUp';
+  operation: 'create' | 'createPage' | 'send' | 'target' | 'imPermission' | 'followUp';
   targetId: string;
   requestKey: string;
   fingerprint: string;
@@ -65,6 +66,21 @@ export interface PluginTaskStore {
   revokePlugin(pluginId: string): Promise<void>;
   relocatePlugin(from: string, to: string): Promise<void>;
 }
+export interface PluginPageBinding {
+  viewId: string;
+  name: string;
+  /** Stable origin of this installation. Reapproval and updates do not change it. */
+  sourceKey: string;
+}
+
+export function parsePluginPageBinding(payload: string): PluginPageBinding | null {
+  try {
+    const value = JSON.parse(payload);
+    return value && typeof value.viewId === 'string' && typeof value.name === 'string' &&
+      typeof value.sourceKey === 'string' ? { viewId: value.viewId, name: value.name, sourceKey: value.sourceKey } : null;
+  } catch { return null; }
+}
+
 export class PluginTaskError extends Error {
   constructor(
     readonly code: string,
@@ -193,8 +209,22 @@ export interface PluginTaskServiceDeps {
   restoreArchived?(taskId: string, assertAllowed: () => Promise<void>, beforeWrite: () => void): Promise<boolean>;
   /** Live execution or queued input right now; read synchronously so it can run under the write lock. */
   isBusy?(taskId: string): boolean;
-  setModel?(taskId: string, route: PluginTaskRoute, assertCurrent: () => Promise<void>, permissionMode?: GhostErrandPermissionMode): Promise<{ status: string }>;
+  /**
+   * `route.modelGroup` binds the task to that smart route. `detachModelGroup`: the user chose a
+   * concrete model, so the task also leaves its smart route when the model itself is unchanged.
+   */
+  setModel?(taskId: string, route: PluginTaskRoute, assertCurrent: () => Promise<void>, permissionMode?: GhostErrandPermissionMode,
+    options?: { detachModelGroup?: boolean }): Promise<{ status: string }>;
   readSession(taskId: string): Promise<PluginTaskView | null>;
+  resolvePage?(pluginId: string, viewId: string): PluginPageBinding;
+  readPage?(taskId: string): Promise<Omit<PluginPageTaskView, 'viewId'> | null>;
+  createPage?(receipt: PluginTaskReceipt, title: string, assertCurrent: () => void): Promise<void>;
+  updatePage?(
+    taskId: string, patch: Omit<UpdatePluginPageTask, 'taskId'>, assertCurrent: () => void,
+    owner: PluginPageBinding & { pluginId: string },
+  ): Promise<void>;
+  clearPageActivity?(pluginId: string, sourceKey: string): Promise<void>;
+  clearArchivedPageActivity?(archivePluginId: string): Promise<void>;
   readLiveSession(taskId: string): Pick<Session, 'instanceId' | 'stablePlanModeState'> | undefined;
   assertTeamPlanUnstarted?(taskId: string): Promise<void>;
   dispatch(
@@ -352,6 +382,23 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     deps.assertAuthorized(pluginId);
     return { ...view, hidden: view.hidden === true };
   };
+  const assertPageBinding = (pluginId: string, binding: PluginPageBinding) => {
+    deps.assertCurrent();
+    deps.assertAuthorized(pluginId);
+    if (deps.resolvePage?.(pluginId, binding.viewId).sourceKey !== binding.sourceKey)
+      fail('TASK_NOT_FOUND', 'Task not found');
+  };
+  const ownPage = async (pluginId: string, taskId: string) => {
+    deps.assertAuthorized(pluginId);
+    const receipt = await deps.store.get(taskId);
+    const binding = receipt?.operation === 'createPage' && receipt.pluginId === pluginId
+      ? parsePluginPageBinding(receipt.payload) : null;
+    if (!binding) return fail('TASK_NOT_FOUND', 'Task not found');
+    const page = await deps.readPage?.(taskId);
+    if (!page) return fail('TASK_NOT_FOUND', 'Task not found');
+    assertPageBinding(pluginId, binding);
+    return { page, binding };
+  };
   const ownRun = async (pluginId: string, runId: string) => {
     const row = await deps.store.get(runId);
     if (!row || row.pluginId !== pluginId || row.operation !== 'send')
@@ -366,7 +413,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
   };
   const newReceipt = (
     pluginId: string,
-    operation: 'create' | 'send' | 'imPermission' | 'followUp',
+    operation: 'create' | 'createPage' | 'send' | 'imPermission' | 'followUp',
     targetId: string,
     requestKey: string,
     fingerprint: string,
@@ -470,7 +517,16 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     // exclusive here: native close callbacks may enqueue receipt writes.
     completeOperation,
     /** Retain receipts and user content, but never reuse an uninstalled installation's ownership. */
-    withUninstall: (pluginId: string, remove: () => Promise<void>) => completeOperation(() => lifecycle(pluginId, () => exclusive(async () => {
+    clearPageActivity: (pluginId: string, sourceKey: string) => completeOperation(() => lifecycle(pluginId, async () => {
+      deps.assertCurrent();
+      await deps.clearPageActivity?.(pluginId, sourceKey);
+    })),
+    clearArchivedPageActivity: (archivePluginId: string) => completeOperation(() => lifecycle(archivePluginId, async () => {
+      deps.assertCurrent();
+      if (!deps.clearArchivedPageActivity) throw new Error('Archived plugin page activity cleaner unavailable');
+      await deps.clearArchivedPageActivity(archivePluginId);
+    })),
+    withUninstall: (pluginId: string, remove: () => Promise<void>, sourceKey?: string) => completeOperation(() => lifecycle(pluginId, () => exclusive(async () => {
       // Background tasks must never outlive the detail page that discloses them.
       // Reveal first: a failure aborts the uninstall like a failed revocation.
       await deps.revealPluginTasks?.(pluginId);
@@ -478,6 +534,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       await deps.store.revokePlugin(pluginId);
       deps.assertCurrent();
       await remove();
+      if (sourceKey !== undefined) await deps.clearPageActivity?.(pluginId, sourceKey);
     }))),
     /** Account teardown awaits already accepted writes before closing this DB. */
     drain: async () => {
@@ -543,6 +600,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         }
         assertRequestedPermission();
         const route = override?.route ?? project?.route ?? await deps.resolveRoute(pluginId, request.route, request.callId);
+        // The conversation's own smart route: `route` is the source it picked just now. Creation
+        // binds the new task to the route, so the route can switch sources later, as in Cindy.
+        const requestedGroup = project ? request.imOverride?.route?.modelGroup : undefined;
+        const projectRoute = requestedGroup ? { ...route, modelGroup: requestedGroup } : route;
         deps.assertCurrent();
         deps.assertAuthorized(pluginId);
         targetContext?.assertCurrent();
@@ -574,7 +635,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           if (project || request.permissionMode !== undefined) {
             targetContext?.assertCurrent();
             await deps.createSession(pluginId, taskId, title, route, targetContext ? undefined : request.isolatedWorkspace,
-              project ? route : request.route, onPersistenceStarted, targetContext ? undefined : request.callId,
+              project ? projectRoute : request.route, onPersistenceStarted, targetContext ? undefined : request.callId,
               hidden || undefined, targetContext, override?.permissionMode ?? project?.permissionMode ?? request.permissionMode);
           } else if (targetContext) {
             targetContext.assertCurrent();
@@ -597,6 +658,42 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           throw error;
         }
         return exclusive(() => ownTask(pluginId, taskId));
+      })),
+    createPage: (pluginId: string, request: { requestKey: string; title: string; viewId: string }) =>
+      completeOperation(() => lifecycle(pluginId, async () => {
+        deps.assertCurrent();
+        deps.assertAuthorized(pluginId);
+        const { createPage, resolvePage } = deps;
+        if (!createPage || !resolvePage) return fail('HOST_NOT_READY', 'Plugin page tasks are unavailable');
+        const title = request.title.trim();
+        const binding = resolvePage(pluginId, request.viewId);
+        const fingerprint = hash([title, binding.viewId, binding.sourceKey]);
+        const previous = await exclusive(async () => replay(
+          await deps.store.find(pluginId, 'createPage', '', request.requestKey), fingerprint,
+        ));
+        if (previous) {
+          const { page } = await ownPage(pluginId, previous.id);
+          return { ...page, viewId: binding.viewId };
+        }
+        const receipt = newReceipt(pluginId, 'createPage', '', request.requestKey, fingerprint, binding);
+        await exclusive(() => createPage(receipt, title, () => assertPageBinding(pluginId, binding)));
+        const { page } = await ownPage(pluginId, receipt.id);
+        return { ...page, viewId: binding.viewId };
+      })),
+    updatePage: (pluginId: string, request: UpdatePluginPageTask) =>
+      completeOperation(() => lifecycle(pluginId, async () => {
+        const { updatePage } = deps;
+        if (!updatePage) return fail('HOST_NOT_READY', 'Plugin page tasks are unavailable');
+        const { binding } = await ownPage(pluginId, request.taskId);
+        await updatePage(request.taskId, {
+          title: request.title?.trim(),
+          hoverText: typeof request.hoverText === 'string' ? request.hoverText.trim().replace(/\s+/gu, ' ') : request.hoverText,
+          preview: typeof request.preview === 'string' ? request.preview.trim() : request.preview,
+          phase: request.phase,
+          unread: request.unread,
+        }, () => assertPageBinding(pluginId, binding), { ...binding, pluginId });
+        const { page } = await ownPage(pluginId, request.taskId);
+        return { ...page, viewId: binding.viewId };
       })),
     setTeamPlan: (pluginId: string, taskId: string, plan: PluginTeamPlan) => exclusive(async () => {
       if (!isPluginTeamPlanWithinBudget(plan)) return fail('INVALID_REQUEST', 'Team plan exceeds the supported size');
@@ -657,7 +754,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         return task;
       };
       if (!deps.resolveImProject) return fail('HOST_NOT_READY', 'Shared IM projects are unavailable');
-      const selectedRoute = request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route, undefined, 'switch');
+      const requestedGroup = request.imOverride?.route?.modelGroup;
+      // Already running under this conversation's smart route: keep the source the route chose
+      // for the task (including a later switch after a failure) instead of picking per message.
+      const selectedRoute = requestedGroup && initialModelGroupId === requestedGroup
+        ? { ...initial.resolvedConfig, modelGroup: requestedGroup }
+        : request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route, undefined, 'switch');
       const selected = await deps.resolveImProject(pluginId, request.imProject, selectedRoute);
       const override = await resolveImOverride(pluginId, request.imProject, selected, request.imOverride);
       Object.assign(effective, { route: override.route, permissionMode: override.permissionMode });
@@ -739,7 +841,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           }
         });
         const result = same ? { status: 'unchanged' } : await deps.setModel!(task.taskId, override.route,
-          async () => { await exclusive(assertUnchanged); }, task.permissionMode === override.permissionMode ? undefined : override.permissionMode);
+          async () => { await exclusive(assertUnchanged); }, task.permissionMode === override.permissionMode ? undefined : override.permissionMode,
+          override.route.modelGroup ? undefined : { detachModelGroup: true });
         // Keep the previous grant when the runtime rejects the update.
         await recordProject();
         return { ...result, task: await exclusive(() => ownTask(pluginId, task.taskId)) };

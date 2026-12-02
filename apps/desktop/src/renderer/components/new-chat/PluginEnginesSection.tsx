@@ -28,16 +28,17 @@ import { splitPluginUsageWindowLabel } from '@cindy/maker-shared/plugin-engine-u
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { SlidersHorizontal, Star } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { EffortSlider } from '@/components/ui/effort-slider';
+import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
+import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
-import { requestPluginEnginesRefresh } from '@/hooks/usePluginEngines';
+import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
@@ -80,7 +81,7 @@ import {
 } from '@/lib/pluginEngineFavorites';
 import { cn } from '@/lib/utils';
 
-import type { PluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { anchorKey, type UnifiedAnchor } from './unifiedModelSelection';
 import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
 
@@ -129,6 +130,11 @@ export interface PluginEngineSessionPickerProps {
    * (picker stays open). Without a level the engine keeps its own.
    */
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  /**
+   * Adjusts only the reasoning effort of the current model without changing model/provider or
+   * detaching an active smart-route binding (marks taskEffort on the binding).
+   */
+  onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
 
 /** A plugin engine chosen for an existing task's next message; the switch applies when it is sent. */
@@ -210,7 +216,7 @@ export interface PluginEngineFavoritesController {
     flashKey: string,
   ): void;
   removeFavorite(uid: string): void;
-  updateFavoriteEffort(resolved: ResolvedPluginEngineFavorite, effort: PluginEngineEffort): void;
+  updateFavoriteEffort(resolved: ResolvedPluginEngineFavorite, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   justFavoritedKey: string | null;
   configurationEnabled: boolean;
   interactionDisabled: boolean;
@@ -224,7 +230,7 @@ interface EngineBlockProps {
   /** The level a row runs with if picked (null = none shown). */
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
   /** Picks the row's model with this level; the picker stays open. */
-  onChooseEffort(modelId: string, effort: PluginEngineEffort): void;
+  onChooseEffort(modelId: string, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   favorites?: PluginEngineFavoritesController;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
@@ -688,13 +694,19 @@ function EngineBlock({
   const effortLabel = usePluginEngineEffortLabel();
   // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
   // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
-  const openFlyout = (rowId: string, anchor: HTMLElement, toggle = false) =>
+  const openFlyout = (rowId: string, anchor: HTMLElement, toggle = false) => {
+    setQuickMenu(null);
     setFlyout((current) => (toggle && current?.rowId === rowId ? null : { rowId, anchor }));
+  };
   const flyoutRow = flyout ? rows.find((row) => row.id === flyout.rowId) : undefined;
+  // 行尾强度标点开的小浮层(与内置模型行同一份拉杆);与配置浮层互斥。
+  const [quickMenu, setQuickMenu] = useState<{ rowId: string; element: HTMLElement } | null>(null);
+  const quickMenuRow = quickMenu ? rows.find((row) => row.id === quickMenu.rowId) : undefined;
   const selectable = isPluginEngineSelectable(engine);
   const canFavoriteEngine = selectable && !!favorites?.canFavorite(engine);
   const configurationEnabled = favorites?.configurationEnabled ?? true;
@@ -712,7 +724,9 @@ function EngineBlock({
       {/* Shared menu group label (DESIGN §4 Menu text): 12px / 500 meta, like the provider headings. */}
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
         <span title={engineLabel} className="truncate">{engineLabel}</span>
-        {selectable && engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />}
+        {selectable && (mixed && !engine.deviceId
+          ? <MixedBalanceSummary balance={mixed} />
+          : engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />)}
       </div>
       {hint && (
         <div
@@ -737,6 +751,7 @@ function EngineBlock({
         // Like a built-in row: the slider only exists when the model really offers ≥2 levels.
         const adjustable = selectable && configurationEnabled && row.efforts.length > 1;
         const open = flyout?.rowId === row.id;
+        const quickOpen = quickMenu?.rowId === row.id;
         const flashKey = pluginEngineModelFlashKey(engine, row.id);
         const flashed = favorites?.justFavoritedKey === flashKey;
         const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -763,7 +778,7 @@ function EngineBlock({
             title={selectable ? undefined : hint}
             data-plugin-engine-model={`${engine.providerId}#${row.id}`}
             {...menuRowAttrs({ checked: selected, disabled: !selectable || interactionDisabled })}
-            {...(open ? { 'data-state': 'open' } : {})}
+            {...(open || quickOpen ? { 'data-state': 'open' } : {})}
             onClick={choose}
             onContextMenu={(event) => {
               if (!adjustable || interactionDisabled) return;
@@ -833,13 +848,31 @@ function EngineBlock({
               {configurationEnabled && rowEffort && (
                 // Same place and tone as a built-in row's level (UnifiedModelRow data-unified-triple).
                 <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
-                  <span
-                    data-plugin-engine-effort={rowEffort}
-                    title={effortLabel(rowEffort)}
-                    className="max-w-[118px] shrink-0 truncate text-12 font-normal text-[var(--text-tertiary)]"
-                  >
-                    {effortLabel(rowEffort)}
-                  </span>
+                  {adjustable ? (
+                    <RowQuickConfigButton
+                      open={quickOpen}
+                      data-plugin-engine-effort={rowEffort}
+                      title={effortLabel(rowEffort)}
+                      aria-label={`${t('newChat.modelSelector.effortLabel')} · ${effortLabel(rowEffort)}`}
+                      disabled={interactionDisabled}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const element = event.currentTarget;
+                        setFlyout(null);
+                        setQuickMenu((current) => (current?.rowId === row.id ? null : { rowId: row.id, element }));
+                      }}
+                    >
+                      <span className="truncate">{effortLabel(rowEffort)}</span>
+                    </RowQuickConfigButton>
+                  ) : (
+                    <span
+                      data-plugin-engine-effort={rowEffort}
+                      title={effortLabel(rowEffort)}
+                      className="max-w-[118px] shrink-0 truncate text-12 font-normal text-[var(--text-tertiary)]"
+                    >
+                      {effortLabel(rowEffort)}
+                    </span>
+                  )}
                 </span>
               )}
             </div>
@@ -871,6 +904,26 @@ function EngineBlock({
           </div>
         );
       })}
+      {quickMenu && quickMenuRow && (
+        <EffortQuickMenuPopover
+          anchor={quickMenu.element}
+          label={`${labelOf(quickMenuRow)} ${t('newChat.modelSelector.options')}`}
+          className={overlayClassName}
+          onClose={() => setQuickMenu(null)}
+        >
+          <EffortQuickMenu
+            efforts={quickMenuRow.efforts}
+            effort={effortOf(quickMenuRow)}
+            recommended={quickMenuRow.defaultEffort ?? null}
+            labelOf={(level) => (isPluginEngineEffort(level) ? effortLabel(level) : level)}
+            onEffortChange={(level) => isPluginEngineEffort(level)
+              ? onChooseEffort(quickMenuRow.id, level)
+              : false}
+            speed={null}
+            disabled={interactionDisabled}
+          />
+        </EffortQuickMenuPopover>
+      )}
       {flyout && flyoutRow && (
         <UnifiedFlyoutHost
           anchorEl={flyout.anchor}
@@ -941,7 +994,7 @@ export function PluginEngineModelConfig({
   label: string;
   effort: PluginEngineEffort | null;
   effortLabel: (effort: PluginEngineEffort) => string;
-  onChange(effort: PluginEngineEffort): void;
+  onChange(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   state?: 'recommended' | 'customized' | 'favorite';
   canFavorite?: boolean;
   justFavorited?: boolean;
@@ -992,16 +1045,17 @@ export function PluginEngineModelConfig({
         {engineLabel}
       </div>
       {row.efforts.length > 1 && (
-        <div className="flex items-center gap-2 pt-3.5">
-          <EffortSlider
-            stops={row.efforts}
-            value={effort}
-            recommended={row.defaultEffort ?? null}
-            labelOf={(level) => effortLabel(level as PluginEngineEffort)}
-            onChange={(next) => onChange(next as PluginEngineEffort)}
-            disabled={disabled}
-          />
-        </div>
+        // 与行尾强度标、内置模型的配置浮层同一份拉杆(引擎没有速度档)。
+        <EffortQuickMenu
+          className="w-full pt-3.5"
+          efforts={row.efforts}
+          effort={effort}
+          recommended={row.defaultEffort ?? null}
+          labelOf={(level) => effortLabel(level as PluginEngineEffort)}
+          onEffortChange={(next) => onChange(next as PluginEngineEffort)}
+          speed={null}
+          disabled={disabled}
+        />
       )}
       {showFooter && (
         <div className="mt-2 flex min-h-[22px] items-center justify-between border-t border-[var(--model-dropdown-border)] pt-2 text-11">
@@ -1048,7 +1102,6 @@ export function PluginEngineFavoriteRow({
   active,
   configurationEnabled = true,
   interactionDisabled = false,
-  readable = false,
   measurementOnly = false,
   usageScope,
   tabIndex = 0,
@@ -1057,13 +1110,14 @@ export function PluginEngineFavoriteRow({
   onRemove,
   onReveal,
   onRevealForKeyboard,
+  onQuickConfig,
+  quickConfigOpen = false,
 }: {
   resolved: ResolvedPluginEngineFavorite;
   anchor: UnifiedAnchor;
   active: boolean;
   configurationEnabled?: boolean;
   interactionDisabled?: boolean;
-  readable?: boolean;
   measurementOnly?: boolean;
   usageScope?: ProviderUsageScope | null;
   tabIndex?: number | undefined;
@@ -1072,6 +1126,9 @@ export function PluginEngineFavoriteRow({
   onRemove?: () => void;
   onReveal(anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean): void;
   onRevealForKeyboard(anchor: UnifiedAnchor, element: HTMLElement): void;
+  /** 行尾强度标可点:就地打开强度拉杆(不选中这一行)。不传 = 只是说明文字。 */
+  onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
+  quickConfigOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const labelOf = usePluginEngineModelLabel();
@@ -1091,7 +1148,7 @@ export function PluginEngineFavoriteRow({
         'aria-posinset': position?.index,
         'aria-setsize': position?.total,
         ...menuRowAttrs({ disabled: interactionDisabled }),
-        'data-state': active ? 'open' : undefined,
+        'data-state': active || quickConfigOpen ? 'open' : undefined,
         'data-unified-anchor': anchorKey(anchor),
         'data-plugin-engine-favorite': resolved.favorite.uid,
         'data-plugin-engine-model': `${resolved.engine.providerId}#${resolved.row.id}`,
@@ -1121,11 +1178,11 @@ export function PluginEngineFavoriteRow({
       className={cn(
         COMPOSER_MENU_ROW,
         '[&+[data-unified-anchor]]:mt-1 group/row flex w-full cursor-pointer flex-col px-3 py-2',
-        readable && 'min-w-0',
+        'min-w-0',
         interactionDisabled && 'cursor-not-allowed opacity-50',
       )}
     >
-      <div className={cn('flex gap-2', readable ? 'min-w-0 items-start' : 'items-center')}>
+      <div className="flex min-w-0 items-center gap-2">
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
             <PluginEngineIcon size={15} iconDataUrl={resolved.engine.iconDataUrl} />
@@ -1135,7 +1192,7 @@ export function PluginEngineFavoriteRow({
           title={label}
           className={cn(
             'min-w-0 font-medium leading-5',
-            readable ? 'flex-1 [overflow-wrap:anywhere]' : 'truncate',
+            'truncate',
           )}
         >
           {label}
@@ -1191,30 +1248,43 @@ export function PluginEngineFavoriteRow({
           )
         )}
         {configurationEnabled && resolved.effort && (
-          <span data-model-row-meta className={cn('flex shrink-0 items-center gap-2', !readable && 'ml-auto')}>
-            <span
-              data-plugin-engine-effort={resolved.effort}
-              title={effortLabel(resolved.effort)}
-              className="max-w-[118px] shrink-0 truncate text-12 font-normal text-[var(--text-tertiary)]"
-            >
-              {effortLabel(resolved.effort)}
-            </span>
+          <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
+            {adjustable && onQuickConfig && !measurementOnly ? (
+              <RowQuickConfigButton
+                open={quickConfigOpen}
+                tabIndex={tabIndex}
+                data-plugin-engine-effort={resolved.effort}
+                title={effortLabel(resolved.effort)}
+                aria-label={`${t('newChat.modelSelector.effortLabel')} · ${effortLabel(resolved.effort)}`}
+                disabled={interactionDisabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onQuickConfig(anchor, event.currentTarget);
+                }}
+              >
+                <span className="truncate">{effortLabel(resolved.effort)}</span>
+              </RowQuickConfigButton>
+            ) : (
+              <span
+                data-plugin-engine-effort={resolved.effort}
+                title={effortLabel(resolved.effort)}
+                className="max-w-[118px] shrink-0 truncate text-12 font-normal text-[var(--text-tertiary)]"
+              >
+                {effortLabel(resolved.effort)}
+              </span>
+            )}
           </span>
         )}
       </div>
       {measurementOnly ? (
         <span
           title={engineLabel}
-          className={cn(
-            'min-w-0 max-w-[36ch] truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
-            !readable && 'pl-[26px] pt-px',
-          )}
+          className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]"
         >
           {engineLabel}
         </span>
       ) : (
         <PluginEngineModelSourceDetails
-          className={readable ? 'w-full min-w-0 pl-0 pt-0' : undefined}
           engineLabel={engineLabel}
           usage={usage}
           modelId={resolved.row.id}
@@ -1249,16 +1319,18 @@ export function PluginEnginesSection({
   const { t } = useTranslation();
   const sectionRef = useRef<HTMLDivElement>(null);
   const selectionInFlight = useRef(false);
-  const choose = async (selection: PluginEngineSelection, dismiss: boolean) => {
-    if (selectionInFlight.current) return;
+  const choose = async (selection: PluginEngineSelection, dismiss: boolean): Promise<boolean> => {
+    if (selectionInFlight.current) return false;
     selectionInFlight.current = true;
     try {
       const handler = !dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect;
       const selectionResult = handler(selection);
       const applied = typeof selectionResult === 'object' ? await selectionResult : selectionResult;
       if (applied !== false && dismiss && sectionRef.current) onPicked();
+      return applied !== false;
     } catch {
       // Selection failures leave the panel open. The task's selection handler reports the error.
+      return false;
     } finally {
       selectionInFlight.current = false;
     }
@@ -1298,9 +1370,9 @@ export function PluginEnginesSection({
           // A row shows the level it would run with: the chosen one where it is offered, else its own.
           effortOf={(row) => resolvePluginEngineEffort(
             engine, row.id, effort, purpose)}
-          onChooseEffort={(modelId, effort) => { void choose({
+          onChooseEffort={(modelId, effort) => choose({
             providerId: engine.providerId, modelId, effort, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          }, false); }}
+          }, false)}
           {...(favorites ? { favorites } : {})}
           panelElement={panelElement ?? null}
           {...(overlayClassName !== undefined ? { overlayClassName } : {})}
@@ -1324,7 +1396,7 @@ export function PluginEngineSessionPanel({
   usageScope,
   selectionPolicy = 'personalized',
   onPicked,
-  quick,
+  widthClassName,
 }: {
   picker: PluginEngineSessionPickerProps;
   disabled?: boolean;
@@ -1333,13 +1405,10 @@ export function PluginEngineSessionPanel({
   selectionPolicy?: 'personalized' | 'official';
   onPicked(): void;
   /**
-   * 输入框入口:面板与统一面板同宽(widthClassName),底部接快速配置底栏(renderFooter),
-   * 底栏的档位滑杆调的就是任务此刻这个模型的档位,与行上档位菜单同一个出口。
+   * 输入框入口:面板与统一面板同宽。档位从行尾强度标、行的配置浮层和胶囊右侧的强度按钮调,
+   * 面板没有底栏。
    */
-  quick?: {
-    widthClassName: string;
-    renderFooter(level: PluginEngineSessionLevel | null): ReactNode;
-  };
+  widthClassName?: string;
 }) {
   const { t } = useTranslation();
   // One glide highlight for the panel, like every composer menu (DESIGN.md §4).
@@ -1357,9 +1426,7 @@ export function PluginEngineSessionPanel({
   useEffect(() => setPending(null), [picker.modelId, picker.effort]);
   const listLabel = t('newChat.modelSelector.modelListAria');
   // Opening the task's model menu refreshes the engine's models like a provider's (cooldown in main).
-  useEffect(() => {
-    (picker.readCatalogue ?? requestPluginEnginesRefresh)();
-  }, [picker.readCatalogue]);
+  useEffect(() => retainActivePluginEnginePicker(picker.readCatalogue ?? requestPluginEnginesRefresh), [picker.readCatalogue]);
   if (!picker.engine) {
     return (
       <div role="status" data-plugin-engine-missing className="w-[280px] max-w-full px-3 py-3 text-13 leading-[1.5] text-[var(--text-secondary)]">
@@ -1403,24 +1470,11 @@ export function PluginEngineSessionPanel({
       : undefined;
   const chooseEffort = (modelId: string, effort: PluginEngineEffort) => {
     setPending({ modelId, effort });
-    void Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
+    return Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
       if (applied === false) setPending(null);
-    }, () => setPending(null));
+      return applied !== false;
+    }, () => { setPending(null); return false; });
   };
-  const liveModelId = pending?.modelId ?? picker.modelId;
-  const liveRow = quick
-    ? pluginEngineModelRows(engine, liveModelId, 'session').find((row) => row.id === liveModelId)
-    : undefined;
-  const level: PluginEngineSessionLevel | null = liveRow && liveRow.efforts.length > 1
-    ? {
-        engine,
-        efforts: liveRow.efforts,
-        effort: resolvePluginEngineEffort(engine, liveModelId, pending?.effort ?? picker.effort, 'session'),
-        recommended: liveRow.defaultEffort ?? null,
-        disabled: !!disabled,
-        onChange: (effort) => chooseEffort(liveModelId, effort),
-      }
-    : null;
   const list = (
     <div
       ref={listRef}
@@ -1428,7 +1482,7 @@ export function PluginEngineSessionPanel({
       aria-label={listLabel}
       aria-disabled={disabled || undefined}
       {...menuPanelAttrs}
-      className={cn('relative overflow-y-auto p-1', quick ? 'min-h-0 w-full flex-1' : 'w-[280px] max-w-full',
+      className={cn('relative overflow-y-auto p-1', widthClassName ? 'min-h-0 w-full flex-1' : 'w-[280px] max-w-full',
         'max-h-[min(420px,calc(100vh-120px))]',
         disabled && 'pointer-events-none opacity-50')}
     >
@@ -1456,21 +1510,10 @@ export function PluginEngineSessionPanel({
       />
     </div>
   );
-  if (!quick) return list;
+  if (!widthClassName) return list;
   return (
-    <div data-plugin-engine-session-panel className={cn('flex min-h-0 max-w-full flex-col', quick.widthClassName)}>
+    <div data-plugin-engine-session-panel className={cn('flex min-h-0 max-w-full flex-col', widthClassName)}>
       {list}
-      {quick.renderFooter(level)}
     </div>
   );
-}
-
-/** 插件引擎任务底栏的档位:当前模型的档位表、此刻的档位与写入口(含乐观值)。 */
-export interface PluginEngineSessionLevel {
-  engine: PluginEngineChoice;
-  efforts: readonly PluginEngineEffort[];
-  effort: PluginEngineEffort | null;
-  recommended: PluginEngineEffort | null;
-  disabled: boolean;
-  onChange(effort: PluginEngineEffort): void;
 }

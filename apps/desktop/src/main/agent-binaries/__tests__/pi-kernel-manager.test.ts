@@ -12,12 +12,12 @@ vi.mock('../../manifestService.js', () => ({ getBaseUrl: () => 'https://hotfix.c
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 const executable = process.platform === 'win32' ? 'pi.exe' : 'pi';
-async function fixture() {
+async function fixture(startWithoutCurrent = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-selection-test-')); roots.push(root);
   // Reproduce the real legacy mismatch: folder 0.84.4 contains Pi 0.85.1.
   const legacy = path.join(root, '0.84.4', executable);
   await fs.mkdir(path.dirname(legacy)); await fs.writeFile(legacy, '0.85.1');
-  let current = legacy;
+  let current = startWithoutCurrent ? undefined : legacy;
   const deps: PiKernelManagerDeps = {
     root, current: () => current, activate: binary => { current = binary; },
     lookup: vi.fn(async source => ({ version: source === 'official' ? '0.84.4' : '0.87.1', url: 'https://example.test/pi', sha256: 'a'.repeat(64), format: 'tar.gz' as const, executable })),
@@ -47,6 +47,15 @@ describe('Pi version selection', () => {
     expect(await fs.readFile(higher, 'utf8')).toBe('0.87.1');
     expect(await fs.readFile(legacy, 'utf8')).toBe('0.85.1');
     expect(JSON.parse(await fs.readFile(path.join(root, 'selected.json'), 'utf8'))).toMatchObject({ source: 'official', version: '0.84.4' });
+  });
+  it('retains the restart requirement after a second install before the process restarts', async () => {
+    const { manager } = await fixture(true);
+
+    await manager.install({ source: 'upstream', version: '0.87.1' });
+    expect((await manager.state()).restartRequired).toBe(true);
+
+    await manager.install({ source: 'official', version: '0.84.4' });
+    expect((await manager.state()).restartRequired).toBe(true);
   });
   it('does not install a different release from the one the user confirmed', async () => {
     const { manager, deps, legacy } = await fixture();

@@ -18,6 +18,7 @@ import type { PluginModelPickerRequest } from '@cindy/device-link';
 
 const state = vi.hoisted(() => ({
   view: null as any,
+  invoke: vi.fn(),
   remoteCatalogs: [] as any[],
   setItem: vi.fn(async () => {}),
   saveFavorites: vi.fn(async () => {}),
@@ -29,6 +30,14 @@ const state = vi.hoisted(() => ({
     refreshPluginEngines: vi.fn(async () => {}),
   },
 }));
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+// 混合余额是面板的辅助读取，不在这几条用例的范围里：读不到时面板照旧按单个账号显示。
+vi.mock('@/session/useMobileMixedBalances', () => ({ useMobileMixedBalances: () => new Map() }));
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: state.invoke }) }));
 vi.mock('@/session/useRemoteAgentCatalogs', () => ({ useRemoteAgentCatalogs: () => state.remoteCatalogs }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, Alert: { alert: vi.fn() } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
@@ -78,6 +87,7 @@ const request: PluginModelPickerRequest = {
 };
 beforeEach(() => {
   clearPluginEngineCache();
+  state.invoke.mockReset().mockResolvedValue([]);
   state.setItem.mockClear();
   state.saveFavorites.mockClear();
   state.answer.mockClear();
@@ -87,9 +97,9 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
-async function mount(initial?: PluginModelPickerRequest['initial'], key = 'request') {
+async function mount(initial?: PluginModelPickerRequest['initial'], key = 'request', allowRemote = !!state.remoteCatalogs.length) {
   await act(async () => root.render(createElement(PluginModelPicker, {
-    key, request: { ...request, requestId: key, initial, ...(state.remoteCatalogs.length ? { allowRemote: true } : {}) }, deviceId: 'host', onAnswer: state.answer,
+    key, request: { ...request, requestId: key, initial, allowRemote }, deviceId: 'host', onAnswer: state.answer,
   })));
 }
 const ordinaryRow = () => state.view.groups.flatMap((group: any) => group.rows).find((row: any) => !row.favorite);
@@ -188,4 +198,55 @@ it('keeps ACP effort adjustments in draft until the user taps the plugin engine 
     fastMode: false,
   });
   expectNoWrites();
+});
+
+// A host and a share offer identical ACP provider/model IDs. Exercise the real
+// picker with only the Host catalog mocked. Tier: unit.
+it('restores the shared ACP row, edits its effort, and returns its share ID', async () => {
+  const engine: MobilePluginEngine = {
+    key: 'fixture:engine', providerId: 'acp-plugin:fixture:engine', name: 'Engine',
+    availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+    models: [{ id: 'model', displayName: 'Model', efforts: ['low', 'high'] }],
+  };
+  const initial = { agentKind: 'acp' as const, providerId: engine.providerId, model: 'model',
+    effort: 'low', fastMode: false, agentDeviceId: 'share:fixture' };
+  state.maker.listPluginEngines.mockResolvedValue([engine]);
+  state.invoke.mockImplementation(async (host, channel, [query]) => {
+    expect([host, channel]).toEqual(['host', 'maker:model-catalog:read']);
+    if (query.op === 'locations') return { locations: [{ agentDeviceId: initial.agentDeviceId, name: 'Shared' }] };
+    expect(query.agentDeviceId).toBe(initial.agentDeviceId);
+    return [{ ...engine, remoteUse: { supported: true, enabled: true } }];
+  });
+  await mount(initial);
+  expect(state.invoke).not.toHaveBeenCalled();
+  await mount(initial, 'remote', true);
+  const rows = () => state.view.pluginEngines.groups.flatMap((group: any) => group.rows);
+  const shared = () => rows().find((row: any) => row.deviceId === initial.agentDeviceId);
+  expect(shared()).toMatchObject({ selected: true, effort: 'low' });
+  // The picker opens on the selected share; search shows both matching sources.
+  await act(async () => state.view.onQuery('Model'));
+  expect(rows().find((row: any) => !row.deviceId && row.modelId === initial.model)).toMatchObject({ selected: false });
+  expect(shared()).toMatchObject({ selected: true, effort: 'low' });
+  await act(async () => state.view.pluginEngines.onSelect(shared(), 'high'));
+  await act(async () => state.view.pluginEngines.onSelect(shared()));
+  expect(state.answer).toHaveBeenCalledExactlyOnceWith({ ...initial, effort: 'high' });
+  expectNoWrites();
+});
+
+it('reads each catalog once when opening with only a shared engine and no initial pick', async () => {
+  state.invoke.mockImplementation(async (_host, _channel, [query]) => query.op === 'locations'
+    ? { locations: [{ agentDeviceId: 'share:fixture', name: 'Shared' }] }
+    : [{ key: 'fixture:engine', providerId: 'acp-plugin:fixture:engine', name: 'Engine',
+      availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+      models: [{ id: 'model', displayName: 'Model' }], remoteUse: { supported: true, enabled: true } }]);
+  await mount(undefined, 'remote-only', true);
+  expect(state.view.pluginEngines.groups.flatMap((group: any) => group.rows)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ deviceId: 'share:fixture' })]));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  state.invoke.mockClear().mockImplementation(async (_host, _channel, [query]) => query.op === 'locations'
+    ? { locations: [{ agentDeviceId: 'share:fixture', name: 'Shared' }] }
+    : []);
+  await mount(undefined, 'reopened', true);
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  expect(state.view.pluginEngines?.groups.flatMap((group: any) => group.rows) ?? []).toHaveLength(0);
 });

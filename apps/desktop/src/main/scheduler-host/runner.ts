@@ -4,7 +4,7 @@ import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomationHostGuard.js';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
-import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput } from './silent-output.js';
+import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
 import {
@@ -55,8 +55,16 @@ import {
 
 import { randomUUID } from 'node:crypto';
 
-import { isTerminalAgentErrorEvent, safeTurnContinuationCancellationReason } from '@cindy/maker-core';
+import {
+  isTerminalAgentErrorEvent,
+  safeTurnContinuationCancellationReason,
+  UPSTREAM_OVERLOAD_REASON,
+} from '@cindy/maker-core';
 import { formatSourceRef } from '@cindy/maker-shared/message-source';
+import {
+  formatScheduledUpstreamOverloadError,
+  isScheduleModelOverloaded,
+} from '@cindy/maker-shared/schedule-model';
 import {
   restoreAutoReviewUserIntent,
   type AutoReviewHistory,
@@ -76,7 +84,7 @@ import {
   type ModelRouteRejectReason,
 } from '../maker-host/model-route-guard.js';
 
-import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type {
   Schedule,
   ScheduleRun,
@@ -124,6 +132,7 @@ import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
 import {
@@ -384,6 +393,8 @@ export interface MakerScheduleRunnerDeps {
   logger: Logger;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标；执行前按同 owner 与注册表已确认逻辑身份重映射跨实例缺失的插件技能路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   /** Node Host injects a per-fire environment without its service credentials. */
   hookEnv?: () => NodeJS.ProcessEnv;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
@@ -651,6 +662,7 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
+  remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
@@ -1117,27 +1129,58 @@ export class MakerScheduleRunner implements ScheduleRunner {
     throw new Error(errMsg);
   }
 
-  private closeEphemeralAfterInputs(holder: EphemeralSessionHolder): void {
-    const sessionId = holder.sessionId!;
+  private getEphemeralAsyncQuestionState(session: Session | undefined): 'none' | 'pending' | 'in_flight' {
+    if (session?.getStatus() !== 'active' || session.hasStartedClosing()) return 'none';
+    const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+    if (questions.length === 0) return 'none';
+    return questions.some(question => question.status === 'answer_in_flight') ? 'in_flight' : 'pending';
+  }
+
+  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
     const session = this.deps.maker.getSession(sessionId);
-    if (!session) return;
+    if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
+      && this.getEphemeralAsyncQuestionState(session) === 'none')) return false;
     // The fire is finished, but accepted follow-ups still own this runtime.
     // Retain cleanup ownership across preparing, pauses and recoveries; queue
     // removal need not emit a vendor event, so an unref'ed poll also covers it.
+    // When only idle async questions remain, back off polling to 30s after a short
+    // grace period and release after a bounded cap so abandoned cards cannot pin RAM.
+    const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
+    const ASYNC_ONLY_POLL_MS = 30_000;
+    const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
+    let asyncOnlySinceMs: number | null = null;
     const current = () => {
       const status = session.getStatus();
       return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
     };
-    const busy = () => session.getStatus() !== 'active'
+    const coreBusy = () => session.getStatus() !== 'active'
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
-      || session.countPendingWakeContinuations() > 0
-      || (session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0;
+      || session.countPendingWakeContinuations() > 0;
+    const busy = () => {
+      if (coreBusy()) return true;
+      const qState = this.getEphemeralAsyncQuestionState(session);
+      if (qState === 'none') return false;
+      if (qState === 'in_flight') return true;
+      return asyncOnlySinceMs === null || Date.now() - asyncOnlySinceMs < ASYNC_ONLY_MAX_HOLD_MS;
+    };
     const poll = async (): Promise<void> => {
+      let nextDelayMs = 1_000;
       try {
         holder.assertOwner?.();
         if (!current()) return;
+        const isCoreBusy = coreBusy();
+        const qState = isCoreBusy ? 'none' : this.getEphemeralAsyncQuestionState(session);
+        if (isCoreBusy || qState !== 'pending') {
+          asyncOnlySinceMs = null;
+        } else {
+          if (asyncOnlySinceMs === null) asyncOnlySinceMs = Date.now();
+          const heldMs = Date.now() - asyncOnlySinceMs;
+          if (heldMs < ASYNC_ONLY_MAX_HOLD_MS) {
+            nextDelayMs = heldMs >= ASYNC_ONLY_BACKOFF_AFTER_MS ? ASYNC_ONLY_POLL_MS : 1_000;
+          }
+        }
         // Aborting is transient: keep the cleanup owner until interrupt settles.
         // Completed turns may still own questions, children, terminals or wakes.
         if (!busy()) {
@@ -1157,13 +1200,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         try { holder.assertOwner?.(); } catch { return; }
         this.deps.logger.warn?.('[runner] deferred ephemeral close failed', { sessionId, error });
       }
-      arm();
+      arm(nextDelayMs);
     };
-    const arm = () => {
-      const timer = setTimeout(() => { void poll(); }, 1_000);
+    const arm = (delayMs = 1_000) => {
+      const timer = setTimeout(() => { void poll(); }, delayMs);
       timer.unref?.();
     };
     arm();
+    return true;
   }
 
   /**
@@ -1179,8 +1223,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 不关的两类:
    *   - heartbeat(复用 targetSessionId):用户既有会话,生命周期不归 runner 管。
    *   - persistentSession:产品语义就是「持续会话」,跨 fire 复用同一 session。
-   * 另外收尾时会话上若有新的 turn 或已接受的排队/派发中输入，
-   * 延后回收 —— 后续输入结束或被移除后，再关闭同一个空闲运行时。
+   * 另外收尾时若有新的 turn、已接受的排队/派发中输入或异步待答问题，则不立即回收。
    *
    * 用 wrapper + holder 而非在 fireInner 内部套 try/finally:fireInner 里 createSession
    * 之后仍有未捕获 throw 点(backfillSessionMeta / wireSessionToIpc 等),wrapper 的
@@ -1261,14 +1304,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.headlessGhostSetupTurn?.close();
       holder.releaseUnattendedTurn?.();
       holder.releaseUnattendedTurn = undefined;
-      if (holder.sessionId && !holder.keepAlive && !holder.closeOnAbort
-        && this.deps.schedulerQueue?.hasPendingInput?.(holder.sessionId)) {
-        this.closeEphemeralAfterInputs(holder);
-      }
       if (
         holder.sessionId &&
         !holder.keepAlive &&
         (holder.closeOnAbort || (
+          !this.deferEphemeralClose(holder, holder.sessionId) &&
           !this.runtime.isSessionInTurn(holder.sessionId) &&
           // A successful done can precede the coordinator's queued dispatch.
           // Include preparing/recovery work, not just the current vendor turn.
@@ -1403,8 +1443,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (ctx.confirmDispatch && (!await ctx.confirmDispatch() || ctx.canDispatch?.() === false)) {
         return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId ?? '');
       }
+      const effectiveHookCommand = this.deps.resolvePluginSkillProjection
+        ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
+        : schedule.preRunHook.command;
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
-        command: schedule.preRunHook.command,
+        command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: effectiveHookCwd,
         // pause/delete 的 abortInflightAndWait 只等几秒:信号透传进执行器,abort
@@ -1422,7 +1465,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
         },
-      }), schedule.preRunHook.command, this.deps.diagnosePreRunHookFailure);
+      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         // 本轮已被 pause/delete 中止:不留痕、不继续执行,直接抛回 engine
@@ -2435,7 +2478,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 登记,后续任何 throw 都能被收尾。
     holder.sessionId = session.id;
     holder.keepAlive = isHeartbeat || !!schedule.persistentSession;
-    holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(session.id, holder);
+    holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(
+      session.id,
+      holder,
+      this.createScheduledAsyncQuestionNotifier(schedule, ctx),
+    );
 
     // 4.4.1 heartbeat 模型 / effort 同步：schedule 上的选择与绑定 session 当前值
     // 不一致时，把改动推给 session 运行时。必须显式 setModel / setEffort ——
@@ -3446,7 +3493,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // runner has already settled. Do not acquire a marker that no
           // remaining finally block could release.
           if (headlessTurn.closed || headlessTurn.release) return;
-          const marks = beginScheduledTurnMarkers(sessionId);
+          const marks = beginScheduledTurnMarkers(
+            sessionId,
+            this.createScheduledAsyncQuestionNotifier(schedule, ctx),
+          );
           headlessTurn.release = marks.release;
           holder.releaseUnattendedTurn = marks.releaseTurn;
         },
@@ -3885,8 +3935,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       },
       onDiscarded: () => {
         // 排队项未派发即被移除(用户删队列行 / stop 清队列 / pause-delete 撤项)
-        // → run 按 aborted 收尾(引擎按 /abort/i 识别错误文案)。
-        failDispatch(new Error('queued heartbeat prompt removed before dispatch (aborted)'));
+        // → run 按 aborted 收尾，周期任务仍会重排。
+        failDispatch(new ScheduleQueueInterruptedError('queued heartbeat prompt removed before dispatch (aborted)'));
       },
     });
     if ('retry' in enqueueResult) {
@@ -3994,12 +4044,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (dispatched) return;
       if (!sq.isPromptTracked(sessionId, clientId)) {
-        failDispatch(
-          new Error(
-            pendingRecoveryFailure !== undefined ? formatAutoResumeFailure(pendingRecoveryFailure)
-              : 'queued heartbeat prompt was dropped before dispatch (queue cleared or recovery abandoned)',
-          ),
-        );
+        failDispatch(pendingRecoveryFailure !== undefined
+          ? new Error(formatAutoResumeFailure(pendingRecoveryFailure))
+          : new ScheduleQueueInterruptedError(
+              'queued heartbeat prompt was dropped before dispatch (aborted: queue cleared or taken over by new input)',
+            ));
         return;
       }
       const waitedMs = Date.now() - queuedAt;
@@ -4642,6 +4691,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   /**
+   * Opening a non-blocking async question during a silent scheduled run means
+   * the user has a pending decision card: unsilence the run so completion
+   * notifications fire and quiet-run auto-archive does not hide the task.
+   */
+  private createScheduledAsyncQuestionNotifier(schedule: Schedule, ctx: FireContext): () => void {
+    return () => {
+      if (this.scheduler?.isRunSilenced(ctx.runId)) {
+        this.scheduler.notifyRun?.(ctx.runId);
+      }
+      if (hidesScheduledTranscript(schedule)) {
+        revealScheduledOutput({
+          kind: 'scheduler',
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+          runId: ctx.runId,
+        });
+      }
+    };
+  }
+
+  /**
    * run 收尾共用段(直发 / 排队派发两路径共用):组装 finalRun、静默判定、
    * notifier 通知,失败以 throw 上抛给引擎标记 failed/aborted。
    */
@@ -5070,7 +5140,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          const error = this.runtime.terminalErrorText(ev.data);
+          let error = formatScheduledTerminalOverloadError(ev.data) ?? this.runtime.terminalErrorText(ev.data);
+          if (owner.agentKind === 'pi' && owner.agentDeviceId && error === '404 status code (no body)') {
+            error += '\n' + this.runtime.remotePiNotFoundHint();
+          }
           if (owner.agentKind === 'pi' && !owner.agentDeviceId && !owner.remoteHostId &&
               isGrokBillingRejection(ev.data) && isDataOwnerBroadcastScopeCurrent(billingOwner)) {
             const providerId = getSessionProvider(owner.id);
@@ -5317,7 +5390,7 @@ function buildScheduledRunContextInstruction(
     `firedAtUtc: ${new Date(ctx.firedAt).toISOString()}`,
     `firedAtInScheduleTimezone: ${firedAtInScheduleTimezone}`,
     'These timestamps identify when this run was triggered, not when a queued run started processing. Use the task instructions to determine the requested time range.',
-    'Unattended: nobody is watching this run. Do not call ask_user_question — decide with a stated default and list any open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
+    'Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input — finish this run with a stated default. When a decision genuinely needs the user’s input, you may ask asynchronously via your non-blocking async question tool (request_user_input_async or ask_user_question_async, if available; check manage_user_questions first to avoid duplicating an unanswered question from an earlier round) and/or offer clickable cindy-ui send buttons, and still summarize the open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
   ].join('\n');
 }
 
@@ -5417,20 +5490,28 @@ interface HeadlessGhostSetupTurnGuard {
  * queued path and the direct path acquire them at different call sites; keeping
  * them in one helper stops them from diverging again.
  *
- * The unattended mark matters because ask_user_question / plan_review cards have
- * no timeout by design (nobody is watching a scheduled fire). Without it the run
- * parks on an unanswerable card until the 60min stall guard.
+ * The unattended mark matters because blocking ask_user_question / plan_review
+ * cards have no timeout by design (nobody is watching a scheduled fire).
+ * Without it the run parks on an unanswerable card until the 60min stall guard.
+ * Non-blocking async ask_user_question cards (`delivery === 'async'`) remain
+ * allowed and invoke `onAsyncQuestion` so silent runs surface to the user.
  *
  * The two halves have different lifetimes: ghost-setup suppression belongs to the
  * fire, the unattended mark must die with the turn — the session accepts a user
  * message at `done` while the run is still saving its report or notifying.
  */
-function beginScheduledTurnMarkers(sessionId: string): {
+function beginScheduledTurnMarkers(
+  sessionId: string,
+  onAsyncQuestion?: () => void,
+): {
   release: () => void;
   releaseTurn: () => void;
 } {
   const releaseGhostSetup = beginHeadlessGhostSetupTurn(sessionId);
-  const releaseUnattended = beginUnattendedTurn(sessionId);
+  const releaseUnattended = beginUnattendedTurn(
+    sessionId,
+    onAsyncQuestion ? { onAsyncQuestion } : undefined,
+  );
   let turnReleased = false;
   const releaseTurn = (): void => {
     if (turnReleased) return;
@@ -5449,6 +5530,7 @@ function beginScheduledTurnMarkers(sessionId: string): {
 function createHeadlessGhostSetupTurnGuard(
   sessionId: string,
   holder: EphemeralSessionHolder,
+  onAsyncQuestion?: () => void,
 ): HeadlessGhostSetupTurnGuard {
   let closed = false;
   let release: (() => void) | undefined;
@@ -5456,7 +5538,7 @@ function createHeadlessGhostSetupTurnGuard(
     markDispatched() {
       if (closed) return false;
       if (!release) {
-        const marks = beginScheduledTurnMarkers(sessionId);
+        const marks = beginScheduledTurnMarkers(sessionId, onAsyncQuestion);
         release = marks.release;
         holder.releaseUnattendedTurn = marks.releaseTurn;
       }
@@ -5493,6 +5575,35 @@ function buildSchedulerSendContext(
     `sessionId=${sessionId}`,
     'action=send-user-prompt',
   ].join(' ');
+}
+
+function formatScheduledTerminalOverloadError(data: unknown): string | null {
+  const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  const rawMessage =
+    record?.message !== undefined && record.message !== null
+      ? String(record.message)
+      : typeof data === 'string'
+        ? data
+        : '';
+  const errorStatus = typeof record?.errorStatus === 'number' ? record.errorStatus : undefined;
+  const codexErrorInfo = typeof record?.codexErrorInfo === 'string' ? record.codexErrorInfo : undefined;
+  const reason = typeof record?.reason === 'string' ? record.reason : undefined;
+  if (
+    reason === 'output-limit' ||
+    reason === 'silent-stop-exhausted' ||
+    reason === 'tool_use_loop_detected'
+  ) {
+    return null;
+  }
+  const isOverload =
+    reason === UPSTREAM_OVERLOAD_REASON ||
+    reason === 'UPSTREAM_OVERLOADED' ||
+    reason === 'acp-overloaded' ||
+    codexErrorInfo === 'serverOverloaded' ||
+    errorStatus === 529 ||
+    isScheduleModelOverloaded(rawMessage);
+  if (!isOverload) return null;
+  return formatScheduledUpstreamOverloadError(rawMessage, errorStatus);
 }
 
 function formatAutoResumeFailure(detail?: string): string {

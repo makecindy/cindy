@@ -87,8 +87,14 @@ export interface AutoResumeBookkeepingDeps {
   /**
    * 被压住的 Orca worker 终态已确定是产品失败。host 用当初的 capture 恰好一次
    * 调用 `handleWorkerTerminalTurn`；flush/discard 不得走这条。
+   * `restoredRecovery=true` 表示 coordinator 已确认原失败恢复输入仍归本次回滚持有，
+   * 若续跑前已创建替身运行时，host 需只重绑状态写入的运行时边界、保留原回报身份。
    */
-  finalizeOrcaSuppressedTerminal?: (sessionId: string, payload: OrcaSuppressedTerminal) => void;
+  finalizeOrcaSuppressedTerminal?: (
+    sessionId: string,
+    payload: OrcaSuppressedTerminal,
+    restoredRecovery?: boolean,
+  ) => void;
   /** Group executions share the suppressed error's exact input owner and lifetime. */
   finalizeBotGroupSuppressedTerminal?: (terminal: BotGroupLaneTerminal) => void;
   /** 回填一条自动续跑记录的结果（`agentMeta.autoResumeOutcome`）。 */
@@ -131,7 +137,13 @@ export class AutoResumeBookkeeping {
   /** 待触发或正在异步判定的退避 attempt（sessionId → 句柄 + ownership 令牌）。 */
   private readonly schedules = new Map<
     string,
-    { timer: ReturnType<typeof setTimeout> | null; token: number; attemptToken: number | null }
+    {
+      timer: ReturnType<typeof setTimeout> | null;
+      token: number;
+      attemptToken: number | null;
+      deadlineMs: number;
+      fire: () => void;
+    }
   >();
 
   /**
@@ -348,10 +360,16 @@ export class AutoResumeBookkeeping {
       attemptToken?: number;
       deferredOwner?: SuppressedTurnErrorOwner;
       force?: boolean;
+      restoredRecovery?: boolean;
     },
   ): boolean {
     if (opts && !this.canReleaseSuppressedError(sessionId, opts)) return false;
-    return this.releaseSuppressedError(sessionId, true, opts?.reconnectHandoff);
+    return this.releaseSuppressedError(
+      sessionId,
+      true,
+      opts?.reconnectHandoff,
+      opts?.restoredRecovery === true,
+    );
   }
 
   private canReleaseSuppressedError(
@@ -382,7 +400,12 @@ export class AutoResumeBookkeeping {
     return true;
   }
 
-  private releaseSuppressedError(sessionId: string, surfaceError: boolean, reconnectHandoff?: ReconnectHandoff): boolean {
+  private releaseSuppressedError(
+    sessionId: string,
+    surfaceError: boolean,
+    reconnectHandoff?: ReconnectHandoff,
+    restoredRecovery = false,
+  ): boolean {
     const entry = this.suppressedErrors.get(sessionId);
     if (!entry) return false;
     const attemptToken = entry.attemptToken;
@@ -392,7 +415,7 @@ export class AutoResumeBookkeeping {
     if (reconnectHandoff && entry.detail.reason === 'codex_reconnect_stalled') entry.detail.reconnectHandoff = reconnectHandoff;
     this.deps.persistSuppressedError(sessionId, entry.detail);
     if (surfaceError) this.deps.surfaceSuppressedError?.(sessionId, entry.detail);
-    this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, surfaceError);
+    this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, surfaceError, restoredRecovery);
     if (surfaceError && entry.groupTerminal) this.deps.finalizeBotGroupSuppressedTerminal?.(entry.groupTerminal);
     if (attemptToken !== null) this.releaseAttemptIfUnowned(sessionId, attemptToken);
     return true;
@@ -402,9 +425,10 @@ export class AutoResumeBookkeeping {
     sessionId: string,
     payload: OrcaSuppressedTerminal | null,
     surfaceError: boolean,
+    restoredRecovery = false,
   ): void {
     if (!surfaceError || !payload) return;
-    this.deps.finalizeOrcaSuppressedTerminal?.(sessionId, payload);
+    this.deps.finalizeOrcaSuppressedTerminal?.(sessionId, payload, restoredRecovery);
   }
 
   private releaseSuppressedErrorForRetry(
@@ -421,7 +445,8 @@ export class AutoResumeBookkeeping {
       if (attemptToken !== null) this.releaseAttemptIfUnowned(sessionId, attemptToken);
       return true;
     }
-    return this.releaseSuppressedError(sessionId, disposition === 'surface');
+    const surface = disposition === 'surface';
+    return this.releaseSuppressedError(sessionId, surface, undefined, surface);
   }
 
   /** A claimed retry was explicitly removed before persistence (Stop / clear / policy block). */
@@ -559,14 +584,20 @@ export class AutoResumeBookkeeping {
    */
   finalizeSuppressedError(
     sessionId: string,
-    attemptOrOptions: number | { surfaceError?: boolean; surfaceBanner?: boolean },
-    maybeOptions?: { surfaceBanner: boolean },
+    attemptOrOptions:
+      | number
+      | { surfaceError?: boolean; surfaceBanner?: boolean; restoredRecovery?: boolean },
+    maybeOptions?: { surfaceBanner: boolean; restoredRecovery?: boolean },
   ): boolean {
     const token = typeof attemptOrOptions === 'number' ? attemptOrOptions : undefined;
     const surfaceError =
       typeof attemptOrOptions === 'number'
         ? maybeOptions?.surfaceBanner === true
         : attemptOrOptions.surfaceError === true || attemptOrOptions.surfaceBanner === true;
+    const restoredRecovery =
+      typeof attemptOrOptions === 'number'
+        ? maybeOptions?.restoredRecovery === true
+        : attemptOrOptions.restoredRecovery === true;
     if (token !== undefined && !this.isCurrentAttempt(sessionId, token)) return false;
 
     if (token !== undefined) this.settleOutcome(sessionId, token, 'failed');
@@ -584,10 +615,16 @@ export class AutoResumeBookkeeping {
         this.deps.persistSuppressedError(sessionId, detail);
         if (surfaceError) this.deps.surfaceSuppressedError?.(sessionId, detail);
       }
-      this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, surfaceError);
+      this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, surfaceError, restoredRecovery);
       if (surfaceError && entry?.groupTerminal) this.deps.finalizeBotGroupSuppressedTerminal?.(entry.groupTerminal);
     }
     this.deps.abandonTakeover(sessionId, surfaceError ? detail?.message : undefined, token);
+    this.deps.log?.('auto-resume bookkeeping failed', {
+      sessionId,
+      attemptToken: token ?? null,
+      cause: 'finalized',
+      surfaceError,
+    });
     this.deps.onAutoResumeFailed?.(sessionId, token);
     if (entryAttemptToken !== null) this.releaseAttemptIfUnowned(sessionId, entryAttemptToken);
     if (token !== undefined) this.releaseAttemptIfUnowned(sessionId, token);
@@ -693,6 +730,12 @@ export class AutoResumeBookkeeping {
     this.releaseOrcaSuppressedTerminal(sessionId, orcaTerminal, true);
     if (entry?.groupTerminal) this.deps.finalizeBotGroupSuppressedTerminal?.(entry.groupTerminal);
     this.deps.rollbackGuardPendingResume(sessionId, attemptToken);
+    this.deps.log?.('auto-resume bookkeeping failed', {
+      sessionId,
+      attemptToken,
+      cause: 'unconfirmed',
+      clientId,
+    });
     this.deps.onAutoResumeFailed?.(sessionId, attemptToken);
     this.releaseAttemptIfUnowned(sessionId, attemptToken);
     return true;
@@ -734,7 +777,7 @@ export class AutoResumeBookkeeping {
     if (typeof run !== 'function') return;
     this.supersedeSchedule(sessionId);
     const token = ++this.scheduleSeq;
-    const timer = setTimeout(() => {
+    const fire = () => {
       const scheduled = this.schedules.get(sessionId);
       if (scheduled?.token !== token || scheduled.attemptToken !== attemptToken) {
         this.deps.log?.('interrupted-turn auto-resume callback superseded; ignoring', {
@@ -810,8 +853,10 @@ export class AutoResumeBookkeeping {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-    }, delayMs);
-    this.schedules.set(sessionId, { timer, token, attemptToken });
+    };
+    const deadlineMs = performance.now() + delayMs;
+    const timer = setTimeout(fire, delayMs);
+    this.schedules.set(sessionId, { timer, token, attemptToken, deadlineMs, fire });
   }
 
   /** 新排期顶替旧排期：纯撤销，**不**回滚守卫额度（理由见 `schedule`）。 */
@@ -874,6 +919,44 @@ export class AutoResumeBookkeeping {
     );
   }
 
+  /**
+   * Shorten a still-waiting backoff timer for the exact attempt (e.g. when a
+   * healthy sibling account in the same pool is confirmed available right now).
+   * Only moves the timer to an earlier deadline. Once fired, cancelled, or
+   * superseded, this is a no-op.
+   */
+  rescheduleWaitingDelay(
+    sessionId: string,
+    attemptToken: number,
+    nextDelayMs: number,
+  ): boolean {
+    const scheduled = this.schedules.get(sessionId);
+    if (
+      !scheduled ||
+      scheduled.attemptToken !== attemptToken ||
+      scheduled.timer === null ||
+      this.currentAttempts.get(sessionId) !== attemptToken
+    ) {
+      return false;
+    }
+    const delayMs = Math.max(1, nextDelayMs);
+    const now = performance.now();
+    const deadlineMs = now + delayMs;
+    // The probe runs during backoff, so compare against the time still left.
+    if (deadlineMs >= scheduled.deadlineMs) return false;
+    const previousDelayMs = scheduled.deadlineMs - now;
+    clearTimeout(scheduled.timer);
+    scheduled.timer = setTimeout(scheduled.fire, delayMs);
+    scheduled.deadlineMs = deadlineMs;
+    this.deps.log?.('interrupted-turn auto-resume delay shortened', {
+      sessionId,
+      attemptToken,
+      previousDelayMs,
+      nextDelayMs: delayMs,
+    });
+    return true;
+  }
+
   // ── 会话终止收尾 ───────────────────────────────────────────────────────────
 
   /**
@@ -893,6 +976,11 @@ export class AutoResumeBookkeeping {
       this.currentAttempts.get(sessionId) ??
       this.pendingOutcomes.get(sessionId)?.attemptToken ??
       null;
+    const hadState =
+      attemptToken !== null ||
+      this.suppressedErrors.has(sessionId) ||
+      this.schedules.has(sessionId) ||
+      this.pendingOutcomes.has(sessionId);
     this.flushSuppressedError(sessionId, { force: true });
     const hadSchedule = this.cancelSchedule(sessionId);
     if (!hadSchedule && attemptToken !== null) {
@@ -905,6 +993,14 @@ export class AutoResumeBookkeeping {
     this.currentAttempts.delete(sessionId);
     this.suppressedErrorClients.delete(sessionId);
     this.failedTurnCompletionTails.delete(sessionId);
+    if (hadState) {
+      this.deps.log?.('auto-resume bookkeeping failed', {
+        sessionId,
+        attemptToken,
+        cause: 'teardown',
+        hadSchedule,
+      });
+    }
     this.deps.onAutoResumeFailed?.(sessionId, attemptToken ?? undefined);
   }
 }

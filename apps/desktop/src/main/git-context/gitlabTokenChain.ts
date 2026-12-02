@@ -33,7 +33,8 @@ export function createGitlabTokenChain(deps: {
       const host = rawHost.toLowerCase();
       if (!isPrHost(host)) return deps.glab.readTokenDetailed(host);
       const scope = readScope?.();
-      if ((pluginRejectedUntil.get(host) ?? 0) <= now()) {
+      const pluginRejected = (pluginRejectedUntil.get(host) ?? 0) > now();
+      if (!pluginRejected) {
         pluginRejectedUntil.delete(host);
         let token: string | null = null;
         try {
@@ -49,7 +50,13 @@ export function createGitlabTokenChain(deps: {
       }
       const glab = await deps.glab.readTokenDetailed(host);
       if (readScope && scope !== readScope()) return { ok: false, reason: 'no-token' };
-      if (glab.ok) remember(host, 'glab');
+      if (glab.ok) {
+        remember(host, 'glab');
+        return glab;
+      }
+      if (pluginRejected && !glab.authExpired) {
+        return { ...glab, authExpired: true };
+      }
       return glab;
     },
     rejectToken(rawHost: string): void {

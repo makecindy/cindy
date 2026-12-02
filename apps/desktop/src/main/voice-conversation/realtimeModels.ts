@@ -10,6 +10,8 @@ import {
 } from '@cindy/model-providers';
 import {
   CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
+  isCindyRealtimeAlias,
   isOpenAiConversationalRealtimeModel,
   officialRealtimeProtocol,
   realtimeSystemVoices,
@@ -88,15 +90,19 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           },
         });
       };
-      // Dedicated hidden Gateway alias (like cindy/auto-review): filtered out of
-      // /api/model-access/models, so expose it directly whenever Gateway access
-      // is active and neither Cindy AI nor this model is disabled.
+      // Dedicated hidden Gateway aliases (like cindy/auto-review): filtered out of
+      // /api/model-access/models, so expose both standard (mini) and pro (realtime-2)
+      // tiers directly whenever Gateway access is active and neither Cindy AI nor
+      // the alias is disabled.
       if (!deps.disabled('xd', CINDY_REALTIME_MODEL_ID)) {
         addGatewayBinding(CINDY_REALTIME_MODEL_ID, 'Cindy Realtime', true);
       }
+      if (!deps.disabled('xd', CINDY_REALTIME_PRO_MODEL_ID)) {
+        addGatewayBinding(CINDY_REALTIME_PRO_MODEL_ID, 'Cindy Realtime Pro', true);
+      }
       for (const media of provider.audioModels ?? []) {
         if (
-          media.id === CINDY_REALTIME_MODEL_ID ||
+          isCindyRealtimeAlias(media.id) ||
           media.mode !== 'realtime' ||
           media.disabled ||
           deps.disabled('xd', media.id) ||

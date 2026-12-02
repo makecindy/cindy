@@ -28,7 +28,11 @@ import {
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
-import { parseAcpMcpToolName } from './mcp-tool-result.js';
+import {
+  clipMcpToolResultText,
+  parseAcpMcpToolName,
+  shouldUseHostMcpReceipt,
+} from './mcp-tool-result.js';
 import {
   asNonEmptyString,
   asRecord,
@@ -38,6 +42,7 @@ import {
   type AcpPromptUsageReceipt,
   type AcpStopReason,
   type AcpToolCallFields,
+  type AcpTurnTiming,
 } from './protocol.js';
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
@@ -68,7 +73,7 @@ export type AcpTurnOutcome =
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
 function clip(text: string): string {
-  return text.length > MAX_TOOL_OUTPUT_CHARS ? `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n…` : text;
+  return clipMcpToolResultText(text, MAX_TOOL_OUTPUT_CHARS);
 }
 
 function stringify(value: unknown): string {
@@ -286,7 +291,11 @@ export class AcpUpdateTranslator {
    * or failed turn marks unfinished calls as interrupted; other stop reasons keep
    * the earlier rule and treat them as done.
    */
-  finish(outcome: AcpTurnOutcome, receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] }): AgentEvent[] {
+  finish(
+    outcome: AcpTurnOutcome,
+    receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] },
+    timing?: AcpTurnTiming,
+  ): AgentEvent[] {
     const events = this.flushPending();
     this.planTurnSeq += 1;
     const interrupted = 'error' in outcome || outcome.stopReason === 'cancelled';
@@ -306,7 +315,7 @@ export class AcpUpdateTranslator {
         type: 'error',
         data: {
           ...(outcome.signals ?? {}),
-          ...(receipt && { type: 'acp/prompt_end', ...receipt }),
+          ...(receipt && { type: 'acp/prompt_end', ...receipt, ...timing }),
           message: outcome.error,
           isTerminal: true,
           ...(reason ? { reason } : {}),
@@ -322,6 +331,7 @@ export class AcpUpdateTranslator {
         result: outcome.stopReason === 'cancelled' ? '' : result,
         stopReason: outcome.stopReason,
         ...receipt,
+        ...timing,
       },
     });
     return events;
@@ -426,8 +436,9 @@ export class AcpUpdateTranslator {
           serverName: parsed.serverName,
           toolName: parsed.toolName,
           input: tool.rawInput,
+          requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt && !rendered && result !== 'interrupted') {
+        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result)) {
           rendered = clip(receipt.fullText);
           if (receipt.isError) isError = true;
         }

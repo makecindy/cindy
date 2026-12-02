@@ -7,6 +7,27 @@ import { setImmediate } from 'node:timers/promises';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import type { WorktreeRecycleRecord } from './recycleJournal';
+import {
+  captureWorktreeConflictState,
+  computeStage0IndexTree,
+  hasActiveGitOperation,
+  hasActiveGitOperationInDir,
+  liveConflictStateMatches,
+  readUnmergedIndexEntries,
+  resolveWorktreeIndexAndGitDir,
+  restoreWorktreeConflictState,
+  WorktreeGitStateLockedError,
+  WorktreeUnmergedIndexError,
+  type CapturedConflictState,
+  type UnmergedIndexEntry,
+} from './conflictSnapshot';
+
+export {
+  hasActiveGitOperation,
+  liveConflictStateMatches,
+  restoreWorktreeConflictState,
+  WorktreeUnmergedIndexError,
+};
 
 async function indexHash(worktreePath: string): Promise<string> {
   const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
@@ -31,8 +52,15 @@ export async function worktreeContentBaselineMatches(
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
 ): Promise<boolean> {
   const { stdout } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
-  return stdout.trim() === snapshot.head && await indexHash(worktreePath) === snapshot.indexHash
-    && (snapshot.headRef === undefined || await readWorktreeHeadRef(worktreePath) === snapshot.headRef);
+  if (stdout.trim() !== snapshot.head) return false;
+  const { indexPath, gitDir } = await resolveWorktreeIndexAndGitDir(worktreePath);
+  const currentIndexHash = createHash('sha256').update(await fs.readFile(indexPath)).digest('hex');
+  if (currentIndexHash !== snapshot.indexHash) return false;
+  if (snapshot.headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== snapshot.headRef) return false;
+  if (snapshot.conflictTree) {
+    return liveConflictStateMatches(worktreePath, snapshot.indexTree, snapshot.conflictTree, snapshot.head.length);
+  }
+  return !(await hasActiveGitOperationInDir(gitDir).catch(() => true));
 }
 
 /** Run Git against a throwaway index so the live index is never locked or rewritten. */
@@ -197,16 +225,16 @@ export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: s
 }
 
 /** Staged content of the live index, read from a copy so the live index is never locked or rewritten. */
-async function stagedTree(worktreePath: string): Promise<string | null> {
+async function stagedTreeAndGitDir(worktreePath: string): Promise<{ tree: string; gitDir: string } | null> {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-index-'));
   const index = path.join(temp, 'index');
   try {
-    const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
-    await copyLiveIndex(indexPath.trim(), index);
+    const { indexPath, gitDir } = await resolveWorktreeIndexAndGitDir(worktreePath);
+    await copyLiveIndex(indexPath, index);
     const { stdout } = await gitExec(['write-tree'], worktreePath, {
       extraEnv: { GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: '0' },
     });
-    return stdout.trim();
+    return { tree: stdout.trim(), gitDir };
   } catch (error) {
     // An index that no longer yields a tree (e.g. new merge conflicts) has changed.
     if (error instanceof GitExecError) return null;
@@ -226,9 +254,14 @@ export async function worktreeStagedContentMatches(
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
 ): Promise<boolean> {
   const { stdout } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
-  return stdout.trim() === snapshot.head
-    && (snapshot.headRef === undefined || await readWorktreeHeadRef(worktreePath) === snapshot.headRef)
-    && await stagedTree(worktreePath) === snapshot.indexTree;
+  if (stdout.trim() !== snapshot.head) return false;
+  if (snapshot.headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== snapshot.headRef) return false;
+  if (snapshot.conflictTree) {
+    return liveConflictStateMatches(worktreePath, snapshot.indexTree, snapshot.conflictTree, snapshot.head.length);
+  }
+  const staged = await stagedTreeAndGitDir(worktreePath);
+  if (!staged || staged.tree !== snapshot.indexTree) return false;
+  return !(await hasActiveGitOperationInDir(staged.gitDir).catch(() => true));
 }
 
 /** HEAD or the index moved while a snapshot was being captured. */
@@ -238,31 +271,11 @@ export class WorktreeChangedDuringSnapshotError extends Error {
   }
 }
 
-/** Live index contains unmerged conflict stages (unresolved merge/rebase/cherry-pick). */
-export class WorktreeUnmergedIndexError extends Error {
-  readonly code = 'WORKTREE_UNMERGED_INDEX';
-  constructor() {
-    super('worktree index contains unmerged conflict entries');
-    this.name = 'WorktreeUnmergedIndexError';
-  }
-}
-
 export interface UnmergedDiscardBaseline {
   head: string;
   headRef?: string | null;
   indexHash: string;
   tree: string;
-}
-
-async function hasUnmergedIndexEntries(
-  worktreePath: string,
-  extraEnv: Record<string, string>,
-): Promise<boolean> {
-  const { stdout } = await gitExec(['ls-files', '--unmerged', '-z'], worktreePath, {
-    extraEnv,
-    maxBuffer: GIT_LISTING_MAX_BUFFER,
-  });
-  return stdout.length > 0;
 }
 
 /**
@@ -318,7 +331,11 @@ export async function unmergedDiscardBaselineMatches(
 export async function captureWorktreeContent(
   worktreePath: string,
   ref: string,
-  { stagedContentOnly = false, includeUntracked = false }: { stagedContentOnly?: boolean; includeUntracked?: boolean } = {},
+  {
+    stagedContentOnly = false,
+    includeUntracked = false,
+    captureConflictState = false,
+  }: { stagedContentOnly?: boolean; includeUntracked?: boolean; captureConflictState?: boolean } = {},
 ): Promise<NonNullable<WorktreeRecycleRecord['snapshot']>> {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-index-'));
   const index = path.join(temp, 'index');
@@ -327,35 +344,54 @@ export async function captureWorktreeContent(
     const { stdout: headOutput } = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], worktreePath);
     const head = headOutput.trim();
     const headRef = await readWorktreeHeadRef(worktreePath);
-    const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
-    await copyLiveIndex(indexPath.trim(), index);
+    const { indexPath, gitDir } = await resolveWorktreeIndexAndGitDir(worktreePath);
+    await copyLiveIndex(indexPath, index);
     const originalIndexHash = createHash('sha256').update(await fs.readFile(index)).digest('hex');
-    if (await hasUnmergedIndexEntries(worktreePath, options.extraEnv)) {
-      throw new WorktreeUnmergedIndexError();
-    }
-    const { stdout: staged } = await gitExec(['write-tree'], worktreePath, options);
-    const indexTree = staged.trim();
-    // Ignored files (dependencies, build output) and nested repositories are never saved.
-    await addWorktreeContent(worktreePath, includeUntracked ? '--all' : '--update', options.extraEnv);
-    const { stdout: contents } = await gitExec(['write-tree'], worktreePath, options);
-    const tree = contents.trim();
-    // Retain both trees through the snapshot ref, including staged-only bytes.
     const identity = {
       GIT_AUTHOR_NAME: 'Cindy', GIT_AUTHOR_EMAIL: 'worktree@localhost',
       GIT_COMMITTER_NAME: 'Cindy', GIT_COMMITTER_EMAIL: 'worktree@localhost',
     };
+    let indexTree: string;
+    let unmergedEntries: UnmergedIndexEntry[] = [];
+    try {
+      const { stdout: staged } = await gitExec(['write-tree'], worktreePath, options);
+      indexTree = staged.trim();
+    } catch (error) {
+      if (!(error instanceof GitExecError)) throw error;
+      unmergedEntries = await readUnmergedIndexEntries(worktreePath, options.extraEnv);
+      if (unmergedEntries.length === 0) throw error;
+      if (!captureConflictState) throw new WorktreeUnmergedIndexError();
+      const stage0Index = path.join(temp, 'stage0.index');
+      await copyLiveIndex(index, stage0Index);
+      indexTree = await computeStage0IndexTree(worktreePath, stage0Index, unmergedEntries);
+    }
+    let conflict: CapturedConflictState | null = null;
+    if (captureConflictState && (unmergedEntries.length > 0 || await hasActiveGitOperationInDir(gitDir))) {
+      try {
+        conflict = await captureWorktreeConflictState(worktreePath, temp, unmergedEntries, head, identity, gitDir);
+      } catch (error) {
+        if (error instanceof WorktreeGitStateLockedError) throw new WorktreeChangedDuringSnapshotError();
+        throw error;
+      }
+    }
+    // Ignored files (dependencies, build output) and nested repositories are never saved.
+    await addWorktreeContent(worktreePath, includeUntracked ? '--all' : '--update', options.extraEnv);
+    const { stdout: contents } = await gitExec(['write-tree'], worktreePath, options);
+    const tree = contents.trim();
+    // Retain both trees (and any conflict state/commits) through the snapshot ref.
     const commitOptions = { extraEnv: identity };
     const { stdout: indexCommit } = await gitExec(
       ['commit-tree', indexTree, '-p', head, '-m', 'Worktree index recovery'], worktreePath, commitOptions,
     );
-    const { stdout: commitOutput } = await gitExec(
-      ['commit-tree', tree, '-p', head, '-p', indexCommit.trim(), '-m', 'Worktree content recovery'],
-      worktreePath, commitOptions,
-    );
+    const commitArgs = ['commit-tree', tree, '-p', head, '-p', indexCommit.trim()];
+    if (conflict) commitArgs.push('-p', conflict.conflictCommit);
+    commitArgs.push('-m', 'Worktree content recovery');
+    const { stdout: commitOutput } = await gitExec(commitArgs, worktreePath, commitOptions);
     const commit = commitOutput.trim();
     await gitExec(['update-ref', ref, commit], worktreePath);
     const snapshot = {
       head, headRef, tree, indexTree, commit, ref, indexHash: originalIndexHash,
+      ...(conflict ? { conflictTree: conflict.conflictTree } : {}),
       ...(includeUntracked ? { untracked: true as const } : {}),
     };
     try {
