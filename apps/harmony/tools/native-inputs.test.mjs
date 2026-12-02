@@ -6,6 +6,75 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
+// Tier 1. The shared controller tests inject playback events directly. On a Mate 90 Pro
+// the real adapter played PCM without emitting the event that changes the label to Speaking.
+test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {
+  const callbacks = new Map();
+  const device = {
+    on: (event, listener) => callbacks.set(event, listener),
+    start: async () => {}, stop: async () => {}, release: async () => {}, flush: async () => {},
+  };
+  globalThis.harmonyPlaybackAudio = {
+    createAudioCapturer: async () => device, createAudioRenderer: async () => device,
+    AudioSampleFormat: {}, AudioEncodingType: {}, SourceType: {}, StreamUsage: {}, AudioDataCallbackResult: {},
+  };
+  t.after(() => { delete globalThis.harmonyPlaybackAudio; });
+  const ports = {
+    '@ohos.multimedia.audio': 'export default globalThis.harmonyPlaybackAudio',
+    '@ohos.abilityAccessCtrl': 'export default {}',
+    '@ohos.util': 'export default {Base64Helper: class {decodeSync(s) {return Buffer.from(s, "base64");}}}',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'playback-ports', setup(builder) {
+      builder.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: ports[args.path] }));
+    } }],
+  });
+  const { callAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const events = [];
+  const call = await callAudio({
+    sampleRate: 16000, playbackSampleRate: 24000, canStart: () => true,
+    onPlaybackLevel: event => events.push({ type: 'playing', ...event }),
+    onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
+  });
+  t.after(() => call.stop());
+  const samples = new Int16Array(240).fill(8192); // 10 ms of mono PCM16.
+  const encoded = Buffer.from(samples.buffer).toString('base64');
+  const output = new Int16Array(480);
+  const render = () => callbacks.get('writeData')(output.buffer);
+
+  render();
+  await call.enqueuePlayback('reply', encoded, 24000, true);
+  assert.deepEqual(events, []);
+  render();
+  assert.deepEqual(output.subarray(0, samples.length), samples);
+  assert.deepEqual(events.map(e => [e.type, e.itemId, e.playedMs]), [['playing', 'reply', 10]]);
+  assert.ok(events[0].level > 0 && events[0].level <= 1);
+  render();
+  assert.deepEqual(events[1], { type: 'finished', itemId: 'reply', playedMs: 10 });
+
+  events.length = 0;
+  await call.enqueuePlayback('stream', encoded, 24000, false);
+  await call.enqueuePlayback('stream', encoded, 24000, false);
+  render();
+  await call.enqueuePlayback('stream', '', 24000, true);
+  render();
+  assert.deepEqual(events.map(e => [e.type, e.playedMs]), [['playing', 10], ['finished', 20]]);
+
+  events.length = 0;
+  await call.enqueuePlayback('empty', '', 24000, true);
+  render();
+  assert.deepEqual(events, [{ type: 'finished', itemId: 'empty', playedMs: 0 }]);
+  events.length = 0;
+  await call.enqueuePlayback('interrupted', encoded, 24000, true);
+  render();
+  assert.deepEqual(await call.stopPlayback(), { itemId: 'interrupted', playedMs: 10 });
+  render();
+  assert.deepEqual(events.map(e => e.type), ['playing']);
+});
+
 test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const modules = {
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',

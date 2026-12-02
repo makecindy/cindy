@@ -2,6 +2,15 @@ import audio from '@ohos.multimedia.audio';
 import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
 
+const PLAYBACK_LEVEL_INTERVAL_MS = 50;
+
+function playbackLevel(buffer, byteOffset, byteLength) {
+  const samples = new Int16Array(buffer, byteOffset, byteLength / 2);
+  let energy = 0;
+  for (const sample of samples) energy += sample * sample;
+  return Math.min(1, (3.5 / 32768) * Math.sqrt(energy / samples.length));
+}
+
 export async function callPermission(context) {
   const result = await access.createAtManager().requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
   return result.authResults?.[0] === 0 ? 'granted' : 'denied';
@@ -16,7 +25,9 @@ export async function callAudio(options) {
     muted = false,
     buffered = 0,
     playId = null,
-    played = 0;
+    played = 0,
+    lastLevelMs = 0,
+    pendingFinish = null;
   const queue = [],
     base64 = new util.Base64Helper();
   const stream = (samplingRate) => ({
@@ -28,6 +39,7 @@ export async function callAudio(options) {
   const stop = async () => {
     if (closed) return;
     closed = true;
+    pendingFinish = null;
     queue.length = 0;
     buffered = 0;
     await Promise.all(
@@ -71,12 +83,18 @@ export async function callAudio(options) {
     speaker.on('writeData', (buffer) => {
       const dest = new Uint8Array(buffer);
       dest.fill(0);
+      if (pendingFinish) {
+        const receipt = pendingFinish;
+        pendingFinish = null;
+        options.onPlaybackFinished(receipt);
+      }
       let offset = 0;
       while (!closed && queue.length && offset < dest.length) {
         const first = queue[0];
         if (playId !== first.id) {
           playId = first.id;
           played = 0;
+          lastLevelMs = 0;
         }
         const n = Math.min(dest.length - offset, first.data.length - first.pos);
         dest.set(first.data.subarray(first.pos, first.pos + n), offset);
@@ -84,9 +102,18 @@ export async function callAudio(options) {
         offset += n;
         buffered -= n;
         played += (n * 500) / options.playbackSampleRate;
+        if (n > 0 && (lastLevelMs === 0 || played - lastLevelMs >= PLAYBACK_LEVEL_INTERVAL_MS)) {
+          lastLevelMs = played;
+          options.onPlaybackLevel({ itemId: playId, level: playbackLevel(buffer, offset - n, n), playedMs: Math.round(played) });
+        }
         if (first.pos === first.data.length) {
           queue.shift();
-          if (first.done) options.onPlaybackFinished({ itemId: playId, playedMs: Math.round(played) });
+          if (first.done) {
+            const receipt = { itemId: playId, playedMs: Math.round(played) };
+            // Keep the reply active while AudioKit consumes this last output buffer.
+            if (offset > 0 && (offset === dest.length || queue.length === 0)) pendingFinish = receipt;
+            else options.onPlaybackFinished(receipt);
+          }
         }
       }
       return audio.AudioDataCallbackResult.VALID;
@@ -114,6 +141,7 @@ export async function callAudio(options) {
     },
     async stopPlayback() {
       const receipt = { itemId: playId, playedMs: Math.round(played) };
+      pendingFinish = null;
       queue.length = 0;
       buffered = 0;
       played = 0;

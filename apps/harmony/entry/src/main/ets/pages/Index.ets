@@ -1597,6 +1597,12 @@ struct Index {
     } finally { if (this.renameGeneration === generation) this.suggesting = false; }
   }
 
+  private buddyCallStatusLabel(phase: string): string {
+    const showMicMuted = this.view.callMuted && (phase === 'listening' || phase === 'thinking');
+    const status = this.view.callError || (showMicMuted ? 'muted' : phase);
+    return this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('buddy_call_' + status);
+  }
+
   private filterLabel(value: string): ResourceStr {
     return value === 'active' ? $r('app.string.ready_tasks') : value === 'archived' ? $r('app.string.archived') : $r('app.string.all_tasks');
   }
@@ -1986,8 +1992,7 @@ struct Index {
     } else if (this.panel === 'buddy-call') {
       Text(this.view.taskCompanion?.title || '').fontSize(20*this.uiScale).fontColor($r('app.color.ink'))
       if(this.view.callPhase && this.view.callPhase!=='idle') {
-        Text(this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('buddy_call_'+(this.view.callError ||
-          (this.view.callMuted?'muted':this.view.callPhase)))).fontColor($r('app.color.muted'))
+        Text(this.buddyCallStatusLabel(this.view.callPhase)).fontColor($r('app.color.muted'))
       }
       if(this.view.callText){Text(this.view.callText).fontColor($r('app.color.ink'))}
       if(this.view.callPhase && !['error','idle','connecting','microphone'].includes(this.view.callPhase)){
