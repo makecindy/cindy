@@ -336,7 +336,7 @@ export function parseMobileMarkdownDocument(
   let paragraph: string[] = [];
   let code: CodeFenceState | null = null;
   // display math 围栏状态($$ 与 $$ 之间;与 code fence 一样跨行收集)。
-  let math: { lines: string[]; start: number; openingLine?: string } | null = null;
+  let math: { lines: string[]; start: number; openingLine?: string; referenceListColumn?: number } | null = null;
   // 跨块 HTML 注释状态:<!-- 与 --> 之间隔空行时会被拆成多个块,后续块自身没有注释标记,
   // 必须把"仍在注释内"的状态带给 inline 解析,否则注释里的图片标记会被当正常图渲染(review 实捉)。
   // 代码围栏内是字面代码,不参与注释状态推进。
@@ -359,6 +359,12 @@ export function parseMobileMarkdownDocument(
   let listReferenceCodeColumn: number | undefined;
   let closedListChild: { nextLine: number; column: number } | undefined;
   let rootHtmlBlockStart = -1;
+
+  const referenceListChildColumn = (line: string) => {
+    if (!hasReferenceContext || inHtmlComment || referenceHtmlEnd || referenceHtmlBlock) return undefined;
+    const indent = leadingIndentColumns(line);
+    return referenceListColumns.filter(column => column <= indent && indent - column <= 3).at(-1);
+  };
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
@@ -589,7 +595,11 @@ export function parseMobileMarkdownDocument(
             math.start,
             index + 1,
           );
-          if (!inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) checkpoints.push({
+          const column = math.referenceListColumn;
+          if (column !== undefined && referenceListChildColumn(line) === column) {
+            closedListChild = { nextLine: index + 1, column };
+          }
+          if (closedListChild?.nextLine !== index + 1 && !inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) checkpoints.push({
             charOffset: lineEndOffset(index),
             lineIndex: lineNumber(index + 1),
             blockCount: blockNumber(),
@@ -637,6 +647,8 @@ export function parseMobileMarkdownDocument(
     const mathTrimmed = line.trim();
     const singleLineMath = mathTrimmed.match(/^\$\$((?:(?!\$\$).)+)\$\$$/);
     if (singleLineMath && singleLineMath[1].trim()) {
+      const column = referenceListChildColumn(line);
+      if (column !== undefined) closedListChild = { nextLine: index + 1, column };
       advanceReferenceHtmlAcrossFence(line);
       flushParagraph(index);
       pushBlock(
@@ -647,6 +659,7 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     if (mathTrimmed === '$$' || (mathTrimmed.startsWith('$$') && !mathTrimmed.slice(2).includes('$$'))) {
+      const referenceListColumn = referenceListChildColumn(line);
       flushParagraph(index);
       advanceReferenceHtmlAcrossFence(line);
       const firstBody = mathTrimmed.slice(2).trimStart();
@@ -654,6 +667,7 @@ export function parseMobileMarkdownDocument(
         lines: firstBody ? [firstBody] : [],
         start: index,
         openingLine: mathTrimmed === '$$' ? undefined : line,
+        referenceListColumn,
       };
       continue;
     }
@@ -870,7 +884,17 @@ export function parseMobileMarkdownDocument(
       const rowStartsInComment = new Map<number, boolean>();
       const rowRawEnds = new Map<number, RegExp>();
       const htmlClosingRows = new Set<number>();
+      // Loose pipe rows can still be prose for reference scoping.
+      let tableListColumn = !lineStartsInComment && !insideReferenceHtml ? referenceListChildColumn(line) : undefined;
+      const separator = lines[index + 1] ?? '';
+      if (tableListColumn !== undefined && (!isTableSeparator(separator) || parseTableRow(separator).length !== table.header.length)) {
+        tableListColumn = undefined;
+      }
       for (let consumed = index + 1; consumed <= table.endIndex; consumed += 1) {
+        if (tableListColumn !== undefined) {
+          const indent = leadingIndentColumns(lines[consumed]) - tableListColumn;
+          if (indent < 0 || indent > 3) tableListColumn = undefined;
+        }
         rowStartsInComment.set(consumed, inHtmlComment);
         if (referenceHtmlEnd) rowRawEnds.set(consumed, referenceHtmlEnd);
         const startsInBlockComment = referenceBlockComment;
@@ -884,6 +908,9 @@ export function parseMobileMarkdownDocument(
         cells: parseCellsWithCommentState(row.cells, rowStartsInComment.get(row.lineIndex) ?? lineStartsInComment, htmlClosingRows.has(row.lineIndex), rowRawEnds.get(row.lineIndex)),
       }));
       index = table.endIndex;
+      if (tableListColumn !== undefined && !inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) {
+        closedListChild = { nextLine: index + 1, column: tableListColumn };
+      }
       pushBlock({
         type: 'table',
         key: `table:${lineNumber(tableStart)}:${blockNumber()}`,
