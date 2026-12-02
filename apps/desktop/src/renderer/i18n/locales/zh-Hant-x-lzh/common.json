@@ -3971,6 +3971,12 @@
           "editTitle": "修連線之設",
           "desc": "設與 OpenAI / Anthropic 相容之供方。"
         },
+        "keySync": {
+          "title": "併更此連線餘引擎",
+          "sameKey": "原用同鑰",
+          "differentKey": "今用異鑰",
+          "help": "存時僅更 API 金鑰，位址及模型設定仍舊。"
+        },
         "imageGenerationReload": {
           "title": "重載 Codex",
           "description": "套此變更須重載 Codex，且將斷今方行之 Codex 差事。",

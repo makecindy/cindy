@@ -4063,6 +4063,12 @@
           "editTitle": "Editar configuración de conexión",
           "desc": "Configura un proveedor compatible con OpenAI / Anthropic."
         },
+        "keySync": {
+          "title": "Actualizar también los otros motores de esta conexión",
+          "sameKey": "Antes usaba la misma clave",
+          "differentKey": "Ahora usa una clave diferente",
+          "help": "Al guardar solo se reemplaza la clave API. Se conservan las direcciones y los ajustes de los modelos."
+        },
         "imageGenerationReload": {
           "title": "Recargar Codex",
           "description": "Aplicar este cambio requiere recargar Codex e interrumpirá las tareas de Codex en curso.",

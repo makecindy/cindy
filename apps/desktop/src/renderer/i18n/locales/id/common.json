@@ -4014,6 +4014,12 @@
           "editTitle": "Ubah pengaturan koneksi",
           "desc": "Konfigurasikan penyedia yang kompatibel dengan OpenAI / Anthropic."
         },
+        "keySync": {
+          "title": "Perbarui juga mesin lain dalam koneksi ini",
+          "sameKey": "Sebelumnya memakai kunci yang sama",
+          "differentKey": "Saat ini memakai kunci berbeda",
+          "help": "Hanya kunci API yang diganti saat menyimpan. Alamat dan pengaturan model tetap sama."
+        },
         "imageGenerationReload": {
           "title": "Muat ulang Codex",
           "description": "Menerapkan perubahan ini perlu memuat ulang Codex dan akan menghentikan tugas Codex yang sedang berjalan.",

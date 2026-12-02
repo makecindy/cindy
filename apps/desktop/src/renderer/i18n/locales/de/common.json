@@ -4014,6 +4014,12 @@
           "editTitle": "Verbindungseinstellungen bearbeiten",
           "desc": "Einen OpenAI-/Anthropic-kompatiblen Anbieter konfigurieren."
         },
+        "keySync": {
+          "title": "Andere Engines dieser Verbindung ebenfalls aktualisieren",
+          "sameKey": "Zuvor derselbe Schlüssel",
+          "differentKey": "Derzeit ein anderer Schlüssel",
+          "help": "Beim Speichern wird nur der API-Schlüssel ersetzt. Adressen und Modelleinstellungen bleiben unverändert."
+        },
         "imageGenerationReload": {
           "title": "Codex neu laden",
           "description": "Das Anwenden dieser Änderung erfordert ein Neuladen von Codex und unterbricht die aktuell ausgeführten Codex-Aufgaben.",

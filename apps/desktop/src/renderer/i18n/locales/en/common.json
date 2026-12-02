@@ -4014,6 +4014,12 @@
           "editTitle": "Edit connection settings",
           "desc": "Configure an OpenAI / Anthropic-compatible provider."
         },
+        "keySync": {
+          "title": "Also update other engines in this connection",
+          "sameKey": "Previously used the same key",
+          "differentKey": "Currently uses a different key",
+          "help": "Only the API key is replaced when you save. Addresses and model settings stay unchanged."
+        },
         "imageGenerationReload": {
           "title": "Reload Codex",
           "description": "Applying this change requires reloading Codex and will interrupt the Codex tasks currently in progress.",

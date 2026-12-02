@@ -3973,6 +3973,12 @@
           "editTitle": "編輯連線設定",
           "desc": "設定與 OpenAI / Anthropic 相容的供應商。"
         },
+        "keySync": {
+          "title": "同時更新此連線的其他引擎",
+          "sameKey": "原先使用相同金鑰",
+          "differentKey": "目前使用不同金鑰",
+          "help": "儲存時僅替換 API 金鑰，保留位址與模型設定。"
+        },
         "imageGenerationReload": {
           "title": "重新載入 Codex",
           "description": "套用此變更需要重新載入 Codex，並會中斷目前正在執行的 Codex 任務。",

@@ -3973,6 +3973,12 @@
           "editTitle": "接続設定を編集",
           "desc": "OpenAI / Anthropic 互換のプロバイダーを設定します。"
         },
+        "keySync": {
+          "title": "この接続の他のエンジンも更新",
+          "sameKey": "以前は同じキーを使用",
+          "differentKey": "現在は別のキーを使用",
+          "help": "保存時に API キーのみを置き換えます。アドレスとモデル設定は変更されません。"
+        },
         "imageGenerationReload": {
           "title": "Codex を再読み込み",
           "description": "この変更を適用するには Codex の再読み込みが必要で、現在実行中の Codex タスクは中断されます。",

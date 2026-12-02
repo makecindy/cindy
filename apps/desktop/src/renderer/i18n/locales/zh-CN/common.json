@@ -3973,6 +3973,12 @@
           "editTitle": "编辑连接设置",
           "desc": "配置与 OpenAI / Anthropic 兼容的供应商。"
         },
+        "keySync": {
+          "title": "同时更新此连接的其他引擎",
+          "sameKey": "原来使用相同密钥",
+          "differentKey": "当前使用不同密钥",
+          "help": "保存时仅替换 API 密钥，保留地址和模型设置。"
+        },
         "imageGenerationReload": {
           "title": "重新加载 Codex",
           "description": "应用此更改需要重新加载 Codex，并会中断当前正在执行的 Codex 任务。",

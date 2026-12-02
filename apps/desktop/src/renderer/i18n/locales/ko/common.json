@@ -3973,6 +3973,12 @@
           "editTitle": "연결 설정 편집",
           "desc": "OpenAI / Anthropic 호환 제공자를 구성합니다."
         },
+        "keySync": {
+          "title": "이 연결의 다른 엔진도 업데이트",
+          "sameKey": "이전에 동일한 키 사용",
+          "differentKey": "현재 다른 키 사용",
+          "help": "저장 시 API 키만 교체합니다. 주소와 모델 설정은 유지됩니다."
+        },
         "imageGenerationReload": {
           "title": "Codex 다시 로드",
           "description": "이 변경 사항을 적용하려면 Codex를 다시 로드해야 하며 현재 실행 중인 Codex 작업이 중단됩니다.",

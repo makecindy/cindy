@@ -883,6 +883,28 @@ export function ProviderConnectionDialog({
     codex: 0,
     pi: 0,
   });
+  const [keySync, setKeySync] = useState<{
+    source: DialogAgentKind;
+    selected: Partial<Record<DialogAgentKind, boolean>>;
+  } | null>(null);
+  // Only existing, untouched credential destinations participate. Another key/URL edit
+  // or runtime-fill operation must never be overwritten by an earlier selection.
+  const keySyncTargets = editing && authMode === 'apiKey' && !initial?.auth?.native &&
+    keyHydrationReady && keySync && !keyHydrationFailed[keySync.source] &&
+    initial?.runtimes[keySync.source] &&
+    rt[keySync.source].apiKey.trim() &&
+    rt[keySync.source].apiKey.trim() !== loadedKeyRef.current[keySync.source].trim()
+    ? VISIBLE_AGENTS.filter(agent => {
+        const saved = initial.runtimes[agent];
+        return agent !== keySync.source && saved?.baseUrl.trim() &&
+          !keyHydrationFailed[agent] && keyEditRevisionRef.current[agent] === 0 &&
+          rt[agent].baseUrl.trim() === saved.baseUrl.trim() &&
+          rt[agent].modelsUrl.trim() === (saved.modelsUrl ?? '').trim();
+      })
+    : [];
+  const isKeySyncSelected = useCallback((agent: DialogAgentKind) => keySync != null &&
+    (keySync.selected[agent] ?? (Boolean(loadedKeyRef.current[agent].trim()) &&
+      loadedKeyRef.current[agent].trim() === loadedKeyRef.current[keySync.source].trim())), [keySync]);
 
   // 已存供应商在编辑态的基线快照:端点/协议/鉴权模式取自已存配置,apiKey 取回填值,
   // headers 取已存非密文头(自定义鉴权头是 main-only 密文,不回读进表单)。测试连接 /
@@ -2176,6 +2198,13 @@ export function ProviderConnectionDialog({
       );
       return;
     }
+    // The existing save submits config + per-runtime keys together. Selection is a
+    // save-time intent, not a live copy, so deselecting/cancelling never edits a target.
+    if (keySync) for (const agent of keySyncTargets) {
+      if (runtimes[agent] && isKeySyncSelected(agent)) {
+        keys[agent] = rt[keySync.source].apiKey.trim();
+      }
+    }
     // OAuth 形态：四个必填字段 + 端点必须 https（与 main 侧校验同规则，先在表单挡住）。
     let auth: CustomProviderConfig['auth'];
     if (authMode === 'oauth') {
@@ -2302,6 +2331,9 @@ export function ProviderConnectionDialog({
     rowId,
     reportFieldError,
     keyHydrationReady,
+    keySync,
+    keySyncTargets,
+    isKeySyncSelected,
     rt,
     authMode,
     oauthFlow,
@@ -2789,6 +2821,9 @@ export function ProviderConnectionDialog({
                       value={f.apiKey}
                       onChange={(v) => {
                         keyEditRevisionRef.current[activeTab] += 1;
+                        setKeySync(previous => previous?.source === activeTab ? previous : {
+                          source: activeTab, selected: {},
+                        });
                         patch(activeTab, (x) => ({ ...x, apiKey: v }));
                       }}
                       placeholder={keyPlaceholder}
@@ -2797,6 +2832,34 @@ export function ProviderConnectionDialog({
                     />
                   )}
                 </FormField>
+                {keySync?.source === activeTab && keySyncTargets.length > 0 && (
+                  <fieldset className="mt-2 flex min-w-0 flex-col gap-1 border-0 border-t border-solid border-[var(--border-default)] pt-3">
+                    <legend className="sr-only">{t('settings.providers.custom.keySync.title')}</legend>
+                    <div className="text-13 font-medium text-[var(--settings-section-title)]">
+                      {t('settings.providers.custom.keySync.title')}
+                    </div>
+                    {keySyncTargets.map(agent => (
+                      <label key={agent} className="flex min-h-9 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--settings-section-title)]">
+                        <Checkbox checked={isKeySyncSelected(agent)} disabled={saving}
+                          onChange={event => {
+                            const checked = event.currentTarget.checked;
+                            setKeySync(previous => previous && ({
+                              ...previous, selected: { ...previous.selected, [agent]: checked },
+                            }));
+                          }} />
+                        <span>{t(TAB_META[agent].labelKey)}</span>
+                        <span className="text-12 text-[var(--settings-section-desc)]">
+                          {t(loadedKeyRef.current[agent].trim() === loadedKeyRef.current[activeTab].trim()
+                            ? 'settings.providers.custom.keySync.sameKey'
+                            : 'settings.providers.custom.keySync.differentKey')}
+                        </span>
+                      </label>
+                    ))}
+                    <p className="text-12 text-[var(--settings-section-desc)]">
+                      {t('settings.providers.custom.keySync.help')}
+                    </p>
+                  </fieldset>
+                )}
               </div>
             )}
 
