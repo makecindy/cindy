@@ -3,7 +3,7 @@
  * 圆角 pill、左侧放大镜、占位「搜索标题或内容…」、有字时清空、右侧筛选钮。
  */
 import { LoaderCircle, Search, SlidersHorizontal, X } from "lucide-react-native";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Keyboard, Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
@@ -135,6 +135,7 @@ export function HomeSearchBar({
                 onChangeQuery("");
                 return;
               }
+              Keyboard.dismiss();
               onDismiss?.();
             }}
             style={({ pressed }) => [

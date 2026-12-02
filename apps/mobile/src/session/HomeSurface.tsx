@@ -4597,6 +4597,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             searching={indexedSearch.status === 'searching'}
             poolCapped={indexedSearch.poolCapped}
             onChangeQuery={indexedSearch.setQuery}
+            onDismiss={() => setSearchOpen(false)}
             onFilterAction={searchFilterMenu.onFilterAction}
             onOpenFilter={() => setSearchFilterOpen(true)}
             query={searchQuery}

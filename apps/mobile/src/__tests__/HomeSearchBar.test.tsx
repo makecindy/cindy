@@ -4,10 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const motion = vi.hoisted(() => ({ reduced: false as boolean | null }));
+const dismissKeyboard = vi.hoisted(() => vi.fn());
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => motion.reduced }));
 vi.mock('react-native', () => ({
+  Keyboard: { dismiss: dismissKeyboard },
   StyleSheet: { create: (value: unknown) => value },
-  Pressable: ({ children, accessibilityLabel, testID }: any) => el('button', { 'aria-label': accessibilityLabel, 'data-testid': testID }, typeof children === 'function' ? children({ pressed: false }) : children),
+  Pressable: ({ children, accessibilityLabel, onPress, testID }: any) => el('button', { 'aria-label': accessibilityLabel, onClick: onPress, 'data-testid': testID }, typeof children === 'function' ? children({ pressed: false }) : children),
   View: ({ children, testID, accessibilityRole, accessibilityLabel, accessibilityState }: any) => el('div', {
     'data-testid': testID, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-busy': accessibilityState?.busy,
   }, children),
@@ -34,6 +36,7 @@ beforeEach(() => {
   node = document.createElement('div');
   root = createRoot(node);
   motion.reduced = false;
+  dismissKeyboard.mockClear();
 });
 
 // Unit: partial search results still need an accessible loading signal until all
@@ -53,6 +56,35 @@ it.each([false, true, null])('keeps search progress visible with reduced motion=
   expect(node.querySelector('[role="progressbar"]')).toBeNull();
 });
 afterEach(async () => { await act(async () => root.unmount()); });
+
+// Unit: explicit search dismissal must also release the keyboard; clearing text
+// must keep search and active filters available. Existing rendering tests never
+// press the clear/close button. Minimal regression: clear one keyword, then close
+// the empty field through the production HomeSearchBar (mobile continuity UX).
+// Single-file validation: 3.26s Vitest, 87ms tests; no native timers or I/O.
+it('clears the query before closing search and dismissing the keyboard', async () => {
+  const props = {
+    autoFocus: false, filterActive: true, onChangeQuery: vi.fn(),
+    onDismiss: vi.fn(), onOpenFilter: vi.fn(), query: 'needle',
+  };
+  await act(async () => root.render(el(HomeSearchBar, props)));
+  const clearButton = node.querySelector<HTMLButtonElement>('[data-testid="home.searchClearButton"]')!;
+  expect(clearButton.getAttribute('aria-label')).toBe('devices.detail.search.clearA11y');
+  await act(async () => clearButton.click());
+  expect(props.onChangeQuery).toHaveBeenCalledExactlyOnceWith('');
+  expect(props.onDismiss).not.toHaveBeenCalled();
+  expect(dismissKeyboard).not.toHaveBeenCalled();
+
+  await act(async () => root.render(el(HomeSearchBar, { ...props, query: '' })));
+  expect(node.querySelector('[data-testid="filter-dot"]')).not.toBeNull();
+  const closeButton = node.querySelector<HTMLButtonElement>('[data-testid="home.searchClearButton"]')!;
+  expect(closeButton.getAttribute('aria-label')).toBe('devices.detail.search.closeInputA11y');
+  await act(async () => closeButton.click());
+  expect(props.onDismiss).toHaveBeenCalledOnce();
+  expect(dismissKeyboard).toHaveBeenCalledOnce();
+  expect(props.onChangeQuery).toHaveBeenCalledTimes(1);
+  expect(props.onOpenFilter).not.toHaveBeenCalled();
+});
 
 // Unit: a bounded/legacy response must not look complete after loading ends.
 it('discloses incomplete results after the search settles', async () => {
