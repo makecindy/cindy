@@ -17,6 +17,7 @@ interface Snapshot {
   teammatesViewMode: HomeTeammatesViewMode;
   showCollapsedTeammateAvatars: boolean;
   inboxShowCollapsedTeammateAvatars: boolean;
+  taskSuggestionFooterDismissed?: true;
 }
 const initial: Snapshot = {
   hydrated: false,
@@ -84,6 +85,7 @@ export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
   const setTeammatesViewMode = useCallback((teammatesViewMode: HomeTeammatesViewMode) => update({ teammatesViewMode }), [update]);
   const avatarKey = mode === 'inbox' ? 'inboxShowCollapsedTeammateAvatars' : 'showCollapsedTeammateAvatars';
   const setShowCollapsedTeammateAvatars = useCallback((enabled: boolean) => update({ [avatarKey]: enabled }), [avatarKey, update]);
+  const dismissTaskSuggestionFooter = useCallback(() => update({ taskSuggestionFooterDismissed: true }), [update]);
   return {
     ...snapshot,
     showCollapsedTeammateAvatars: snapshot[avatarKey],
@@ -92,6 +94,7 @@ export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
     setTeammatesCollapsed,
     setTeammatesViewMode,
     setShowCollapsedTeammateAvatars,
+    dismissTaskSuggestionFooter,
   };
 }
 

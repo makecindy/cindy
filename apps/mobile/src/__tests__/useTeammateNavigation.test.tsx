@@ -157,6 +157,26 @@ describe('header/home shared navigation', () => {
     expect(result.showCollapsedTeammateAvatars).toBe(true);
     expect(result.teammatesCollapsed).toBe(true);
   });
+  // Unit, #11396: verify the home hook saves the dismissal without losing main's teammate
+  // layout, and does not apply that account's choice to a different account.
+  it('saves the footer dismissal alongside teammate layout for the current account', async () => {
+    const originalUser = h.user;
+    await render();
+    await act(async () => result.setTeammatesViewMode('icons'));
+    await act(async () => result.dismissTaskSuggestionFooter());
+    expect(result.taskSuggestionFooterDismissed).toBe(true);
+    expect(await readHomeNavigationPreferences(result.owner)).toEqual({
+      teammatesViewMode: 'icons', taskSuggestionFooterDismissed: true,
+    });
+    h.user = { ...h.user, id: 'footer-other-account' };
+    await render();
+    expect(result.taskSuggestionFooterDismissed).toBeUndefined();
+    expect(result.teammatesViewMode).toBe('list');
+    h.user = originalUser;
+    await render();
+    expect(result.taskSuggestionFooterDismissed).toBe(true);
+    expect(result.teammatesViewMode).toBe('icons');
+  });
   // Unit: a rejected storage read has no user override and must retain the original default.
   it('keeps avatars on without writing an override when reading preferences fails', async () => {
     h.get.mockRejectedValueOnce(new Error('storage unavailable'));
