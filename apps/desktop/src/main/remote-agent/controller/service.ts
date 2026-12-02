@@ -95,7 +95,7 @@ export interface DeviceAgentServiceDeps {
   /** 本机按真实工作目录生成的插件花名册段(与本机任务同一份 formatter 与过滤)。 */
   ghostRosterPrompt?(workingDir: string): string;
   /** 本机的 Cindy 托管 Skill(内置与插件带的，与本机任务同一来源)：对方 Agent 用它们，不用对方自己的。 */
-  managedSkills?: AgentDeps['getManagedSkills'];
+  managedSkills?(sessionId?: string): ReturnType<NonNullable<AgentDeps['getManagedSkills']>>;
   /** 本机停用的 Skill(与本机任务同一份偏好)。 */
   disabledSkillPaths?(kind: EngineKind): readonly string[] | Promise<readonly string[]>;
   captureKnownFileBefore(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string; targetPath: string }): Promise<void>;
@@ -129,6 +129,8 @@ export interface DeviceAgentServiceDeps {
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   /** 远程执行器（cindy_exec）工作类后台命令自然退出时的自动续跑通道（动态读取，兼容延迟注册）。 */
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
+  /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
+  backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   logger: Logger;
 }
 
@@ -866,6 +868,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               },
               cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
             },
+            ...(deps.backgroundCommandWork
+              ? {
+                  backgroundCommandWork: (sid: string, reporterId: string, working: boolean) =>
+                    deps.backgroundCommandWork?.(sid, reporterId, working),
+                }
+              : {}),
           }
         : {}),
       invoke: poller.invoke,
@@ -950,8 +958,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         let managedSkills: LocalManagedSkill[] | undefined;
         if (deps.managedSkills) {
           try {
+            const taskId = opts.botRuntimeProfile || opts.remoteHostId || opts.reviewMode || opts[LOCAL_AGENT_CLIENT] ? undefined : sessionId;
             managedSkills = resolveAllowedManagedSkills(
-              await deps.managedSkills(),
+              await deps.managedSkills(taskId),
               snapshotManagedSkillGrants(isolatedBot?.skillPolicy),
               disabledSkillPaths,
             ).flatMap((skill) => skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []);
