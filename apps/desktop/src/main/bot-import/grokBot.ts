@@ -8,7 +8,7 @@ import { parse as parseToml } from 'smol-toml';
 import { parseRoutineInput, type RoutineInput, type RoutineTrigger } from '@cindy/maker-scheduler';
 import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
 import { normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
-import { isImportedCredentialField, urlCredentialValues } from './connectionCatalog.js';
+import { isImportedCredentialField, isWebhookCapabilityUrl, urlCredentialValues } from './connectionCatalog.js';
 import { captureImportReads, createImportBudget, fingerprint, readImportFile, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
 import {
   CompanionImportError,
@@ -179,6 +179,10 @@ function entryId(prefix: string, seed: unknown): string {
 }
 
 function grokCredentialField(name: string, value: unknown): boolean {
+  return name.split('.').some(part => grokCredentialSegment(part, value));
+}
+
+function grokCredentialSegment(name: string, value: unknown): boolean {
   // A model's numeric token budget is not a token. Apply this exception only
   // to the exact setting and a numeric value, not to arbitrary credential data.
   if (/^(?:min|max)[_-]?(?:(?:input|output|completion|new|context)[_-]?)?tokens$/i.test(name)
@@ -191,10 +195,10 @@ function assertNoResourceUrlCredentials(text: string): void {
   for (const [candidate] of text.matchAll(/https?:\/\/[^\s<>"'`\\]+/gi)) {
     let url: URL;
     try { url = new URL(candidate); } catch { continue; }
-    if (url.username || url.password) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
+    if (url.username || url.password || isWebhookCapabilityUrl(url)) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
     for (const params of [url.searchParams, new URLSearchParams(url.hash.slice(1))]) {
       for (const [key, value] of params) {
-        if (grokCredentialField(key, value)) assertPlaceholderSecret(value);
+        if (grokCredentialField(key, value) || /^(?:(?:x-amz-|x-goog-)?signature|sig)$/i.test(key)) assertPlaceholderSecret(value);
       }
     }
   }
@@ -306,6 +310,32 @@ function decodeGrokText(bytes: Buffer, required: boolean) {
   }
 }
 
+/** Java-properties continuation, escaping and separators are applied before
+ * validating key segments and decoded values. Comments are never continued. */
+function* propertyAssignments(text: string): Iterable<[string, string]> {
+  const parts: string[] = [];
+  const decode = (input: string) => input.replace(/\\(?:u([0-9a-fA-F]{4})|(.))/g, (_, hex: string | undefined, char: string | undefined) => {
+    if (hex) return String.fromCharCode(Number.parseInt(hex, 16));
+    if (char === 'u') throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    return char === 't' ? '\t' : char === 'r' ? '\r' : char === 'n' ? '\n' : char === 'f' ? '\f' : char ?? '';
+  });
+  for (const [, physical] of text.matchAll(/([^\r\n]*)(?:\r\n|\r|\n|$)/g)) {
+    const line = physical.replace(/^[\t \f]+/, '');
+    if (!parts.length && (!line || /^[#!]/.test(line))) continue;
+    if ((line.match(/\\+$/)?.[0].length ?? 0) % 2) { parts.push(line.slice(0, -1)); continue; }
+    const logical = parts.length ? parts.join('') + line : line;
+    parts.length = 0;
+    const match = /^((?:\\.|[^\s:=\\])+)[\t \f]*(?:[=:][\t \f]*)?(.*)$/.exec(logical);
+    if (!match) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+    yield [decode(match[1]!), decode(match[2]!)];
+  }
+}
+
+function assertAssignment(key: string, value: string): void {
+  if (grokCredentialField(key, value)) assertPlaceholderSecret(value);
+  assertNoResourceUrlCredentials(value);
+}
+
 /** Validate then project every readable skill resource in its original encoding. */
 function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; text?: string } {
   const structured = /\.(?:json|ya?ml|toml)$/i.test(name);
@@ -329,10 +359,12 @@ function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; 
       if (error instanceof CompanionImportError) throw error;
       throw new CompanionImportError('SOURCE_EXPORT_INVALID');
     }
+  } else if (/\.properties$/i.test(name)) {
+    for (const [key, value] of propertyAssignments(content)) assertAssignment(key, value);
   } else if (assignments) {
-    for (const [, key, value] of content.matchAll(/^[\t ]*["']?([\w-]+)["']?[\t ]*[:=][\t ]*(.*)$/gm)) {
+    for (const [, key, value] of content.matchAll(/^[\t ]*["']?([\w.-]+)["']?[\t ]*[:=][\t ]*(.*)$/gm)) {
       const scalar = value.trim().replace(/^(['"])(.*)\1$/, '$2');
-      if (grokCredentialField(key, scalar)) assertPlaceholderSecret(scalar);
+      assertAssignment(key, scalar);
     }
   }
   const sanitized = sanitizeGrokBotText(text);

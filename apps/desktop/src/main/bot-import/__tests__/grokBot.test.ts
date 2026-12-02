@@ -40,6 +40,26 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
       connectors: [{ name: 'Reports', url, notes: `Saved notes: ${url}` }],
     }))).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
   });
+
+  // Unit, PR #14873: the attachment entry point validates the complete keys
+  // and URL semantics before copying original bytes. Query-only tests cannot
+  // detect path authorization, and simple keys cannot detect properties aliases.
+  it('validates full properties keys and webhook capabilities before retaining skill files', async () => {
+    const zip = new JSZip();
+    zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
+    zip.file('report/SKILL.md', '# Report');
+    const parse = async () => parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    for (const config of ['service.api_key=fixture-value', 'service.api_\\u006bey fixture-value',
+      'service.api_\\\n  key : fixture-value']) {
+      zip.file('report/config.properties', config);
+      await expect(parse()).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    }
+    zip.file('report/config.properties', 'service.api_key=<placeholder>\nservice.maxTokens=2048');
+    zip.file('report/link.json', JSON.stringify({ webhook_url: 'https://hooks.slack.com/services/fixture-path' }));
+    await expect(parse()).rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    zip.file('report/link.json', JSON.stringify({ url: 'https://example.test/webhooks/overview' }));
+    expect((await parse())[0]?.skills[0]?.files).toHaveLength(3);
+  });
   // Unit, PR #14873: inspectGrokBotSource must preserve valid JSON text,
   // preview every record and give each imported Skill its own target directory.
   // The existing small export only exercises distinct names and repaired JSON.
