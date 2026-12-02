@@ -353,7 +353,7 @@ export function parseMobileMarkdownDocument(
   let referenceBlockComment = false;
   let containerParagraphEnd = -1;
   let listHtmlIndent: number | undefined;
-  let listQuoteSeed: { content: string; column: number; ownsBlockComment: boolean; hasLiteral: boolean } | undefined;
+  let listQuoteSeed: { content: string; column: number; ownsBlockComment: boolean; hasLiteral: boolean; closedChild: boolean } | undefined;
   let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
   let codeReferenceListColumn: number | undefined;
   let listReferenceCodeColumn: number | undefined;
@@ -746,6 +746,9 @@ export function parseMobileMarkdownDocument(
       inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
     }
     const closesLiteralHtml = (wasBlockComment && !inHtmlComment) || rawHtmlEnd?.test(line) === true;
+    if (closesLiteralHtml && listHtmlIndent !== undefined) {
+      closedListChild = { nextLine: index + 1, column: listHtmlIndent };
+    }
     const htmlLimit = referenceHtmlBlock ? 0 : Infinity;
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.
@@ -875,6 +878,19 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
+    // The legacy renderer may treat a spaced thematic break as a list item.
+    // Keep that rendering, but do not let it replace the reference owner.
+    let thematicListOwner: number | undefined;
+    if (hasReferenceContext && !isIndentedReferenceCodeLine && !lineStartsInComment
+      && !inHtmlComment && !insideReferenceHtml && !referenceHtmlEnd && !referenceHtmlBlock
+      && /^[\t ]*[-*_]/.test(line)) {
+      const indent = leadingIndentColumns(line);
+      const owner = referenceListColumns.filter(column => column <= indent && indent - column <= 3).at(-1);
+      if (owner !== undefined && REFERENCE_THEMATIC_BREAK.test(stripReferenceListIndent(line, owner) ?? '')) {
+        thematicListOwner = owner;
+        closedListChild = { nextLine: index + 1, column: owner };
+      }
+    }
     const list = !isIndentedReferenceCodeLine && line.match(/^(\s*)([-*]|\d+[.)])\s+(.+)$/);
     if (list) {
       flushParagraph(index);
@@ -888,14 +904,16 @@ export function parseMobileMarkdownDocument(
       const paddedColumn = leadingIndentColumns(padding[0].replace(/\S/g, ' '));
       const markerColumn = leadingIndentColumns(padding[0].slice(0, -padding[2].length).replace(/\S/g, ' '));
       const contentColumn = paddedColumn - markerColumn > 4 ? markerColumn + 1 : paddedColumn;
-      while (referenceListColumns.length && referenceListColumns.at(-1)! > indent) referenceListColumns.pop();
-      if (!endsAtReferenceBlock) referenceListColumns.push(contentColumn);
+      if (thematicListOwner === undefined) {
+        while (referenceListColumns.length && referenceListColumns.at(-1)! > indent) referenceListColumns.pop();
+        if (!endsAtReferenceBlock) referenceListColumns.push(contentColumn);
+      }
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
       const itemText = task ? task[2] : list[3];
       // Markup starting in the marker's content owns the indented body.
       // Keep the existing item renderer and only exclude reference syntax.
-      const canOpenListLiteral = hasReferenceContext && !endsAtReferenceBlock && !lineStartsInComment && !referenceHtmlEnd
+      const canOpenListLiteral = hasReferenceContext && thematicListOwner === undefined && !endsAtReferenceBlock && !lineStartsInComment && !referenceHtmlEnd
         && !insideReferenceHtml && !referenceHtmlBlock;
       let opensListCode = canOpenListLiteral && paddedColumn - markerColumn > 4;
       let literalContent = list[3];
@@ -912,7 +930,7 @@ export function parseMobileMarkdownDocument(
               hasLiteral = spans.length > 0;
             }
             // Even plain prose can prevent an indented continuation from opening code.
-            listQuoteSeed = { content: seed, column: literalColumn, ownsBlockComment, hasLiteral };
+            listQuoteSeed = { content: seed, column: literalColumn, ownsBlockComment, hasLiteral, closedChild: isReferenceBlockBoundary(seed, false) };
             break;
           }
           const nested = readReferenceListPrefix(literalContent);
@@ -931,7 +949,7 @@ export function parseMobileMarkdownDocument(
       const listRawEnd = opensListComment ? /-->/ : canOpenListMarkup ? referenceRawHtmlEnd(literalContent) : undefined;
       const listRawClosesHere = listRawEnd?.test(literalContent);
       // A closed marker-line child cannot have a lazy paragraph continuation.
-      if (canOpenListMarkup && !listQuoteSeed && (listRawClosesHere || isReferenceBlockBoundary(literalContent, false))) {
+      if (canOpenListMarkup && (listQuoteSeed ? listQuoteSeed.closedChild : listRawClosesHere || isReferenceBlockBoundary(literalContent, false))) {
         closedListChild = { nextLine: index + 1, column: literalColumn };
       }
       // Container-owned comments must not also live in the document's inline
@@ -948,7 +966,9 @@ export function parseMobileMarkdownDocument(
       if (opensListHtml) referenceHtmlBlock = true;
       if ((listRawEnd && referenceHtmlEnd === listRawEnd) || opensListHtml) listHtmlIndent = literalColumn;
       const opensListLiteral = Boolean(opensListCode || listRawEnd || opensListHtml || listReferenceFence || itemMath || listQuoteSeed?.hasLiteral);
-      if (!endsAtReferenceBlock && !opensListLiteral) rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
+      if (!endsAtReferenceBlock && !opensListLiteral && closedListChild?.nextLine !== index + 1) {
+        rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
+      }
       pushBlock({
         type: 'list_item',
         key: `li:${lineNumber(index)}:${blockNumber()}`,
