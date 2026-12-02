@@ -33,6 +33,7 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../../shared/sidebarTabWindow.js';
 import { registerSidebarTabWindowIpc } from '../ipc.js';
 import type { SidebarTabWindowsController } from '../controller.js';
@@ -60,6 +61,7 @@ function makeController() {
     getAssignment: vi.fn(() => null),
     markRendererReady: vi.fn(),
     markPresentationReady: vi.fn(),
+    markTeardownDone: vi.fn(),
     slotForSender: vi.fn<(sender: unknown) => { assignment: { tabs: { tabId: string }[] } } | null>(
       () => null,
     ),
@@ -239,5 +241,10 @@ describe('sidebar-tab-window IPC', () => {
     expect(controller.adoptTab).not.toHaveBeenCalled();
     await call(adopt, { sender: otherSender }, { tabId: 'tab-n', sessionId: null });
     expect(controller.adoptTab).toHaveBeenCalledWith(otherSender, 'tab-n', null, null);
+
+    // teardown-done 回执透传真实 sender 给 controller.markTeardownDone。
+    const teardownDone = handlers().get(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL)!;
+    await call(teardownDone, { sender: otherSender });
+    expect(controller.markTeardownDone).toHaveBeenCalledWith(otherSender);
   });
 });

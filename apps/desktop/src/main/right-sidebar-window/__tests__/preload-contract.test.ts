@@ -261,7 +261,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));

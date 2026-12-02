@@ -1635,6 +1635,15 @@ interface ElectronAPI {
           mimeType: string;
         }
     >;
+    /** 同一插件实例单活 webview 许可:创建 `<webview>` 前先申请,卸载时先 remove() 再释放。 */
+    acquirePanelSlot?: (
+      instanceKey: string,
+      requestId?: string,
+    ) => Promise<{ acquired: boolean; token: string | null }>;
+    releasePanelSlot?: (
+      instanceKey: string,
+      token: string,
+    ) => Promise<{ released: boolean }>;
     /** 意识聊天卡片更新推送(卡槽③):card-update 过闸后带净化 html 全量推,
      *  ghostCardStore 消费;toolUseId 仅 claude 路径有(codex 为 null,
      *  renderer 走同 ghost 启发式锚定)。 */
@@ -2369,6 +2378,8 @@ interface ElectronAPI {
       request: import('../shared/sidebarTabWindow').SidebarTabWindowAdoptRequest,
     ) => Promise<void>;
     onCloseRequested?: (cb: () => void) => () => void;
+    onTeardown?: (cb: () => void) => () => void;
+    teardownDone?: () => Promise<void>;
     onVisibilityChanged?: (cb: (payload: { visible: boolean }) => void) => () => void;
     onLocaleChanged?: (
       cb: (locale: import('../shared/locale').SupportedLocale) => void,

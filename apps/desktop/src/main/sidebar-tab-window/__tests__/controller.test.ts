@@ -22,6 +22,7 @@ import type {
 import {
   SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
   SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL,
   SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL,
 } from '../../../shared/sidebarTabWindow.js';
 import {
@@ -107,23 +108,38 @@ function makeHarness(extra: Partial<SidebarTabWindowsControllerDeps> = {}) {
   const broadcasts: SidebarTabWindowsState[] = [];
   const sends: Array<{ winId: number; channel: string; payload: unknown }> = [];
   const returned: SidebarTabReturnedPayload[] = [];
+  const events: string[] = [];
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const deps: SidebarTabWindowsControllerDeps = {
     createWindow: () => {
       const win = fakeWindow();
+      const origClose = win.close;
+      win.close = vi.fn(() => {
+        events.push(`close:${win.webContents.id}`);
+        origClose();
+      });
+      const origDestroy = win.destroy;
+      win.destroy = vi.fn(() => {
+        events.push(`destroy:${win.webContents.id}`);
+        origDestroy();
+      });
       created.push(win);
       return win as unknown as BrowserWindow;
     },
     broadcastState: (state) => {
+      events.push('broadcast');
       broadcasts.push(state);
     },
     sendToWindow: (win, channel, payload) => {
-      sends.push({ winId: (win as unknown as FakeWindow).webContents.id, channel, payload });
+      const winId = (win as unknown as FakeWindow).webContents.id;
+      events.push(`send:${channel}:${winId}`);
+      sends.push({ winId, channel, payload });
     },
     notifyTabReturned: (payload) => {
       returned.push(payload);
     },
     isQuitting: () => quitting,
-    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    log,
     ...extra,
   };
   const controller = new SidebarTabWindowsController(deps);
@@ -133,6 +149,8 @@ function makeHarness(extra: Partial<SidebarTabWindowsControllerDeps> = {}) {
     broadcasts,
     sends,
     returned,
+    events,
+    log,
     setQuitting: (value: boolean) => {
       quitting = value;
     },
@@ -240,7 +258,7 @@ describe('SidebarTabWindowsController', () => {
     expect(win.show).not.toHaveBeenCalled();
   });
 
-  it('returns the tab to the sidebar with its snapshot on merge-back and destroys the window', () => {
+  it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));
     const win = h.created[0];
@@ -251,13 +269,36 @@ describe('SidebarTabWindowsController', () => {
       sessionId: 's1',
       tab: { id: 'tab-a', kind: 'web-browser', state: { url: 'x' } },
     };
+    h.events.length = 0;
     h.controller.mergeBack(h.wc(win), 'tab-a', snapshot);
-    expect(win.destroy).toHaveBeenCalledOnce();
+    // 合并回主窗先发 TEARDOWN 等独立窗卸载面板,不直接 destroy 也不提前 close。
+    expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL)).toHaveLength(1);
+    expect(win.close).not.toHaveBeenCalled();
+    expect(win.destroy).not.toHaveBeenCalled();
     expect(h.returned).toEqual([{ sessionId: 's1', tabId: 'tab-a', snapshot, reason: 'merge' }]);
     expect(h.broadcasts.at(-1)).toEqual({});
     expect(h.controller.getWebContentsForTab('tab-a')).toBeNull();
-    // 未知 sender 的 merge-back 被忽略。
+    // 未知 sender 的 merge-back / teardown-done 均被忽略。
     h.controller.mergeBack({} as WebContents, 'tab-a', null);
+    h.controller.markTeardownDone({} as WebContents);
+    expect(h.returned).toHaveLength(1);
+    expect(win.close).not.toHaveBeenCalled();
+
+    // 独立窗回执 teardown-done 后正常 win.close(),绝不走 destroy()。
+    h.controller.markTeardownDone(h.wc(win));
+    expect(win.close).toHaveBeenCalledOnce();
+    expect(win.destroy).not.toHaveBeenCalled();
+    expect(win.isDestroyed()).toBe(true);
+    const teardownIdx = h.events.indexOf(
+      `send:${SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL}:${win.webContents.id}`,
+    );
+    const closeIdx = h.events.indexOf(`close:${win.webContents.id}`);
+    expect(teardownIdx).toBeGreaterThanOrEqual(0);
+    expect(closeIdx).toBeGreaterThan(teardownIdx);
+    // 正常关闭后推进超 1.5s 不再触发超时 destroy 或 warn,也不重复发 crash 交回通知。
+    vi.advanceTimersByTime(5_000);
+    expect(win.destroy).not.toHaveBeenCalled();
+    expect(h.log.warn).not.toHaveBeenCalled();
     expect(h.returned).toHaveLength(1);
   });
 
@@ -285,8 +326,13 @@ describe('SidebarTabWindowsController', () => {
 
     // renderer 关掉页签后请求销毁:不交回页签,只告知主窗「已被关掉」(reason closed),
     // 主窗据此丢掉自己缓存里的副本(不可持久化会话没有数据库广播可依赖)。
+    // 活着的 renderer 走优雅拆卸后再 close。
     h.controller.closeForTab('tab-a');
-    expect(win.destroy).toHaveBeenCalledOnce();
+    expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL)).toHaveLength(1);
+    expect(win.destroy).not.toHaveBeenCalled();
+    h.controller.markTeardownDone(h.wc(win));
+    expect(win.isDestroyed()).toBe(true);
+    expect(win.destroy).not.toHaveBeenCalled();
     expect(h.returned).toEqual([
       { sessionId: 's1', tabId: 'tab-a', snapshot: null, reason: 'closed' },
     ]);
@@ -631,5 +677,101 @@ describe('SidebarTabWindowsController', () => {
     expect(h.returned).toHaveLength(0);
     h.controller.open(request('tab-b'));
     expect(h.created).toHaveLength(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:controller.open(预热新窗与搬进已有窗口两条路径)与 adoptTab;
+  //   可观察的是 broadcastState 严格先于 sendToWindow(SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL)。
+  // - Bug / 规则依据:makecindy/cindy#14942(先广播让主窗卸载旧页签,再向独立窗下发指派,
+  //   避免拆窗/搬窗时同一插件实例的新旧 <webview> 并存)。
+  // - 现有覆盖缺口:此前用例只检查最终状态与指派内容,不检查 broadcast 与 deliverAssignment 先后顺序。
+  // - 最小失败输入:预热 spare 后 open(tab-a),以及搬入已有窗口 open(tab-b, targetWindowId)。
+  // - tier:unit(mock deps,记录事件顺序)。
+  it('broadcasts state before delivering assignment on pop-out, move-in, and adopt', () => {
+    const h = makeHarness();
+    h.controller.prewarm();
+    const spare = h.created[0];
+    h.controller.markRendererReady(h.wc(spare));
+
+    // 1) 消费预热 spare 新开窗口:broadcast 必须严格先于 ASSIGNED。
+    h.events.length = 0;
+    h.controller.open(request('tab-a'));
+    const openBroadcast = h.events.indexOf('broadcast');
+    const openAssign = h.events.indexOf(
+      `send:${SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL}:${spare.webContents.id}`,
+    );
+    expect(openBroadcast).toBeGreaterThanOrEqual(0);
+    expect(openAssign).toBeGreaterThan(openBroadcast);
+
+    h.controller.markPresentationReady(h.wc(spare));
+
+    // 2) 搬进已有窗口分支(targetWindowId):broadcast 同样必须严格先于 ASSIGNED。
+    h.events.length = 0;
+    h.controller.open({ ...request('tab-b'), targetWindowId: 'w1' });
+    const moveBroadcast = h.events.indexOf('broadcast');
+    const moveAssign = h.events.indexOf(
+      `send:${SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL}:${spare.webContents.id}`,
+    );
+    expect(moveBroadcast).toBeGreaterThanOrEqual(0);
+    expect(moveAssign).toBeGreaterThan(moveBroadcast);
+
+    // 3) 独立窗收编页签(adoptTab):broadcast 同样先于 ASSIGNED。
+    h.events.length = 0;
+    h.controller.adoptTab(h.wc(spare), 'tab-c', 's1');
+    const adoptBroadcast = h.events.indexOf('broadcast');
+    const adoptAssign = h.events.indexOf(
+      `send:${SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL}:${spare.webContents.id}`,
+    );
+    expect(adoptBroadcast).toBeGreaterThanOrEqual(0);
+    expect(adoptAssign).toBeGreaterThan(adoptBroadcast);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:mergeBack / returnGlobalTab 在 1.5s 未收到 teardown-done 时退回
+  //   destroy() 并记 warn;destroyAllWindows(应用退出路径)仍直接 destroy() 且清理拆卸中窗口。
+  // - Bug / 规则依据:makecindy/cindy#14942(1.5s 超时兜底防止挂死窗口泄漏;destroyAllWindows
+  //   应用退出路径保持不变)。
+  // - 现有覆盖缺口:此前 mergeBack 直接同步 destroy(),没有超时兜底与拆卸中退出路径。
+  // - 最小失败输入:mergeBack 后不发 teardown-done 并推进 1500ms;以及拆卸途中调用 destroyAllWindows。
+  // - tier:unit(mock deps + fake timers)。
+  it('falls back to destroy with warn if teardown times out after 1.5s, and keeps direct destroy on destroyAllWindows', () => {
+    const h = makeHarness();
+    h.controller.open(request('tab-a'));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+
+    h.controller.mergeBack(h.wc(win), 'tab-a', null);
+    expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL)).toHaveLength(1);
+    expect(win.close).not.toHaveBeenCalled();
+    expect(win.destroy).not.toHaveBeenCalled();
+
+    // 1499ms 时仍在等回执。
+    vi.advanceTimersByTime(1_499);
+    expect(win.destroy).not.toHaveBeenCalled();
+    expect(h.log.warn).not.toHaveBeenCalled();
+
+    // 到达 1500ms 退回 destroy() 并记 warn。
+    vi.advanceTimersByTime(1);
+    expect(win.destroy).toHaveBeenCalledOnce();
+    expect(win.close).not.toHaveBeenCalled();
+    expect(h.log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('teardown timed out'),
+      expect.objectContaining({ windowId: 'w1', reason: 'merge-back', timeoutMs: 1_500 }),
+    );
+
+    // 拆卸中遇到应用退出(destroyAllWindows):直接 destroy() 不再等待 1.5s。
+    h.controller.open(request('tab-g', null));
+    const win2 = h.created[1];
+    h.controller.markRendererReady(h.wc(win2));
+    h.controller.markPresentationReady(h.wc(win2));
+    expect(h.controller.returnGlobalTab('tab-g')).toBe(true);
+    expect(win2.isDestroyed()).toBe(false);
+    h.log.warn.mockClear();
+    h.controller.destroyAllWindows();
+    expect(win2.destroy).toHaveBeenCalledOnce();
+    expect(win2.isDestroyed()).toBe(true);
+    vi.advanceTimersByTime(5_000);
+    expect(h.log.warn).not.toHaveBeenCalled();
   });
 });

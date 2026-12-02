@@ -13,13 +13,14 @@
 
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+import { GhostPanelGuestRegistry } from '../../../main/cindy-brain/ghostPanelGuestRegistry';
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { GhostWebviewBody } from '../ghostPanelBody';
@@ -98,5 +99,121 @@ describe('GhostWebviewBody 创建 / 销毁日志', () => {
     expect(raw).not.toContain('secret-session-id');
     expect(raw).not.toContain('session=');
     expect(raw).not.toContain('.html');
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果:GhostWebviewBody 挂接 ghosts.acquirePanelSlot / releasePanelSlot 单活许可;
+//   可观察的是 acquire 完成前 DOM 中不创建 `<webview>`、卸载时先 webview.remove() 再调用 release、
+//   同一插件实例的两个面板严格串行且永不并存、等待期卸载正确取消不泄漏许可。
+// - Bug / 规则依据:makecindy/cindy#14942(同一插件实例只活一个 webview;拆窗/合窗与 #14822
+//   前台恢复收起展开路径共享单活许可串行保护)。
+// - 现有覆盖缺口:此前 GhostWebviewBody 同步直接创建 `<webview>`,无许可握手与取消测试。
+// - 最小失败输入:挂起 acquirePanelSlot 后断言无 webview;双实例共享 GhostPanelGuestRegistry;
+//   acquire 未完成时直接 unmount。
+// - tier:unit(jsdom + 真实内存 GhostPanelGuestRegistry,无真实等待)。
+describe('GhostWebviewBody 单活许可序列化', () => {
+  it('waits for acquirePanelSlot before creating webview and removes webview before releasing on unmount', async () => {
+    let resolveAcquire!: (value: { acquired: boolean; token: string | null }) => void;
+    const acquirePanelSlot = vi.fn(
+      (_key: string, _requestId?: string) =>
+        new Promise<{ acquired: boolean; token: string | null }>((resolve) => {
+          resolveAcquire = resolve;
+        }),
+    );
+    let webviewConnectedAtRelease: boolean | null = null;
+    let mountedWebview: Element | null = null;
+    const releasePanelSlot = vi.fn(async (_key: string, _token: string) => {
+      webviewConnectedAtRelease = mountedWebview ? mountedWebview.isConnected : null;
+      return { released: true };
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: { acquirePanelSlot, releasePanelSlot },
+    };
+
+    const view = render(body('main-view.html'));
+    expect(acquirePanelSlot).toHaveBeenCalledOnce();
+    expect(acquirePanelSlot.mock.calls[0]?.[0]).toBe(instanceId);
+    // acquire 完成前绝不创建 <webview>。
+    expect(view.container.querySelector('webview')).toBeNull();
+
+    await act(async () => {
+      resolveAcquire({ acquired: true, token: 'gp-1' });
+    });
+    mountedWebview = view.container.querySelector('webview');
+    expect(mountedWebview).not.toBeNull();
+    expect(mountedWebview?.isConnected).toBe(true);
+
+    // 卸载时先 webview.remove() 再 releasePanelSlot。
+    view.unmount();
+    expect(releasePanelSlot).toHaveBeenCalledExactlyOnceWith(instanceId, 'gp-1');
+    expect(webviewConnectedAtRelease).toBe(false);
+  });
+
+  it('serializes two mounts for the same plugin instance via GhostPanelGuestRegistry without coexistence', async () => {
+    const registry = new GhostPanelGuestRegistry();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: {
+        acquirePanelSlot: (key: string, requestId?: string) =>
+          registry.acquire(key, { requestId, ownerId: 1 }),
+        releasePanelSlot: (key: string, token: string) =>
+          Promise.resolve({ released: registry.release(key, token, 1) }),
+      },
+    };
+
+    const first = render(body('main-view.html'));
+    await waitFor(() => expect(first.container.querySelector('webview')).not.toBeNull());
+
+    // 第二个面板挂载(如拆窗或前台恢复重建):旧面板未卸载前,新面板不创建 webview。
+    const second = render(body('main-view.html'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(second.container.querySelector('webview')).toBeNull();
+    expect(document.querySelectorAll('webview')).toHaveLength(1);
+
+    // 旧面板卸载释放许可后,新面板立即接管并创建唯一 webview。
+    first.unmount();
+    await waitFor(() => expect(second.container.querySelector('webview')).not.toBeNull());
+    expect(document.querySelectorAll('webview')).toHaveLength(1);
+
+    second.unmount();
+    expect(registry.activeToken(instanceId)).toBeNull();
+    registry.dispose();
+  });
+
+  it('cancels a pending acquire on unmount without creating a webview or leaking the permit', async () => {
+    let resolveAcquire!: (value: { acquired: boolean; token: string | null }) => void;
+    const acquirePanelSlot = vi.fn(
+      (_key: string, _requestId?: string) =>
+        new Promise<{ acquired: boolean; token: string | null }>((resolve) => {
+          resolveAcquire = resolve;
+        }),
+    );
+    const releasePanelSlot = vi.fn(async (_key: string, _token: string) => ({ released: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: { acquirePanelSlot, releasePanelSlot },
+    };
+
+    const view = render(body('main-view.html'));
+    const requestId = acquirePanelSlot.mock.calls[0]?.[1] as string;
+    expect(typeof requestId).toBe('string');
+    expect(view.container.querySelector('webview')).toBeNull();
+
+    // 在 acquire 返回前卸载:按 requestId 取消排队,不写 webview 创建/销毁日志。
+    view.unmount();
+    expect(releasePanelSlot).toHaveBeenCalledWith(instanceId, requestId);
+    expect(webviewLogs()).toEqual([]);
+
+    // 即使竞态下 main 已签发 token 才返回,也绝不建 webview,并补释该 token 防止泄漏。
+    await act(async () => {
+      resolveAcquire({ acquired: true, token: 'gp-race' });
+    });
+    expect(document.querySelectorAll('webview')).toHaveLength(0);
+    expect(releasePanelSlot).toHaveBeenCalledWith(instanceId, 'gp-race');
+    expect(webviewLogs()).toEqual([]);
   });
 });
