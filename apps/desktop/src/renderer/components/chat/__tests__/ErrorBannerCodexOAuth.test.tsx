@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -404,11 +404,42 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ['[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic', 'limited'],
     ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', 'loginRequired'],
     ['The task subscription account requires login or quota reset', 'legacy'],
+    // #14170 review: a plugin engine refusing session/new until it signs in carries only this text.
+    ['The agent needs you to sign in before it can start a session', 'loginRequired'],
   ])('localizes subscription startup failure %s', (message, key) => {
     const error = `LAZY_CREATE_FAILED: ${message}`;
     render(<ErrorBanner error={error} retryText="original" onRetry={vi.fn()} agentKind="cc" />);
     expect(screen.getByText(`chat.subscriptionAccountError.${key}`)).toBeTruthy();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  // Unit (jsdom), 2026-11-30 user report: an Antigravity task that fails because its account is
+  // signed out only said "sign in again on the computer running the task" with no way to get there.
+  // Local plugin-engine sign-in failures open that engine's accounts in Model Providers; verification,
+  // remote/shared tasks and built-in providers keep their own guidance and get no sign-in button.
+  const engineProvider = 'acp-plugin:ghost-1:agy~ab12cd34';
+  it.each([
+    ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
+    ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
+    ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
+    ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
+    ['remote task', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, 'other-computer', false],
+    ['built-in provider', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, 'anthropic', undefined, false],
+  ] as const)('plugin engine sign-in action for %s', (_case, error, reason, providerId, agentDeviceId, offered) => {
+    function Where() {
+      const location = useLocation();
+      return <span data-testid="where">{location.pathname + location.search}</span>;
+    }
+    render(<MemoryRouter><ErrorBanner error={error} errorReason={reason} providerId={providerId}
+      agentDeviceId={agentDeviceId} onRetry={vi.fn()} retryText="original" /><Where /></MemoryRouter>);
+    const action = screen.queryByRole('button', { name: 'chat.errorBanner.pluginEngineSignIn' });
+    if (!offered) {
+      expect(action).toBeNull();
+      return;
+    }
+    fireEvent.click(action!);
+    expect(screen.getByTestId('where').textContent)
+      .toBe('/settings?tab=providers&pluginEngine=ghost-1%3Aagy%7Eab12cd34');
   });
 
   it('localizes the Codex resume preflight marker without exposing the host envelope', () => {
@@ -424,30 +455,31 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   // #10301, unit: 系统里的 Codex 已登录,但 Windows 普通权限下建不出指向那份凭证的共享
   // 链接 —— 主侧把这个结论留成稳定 reason,界面必须把它翻成能执行的引导。落到兜底文案
   // 时用户只看到「回复未完成」,而重登解决不了链接权限。
-  it('explains an unreachable shared Codex login instead of the generic reply failure', async () => {
-    const error =
-      'LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable';
+  // #14012, unit: the same reconnect action must be reachable after a durable logout.
+  it.each([
+    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local'],
+    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser'],
+  ])('opens the expected Codex login for %s', async (reason, message, mode) => {
+    const error = `LAZY_CREATE_FAILED: codex not authenticated: ${reason}`;
     render(
       <MemoryRouter>
         <ErrorBanner error={error} retryText="retry this turn" onRetry={vi.fn()} agentKind="codex" />
       </MemoryRouter>,
     );
 
-    expect(screen.getByText('chat.errorBanner.codexSharedAuthLinkUnavailable')).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
     // 权限补齐后下一次 reconcile 就能建出链接,所以 Retry 必须留着。
     expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
-    // #10301 行动项 2:独立登录这条既有流程早就走得通,断的只是入口 —— 失败表面上必须
-    // 有一条路把用户带到那个入口,否则用户只能自己在设置里翻。入口是横幅里直接发起
-    // mode:'local' 独立登录的按钮(账号池下设置里那张卡走的是 mode:'browser',修不了
-    // 读 Cindy 自己 codex-home 的这个任务)。
     fireEvent.click(screen.getByRole('button', { name: 'chatgptAuthRecovery.relogin' }));
-    // 点的必须真的是独立登录:mode 'local' 才会把凭证写进 Cindy 自己的 codex-home。
+    // The login IPC defaults to browser OAuth when the mode is omitted.
     await waitFor(() =>
       expect(mocks.triggerLogin).toHaveBeenCalledWith(
         'codex',
-        expect.objectContaining({ mode: 'local' }),
+        mode === 'browser'
+          ? { ownerId: expect.any(String) }
+          : { ownerId: expect.any(String), mode },
       ),
     );
   });
@@ -1245,7 +1277,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       />,
     );
 
-    expect(screen.getByText('logic.errors.turnFailed')).toBeTruthy();
+    expect(screen.getByText('logic.errors.sessionInterrupted')).toBeTruthy();
     expect(
       screen.queryByText('Session event loop stopped unexpectedly without a terminal event'),
     ).toBeNull();

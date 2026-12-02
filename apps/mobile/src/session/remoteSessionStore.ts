@@ -1,4 +1,5 @@
 import { isTeammateTask } from './teammateTaskSource';
+import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
@@ -1450,10 +1451,51 @@ const mergedSessionById = new Map<string, RemoteSession>();
 // List-only projection. Detail consumers keep reading mergedSessions, including
 // live usage. Usage pushes must not rebuild Home's grouping/localization tree.
 let homeSessions: RemoteSession[] = [];
-const SESSION_USAGE_FIELDS = new Set(['totalMoney', 'totalCostUsd', 'totalCostUsdIsApproximate', 'totalTokenUsage']);
-// These fields cannot change shard ownership, visibility or retention. Timestamps
-// still update this task's live-row anchor; titles still reconcile local previews.
-const SESSION_METADATA_FIELDS = new Set([...SESSION_USAGE_FIELDS, 'title', 'updatedAt', 'userSendAt']);
+const SESSION_USAGE_FIELDS = new Set([
+  'totalMoney',
+  'totalCostUsd',
+  'totalCostUsdIsApproximate',
+  'totalTokenUsage',
+  'contextTokens',
+  'contextWindow',
+]);
+// These fields cannot change shard ownership, visibility, retention, or unpin reseed.
+// Updating only the patched session avoids rebuilding the full merged list across all hosts.
+const SESSION_METADATA_FIELDS = new Set([
+  ...SESSION_USAGE_FIELDS,
+  'title',
+  'updatedAt',
+  'userSendAt',
+  'preview',
+  'summary',
+  'lastActivityAt',
+  'activeTurnStartedAt',
+  'interruptedTurnStartedAt',
+  'lastTurnEndedAt',
+  'clearedAt',
+  'sdkSessionId',
+  '_count',
+  'model',
+  'providerId',
+  'effort',
+  'permissionMode',
+  'fastMode',
+  'planModeEnabled',
+  'runtimeGeneration',
+  'runtimeBaseline',
+  'runtimeEffective',
+  'runtimePending',
+  'agentSwitchIntent',
+  'pluginEngineSwitchIntent',
+  'modelGroupBinding',
+  'snoozedUntil',
+  'snoozedAt',
+  'imAttached',
+  'tags',
+  'hasDraft',
+  'hasPausedQueue',
+  'composerDraft',
+]);
 const homeSessionProjectionCache = new Map<string, {
   source: RemoteSession;
   intent: OfflineInboxIntent | undefined;
@@ -1476,6 +1518,8 @@ function reconcileHomeSessions(): void {
     delete projected.totalCostUsd;
     delete projected.totalCostUsdIsApproximate;
     delete projected.totalTokenUsage;
+    delete projected.contextTokens;
+    delete projected.contextWindow;
     projected = projectSessionWithOfflineInboxIntent(projected, intent);
     const stableProjected = cached && remoteSessionEqual(cached.projected, projected)
       ? cached.projected
@@ -1503,6 +1547,11 @@ let storeVersion = 0;
 // same device twice in one turn.
 let emitBatchDepth = 0;
 let emitBatchPending = false;
+// A running task pushes `sessions:activity` for every step (about once a second per task, in
+// bursts when several run). Its state is written at once; subscribers are told within this
+// window, or sooner when anything else emits. Phase changes that need the user still emit now.
+const RUNNING_ACTIVITY_EMIT_WINDOW_MS = 200;
+let runningActivityEmitTimer: ReturnType<typeof setTimeout> | null = null;
 
 type LiveRowCreatedAtAnchor = {
   createdAt: string | undefined;
@@ -1591,6 +1640,10 @@ let conversationSearchDeviceModels: readonly {
 }[] = [];
 
 function emitNow(): void {
+  if (runningActivityEmitTimer !== null) {
+    clearTimeout(runningActivityEmitTimer);
+    runningActivityEmitTimer = null;
+  }
   const notifyHomeStatus = homeStatusNotifyPending;
   const notifyAllMessagePreviews = notifyAllMessagePreviewsPending;
   const changedPreviewSessionIds = [...pendingMessagePreviewSessionIds];
@@ -1623,6 +1676,18 @@ function emit(): void {
     return;
   }
   emitNow();
+}
+
+function emitRunningActivitySoon(): void {
+  if (emitBatchDepth > 0) {
+    emitBatchPending = true;
+    return;
+  }
+  if (runningActivityEmitTimer !== null) return;
+  runningActivityEmitTimer = setTimeout(() => {
+    runningActivityEmitTimer = null;
+    emit();
+  }, RUNNING_ACTIVITY_EMIT_WINDOW_MS);
 }
 
 function batch<T>(work: () => T): T {
@@ -3788,13 +3853,19 @@ export const remoteSessionStore = {
             reconcileVisibleSessions();
             reconcileHomeSessions();
           }
-          bindPendingHostAnchorSendAt(sessionId, updated.userSendAt);
-          if (reanchorPendingLiveAssistantRows(sessionId,
-            updated.userSendAt ?? updated.updatedAt ?? updated.createdAt, { consumePending: false })) {
-            bumpMessageVersion();
+          if (Object.prototype.hasOwnProperty.call(patch, 'userSendAt')
+            || Object.prototype.hasOwnProperty.call(patch, 'updatedAt')) {
+            bindPendingHostAnchorSendAt(sessionId, updated.userSendAt);
+            if (reanchorPendingLiveAssistantRows(sessionId,
+              updated.userSendAt ?? updated.updatedAt ?? updated.createdAt, { consumePending: false })) {
+              bumpMessageVersion();
+            }
           }
         }
         emit();
+        if (turnEnded) {
+          for (const listener of sessionListRefreshListeners) listener(deviceId, sessionId);
+        }
         return;
       }
       shouldReseedAfterPatch = wasPinned && unpinned;
@@ -5152,7 +5223,9 @@ export const remoteSessionStore = {
         startedAt: null,
       }) || changed;
     }
-    if (changed) emit();
+    if (!changed) return;
+    if (phase === 'running') emitRunningActivitySoon();
+    else emit();
   },
 
   applyMakerEvent(
@@ -5588,6 +5661,10 @@ export const remoteSessionStore = {
   },
 
   clear(): void {
+    if (runningActivityEmitTimer !== null) {
+      clearTimeout(runningActivityEmitTimer);
+      runningActivityEmitTimer = null;
+    }
     clearAllInteractionDrafts();
     clearRemoteHistoryViews();
     deviceSessionListMutationEpochFloor = ++nextDeviceSessionListMutationEpoch;
@@ -5708,6 +5785,10 @@ export const remoteSessionStore = {
 
   getSessions(): RemoteSession[] {
     return mergedSessions;
+  },
+
+  getPluginSessionOnDevice(deviceId: string, sessionId: string): RemoteSession | undefined {
+    return shards.get(deviceId)?.sessions.find(session => session.id === sessionId && session.source === 'plugin-page');
   },
 
   getVisibleSessions(): RemoteSession[] {
@@ -6428,9 +6509,32 @@ export function useRemoteSessionTitles(ids: readonly string[]): Record<string, s
 /** A hidden child can be opened without making it an ordinary Home list row. */
 export function useRemoteSessionDetail(deviceId: string, sessionId: string): RemoteSession | null {
   const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
-    session.id === sessionId && session.deviceLinkDeviceId === deviceId) ?? null,
-  [deviceId, sessionId]);
+    session.id === sessionId && session.deviceLinkDeviceId === deviceId)
+    ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
   return usePausableRemoteSessionStoreSnapshot(read, read);
+}
+
+function linkedTaskStatus(sessionId: string, deviceId: string | undefined, session: RemoteSession | undefined): MobileLinkedTaskStatus | null {
+  if (session?.status === 'archived' || session?.status === 'deleted') return null;
+  const phase = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase;
+  const sameDevice = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources);
+  if (phase === 'needs-interaction' || (sameDevice && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
+  if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
+  if (phase === 'error' || (session && sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
+  return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
+}
+
+export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {
+  const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
+  const read = useCallback(() => {
+    const row = sessionId ? sessionById(sessionId) : undefined;
+    const session = !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+    const title = session?.title?.trim() || null;
+    const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
+    if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };
+    return snapshot.current;
+  }, [deviceId, sessionId, showStatus]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
 /** Home rows/actions do not consume usage; session details must use useRemoteSessions. */

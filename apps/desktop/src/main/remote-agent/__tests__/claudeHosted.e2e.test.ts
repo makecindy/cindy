@@ -63,6 +63,7 @@ import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/service';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner';
+import { terminalErrorText } from '../../im/shared/turnRetryNotice.js';
 import { createSchedulerQueueBridge, type SchedulerQueueBridge } from '../../maker-ipc/schedulerQueueBridge';
 import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks';
 import { MAKER_INVOKE } from '../../maker-ipc/channels';
@@ -827,7 +828,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const createUserMessage = createUserMessageDurableWrite({
       autoResumeBookkeeping: { registerPendingOutcome() {}, releasePendingOutcome() {} },
       silentStopAutoResumeGuard: { noteUserSend() {} },
-      interruptedTurnAutoResumeGuard: { noteUserSend() {} },
+      interruptedTurnAutoResumeGuard: { noteUserSend() {}, noteAutomaticTurn() {} },
       usageLimitAutoResume: { noteUserAction() {} },
       startFallbackTurn: vi.fn(),
       getProviderGroupService: () => service,
@@ -1114,6 +1115,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             },
           }, {
             shouldApplyExclusiveProviderRerouteLive: () => false,
+            terminalErrorText,
+            remotePiNotFoundHint: vi.fn(),
             createMessage: vi.fn(), rewindPersistedUserMessageAfterClear: vi.fn(),
             getSessionRowSnapshot, getSessionFsSnapshot: async () => ({ ...modes, planModeEnabled, workingDir: project, remoteHostId: null }),
             touchUserSendInDb: vi.fn(async () => {}), wireSessionToIpc: vi.fn(),

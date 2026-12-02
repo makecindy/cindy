@@ -8,6 +8,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   isPluginEngineProviderIdShape,
+  pluginLoginErrorKeys,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
 } from '../../shared/subscriptionAccounts.js';
@@ -32,6 +33,7 @@ import {
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionAccount,
   readSubscriptionSessionUsage,
+  readSubscriptionUsage,
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
@@ -44,8 +46,9 @@ const log = desktopMakerLogger.child('subscription-accounts');
 // Reasons the runtime raises on purpose. Anything else is logged by error type only: some read
 // paths parse credential files, whose parse errors may quote file contents.
 const KNOWN_FAILURE_REASONS = new Set([
+  ...pluginLoginErrorKeys.keys(),
   'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
-  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown',
+  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown', 'account_signed_in_elsewhere',
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
@@ -131,6 +134,24 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
     }
+    // Same-account cross-computer desensitized subscription usage projection.
+    // Sensitive fields (email, directory, account fingerprint, credentials) never leave this host.
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
+      if (context && !isOwnComputerContext(context))
+        throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
+      const value = raw as Record<string, unknown>;
+      const providerId = value.providerId;
+      if (
+        !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
+        || (providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(providerId)))
+      ) {
+        throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
+      }
+      const owner = activeOwnerScopeKey();
+      const result = await readSubscriptionUsage(providerId);
+      if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+      return result;
+    }
     if (raw && typeof raw === 'object' && 'action' in raw
       && (raw.action === 'discover-logins' || raw.action === 'attach-login' || raw.action === 'pick-login')) {
       if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Existing logins require the owner');
@@ -181,6 +202,9 @@ export function registerSubscriptionAccountsIpc(): void {
               : error instanceof Error ? error.name : typeof error,
         });
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
+      if (!context && isPluginEngineProviderIdShape(command.providerId)
+        && (command.action === 'login' || command.action === 'add') && pluginLoginErrorKeys.has(reason))
+        throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
       if (unreachable)
         throwIpcError(
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
@@ -195,6 +219,11 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError(
           'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
           'Sign in again with the selected Claude account',
+        );
+      if (reason === 'account_signed_in_elsewhere')
+        throwIpcError(
+          'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
+          'The CLI is still signed in as another account; sign it out before signing in again',
         );
       if (reason === 'account_identity_unknown')
         throwIpcError(

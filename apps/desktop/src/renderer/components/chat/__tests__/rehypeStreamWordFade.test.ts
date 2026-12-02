@@ -509,7 +509,7 @@ describe('globals.css 的 stream-word 动画本体', () => {
     'utf8',
   );
 
-  // §14.4 Stream pacing(2026-11-25):匀速放出每帧只交出几个词,淡入必须是
+  // chat-surfaces.md「Stream pacing」(2026-11-25):匀速放出每帧只交出几个词,淡入必须是
   // --motion-stream-word 的线性长淡入,才能形成连续渐显前沿。改回 --motion-fast
   // (150ms ease-out)会让每次发布重新变成「一批词同时闪现」。
   it('引用 --motion-stream-word token(可被 --wf-duration 按段覆盖) + linear + both 填充', () => {

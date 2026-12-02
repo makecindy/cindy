@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -594,9 +594,9 @@ it('shows the full catalog publish label while announcing unread review updates'
   expect(markReviewRead).not.toHaveBeenCalled();
 });
 
-it('fills installed recommendation slots from the original pool and hides the incomplete remainder', async () => {
+it('installs a community recommendation and fills its slot from the original pool', async () => {
   const pool = Array.from({ length: 5 }, (_, index): PluginMarketDetail => ({ ...detail, pluginId: `pool-${index}`,
-    ghostId: `pool-${index}`, name: `Pool ${index}`, publisherKind: 'official', namespace: null,
+    ghostId: `pool-${index}`, name: `Pool ${index}`, publisherKind: index === 0 ? 'personal' : 'official', namespace: null,
     manifest: { ...detail.manifest, id: `pool-${index}`, name: `Pool ${index}` } }));
   let installed: InstalledGhost[] = [];
   const changed = new Set<Parameters<typeof window.electronAPI.ghosts.onChanged>[0]>();
@@ -2600,9 +2600,12 @@ describe('plugin use details and independent author management', () => {
     let finishPreview!: (value: ContributionTransferView['prepared']) => void;
     api.prepare.mockImplementation(() => new Promise<ContributionTransferView['prepared']>(resolve => { finishPreview = resolve; }));
     Object.assign(window.electronAPI, { pluginContributions: { ...api, discard: vi.fn().mockResolvedValue(undefined) } });
+    if (membershipKind === 'org') Object.assign(window.electronAPI, { pluginAuthor: { listPlugins: vi.fn().mockResolvedValue({ plugins: [], nextCursor: null }) } });
     render(page(`/plugins?ghost=${installed.instanceKey}`));
     expect(api.prepare).not.toHaveBeenCalled();
     const picker = await openLocalPublishing();
+    // Organization members start on team sharing from the detail; the public update is a manual switch.
+    if (membershipKind === 'org') fireEvent.click(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.public`) }));
     await waitFor(() => expect(api.prepare).toHaveBeenCalledTimes(1));
     expect(within(picker).queryByRole('button', { name: `${prefix}.submitVersion` })).toBeNull();
     expect(api.submit).not.toHaveBeenCalled();
@@ -2619,6 +2622,44 @@ describe('plugin use details and independent author management', () => {
     expect(api.releases).toHaveBeenCalledWith(detail.pluginId, 'older');
     expect(api.submit).not.toHaveBeenCalled();
   });
+  // Product round 2 (#12495): the detail's 「发布插件」 for an organization member starts on team
+  // sharing with this plugin selected, reads the member's team plugins once, and marks a version
+  // already submitted there (approved, returned or cancelled) like the 「发布插件」 page.
+  it.each([
+    { name: 'an unused version', latestRelease: null, usable: true },
+    { name: 'a version already returned', latestRelease: { id: 'r1', version: '2.0.0', reviewStatus: 'rejected' as const }, usable: false },
+  ])('opens the detail publish dialog on team sharing with the plugin selected for $name', async ({ latestRelease, usable }) => {
+    auth.mode = 'cloud';
+    auth.user.membershipKind = 'org';
+    const installed = localAuthorInstallation('2.0.0');
+    window.electronAPI.ghosts.listSync = () => ({ ghosts: [installed] });
+    const api = authorApi();
+    const listPlugins = vi.fn().mockResolvedValue({ nextCursor: null, plugins: [
+      { id: 'team-1', ghostId: detail.ghostId, name: 'Local Author Plugin', myRole: 'creator', status: 'disabled',
+        currentRelease: null, latestRelease, pendingRelease: null },
+    ] });
+    Object.assign(window.electronAPI, { pluginContributions: api, pluginAuthor: { listPlugins } });
+    render(page(`/plugins?ghost=${installed.instanceKey}`));
+    expect(listPlugins).not.toHaveBeenCalled();
+    const picker = await openLocalPublishing();
+    expect(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.team`) }).getAttribute('aria-checked')).toBe('true');
+    const row = within(picker).getByRole('button', { name: `Local Author Plugin · 2.0.0 · ${installed.instanceKey}` });
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(1));
+    const next = within(picker).getByRole('button', { name: `${prefix}.next` });
+    if (usable) {
+      await waitFor(() => expect(row.getAttribute('aria-pressed')).toBe('true'));
+      expect(next).toHaveProperty('disabled', false);
+    } else {
+      expect(await within(row).findByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED`)).toBeTruthy();
+      expect(row).toHaveProperty('disabled', true);
+      expect(next).toHaveProperty('disabled', true);
+    }
+    // Team sharing reads nothing from the public market until the member switches to it.
+    expect(api.list).not.toHaveBeenCalled();
+    expect(api.prepare).not.toHaveBeenCalled();
+    expect(listPlugins).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, { kind: 'unavailable' }, { kind: 'public-market', pluginId: detail.pluginId }] satisfies InstalledGhost['publishingSource'][])(
     'does not expose publishing or prepare ordinary/unknown downloads (%j)', async publishingSource => {
       auth.mode = 'cloud';
@@ -2759,4 +2800,59 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   root.scrollTop = 50;
   fireEvent.click(option);
   expect(root.scrollTop).toBe(expected);
+});
+
+// Unit / #13778: the existing Escape cases do not traverse router history.
+// A real POP must return through the page before it can unmount the catalog.
+it.each(['market', 'installed'] as const)('returns from %s detail before leaving on history back', async kind => {
+  const name = detail.name;
+  const installed = kind === 'installed' ? setupInstalledHistory() : null;
+  window.history.replaceState({ idx: 0, key: 'origin' }, '', '/#/origin');
+  window.history.pushState({ idx: 1, key: 'plugins' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Origin page</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  if (kind === 'market') fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  const card = await screen.findByRole('button', { name });
+  card.focus(); fireEvent.click(card);
+  await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+  if (installed) {
+    const related = within(await screen.findByRole('region', { name: 'settings.ghosts.detail.morePlugins' }));
+    fireEvent.click(await related.findByRole('button', { name: installed.recommended.name }));
+    await screen.findByRole('heading', { name: installed.recommended.name, level: 1 });
+    await act(async () => { await router.navigate(-1); });
+    await screen.findByRole('heading', { name, level: 1 });
+    expect(router.state.location.pathname).toBe('/plugins');
+  }
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name })));
+  expect(router.state.location.pathname).toBe('/plugins');
+  await act(async () => { await router.navigate(-1); });
+  expect(await screen.findByText('Origin page')).toBeTruthy();
+  router.dispose();
+});
+
+// Unit / review r4730197381: POP also means forward. With a retained forward
+// entry, opening a detail must not redirect forward navigation back to the list.
+it.each(['market', 'installed'] as const)('allows history forward out of %s detail', async kind => {
+  if (kind === 'installed') setupInstalledHistory();
+  window.history.replaceState({ idx: 0, key: 'plugins-forward' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Forward destination</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  await act(async () => { await router.navigate('/origin'); });
+  await screen.findByText('Forward destination');
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(router.state.location.pathname).toBe('/plugins'));
+  if (kind === 'market') fireEvent.click(await screen.findByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+  await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+  await act(async () => { await router.navigate(1); });
+  expect(await screen.findByText('Forward destination')).toBeTruthy();
+  expect(router.state.location.pathname).toBe('/origin');
+  router.dispose();
 });

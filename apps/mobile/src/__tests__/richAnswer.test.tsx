@@ -27,7 +27,9 @@ vi.mock('@/components/AppText', () => ({
     <input aria-label={accessibilityLabel} value={value} onChange={event => onChangeText(event.target.value)} />,
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play'].map(name => [name, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play', 'Plus', 'X', 'Maximize2', 'ExternalLink', 'ChevronDown'].map(name => [name, () => null])));
+// The native pull-down menu is covered by nativePullDownMenu.test.tsx; here the build has none.
+vi.mock('@/platform/chrome/NativePullDownMenu', () => ({ usesNativePullDownMenu: () => false, NativePullDownMenu: ({ children }: any) => children }));
 vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Circle', 'Text'].map(name => [name, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'mobile-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -210,4 +212,20 @@ it('keeps committed text visible while malformed suffixes grow without remountin
     expect(container.textContent).toContain('message.richAnswer.incomplete');
   }
   expect(container.textContent).toContain('Later findings');
+});
+
+// Tier 1: a repeated item laid out in a row lost its item on phones, so every field
+// read "calculation unavailable" while desktop showed the list. Shared tests cannot
+// see the native row renderer dropping the scope.
+it('keeps each repeated item available inside row and grid layouts', async () => {
+  const nodes = [
+    { id: 'list', kind: 'repeat', props: { as: 'request', items: [{ title: 'Laptop' }, { title: 'Chairs' }] } },
+    { id: 'line', kind: 'row', parent: 'list', props: { columns: 2 } },
+    { id: 'title', kind: 'text', parent: 'line', props: { text: { ref: 'request.title' } } },
+  ];
+  const source = nodes.map((node, index) => JSON.stringify({ version: 1, seq: index + 1, op: 'create', ...node })).join('\n') + '\n';
+  await act(async () => root.render(createElement(RichAnswer, { source, stateKey: 'repeat-row', complete: true, renderMarkdown: text => text })));
+  expect(container.textContent).toContain('Laptop');
+  expect(container.textContent).toContain('Chairs');
+  expect(container.textContent).not.toContain('calculationUnavailable');
 });

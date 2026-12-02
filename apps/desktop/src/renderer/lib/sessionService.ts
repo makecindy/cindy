@@ -14,6 +14,7 @@ import type {
   WorkspaceKind,
 } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
+import { recoverForkRequest, type ForkRequest, type ForkReceipt, type ForkClientReceipt } from '@cindy/maker-shared/fork-request';
 import { extractIpcError } from '@/utils/ipcError';
 // device-link 透明对等:fork / rewind 按 sessionId 来源路由(本机 → 本地 maker,
 // 远程 device-link 会话 → 隧道)。makerApiFor 是 channel 映射的唯一来源(手机版同此契约)。
@@ -250,6 +251,7 @@ export async function patchMeta(
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
   },
+  target?: SessionStatusWriteTarget,
 ): Promise<Session> {
   // 「消息免打扰」是**本机**属性（提醒由任务所在的那台设备发出，菜单也对 device-link
   // 任务隐藏），不随 sticky origin 隧道：被控端 patch-meta 的 allowlist 不收这个字段，
@@ -260,7 +262,7 @@ export async function patchMeta(
   // Metadata writes must stay pinned to the last known device while the
   // relay's session mirror is being rebuilt. Otherwise an archived remote
   // task's auto-unarchive can fall through to the controller's local DB.
-  const deviceId = getStickySessionDeviceId(sessionId);
+  const deviceId = target ? (target.kind === 'device-link' ? target.deviceId : undefined) : getStickySessionDeviceId(sessionId);
   if (deviceId) {
     return wrap(
       window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [
@@ -354,6 +356,26 @@ export async function forkAtMessage(
   return wrap(
     makerApiFor(sourceSessionId).fork(sourceSessionId, messageClientId) as Promise<Session>,
   );
+}
+
+export async function getForkCapabilities(sourceSessionId: string): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }> {
+  try {
+    return await wrap(makerApiFor(sourceSessionId).fork({ action: 'capabilities' })) as { forkRequestVersion?: number; historyHandoff?: boolean };
+  } catch (error) {
+    const code = error instanceof ApiError ? error.code : undefined;
+    if (code === 'INVALID_PARAMS' || code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') return {};
+    throw error;
+  }
+}
+
+export async function requestFork(request: ForkRequest): Promise<ForkClientReceipt<Session>> {
+  return recoverForkRequest(request, async value => {
+    const result = await wrap(makerApiFor(value.sourceSessionId).fork(value)) as ForkReceipt<Session>;
+    if (!result || !['not-sent', 'pending', 'unknown', 'failed', 'complete'].includes(result.state)) {
+      throw new ApiError('UNSUPPORTED_CAPABILITY', 0, 'Update Cindy on the task computer to recover this fork');
+    }
+    return result;
+  });
 }
 
 export async function forkStripEncrypted(sourceSessionId: string): Promise<Session> {

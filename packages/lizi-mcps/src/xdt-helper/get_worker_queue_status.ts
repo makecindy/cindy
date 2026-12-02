@@ -47,7 +47,7 @@ export interface GetWorkerQueueStatusDeps {
         queuePaused: boolean;
         messages: WorkerQueuedMessageEntry[];
       },
-      'WORKER_NOT_FOUND'
+      'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'
     >
   >;
 }
@@ -60,7 +60,7 @@ const DESCRIPTION =
   'source=lead / worker 的条目可用 steer_queued_message / move_queued_message 转插话或调整顺序。' +
   'source=user / scheduler 的条目正文可见(供理解排队顺序与内容),但不可修改/撤回。' +
   'consuming=true 表示该条正在投递中,已不可修改/撤回。' +
-  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND。';
+  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / UNSUPPORTED_CAPABILITY（Lead 无法查看远端 Worker 队列）。';
 
 export function registerGetWorkerQueueStatusTool(
   registry: XdtHelperToolRegistry,

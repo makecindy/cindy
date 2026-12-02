@@ -24,6 +24,27 @@ describe('resolve interaction source boundary', () => {
       },
     );
   });
+
+  // Basis: Same-account remote controllers may resolve pending ghost_grant_confirm requests only when the request is genuinely pending on GhostGrantConfirmBridge and not a Desktop-only confirmation.
+  // Coverage gap: Prior tests rejected every remote ghost_grant_confirm unconditionally without testing pending ownership gating.
+  // Minimal failing input: assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true }, false, false, true) inside Device Link invoke context.
+  // Tier: unit
+  it('allows same-account remote ghost_grant_confirm decisions only for a real pending grant, preserving desktop-only gates', () => {
+    runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'controller-1', channel: 'maker:resolve-interaction' },
+      () => {
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true }, false, false, true)).not.toThrow();
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: false }, false, false, true)).not.toThrow();
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true, allowDirs: true }, false, false, true)).not.toThrow();
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm' }, false, false, true)).toThrow('INVALID_PARAMS');
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: 'yes' }, false, false, true)).toThrow('INVALID_PARAMS');
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true, allowDirs: 'yes' }, false, false, true)).toThrow('INVALID_PARAMS');
+        expect(() => assertResolveInteractionOrigin({ kind: 'permission', confirmed: true }, false, false, true)).toThrow('INVALID_PARAMS');
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true }, true, false, true)).toThrow('PERMISSION_DENIED');
+        expect(() => assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true }, false, false, false)).toThrow('PERMISSION_DENIED');
+      },
+    );
+  });
   it.each([
     { kind: 'permission', behavior: 'allow' },
     { kind: 'ask_user_question', answers: { provider: 'brave' } },
@@ -64,6 +85,28 @@ describe('resolve interaction source boundary', () => {
     { kind: 'rename_sessions_confirm', confirmed: true },
     { kind: 'ghost_grant_confirm', confirmed: true },
   ])('keeps the same $kind decision available to the trusted local Renderer', (decision) => {
+    expect(isDeviceLinkInvoke()).toBe(false);
+    expect(() => assertResolveInteractionOrigin(decision)).not.toThrow();
+  });
+
+  it('rejects remote ask_user_question image attachments and caller-supplied images while keeping local attachments allowed', () => {
+    const decision = {
+      kind: 'ask_user_question',
+      answers: {},
+      attachments: [{ id: '1', category: 'image', url: `cindy-media://blobs/${'a'.repeat(64)}.png`, mimeType: 'image/png' }],
+    };
+    expect(() => fromDeviceLink(decision)).toThrow(
+      '[PERMISSION_DENIED] question image attachments are only supported on the local Desktop',
+    );
+    expect(() =>
+      fromDeviceLink({
+        kind: 'ask_user_question',
+        answers: {},
+        images: [{ url: `cindy-media://blobs/${'b'.repeat(64)}.png`, mimeType: 'image/png' }],
+      }),
+    ).toThrow(
+      '[PERMISSION_DENIED] question image attachments are only supported on the local Desktop',
+    );
     expect(isDeviceLinkInvoke()).toBe(false);
     expect(() => assertResolveInteractionOrigin(decision)).not.toThrow();
   });

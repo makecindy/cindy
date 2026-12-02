@@ -28,8 +28,9 @@ import {
  *   仅绑定 native 会话或旧默认登录的冷却账号查 canSwitchPluginEngineTaskAccount；控制端无本地池时远程 Agent 任务
  *   撞额度／暂停／移出／关闭远程调用／分享访客／旧端拒绝；
  *   空闲一分钟后绑定账号已退出登录再发送；重新登录只回「已登录」不回身份；插件登录失败的添加；
- *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；
- *   同一登录加了两次并暂停其中排前的那个。
+ *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；已登出时读过一次额度后重新登录；
+ *   同一登录加了两次并暂停其中排前的那个；原有登录重新登录成别的账号后再点重新登录（命令行只回「已登录」）；
+ *   状态预读仍未结束时取消重新登录。
  * - tier：unit(内存设置文件、内存冷却、假的插件 worker；只有账号目录在 mkdtemp 临时目录里创建)。
  *   实测耗时：< 2s。
  */
@@ -49,6 +50,10 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
+}));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'owner-a',
+  ownerScopedPath: (...parts: string[]) => path.join(h.root, ...parts),
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
@@ -87,15 +92,19 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  listPluginEnginePoolSources,
   readPluginEnginePoolAccountUsages,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
+  onPluginEngineAccountsChanged,
 } = await import('../runtime.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
+const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 
 const ENGINE = 'dsh-plugin:dsh';
@@ -204,6 +213,33 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
   });
 
+  // 2026-11-29: after a re-login the quota stayed empty for about a minute, because the read made
+  // while the account was signed out stayed cached. Minimal input: a signed-out account read once
+  // (no quota), then signed in again while the plugin now reports its quota.
+  it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    h.status.set(A, { state: 'signed-out' });
+    h.usage.delete(A);
+    const before = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(before.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+    const quota = { updatedAt: 1234, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 34 }] };
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'a@example.com' } });
+      h.usage.set(path.basename(dir), quota);
+      return { ok: true };
+    });
+    const usageChanged = vi.fn();
+    const stop = onPluginEngineAccountsChanged((_providerId, change) => { if (change === 'usage') usageChanged(); });
+    try {
+      await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'k1', methodId: 'api-key', secret: 'sk-a' });
+      await vi.waitFor(() => expect(usageChanged).toHaveBeenCalled());
+      const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+      expect(after.accounts.find(account => account.id === A)?.usage).toEqual({ plugin: quota });
+    } finally {
+      stop();
+    }
+  });
+
   it('spreads new tasks over signed-in accounts, keeps a bound task on its account and stops at the limit', async () => {
     const first = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1']);
     const second = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
@@ -243,6 +279,13 @@ describe('plugin engine account pool', () => {
     expect(starts.map(dir => dir && path.basename(dir))).toEqual([A, B]);
     expect(readPluginEngineBinding(ENGINE, 'task:t1')?.accountId).toBe(B);
     expect(Object.keys(h.cooling[ENGINE] ?? {})).toEqual([A]);
+    // The flattened routing catalog retains both accounts, but its per-model
+    // eligibility already agrees with startup before usage has been refreshed.
+    expect(listPluginEnginePoolSources(PROVIDER)).toEqual(expect.arrayContaining([expect.objectContaining({ id: A, usable: true })]));
+    expect(listPluginEnginePoolSources(PROVIDER, 'default')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+      expect.objectContaining({ id: B, usable: true }),
+    ]));
     // The cooled account is skipped for the next new task while another account can take it.
     const next = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
     expect(next!.accountId).toBe(B);
@@ -272,6 +315,49 @@ describe('plugin engine account pool', () => {
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
     await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+  });
+
+  // model-groups.md §3.5, unit: the real route binding, pre-send step and ACP start must agree.
+  // The normal pool can see B even though this route picked only A. Neither quota nor pause lets it use B.
+  it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {
+    const sid = 'routed-task';
+    const model = 'dsh-v1';
+    const selection = { type: 'route', id: 'dsh-route' } as const;
+    const choose = (accountId: string) => bindModelGroupSession(sid, selection, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId,
+    }));
+    expect(choose(A)).toBe(true);
+    await writePluginEngineBindings(ENGINE, ['task:routed-task', 'native:native-a'], A, PROVIDER);
+    if (reason === 'paused') {
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+      }));
+    } else {
+      const lease = await acquirePluginEngineAccount(PROVIDER, model, ['task:routed-task']);
+      lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, model, 'run');
+      lease!.release();
+    }
+    const rebuild = vi.fn();
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model, sdkSessionId: 'native-a' });
+    expect(await preparePluginEngineAccountForSend(sid, { readSession, isRunning: () => false, rebuild })).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount(sid, readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:routed-task')?.accountId).toBe(A);
+
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: 'native-b' } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+    await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(start).not.toHaveBeenCalled();
+
+    // An explicit route switch may start B, but cannot resume A's native history on B.
+    expect(choose(B)).toBe(true);
+    await expect(agent.startSession({ ...options, resumeSessionId: 'native-a' })).rejects.toThrow('The task subscription account changed');
+    const handle = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-a')?.accountId).toBe(A);
+    expect(handle.id).toBe('native-b');
+    expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
   // An idle task's sign-in can lapse after its account was last read (review of #12242). Minimal
@@ -336,9 +422,17 @@ describe('plugin engine account pool', () => {
     expect(added.accounts.map(account => account.identity)).toEqual([undefined, 'a@example.com', 'b@example.com', 'c@example.com']);
     expect(added.pluginEngine?.methods.map(method => method.id)).toEqual(['api-key']);
 
-    h.login.mockResolvedValueOnce({ ok: false, error: 'invalid-secret' });
-    await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k2', methodId: 'api-key', secret: 'bad' }))
-      .rejects.toThrow('login_failed');
+    // #13706: a failed worker reply can include private data. Only the fixed reason may escape.
+    const privateText = 'fixture-key person@example.invalid /home/fixture/private';
+    for (const [error, reason] of [
+      ['invalid-secret', 'login_invalid_secret'], ['unsupported', 'login_unsupported'],
+      ['busy', 'login_in_progress'], ['timeout', 'timeout'], ['cancelled', 'login_cancelled'],
+      ['failed', 'login_failed'], [privateText, 'login_failed'],
+    ]) {
+      h.login.mockResolvedValueOnce({ ok: false, error, message: privateText });
+      await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k2', methodId: 'api-key', secret: 'bad' }))
+        .rejects.toMatchObject({ message: reason });
+    }
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     expect(after.accounts).toHaveLength(4);
   });
@@ -405,6 +499,71 @@ describe('plugin engine account pool', () => {
     });
     await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
       .rejects.toThrow('account_mismatch');
+  });
+
+  // 2026-11-29: after a re-login ended as someone else, every further 「重新登录」 failed the same way at
+  // once (the CLI answered "already signed in" and opened no browser) and the row named the wrong
+  // account. Minimal input: the original login saved as me@example.com, the CLI signed in as
+  // other@example.com after a re-login.
+  it('names the expected account on a mismatch and refuses a sign-in the signed-in CLI cannot switch', async () => {
+    h.files.clear();
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    await vi.waitFor(() => expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === 'default')?.lastConfirmedIdentity)
+      .toBe('me@example.com'));
+    h.login.mockImplementationOnce(async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' } });
+      return { ok: true };
+    });
+    await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
+      .rejects.toThrow('account_mismatch');
+
+    const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(view.accounts.find(account => account.id === 'default')).toMatchObject({
+      identity: 'me@example.com', signedInIdentity: 'other@example.com', authIssue: 'account-mismatch', status: 'signed-out',
+    });
+
+    h.login.mockClear();
+    await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k2', methodId: 'api-key', secret: 'sk' }))
+      .rejects.toThrow('account_signed_in_elsewhere');
+    expect(h.login).not.toHaveBeenCalled();
+
+    // Signed out in the CLI: the next sign-in runs, and the right account clears the guard.
+    h.status.set('default', { state: 'signed-out' });
+    h.login.mockImplementationOnce(async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+      return { ok: true };
+    });
+    const after = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k3', methodId: 'api-key', secret: 'sk' });
+    expect(after.accounts.find(account => account.id === 'default')).toMatchObject({ identity: 'me@example.com', status: 'ready' });
+    expect(after.accounts.find(account => account.id === 'default')?.authIssue).toBeUndefined();
+  });
+
+  // Greptile review of #13824: cancel used to miss a re-login while its status pre-read was pending.
+  // Minimal input: a saved identity, a delayed plugin status response, and cancel before that response.
+  it('cancels during the sign-in status pre-read without starting plugin login', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === 'default'
+        ? { ...account, lastConfirmedIdentity: 'me@example.com' } : account),
+    }));
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    let releaseProbe: (() => void) | undefined;
+    let probeStarted: (() => void) | undefined;
+    const started = new Promise<void>(resolve => { probeStarted = resolve; });
+    const held = new Promise<void>(resolve => { releaseProbe = resolve; });
+    probe.mockImplementationOnce(async () => {
+      probeStarted?.();
+      await held;
+      return h.status.get('default')!;
+    });
+    const login = runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'slow', methodId: 'api-key' });
+    await started;
+    const cancel = runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'slow' });
+    releaseProbe?.();
+    await expect(login).rejects.toThrow('login_cancelled');
+    await cancel;
+    expect(h.login).not.toHaveBeenCalled();
   });
 
   // Review of #12242: a task of a taken-out provider merged back keeps that provider as its route, so
