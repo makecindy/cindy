@@ -1266,6 +1266,18 @@ const CODEX_UPSTREAM_IDLE_SUSPEND_GAP_MS = 30_000;
 const CODEX_RECONNECT_STALL_TIMEOUT_MS = RETRY_ESCALATION_MAX_ELAPSED_MS;
 
 /**
+ * 上游容量退避窗口的长度（issue #14917）。
+ *
+ * daemon 收到「模型满载」后自己排期重试：实测第 1/5 次重试要等 ~325–373s，
+ * 远长于 120s 的重连看门狗。这段等待是**上游在推进**，不是连接哑火。
+ *
+ * 窗口取 10min：既能盖住 daemon 一次退避间隔（~350s）与其后的播报间隔，
+ * 又不至于把「上游彻底安静」也一起吞掉 —— 窗口内一直有 `Reconnecting... N/M`
+ * 播报就续期，播报停了超过窗口就恢复 120s 静默检测（真正的死连接仍能收口）。
+ */
+export const CODEX_CAPACITY_BACKOFF_WINDOW_MS = 10 * 60_000;
+
+/**
  * WebSocket 重试用尽后 Codex 改走 HTTPS 时推的 `warning`。之后要先上传完整历史才有事件,
  * 慢网下可达数分钟,不再属于重连序列:清掉重连 deadline,由 Codex 自身 HTTP 超时与
  * upstream-idle 看门狗兜底。
@@ -8723,6 +8735,24 @@ assertRouteCurrent();
     // still running (PR #1410).
     let reconnectStallCleanupTurnId: string | null = null;
     let reconnectStallDeferredTurnCompletion: TurnCompletedParams | null = null;
+    /**
+     * 上游容量退避窗口（issue #14917）。
+     *
+     * daemon 明确回了「模型满载」并自行排期长退避（实测第 1/5 次重试等 ~350s）。
+     * 这段等待是上游在推进，不是连接哑火：
+     *  - 120s 重连看门狗不得在此期间掐断 turn —— 掐断后 autoResume 会在数秒内
+     *    用同一模型立刻重发，于是「等 ~40s 遇满载 → 120s 被掐断 → 立刻续跑」
+     *    变成无限循环，用户永远停在 `1/5`；
+     *  - retry-loop 升级也不得在此期间把 turn 判死成「后端不可达」。
+     *
+     * 兜底仍是 30min 的 upstream-idle 看门狗：窗口内上游彻底安静就恢复
+     * 120s 静默检测（见 scheduleCapacityBackoffResume）。
+     */
+    let capacityBackoff: {
+      turnId: string;
+      until: number;
+      timer: ReturnType<typeof setTimeout> | null;
+    } | null = null;
     /** 还需要清醒等待的重连额度；系统挂起的片段不扣除。 */
     let reconnectStallRemainingMs = 0;
     /** 当前重连计时分片的起始壁钟时刻，用于识别系统挂起。 */
@@ -8763,6 +8793,71 @@ assertRouteCurrent();
       reconnectStallTurnGeneration = 0;
       reconnectStallRemainingMs = 0;
       reconnectStallSliceStartedAt = 0;
+    }
+    /** 清掉容量退避窗口（turn 收口 / 真实进展 / 新一轮 send 时调用）。 */
+    function clearCapacityBackoff(): void {
+      if (!capacityBackoff) return;
+      if (capacityBackoff.timer) {
+        clearTimeout(capacityBackoff.timer);
+        capacityBackoff.timer = null;
+      }
+      capacityBackoff = null;
+    }
+    /** 该 turn 是否正处在「上游容量退避」里（窗口未到期）。 */
+    function isCapacityBackoffActive(turnId: string | null): boolean {
+      if (!capacityBackoff) return false;
+      if (turnId && capacityBackoff.turnId !== turnId) return false;
+      return Date.now() < capacityBackoff.until;
+    }
+    /**
+     * 窗口到期仍未等到上游的新播报 → 不再当作合法退避，恢复 120s 静默检测，
+     * 免得「退避之后上游真的死了」这条路径被无限期挂起。
+     */
+    function scheduleCapacityBackoffResume(turnId: string): void {
+      const backoff = capacityBackoff;
+      if (!backoff) return;
+      if (backoff.timer) {
+        clearTimeout(backoff.timer);
+        backoff.timer = null;
+      }
+      const delay = Math.max(0, backoff.until - Date.now());
+      backoff.timer = setTimeout(() => {
+        if (capacityBackoff !== backoff) return;
+        backoff.timer = null;
+        // 这个 timer 就是按 `until` 排的：能跑到这里说明窗口已经到期（窗口被
+        // 续期时会被重新排期，见 refreshCapacityBackoff）。
+        clearCapacityBackoff();
+        armReconnectStall(turnId);
+      }, delay);
+      (backoff.timer as unknown as { unref?: () => void }).unref?.();
+    }
+    /**
+     * 进入容量退避窗口：daemon 报了满载并自行排期长等待。
+     * 取消已装的重连 deadline —— 合法退避期间不得按 120s 掐断 turn。
+     */
+    function enterCapacityBackoff(turnId: string | null): void {
+      if (!turnId) return;
+      clearCapacityBackoff();
+      capacityBackoff = {
+        turnId,
+        until: Date.now() + CODEX_CAPACITY_BACKOFF_WINDOW_MS,
+        timer: null,
+      };
+      if (reconnectStallTimer) {
+        clearTimeout(reconnectStallTimer);
+        reconnectStallTimer = null;
+      }
+      reconnectStallRemainingMs = 0;
+      reconnectStallSliceStartedAt = 0;
+      scheduleCapacityBackoffResume(turnId);
+    }
+    /**
+     * 退避期间又收到 `Reconnecting... N/M` → 上游还在按自己的计划推进，续期窗口。
+     */
+    function refreshCapacityBackoff(turnId: string): void {
+      if (!capacityBackoff || capacityBackoff.turnId !== turnId) return;
+      capacityBackoff.until = Date.now() + CODEX_CAPACITY_BACKOFF_WINDOW_MS;
+      scheduleCapacityBackoffResume(turnId);
     }
     /**
      * Adopt a root turn exactly once, regardless of whether the turn/start RPC
@@ -8901,6 +8996,8 @@ assertRouteCurrent();
     function resetUpstreamIdleForTurnEnd(): void {
       clearUpstreamIdle();
       clearReconnectStall();
+      // turn 结束 = 容量退避窗口结束（新 turn 不该继承上一轮的退避状态）。
+      clearCapacityBackoff();
       pendingToolItemIds.clear();
     }
     /**
@@ -8997,6 +9094,12 @@ assertRouteCurrent();
         !turnId ||
         compactingTurnIds.has(turnId)
       ) return;
+      // 上游容量退避：daemon 自己排了长等待（实测 ~350s），这段沉默不是哑火。
+      // 停表、续窗口，等上游的下一条播报；播报停超过窗口才恢复 120s 检测。
+      if (isCapacityBackoffActive(turnId)) {
+        refreshCapacityBackoff(turnId);
+        return;
+      }
       // 同一 turn 的后续 `2/5`、`3/5` 只更新 UI，不重置整个重连序列的 deadline。
       if (reconnectStallTimer || reconnectStallRemainingMs > 0) return;
       reconnectStallTurnId = turnId;
@@ -9018,6 +9121,8 @@ assertRouteCurrent();
         turnStartGeneration !== turnGeneration ||
         compactingTurnIds.has(turnId)
       ) return;
+      // 容量退避期间不恢复短 deadline（退避结束由 armReconnectStall 重新装表）。
+      if (isCapacityBackoffActive(turnId)) return;
       reconnectStallTurnId = turnId;
       reconnectStallTurnGeneration = turnGeneration;
       reconnectStallRemainingMs = Math.max(
@@ -9068,6 +9173,8 @@ assertRouteCurrent();
       }
       if (isReconnectRecoveryEvent(event)) {
         clearReconnectStall();
+        // 上游真的有产出了 → 容量退避已经结束，后续的静默按常规 120s 判定。
+        clearCapacityBackoff();
         // Descendant/background events are filtered by the queue probe. Real
         // root-turn progress starts a new retry episode within the same turn.
         turnRetryTracker.reset();
@@ -13089,10 +13196,25 @@ assertRouteCurrent();
             && (!idLessCapacityError || idLessCapacityTargetsActiveTurn))
           || targetsPendingTurn
           || targetsIdLessPendingStart;
+        const rawCapacityMessage = params.error?.message ?? '';
+        const isCapacityFailure = parseOverloadError(
+          rawCapacityMessage,
+          extractNonSecretErrorSignals(rawCapacityMessage).errorStatus,
+          codexErrorInfoTag(params.error?.codexErrorInfo),
+        ) !== null;
         if (
           !isTerminalError &&
           targetsCurrentTurn &&
-          parseReconnectAttemptMessage(params.error?.message ?? '') !== null
+          isCapacityFailure
+        ) {
+          // 上游满载：daemon 自己排期长退避（实测第 1/5 次等 ~350s）。
+          // 进入容量退避窗口 —— 120s 重连看门狗与 retry-loop 升级都不得在此期间
+          // 掐断 turn（issue #14917）。
+          enterCapacityBackoff(params.turnId || currentTurnId);
+        } else if (
+          !isTerminalError &&
+          targetsCurrentTurn &&
+          parseReconnectAttemptMessage(rawCapacityMessage) !== null
         ) {
           // error notification 可能抢在 turnStarted / turn/start response 前到达；这里
           // 先按 params.turnId 绑定 deadline，turnStarted 随后会把 generation 重新绑定
@@ -13131,9 +13253,19 @@ assertRouteCurrent();
           const isCompactionReconnect =
             compactingTurnIds.has(params.turnId || currentTurnId || '') &&
             parseReconnectAttemptMessage(rawMessage) !== null;
+          // 容量退避窗口内不升级成「后端不可达」：上游回的是「模型满载」而不是
+          // 「摸不到后端」，daemon 正在按服务端给的退避计划等（issue #14917）。
+          // 把它判死会让 turn 在合法等待中被收口，随后 autoResume 立刻重发，
+          // 变成「遇满载 → 秒断 → 立刻重试」的循环。
+          const isCapacityBackoff = isCapacityBackoffActive(params.turnId || currentTurnId);
           // The upstream-idle watchdog bounds native compaction. A later
           // reconnect notice must not reintroduce the short retry deadline.
-          if (!isAuthRelatedErrorMessage(rawMessage) && !isRateLimitBackoff && !isCompactionReconnect) {
+          if (
+            !isAuthRelatedErrorMessage(rawMessage) &&
+            !isRateLimitBackoff &&
+            !isCompactionReconnect &&
+            !isCapacityBackoff
+          ) {
             const decision = turnRetryTracker.track(
               params.turnId || currentTurnId || '(pending)',
               Date.now(),
@@ -13459,6 +13591,8 @@ assertRouteCurrent();
         }
         // 用户开启新 turn = 旧重连序列作废；deadline 不得跨 turn 误伤新请求。
         clearReconnectStall();
+        // 上一轮的容量退避窗口同样作废。
+        clearCapacityBackoff();
         if (sendOpts) handle.validateSendOptions?.(sendOpts);
         activeTurnPermissionPolicy = sendOpts?.turnPermissionPolicy ?? null;
         activeToolsDisabled = nextToolsDisabled;
@@ -14487,6 +14621,8 @@ assertRouteCurrent();
         }
         clearReconnectStall();
         // 用户点 Stop = 明确不想继续这一轮，挂起的过载重投必须一起撤掉。
+        // 容量退避窗口同样撤掉：Stop 之后不许再按上游退避计划静默等待。
+        clearCapacityBackoff();
         // 放在 currentTurnId 判空之前：重投等待期间 turn 已死、currentTurnId 为
         // null，此时正是最需要响应 Stop 的时刻（否则计时器到点又发一个新 turn）。
         const retryState = overloadRetry;

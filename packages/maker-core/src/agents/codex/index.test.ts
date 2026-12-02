@@ -6,6 +6,7 @@ import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 
 import {
   CodexAgent,
+  CODEX_CAPACITY_BACKOFF_WINDOW_MS,
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
@@ -32231,6 +32232,73 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+
+  it('capacity backoff suspends the reconnect watchdog without cancelling the turn', async () => {
+    // issue #14917:daemon 收到「模型满载」后自己排期长退避(实测第 1/5 次等
+    // ~350s)。这段等待是上游在推进,120s 重连看门狗不得把它当成连接哑火 ——
+    // 掐断后 autoResume 会在数秒内用同一模型立刻重发,于是永远停在 1/5。
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const { host, handle, handlers, seen } = await startReconnectTurn(
+        agent,
+        'session-capacity-backoff',
+      );
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        error: { message: 'Selected model is at capacity. Please try a different model.' },
+        willRetry: true,
+      } as never);
+      emitReconnect(handlers, 1);
+
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+
+      expect(host.request.mock.calls.map(([method]) => method)).not.toContain(Method.TurnInterrupt);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled' }),
+      }));
+      expect(handle.isTurnRunning?.()).toBe(true);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a capacity backoff that goes quiet still lets the reconnect watchdog collect the turn', async () => {
+    // 退避窗口不是「永久免检」:窗口内上游彻底安静(没有新的 Reconnecting 播报)，
+    // 窗口到期后必须恢复 120s 静默检测，否则真正的死连接会被无限期挂起。
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const { host, handle, handlers, seen } = await startReconnectTurn(
+        agent,
+        'session-capacity-backoff-timeout',
+      );
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        error: { message: 'Selected model is at capacity. Please try a different model.' },
+        willRetry: true,
+      } as never);
+      emitReconnect(handlers, 1);
+
+      await vi.advanceTimersByTimeAsync(CODEX_CAPACITY_BACKOFF_WINDOW_MS + 1);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled',
+          isTerminal: true,
+        }),
+      }));
+      expect(host.request.mock.calls.map(([method]) => method)).toContain(Method.TurnInterrupt);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('子代理进展不算主 turn 恢复:reconnect deadline 照旧到点收口', async () => {
     // eventQueue.push 的探针会刷新 upstreamIdleLastEventAt + armUpstreamIdle(),并把事件喂给
