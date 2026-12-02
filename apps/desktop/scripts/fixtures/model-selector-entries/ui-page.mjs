@@ -27,6 +27,8 @@ export default {
   },
   async check(page, ui) {
     const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    let sawNarrowPanel = false;
+    let checkedNarrowSourceDetails = 0;
     for (const entry of ui.data.entries) {
       const field = page.locator(`[data-entry="${entry.id}"] [data-entry-field]`);
       const trigger = field.locator('button[aria-haspopup="listbox"]');
@@ -65,9 +67,11 @@ export default {
       }
       const secondLinePrices = await page.locator('[data-unified-model-panel] [data-model-row-second-line]').count();
       if (narrowExpected) {
+        sawNarrowPanel = true;
         assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
         const sourceDetails = page.locator('[data-unified-model-panel] [data-model-row-second-line] [data-model-source-details]');
         const sourceCount = await sourceDetails.count();
+        checkedNarrowSourceDetails += sourceCount;
         for (let index = 0; index < sourceCount; index += 1) {
           const box = await sourceDetails.nth(index).boundingBox();
           assert.ok(box && box.width > 1, `${entry.id}: narrow row ${index} source details collapsed to ${box?.width ?? 0}px`);
@@ -93,6 +97,9 @@ export default {
       await ui.capture(entry.id);
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'detached' });
+    }
+    if (sawNarrowPanel) {
+      assert.ok(checkedNarrowSourceDetails > 0, 'narrow panels must render at least one source details line');
     }
   },
 };

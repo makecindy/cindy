@@ -6570,21 +6570,20 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
 });
 
 /**
- * 测试价值(非路由 w-max 入口测宽稳定与窄排来源行 · #14947)
- * - 生产入口与可观察结果:真实 ModelSelectorContent → UnifiedModelPanel → UnifiedModelRow / ModelSourceDetails。
- *   1) 所有非固定宽(`!quickConfig` / `w-max`)模型选择器在「全部」视图跨 400px 分界时持续保留单行
- *      `data-width-sizer`，避免 `narrowRows` 反复挂载/卸载测宽行导致浮层左右高频振荡；
- *   2) 窄排法(`< 400px`)下第二行容器 `[data-model-row-second-line]` 维持 `w-0 min-w-full` 不撑宽，
- *      内部的 `[data-model-source-details]` 用 `w-auto` 覆写 `w-0`，避免来源与额度行坍缩为 0px。
+ * 测试价值(非路由 w-max 入口测宽稳定 · #14947)
+ * - 生产入口与可观察结果:真实 ModelSelectorContent → UnifiedModelPanel。
+ *   所有非固定宽(`!quickConfig` / `w-max`)模型选择器在「全部」视图跨 400px 分界时持续保留单行
+ *   `data-width-sizer`，避免 `narrowRows` 反复挂载/卸载测宽行导致浮层左右高频振荡
+ *   (窄排法 `< 400px` 下来源行真实布局宽度与防溢出由 Chromium fixture `model-selector-entries/ui-page.mjs` 验证)。
  * - Bug／规则依据:#14947(继 #14740 / #14775 仅修 `route-source` 后，Subagent Claude Code 等其余
- *   `!quickConfig` 入口仍复现)；`docs/product-rules/model-selector-unified.md` §1.2 窄面板行规则与定宽规则。
+ *   `!quickConfig` 入口仍复现)；`docs/product-rules/model-selector-unified.md` §1.2 定宽规则。
  * - 现有覆盖缺口:既有测宽用例只测默认 chat 视图切回「全部」，未覆盖 `ResizeObserver` 跨 400px
- *   往返及其他 `purpose`，也未验证窄排法下 `ModelSourceDetails` 未被 `w-0` 压成 0 宽。
+ *   往返及其他 `purpose`。
  * - 最小失败输入:`purpose="model-only"`(`!quickConfig`) 在「全部」视图收到 `ResizeObserver`
- *   388px → 442px 切换时 `data-width-sizer` 卸载；`360px` 窄排法下 `[data-model-source-details]` 残留 `w-0`。
+ *   388px → 442px 切换时 `data-width-sizer` 卸载。
  * - tier:unit(jsdom 真组件 + 受控 `ResizeObserver` 回调，无网络 / 真实等待)。
  */
-describe('统一面板 · 非路由 w-max 入口测宽稳定与窄排来源行 (#14947)', () => {
+describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
   function stubResizeObserver() {
     const callbacks = new Map<Element, ResizeObserverCallback>();
     const Original = globalThis.ResizeObserver;
@@ -6641,36 +6640,4 @@ describe('统一面板 · 非路由 w-max 入口测宽稳定与窄排来源行 (
       expectSingleSizer();
     },
   );
-
-  it('窄排法(< 400px)下 ModelSourceDetails 覆写 w-0 且外层第二行维持 w-0 min-w-full', async () => {
-    const ro = stubResizeObserver();
-    const { container } = render(
-      <ModelSelectorContent
-        purpose="model-only"
-        remoteAgent={undefined}
-        modelId=""
-        currentProviderId={null}
-        effort="medium"
-        configurationEnabled={false}
-        onModelChange={vi.fn()}
-        onEffortChange={vi.fn()}
-      />,
-    );
-    await act(async () => { ro.resize(360); });
-    const secondLines = Array.from(container.querySelectorAll('[data-model-row-second-line]'));
-    expect(secondLines.length).toBeGreaterThan(0);
-    for (const line of secondLines) {
-      const tokens = line.className.split(/\s+/);
-      expect(tokens).toContain('w-0');
-      expect(tokens).toContain('min-w-full');
-    }
-    const sourceDetails = Array.from(container.querySelectorAll('[data-model-row-second-line] [data-model-source-details]'));
-    expect(sourceDetails.length).toBeGreaterThan(0);
-    for (const source of sourceDetails) {
-      const tokens = source.className.split(/\s+/);
-      expect(tokens).toContain('w-auto');
-      expect(tokens).not.toContain('w-0');
-      expect(tokens).not.toContain('min-w-full');
-    }
-  });
 });
