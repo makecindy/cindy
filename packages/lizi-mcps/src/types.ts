@@ -356,6 +356,8 @@ export interface SchedulerMcpDeps {
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** Live physical device ID, for matching qualified local task references without device discovery. */
+  getLocalDeviceId?: () => string | null;
   /** A Host without a desktop notifier opts out of the local create default. */
   supportsScheduleDesktopNotification?: boolean;
   describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;

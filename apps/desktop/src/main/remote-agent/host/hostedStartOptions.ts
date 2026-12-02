@@ -65,6 +65,7 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
       ...(input.controllerManagedSkills
         ? { controllerManagedSkills: { claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots] } }
         : {}),
+      ...(input.onClaudeConfigDir ? { onClaudeConfigDir: input.onClaudeConfigDir } : {}),
     },
     ...(input.onInvalidResumeSession ? { onInvalidResumeSession: input.onInvalidResumeSession } : {}),
   };

@@ -2652,6 +2652,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -4856,8 +4857,7 @@
     },
     "experimental": {
       "title": "Experimental",
-      "toggleAria": "Toggle experimental feature: {{title}}",
-      "features": {}
+      "toggleAria": "Toggle experimental feature: {{title}}"
     },
     "lspMode": {
       "cell": {
@@ -5825,7 +5825,45 @@
       "title": "Reply Animation",
       "label": "Fade In Text",
       "hint": "New reply text fades in when enabled and appears immediately when disabled. This effect stays off when your system reduces motion.",
-      "toggleAria": "Toggle fading in reply text"
+      "toggleAria": "Toggle fading in reply text",
+      "runningIndicator": {
+        "label": "Status Animation",
+        "hint": "The animation beside the status above the composer while Cindy replies. It changes with each step. A still image appears when your system reduces motion.",
+        "aria": "Choose status animation",
+        "options": {
+          "sparkle": "Sparkle",
+          "orb": "Orb",
+          "cat": "Pixel Cat"
+        }
+      },
+      "sparkleColor": {
+        "label": "Sparkle color",
+        "presets": {
+          "orange": "Warm orange",
+          "crimson": "Crimson",
+          "ocean": "Ocean",
+          "aurora": "Aurora",
+          "violet": "Violet",
+          "silver": "Silver"
+        }
+      },
+      "orbColor": {
+        "label": "Orb color",
+        "presets": {
+          "crimson": "Crimson",
+          "aurora": "Aurora",
+          "ocean": "Ocean",
+          "sunset": "Sunset",
+          "mint": "Mint",
+          "silver": "Silver"
+        }
+      },
+      "colorPicker": {
+        "hue": "Hue",
+        "hex": "Hex color",
+        "custom": "Custom color",
+        "customSelected": "Custom color: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9283,7 +9321,9 @@
         "originLocalFolder": "Local folder",
         "originSourceChanged": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating. Continue only if you trust the repository shown above.",
         "sourceChangedIsolated": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating.",
-        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating."
+        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating.",
+        "runningEngineTasksWarning": "Active tasks using this plugin’s engine: {{count}}. Updating restarts the engine and interrupts those tasks.",
+        "confirmUpdateRunningEngine": "Interrupt and update"
       },
       "trust": {
         "official": "Official Cindy plugin",
@@ -9397,6 +9437,8 @@
         "agentModelPreferencesDetail": "Can read the model favorites and recently used models on this computer, including effort and Fast settings, and add, change or remove favorites. Changes also appear in Cindy’s model picker. Models chosen in the plugin are not added to recently used. Models on your other computers or shared with you are not included, and no credentials are shared.",
         "harnesses": "Provides task engines: {{names}}",
         "harnessesDetail": "In your tasks, it can read and write the working directory, run commands and use the same Cindy tools as the built-in Pi.",
+        "runtimeDefaultOn": "On by default for every task on this computer",
+        "runtimeDefaultOnDetail": "In every task on this computer it can read and adjust what is sent to the model, including the system prompt and the conversation history. If it fails or times out, the request is sent unchanged. It stops applying when you disable or uninstall the plugin.",
         "agentErrand": "Create tasks, perform work, and read results",
         "agentErrandDetail": "Created tasks appear in Cindy’s task list, where you can view progress and continue the conversation.",
         "agentSchedule": "Can ask you to create an automation",
@@ -9848,12 +9890,12 @@
         "cancel": "Cancel"
       },
       "library": {
-        "title": "Durable library",
+        "title": "Plugin storage",
         "loading": "Loading library info…",
         "loadFailed": "Failed to load library info",
         "refresh": "Refresh",
         "locationLabel": "Storage location",
-        "locationDefault": "Cindy-managed location (system data folder)",
+        "locationDefault": "Cindy default location",
         "locationCustomPrefix": "Custom:",
         "usageLabel": "Usage",
         "filesUnit": "files",
@@ -9880,7 +9922,7 @@
         "cloudWarningTitle": "Cloud-synced folder reminder",
         "cloudWarningProceed": "Use this location anyway",
         "cloudWarningToast": "A cloud-synced folder is in use; database files may be corrupted by sync. Consider changing the location soon.",
-        "deleteData": "Delete work data…",
+        "deleteData": "Delete stored data…",
         "deleteBusy": "Deleting…",
         "deleteConfirmTitle": "Delete all work data of this plugin?",
         "deleteConfirmDescription": "This is separate from uninstalling the plugin. Deleted data is moved to a trash folder and kept for 30 days, then permanently removed. Uninstalling or reinstalling the plugin does not affect this data.",
@@ -12880,6 +12922,7 @@
         "allHint": "People only",
         "label": "Mention a buddy",
         "allBots": "All buddies",
+        "groupBuddyTag": "Group buddy",
         "allBotsHint": "Buddies only"
       },
       "composer": {
@@ -15265,7 +15308,6 @@
       }
     }
   },
-  "markdown": {},
   "diffPanel": {
     "shell": {
       "resizeHandleAria": "Resize panel width",
@@ -15880,7 +15922,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Creating worktree · input disabled",
       "subtitle": "Target branch {{branch}} · will unlock automatically",
-      "elapsed": "Waiting for {{duration}}"
+      "elapsed": "Waiting for {{duration}}",
+      "progressCloningFiles": "Cloning {{count}} files",
+      "progressCloning": "Cloning files",
+      "progressCheckout": "Checking out",
+      "progressRefreshingIndex": "Refreshing index"
     },
     "worktree": {
       "detecting": "Detecting environment…",
@@ -17635,6 +17681,7 @@
       "editStopTimeout": "Timed out waiting for the task to stop. Try again.",
       "editQueueNotEmpty": "This session has queued messages — send or remove them before editing",
       "editNotLast": "A newer message exists in this session — this one is no longer the latest and cannot be edited",
+      "editPendingPersist": "This message has not been sent yet and cannot be edited",
       "editFailed": "Couldn’t edit and resend. Try again.",
       "editCancel": "Cancel",
       "editSend": "Send",
@@ -18023,6 +18070,7 @@
       "limitedUntil": "The subscription account used by this task has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
       "loginRequired": "The subscription account used by this task needs sign-in. Sign in again on the computer running the task, then retry.",
       "verificationRequired": "The Google account used by this task needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
+      "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
@@ -22741,7 +22789,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24689,7 +24739,7 @@
       },
       "order": {
         "title": "In order",
-        "hint": "Moves to the next source only when the one above cannot be used."
+        "hint": "Always tries the first source first; moves to the next only when unavailable, and switches back once it recovers."
       },
       "rotate": {
         "title": "Rotate",
@@ -24700,7 +24750,7 @@
         "hint": "Uses subscriptions with quota left first, at no extra cost; the rest go from lowest to highest listed price, and sources without a price come last."
       },
       "drain": {
-        "title": "Use until empty",
+        "title": "Use one until empty",
         "hint": "Keeps using the last source until it runs out of quota or becomes unavailable, then moves to the next; it does not switch back when earlier ones recover."
       },
       "headroom": {
@@ -24708,8 +24758,8 @@
         "hint": "Uses the source with the largest share of quota left (weekly quota when there is one); sources without readable quota come last."
       },
       "weighted": {
-        "title": "By weight",
-        "hint": "Spreads new tasks across sources in proportion to their weights, interleaved; unavailable sources sit out this time."
+        "title": "Split by ratio",
+        "hint": "Spreads new tasks across sources by their ratio, interleaved; unavailable sources sit out this time."
       }
     },
     "picker": {
@@ -24718,6 +24768,7 @@
       "deviceTitle": "Smart routing · {{device}}",
       "switched": "“{{name}}” switched this task to {{model}}",
       "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
+      "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
@@ -24725,7 +24776,11 @@
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
-      "detached": "Detached from smart routing. Keeping the current model."
+      "detached": "Detached from smart routing. Keeping the current model.",
+      "autoTab": "Auto",
+      "routeDefault": "Route default",
+      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
+      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
     },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
@@ -24748,7 +24803,7 @@
       "drainNext": "The previous source ran out or became unavailable, so it moved to this one",
       "headroom": "Most quota left",
       "headroomQuota": "{{left}}% of its quota is left, more than any other source",
-      "weighted": "Its turn by weight",
+      "weighted": "Its turn by ratio",
       "noVision": "The message has images and it cannot see images",
       "exceptionImage": "The message has images, so only sources that can see images were considered",
       "exceptionImageFallback": "The message has images, but no source can see images, so it picked as usual",
@@ -24790,7 +24845,7 @@
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
-      "weightHint": "With “By weight”, a higher weight gets more new tasks. 1–1000.",
+      "weightHint": "With “Split by ratio”, a higher value gets more new tasks. 1–1000.",
       "sources": "Sources it can use",
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",

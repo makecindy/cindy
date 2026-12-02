@@ -666,6 +666,8 @@
       "saveA11y": "Save device name"
     },
     "renameSession": {
+      "aiAction": "Rename with AI",
+      "aiGenerate": "Generate with AI",
       "title": "Rename Session",
       "placeholder": "Session title",
       "savingA11y": "Saving session title",

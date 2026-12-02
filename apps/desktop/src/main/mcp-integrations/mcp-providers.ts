@@ -23,11 +23,11 @@ import { createDiscordMcpServer } from './discordMcpServer';
 import { DiscordOperationError } from '@cindy/im';
 import { createTerminalToolExecutor } from '../terminal/terminalToolAccess.js';
 import { createFileToolExecutor } from '../cindy-brain/fileToolAccess.js';
-import { getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -119,7 +119,8 @@ import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/cha
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
-import { createLogger } from '../logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
+import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
@@ -129,6 +130,7 @@ import { searchSessionsWithBotScope } from '../maker-host/session-search.js';
 import { readLspModeSettings } from '../maker-host/lsp-mode-store.js';
 import {
   tryGetBotDirectMessageService,
+  tryGetBotGroupChatService,
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
   getHandoffProvisioningService,
@@ -166,7 +168,8 @@ import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
-import { authorizeGroupTool, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
 import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
@@ -195,6 +198,7 @@ import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
 import { captureSessionAgentRequest } from '../maker-ipc/register';
 import { createRemoteSessionHandoff } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
+import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError } from '@cindy/device-link';
@@ -231,6 +235,7 @@ export interface DesktopMcpProvidersDeps {
     options?: { preSend?: () => void; beforeDispatch?: () => void },
   ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
+  getLocalDeviceId?: () => string | null;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
   /** list_machines：账号下的电脑从这里读，SSH 主机与本机资源在这个文件里接。 */
@@ -262,7 +267,7 @@ function readFeishuTurnScope(
     sessionId: session?.sessionId,
     sessionInstanceId: session?.sessionInstanceId,
   });
-  return scope?.channel === 'feishu' ? scope : null;
+  return scope?.channel === 'feishu' && 'im' in scope ? scope : null;
 }
 
 const feishuTransportFor = createFeishuTransportResolver({
@@ -340,6 +345,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         captureRequest: async (id, text, target) => (await import('../maker-ipc/register.js')).captureSessionAgentRequest(id, text, target),
         captureAccess: deps.historyRemote.captureAccess,
         resolveSender: remoteHandoffSender,
+        invoke: deps.invokeRemote,
+      })
+    : null;
+  const remoteHostDiagnostics = deps.historyRemote
+    ? createRemoteHostDiagnostics({
+        captureAccess: deps.historyRemote.captureAccess,
         invoke: deps.invokeRemote,
       })
     : null;
@@ -742,6 +753,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       withAccountDataAccess,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
+      getLocalDeviceId: deps.getLocalDeviceId,
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       getPluginPendingCallSessionIds: (pluginId) =>
         getPendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId),
@@ -794,7 +806,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         resolveSessionWorkDir: resolveHookSessionWorkDir,
         stabilizeCommand: async ({ command, workingDir }) => {
           await assertPreRunHookCommandSyntax(command);
-          return stabilizeHookCommand(command, workingDir);
+          return stabilizeHookCommand(
+            command,
+            workingDir,
+            undefined,
+            undefined,
+            getActiveOwnerPluginSkillProjection(),
+          );
         },
         install: async (input) => {
           const [{ installHookScript }, { getMaker }, { app }] = await Promise.all([
@@ -1006,6 +1024,64 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }),
       },
       hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
+      hostDiagnostics: {
+        getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
+          if (getPluginHostToolCaller()) {
+            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '插件不能读取其他插件的运行态诊断。' };
+          }
+          return withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+            await assertCurrent();
+            const targetDevice = device?.trim();
+            if (targetDevice && targetDevice !== 'local' && targetDevice !== getDeviceId()) {
+              if (!remoteHostDiagnostics) {
+                return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: '当前宿主不支持跨电脑只读诊断。', scope: 'remote', deviceId: targetDevice };
+              }
+              const res = await remoteHostDiagnostics.getPluginRuntimeStatus(targetDevice, pluginId);
+              await assertCurrent();
+              return res;
+            }
+            const res = await readPluginRuntimeDiagnostics({
+              runtime: 'desktop',
+              getAppVersion: () => app.getVersion(),
+              getLogDir,
+              getCurrentMainLogPath,
+              getMainLogHealth: () => getLogStreamHealth().main,
+              listInstalledGhosts: () => getGhostManager().list(),
+              getNodeDiagnostics: () => getGhostNodeRuntimeBroker().getDiagnosticsSnapshot(),
+              getRuntimeStates: getGhostRuntimeStates,
+            }, pluginId);
+            await assertCurrent();
+            return { ...res, scope: 'local' };
+          });
+        },
+        readHostLogs: async ({ device, date, lines, query, scope, level }, context) => {
+          if (getPluginHostToolCaller()) {
+            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '插件不能读取宿主主日志。' };
+          }
+          return withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+            await assertCurrent();
+            const targetDevice = device?.trim();
+            const logOptions = {
+              ...(date !== undefined ? { date } : {}),
+              ...(lines !== undefined ? { lines } : {}),
+              ...(query !== undefined ? { query } : {}),
+              ...(scope !== undefined ? { scope } : {}),
+              ...(level !== undefined ? { level } : {}),
+            };
+            if (targetDevice && targetDevice !== 'local' && targetDevice !== getDeviceId()) {
+              if (!remoteHostDiagnostics) {
+                return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: '当前宿主不支持跨电脑只读诊断。', scope: 'remote', deviceId: targetDevice };
+              }
+              const res = await remoteHostDiagnostics.readHostLogs(targetDevice, logOptions);
+              await assertCurrent();
+              return res;
+            }
+            const res = await readHostMainLogTail({ getLogDir }, logOptions);
+            await assertCurrent();
+            return { ...res, scope: 'local' };
+          });
+        },
+      },
       files: createFileToolExecutor(getGhostFsSlot, getPluginHostToolCaller),
       storage: createStorageToolExecutor(getGhostStorageService, getPluginHostToolCaller),
       terminal: createTerminalToolExecutor({ service: getDesktopHostTerminalService(), owner: getActiveDataOwnerPushStamp,
@@ -1128,6 +1204,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }),
       moveSession: createMoveSession(isSessionInTurn),
       createTaskWorktree: createTaskWorktreeHost(),
+      groupChat: createGroupChatToolCallbacks({
+        getService: () => tryGetBotGroupChatService()?.agentTools,
+        withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
+        authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
+        readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+      }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {
           return {

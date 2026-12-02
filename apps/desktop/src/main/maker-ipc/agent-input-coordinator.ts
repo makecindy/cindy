@@ -69,6 +69,8 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  canRecoverDirectSessionOrigin,
+  isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
@@ -108,7 +110,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
@@ -653,7 +655,7 @@ export interface AgentInputCoordinatorDeps {
    * attemptToken is an existing automatic recovery owner: stash once in its
    * bookkeeping instead of persisting an error that recovery is still handling.
    */
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => void;
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => string | void;
   /** 已落库但 vendor reject：宿主可关掉卡住的原生会话，等用户重试再换窗。 */
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
@@ -1358,6 +1360,10 @@ function isSchedulerOriginItem(item: AgentInputQueuedMessage | null | undefined)
   return item?.origin?.kind === 'scheduler';
 }
 
+function isSchedulerManagedInput(item: AgentInputQueuedMessage | null | undefined): boolean {
+  return isSchedulerOriginItem(item) && !isIndependentSchedulerOrigin(item?.origin);
+}
+
 /** Hooks reuse scheduler origin but have no live schedule run to resume. */
 function isScheduledQuotaRecovery(
   item: AgentInputQueuedMessage | null | undefined,
@@ -1454,7 +1460,7 @@ function rebaseQueuedItemRoute(
   route: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'>,
 ): void {
   // A scheduled run can select its own route for this one execution.
-  if (item.origin?.kind === 'scheduler') return;
+  if (isSchedulerManagedInput(item)) return;
   item.model = route.model;
   item.createOpts.model = route.model;
   item.createOpts.providerId = route.providerId;
@@ -1492,7 +1498,7 @@ export class AgentInputCoordinator {
 
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
     modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
-    if (item.createOpts.orcaRole || item.origin?.kind !== 'session') return () => {};
+    if (item.createOpts.orcaRole || !canRecoverDirectSessionOrigin(item.origin)) return () => {};
     return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
   }
 
@@ -2067,17 +2073,16 @@ export class AgentInputCoordinator {
     // 排队/直发,不丢任务只丢陈旧副本。
     const restorable = boundaryFilteredItems.filter((item) => {
       if (existingIds.has(item.clientId)) return false;
-      // V1 private messages and delegation commands have no delivery owner in
-      // V2. Discard before transcript persistence/accepted callbacks: rejecting
-      // them there would leave a terminal error and block the following input
-      // (#10239). Completion receipts are still valid and must be retained.
-      if (isUnrestorableLegacyBotQueueClientId(item.clientId)) {
+      // V1 private messages, delegation commands, and ephemeral remote-exec
+      // background job wakeups (whose ShellSession dies on restart) cannot be
+      // meaningfully restored. Discard before persistence/accepted callbacks.
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId) || isRemoteExecBackgroundWakeupClientId(item.clientId)) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         return false;
       }
       return true;
     });
-    const staleSchedulerItems = restorable.filter((item) => item.origin?.kind === 'scheduler');
+    const staleSchedulerItems = restorable.filter(isSchedulerManagedInput);
     // A group lane is reusable, but an execution lease is not. Snapshot rows
     // have lost the originating execution's callbacks; a new claim on this
     // lane must never authorize their prompts (including restored plan inputs).
@@ -2087,9 +2092,9 @@ export class AgentInputCoordinator {
     // head. Its normal discard settlement runs exactly once, even if another
     // non-restorable origin also applies.
     const staleAppItems = restorable.filter((item) =>
-      item.origin?.kind !== 'scheduler' && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
+      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
     const restored = restorable.filter((item) =>
-      item.origin?.kind !== 'scheduler' && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
+      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
@@ -2117,7 +2122,7 @@ export class AgentInputCoordinator {
       this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     }
     for (const item of staleGroupItems) {
-      if (item.origin?.kind !== 'scheduler') this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+      if (!isSchedulerManagedInput(item)) this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     }
     if (staleSchedulerItems.length > 0) {
       for (const item of staleSchedulerItems) {
@@ -3834,6 +3839,17 @@ export class AgentInputCoordinator {
       );
       state.queueEditLocks = [];
     } else {
+      // Ephemeral remote-exec background job exit wakeups must not keep a
+      // stopped task paused (the UI hides them, and abort invalidates the job).
+      const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
+      if (droppedWakeups.length > 0) {
+        state.pendingQueue = state.pendingQueue.filter((q) => !isRemoteExecBackgroundWakeupClientId(q.clientId));
+        const droppedIds = new Set(droppedWakeups.map((q) => q.clientId));
+        state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => !droppedIds.has(id));
+        for (const item of droppedWakeups) {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        }
+      }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
       state.queueEditLocks = state.queueEditLocks.filter((id) => queuedIds.has(id));
     }
@@ -4369,7 +4385,7 @@ export class AgentInputCoordinator {
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       // Manual retry is a user takeover. The old scheduler waiter settles as
       // failed; its FireContext must not be inherited by the user's new turn.
-      if (!automatic && isSchedulerOriginItem(item)) item.origin = undefined;
+      if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
       if (opts?.beforeDelivery) bindTaskActionInput(sessionId, item, opts.beforeDelivery);
       if (usageWait && state.queuePausedByRestore) this.restoredUsageLimitRetryItems.add(item);
       state.pendingQueue.unshift(item);
@@ -5132,10 +5148,22 @@ export class AgentInputCoordinator {
    * The live event delivers the ID; future projection reads must retain the same identity.
    * Keep the message with it so a different dispatch/sticky error cannot inherit the row.
    */
-  bindErrorPersistId(sessionId: string, persistId: string, message: string): void {
+  bindErrorPersistId(
+    sessionId: string,
+    persistId: string,
+    message: string,
+    opts?: { emit?: boolean },
+  ): void {
     const state = this.states.get(sessionId);
-    if (!persistId || !message || !state?.error || state.error !== message) return;
-    state.errorPersistBinding = { message, persistId };
+    if (!persistId || !message || !state?.error) return;
+    const redactedStateError = redactSensitiveText(state.error);
+    const redactedMessage = redactSensitiveText(message);
+    if (state.error !== message && redactedStateError !== message && redactedStateError !== redactedMessage) return;
+    const changed =
+      state.errorPersistBinding?.persistId !== persistId ||
+      state.errorPersistBinding?.message !== state.error;
+    state.errorPersistBinding = { message: state.error, persistId };
+    if (opts?.emit && changed) this.emit(sessionId);
   }
 
   /**
@@ -5310,7 +5338,7 @@ export class AgentInputCoordinator {
         }
         state.activeTurn = null;
         state.stickyError = null;
-        const schedulerItem = item && isSchedulerOriginItem(item);
+        const schedulerItem = item && isSchedulerManagedInput(item);
         const resumableCandidate = this.isResumableTurnErrorCandidate(sessionId, message, signals, item);
         const scheduledQuota = isScheduledQuotaRecovery(item, message, signals);
         setErrorProjectionSignals(state, signals);
@@ -5801,7 +5829,7 @@ export class AgentInputCoordinator {
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
     return [...queued, ...steeringReports]
-      .filter((item) => item.origin?.kind !== 'scheduler')
+      .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
@@ -7071,7 +7099,7 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     outcome: unknown,
   ): Promise<boolean> {
-    if (!active.persisted || item.origin?.kind !== 'scheduler'
+    if (!active.persisted || !isSchedulerManagedInput(item)
       || !this.deps.rewindPersistedUserMessageAfterClear
       || isTurnDispatchUnconfirmedError(outcome)) return false;
     const failure = outcome as { kind?: string; reason?: string; code?: string; message?: string } | null;
@@ -8599,7 +8627,7 @@ export class AgentInputCoordinator {
       state.recovery = null;
       return 'no-item';
     }
-    if (isSchedulerOriginItem(item) && !opts?.allowSchedulerAutoResume) {
+    if (isSchedulerManagedInput(item) && !opts?.allowSchedulerAutoResume) {
       state.recovery = null;
       // This is the sole granting boundary. Stop, rewound rows and controls
       // never pass persistedFailure; dispatch errors and terminal settlement do.
@@ -8873,7 +8901,7 @@ export class AgentInputCoordinator {
     // 访客已接受的回合只交给组内故障恢复；不挂额度重置后的长时间等待。
     return Boolean(
       this.deps.onUsageLimitedTurnError &&
-        (!isSchedulerOriginItem(item) || Boolean(item.origin?.kind === 'scheduler' && item.origin.runId)) &&
+        (!isSchedulerManagedInput(item) || Boolean(item.origin?.kind === 'scheduler' && item.origin.runId)) &&
         (state.recovery?.kind === 'active-turn' || (beforeDispatch && state.recovery?.kind === 'queue-head')) &&
         state.error !== null,
     );
@@ -8937,7 +8965,7 @@ export class AgentInputCoordinator {
     state.providerGroupSwitchHold = null;
     // Scheduled recovery belongs to the runner callback, which claims the group
     // budget itself. Do not claim or hide its error through this ordinary hold.
-    if (isSchedulerOriginItem(item) || this.quotaScheduleOrigins.has(item)) return;
+    if (isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return;
     if (!this.willNotifyUsageLimitedTurnError(state, item)) return;
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, true);
     if (!cause) return;
@@ -8970,7 +8998,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     consumeBudget = false,
   ): AutoResumeAgentSwitchCause | null {
-    if (!this.deps.onUsageLimitedTurnError || isSchedulerOriginItem(item) || this.quotaScheduleOrigins.has(item)) return null;
+    if (!this.deps.onUsageLimitedTurnError || isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return null;
     try {
       const cause = this.deps.providerGroupSwitchCandidate?.(sessionId, { ...(signals ?? {}), message }, item) ?? null;
       if (!cause) return null;
@@ -9171,7 +9199,7 @@ export class AgentInputCoordinator {
     const item = { ...sanitizeQueuedMessageForPersistence(queued ?? snapshot.item) };
     // Restore task input, never the expired scheduler run. Do this once for both
     // recovery shapes, including a matching queue item already restored in memory.
-    if (isSchedulerOriginItem(item)) {
+    if (isSchedulerManagedInput(item)) {
       this.quotaScheduleOrigins.set(item, item.origin!);
       item.origin = undefined;
     }
@@ -9299,7 +9327,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -9315,16 +9343,26 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(state);
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
+    const canBindPersistId = Boolean(
+      persistId &&
+      state.error &&
+      (!message ||
+        state.error === message ||
+        redactSensitiveText(state.error) === redactSensitiveText(message)),
+    );
     if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     if (
       state.activeTurn === null &&
       state.recovery?.kind === 'active-turn' &&
-      isSchedulerOriginItem(state.recovery.item)
+      isSchedulerManagedInput(state.recovery.item)
     ) {
       // Scheduler recovery only belongs to the live auto-resume attempt. Once
       // that attempt ends, the runner settles the failed run; keeping Retry
       // here would block every later fire (and replay outside run accounting).
       this.setActiveTurnRecovery(state, state.recovery.item, { persistedFailure: true });
+      if (canBindPersistId) {
+        state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+      }
       // Reuse normal scheduler failure settlement, including its bounded wait
       // for a paired done, so an old terminal cannot clear the next turn.
       this.markPendingExternalTerminalDone(sessionId, state);
@@ -9332,9 +9370,17 @@ export class AgentInputCoordinator {
       this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-auto-resume-abandoned');
       return;
     }
+    const boundPersistId = Boolean(
+      canBindPersistId &&
+      (state.errorPersistBinding?.persistId !== persistId ||
+        state.errorPersistBinding?.message !== state.error),
+    );
+    if (boundPersistId) {
+      state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+    }
     // cancelPreparedAutoResume 已为队列 / active 变化 emit；纯退避态仍需
     // 单独投影接管结束。没有任何接管状态时保持既有 no-op 语义。
-    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage)) this.emit(sessionId);
+    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage || boundPersistId)) this.emit(sessionId);
   }
 
   private notifyUndispatchedUserTurn(
@@ -9437,8 +9483,13 @@ export class AgentInputCoordinator {
   private persistTerminalSendError(sessionId: string, message: string, attemptToken?: number): void {
     if (!message.trim()) return;
     try {
-      if (attemptToken === undefined) this.deps.persistTerminalSendError?.(sessionId, message);
-      else this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      const persistId =
+        attemptToken === undefined
+          ? this.deps.persistTerminalSendError?.(sessionId, message)
+          : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      if (typeof persistId === 'string' && persistId) {
+        this.bindErrorPersistId(sessionId, persistId, message);
+      }
     } catch (err) {
       log.warn('persistTerminalSendError failed', {
         sessionId,
@@ -9665,7 +9716,7 @@ export class AgentInputCoordinator {
       // 通知 host 补落 error 行 —— 出口有三个(dropped-scheduler、非 kept、拒绝接管),
       // 集中在这里判比让 host 在每个 null 返回点各自记得补落更难漏(不变量 I2)。
       const deferredPersistSuppressed = terminalEvent.resumableCandidate === true;
-      const schedulerItem = active.item && isSchedulerOriginItem(active.item);
+      const schedulerItem = active.item && isSchedulerManagedInput(active.item);
       const scheduledQuota = isScheduledQuotaRecovery(active.item, terminalEvent.message, terminalEvent.signals);
       setErrorProjectionSignals(state, terminalEvent.signals);
       const outcome = this.setActiveTurnRecovery(state, active.item, {

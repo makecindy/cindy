@@ -106,6 +106,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifier,
       logger: deps.logger,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
+      resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -183,6 +184,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifier,
       getDb: deps.getDb,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
+      resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
     });
     return { notifier, promptRunner, scriptRunner };
   },

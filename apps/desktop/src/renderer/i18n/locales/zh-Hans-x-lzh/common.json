@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -5747,7 +5748,45 @@
       "title": "应答动效",
       "label": "字渐现",
       "hint": "应答中之新文字渐次显现。阖则径显；系统打开减少动态效果时不启。",
-      "toggleAria": "切换应答文字渐显之效"
+      "toggleAria": "切换应答文字渐显之效",
+      "runningIndicator": {
+        "label": "状态动画",
+        "hint": "应答之际，输入框上方状态旁之动画，随当前步骤易其动作；系统打开减少动态效果时示静态之画。",
+        "aria": "择状态动画",
+        "options": {
+          "sparkle": "闪光",
+          "orb": "光球",
+          "cat": "像素猫"
+        }
+      },
+      "sparkleColor": {
+        "label": "闪光之色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "aurora": "极光",
+          "violet": "紫罗兰",
+          "silver": "银白"
+        }
+      },
+      "orbColor": {
+        "label": "光球之色",
+        "presets": {
+          "crimson": "绯红",
+          "aurora": "极光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色值",
+        "custom": "自定之色",
+        "customSelected": "自定之色：{{color}}"
+      }
     },
     "personalization": {
       "title": "个性",
@@ -9240,7 +9279,9 @@
         "originLocalFolder": "此机卷匣",
         "originSourceChanged": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。唯信上列之仓库，方可续之。",
         "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
-        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。"
+        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。",
+        "runningEngineTasksWarning": "目下有 {{count}} 桩差事正用此法器之引擎。更新将重启引擎并中断诸差事。",
+        "confirmUpdateRunningEngine": "中断差事并更新"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9340,6 +9381,8 @@
         "agentModelPreferencesDetail": "可读此机之模型珍藏与近用之模型（含思之深浅与 Fast），并可增、改、去珍藏，所改亦见于 Cindy 之择模。于法器中所择之模型不记入近用。不含君他机之模型与人所分享者，亦不予凭证。",
         "harnesses": "供执行引擎：{{names}}",
         "harnessesDetail": "得于君之差事中读写工作目录、行命令，并用与内置 Pi 同范之 Cindy 工具。",
+        "runtimeDefaultOn": "于此机诸差事默认生效",
+        "runtimeDefaultOnDetail": "得读并调此机诸差事中发与模型之内容，兼及系统提示词与对话之录；有误或逾时，请原样而发。停用或卸载此法器，则不复生效。",
         "agentErrand": "可立差事、行事并读结果",
         "agentErrandDetail": "所立差事现于 Cindy 差事录中，可观其历程并续言谈。",
         "agentSchedule": "可请君新立自运",
@@ -9790,12 +9833,12 @@
         "cancel": "罢"
       },
       "library": {
-        "title": "久藏之库",
+        "title": "法器储藏",
         "loading": "方读库之信息…",
         "loadFailed": "库之信息读取未成",
         "refresh": "重整",
         "locationLabel": "存放之处",
-        "locationDefault": "Cindy 所管之处(系统数据目录)",
+        "locationDefault": "Cindy 默置之处",
         "locationCustomPrefix": "自拟：",
         "usageLabel": "所占",
         "filesUnit": "卷",
@@ -9822,7 +9865,7 @@
         "cloudWarningTitle": "云端同步目录之警",
         "cloudWarningProceed": "仍用此处",
         "cloudWarningToast": "已用云端同步目录；数据库文件或因同步遭改写，宜速易其处",
-        "deleteData": "删作品数据…",
+        "deleteData": "删所储之数据…",
         "deleteBusy": "方删…",
         "deleteConfirmTitle": "删此法器之全部作品数据乎？",
         "deleteConfirmDescription": "此与卸除法器为两事。删之则数据移入回收站，留存 30 天，期满彻底清除；卸除或重纳法器，皆不影响此等数据。",
@@ -12830,6 +12873,7 @@
         "allHint": "仅真人",
         "label": "点名同伴",
         "allBots": "诸同伴",
+        "groupBuddyTag": "群中同伴",
         "allBotsHint": "仅同伴"
       },
       "composer": {
@@ -15821,7 +15865,11 @@
     "worktreeCreatingOverlay": {
       "heading": "方建 worktree · 输入已停",
       "subtitle": "目标分支 {{branch}} · 毕则自解",
-      "elapsed": "已候 {{duration}}"
+      "elapsed": "已候 {{duration}}",
+      "progressCloningFiles": "方复制 {{count}} 个文件",
+      "progressCloning": "方复制文件",
+      "progressCheckout": "方检出文件",
+      "progressRefreshingIndex": "方更新索引"
     },
     "worktree": {
       "detecting": "方察环境…",
@@ -17553,6 +17601,7 @@
       "editStopTimeout": "候差事停止逾时，请稍后再试",
       "editQueueNotEmpty": "差事有排队之讯，请先遣出或移除，再修",
       "editNotLast": "差事中已有更新之讯，此条非末条，不能修而重遣",
+      "editPendingPersist": "此讯尚未遣出，暂不能修而重遣",
       "editFailed": "修而重遣未成，请再试",
       "editCancel": "罢",
       "editSend": "遣",
@@ -17941,6 +17990,7 @@
       "limitedUntil": "此差事所用订阅账号，用量已尽，预计 {{resetAt}} 重设。可待重设后再试，或另选模型来源。",
       "loginRequired": "此差事所用订阅账号需要重新登录。请在执行差事的电脑上重新登录该账号，再重试。",
       "verificationRequired": "此差事所用 Google 账号需要验证。请在浏览器中以该账号登录 Google 完成验证，再重试；亦可在模型供应商设置中改用他号。",
+      "licenseRequired": "此差事所用 Google 账号无此服务之许可。公司或学校之号，请告管理员分配许可；私人之号，请将 Antigravity 更至最新版并重新登录，再重试。亦可在模型供应商设置中改用他号。",
       "signingIn": "此差事所用订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此差事所系订阅账号，无法用于本次请求。请于执行差事的电脑检查模型供方的账号设置，或另选模型来源。",
       "legacy": "此差事所系订阅账号，暂不可用。请于执行差事的电脑检查登录与用量，或另选模型来源。此差事不自动更换账号。"
@@ -22644,7 +22694,9 @@
       "bytedance": "字节跳动",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "阶跃星辰"
     },
     "families": {
       "qwen": "千问",
@@ -24586,8 +24638,8 @@
         "hint": "订阅限额余多而将重设者先用，不使虚掷；限额不可读之源居后。"
       },
       "order": {
-        "title": "依序",
-        "hint": "居前者不可用，方用其次。"
+        "title": "依序而用",
+        "hint": "常先居前者；不可用方易其次，复常则归。"
       },
       "rotate": {
         "title": "轮值",
@@ -24598,16 +24650,16 @@
         "hint": "订阅尚有限额者先用，不另费钱；余者依标价由低至高，无标价者居后。"
       },
       "drain": {
-        "title": "尽而后易",
+        "title": "尽其一再易",
         "hint": "恒用前番之源，待其限额尽或不可用乃易其次；前者复可用，亦不复归。"
       },
       "headroom": {
-        "title": "余多者先",
+        "title": "所余最多者先",
         "hint": "余额之比最高者先用（有周限者视周限）；不得其限额者居后。"
       },
       "weighted": {
-        "title": "依权",
-        "hint": "新差事依诸源之权，错落分之；不可用者此番不与。"
+        "title": "按比例分",
+        "hint": "新差事依各源比例交错分派；不可用者此番不与。"
       }
     },
     "picker": {
@@ -24616,13 +24668,18 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」已将此差事易为 {{model}}",
       "switchUnavailable": "「{{name}}」今无可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智能路由常管，仍用今之模型"
+      "detached": "已解智能路由常管，仍用今之模型",
+      "autoTab": "自动",
+      "routeDefault": "路定",
+      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
+      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
@@ -24645,7 +24702,7 @@
       "drainNext": "前源已尽或不可用，易至此",
       "headroom": "余额最多",
       "headroomQuota": "限额尚余 {{left}}%，多于诸源",
-      "weighted": "依权此番分至彼",
+      "weighted": "按比例此番分至彼",
       "noVision": "讯中有图，彼不能观图",
       "exceptionImage": "讯中有图，唯于能观图之源中择",
       "exceptionImageFallback": "讯中有图，然无能观图之源，照常择之",
@@ -24687,7 +24744,7 @@
       "effortHint": "所择模型不支此档时，依其常例而行。",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
-      "weightHint": "依权分时，权愈重者得新差事愈多，一至一千。",
+      "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
       "sourcesEmptyMerged": "尚无源。于下增已连线之供应者。",

@@ -1147,7 +1147,7 @@ export function AddProviderWizard({
         if (!rt) {
           return [];
         }
-        const runtimeBaseUrl = presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
+        const runtimeBaseUrl = preset.id === 'sub2api' ? rt.baseUrl : presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
         const sources: {
           baseUrl: string;
           modelsUrl: string | null;
@@ -1180,10 +1180,10 @@ export function AddProviderWizard({
             const glmProbe = !source.route && isGlmPresetRoute(source.baseUrl, preset.id);
             const reuseDetection = !glmProbe && detected?.catalog?.ok && agent === detected.agent
               && apiKey === detected.apiKey && source.baseUrl === detected.preset.runtimes[agent]?.baseUrl
-              && !source.route && !source.modelsUrl?.includes('client_version=');
+              && !source.route && preset.id !== 'sub2api' && !source.modelsUrl?.includes('client_version=');
             const r = reuseDetection ? detected!.catalog! : await api.fetchProviderModels({
               ...(glmProbe ? { catalogPresetId: preset.id, refreshBatch: glmRefreshBatch }
-                : preset.id === 'zhipu-coding-plan-cn' ? { catalogPresetId: preset.id } : {}),
+                : preset.id === 'zhipu-coding-plan-cn' || preset.id === 'sub2api' ? { catalogPresetId: preset.id } : {}),
               ...(detected ? { redirect: 'error' as const } : {}),
               agent,
               baseUrl: source.baseUrl,

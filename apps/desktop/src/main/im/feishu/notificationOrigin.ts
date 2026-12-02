@@ -5,6 +5,7 @@ import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, imNotificationOrigins, messages, sessions } from '../../localDb/schema';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
+import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
   isImAccountGenerationCurrent,
@@ -43,7 +44,7 @@ export async function readFeishuReplyInput(sessionId: string, clientId: string):
   return meta.imSource?.im === 'feishu' ? meta.imSource : null;
 }
 
-/** A persisted destination is evidence, not a lease: recheck the notification, owner and live task. */
+/** A persisted destination is evidence, not a lease: recheck its live route or notification receipt. */
 export async function resolveFeishuReplyInput(
   im: FeishuIM, sessionId: string, input: ImMessageSource, companionBotId?: string,
 ): Promise<{ userId: string; scopeKey: string } | null> {
@@ -52,16 +53,34 @@ export async function resolveFeishuReplyInput(
       im.getStatus().kind !== 'connected' || source.botContextId !== im.getBotAppId()) return null;
   const scope = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(source.scopeKey);
   if (!scope) return null;
+  const generation = captureImAccountGeneration();
+  if (generation === null) throw new ImAccountScopeClosedError();
+  const [row] = await getDbClient().drizzle.select({
+    workingDir: sessions.workingDir, status: sessions.status, orcaRole: sessions.orcaRole,
+    source: sessions.source, feishuBotAppId: sessions.feishuBotAppId,
+    feishuOpenId: sessions.feishuOpenId, imUserId: sessions.imUserId,
+  }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+  if (!row?.workingDir || row.status !== 'active' || row.orcaRole === 'worker') return null;
+  let ordinaryTopic = false;
   if (companionBotId) {
-    const generation = captureImAccountGeneration();
-    if (generation === null) throw new ImAccountScopeClosedError();
-    const [link] = await getDbClient().drizzle.select({ botId: botSessionLinks.botId }).from(botSessionLinks)
+    const [link] = await getDbClient().drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
       .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
       .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.botId, companionBotId),
         isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1);
     if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
     if (!link || link.botId !== companionBotId) return null;
+    ordinaryTopic = link.role === 'channel' && !!link.routeKey &&
+      feishuLaneFromRoute(source.botContextId, link.routeKey, source.ownerId) === source.scopeKey;
+  } else {
+    ordinaryTopic = row.source === 'feishu' && row.feishuBotAppId === source.botContextId &&
+      row.feishuOpenId === source.scopeKey && row.imUserId === source.ownerId;
   }
+  if (!isImAccountGenerationCurrent(generation) || im.getStatus().kind !== 'connected' ||
+      im.getBotAppId() !== source.botContextId || im.getOwnerOpenId() !== source.ownerId) {
+    throw new ImAccountScopeClosedError();
+  }
+  if (ordinaryTopic) return { userId: source.ownerId, scopeKey: source.scopeKey };
   const target = await resolveFeishuNotificationReply(im, {
     senderId: source.ownerId, contextId: source.botContextId, chatId: scope[3]!,
     replyThread: { rootMessageId: scope[1]!, threadId: scope[2]! },

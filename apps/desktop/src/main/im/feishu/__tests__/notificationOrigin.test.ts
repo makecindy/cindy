@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   values: vi.fn(), origin: null as null | { sessionId: string },
   session: { workingDir: '/tmp/task', status: 'active' } as Record<string, unknown>,
   input: null as null | { agentMeta: string },
-  activeLink: null as null | { botId: string },
+  activeLink: null as null | { botId: string; role?: string; routeKey?: string },
   where: vi.fn(),
 }));
 vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), error: vi.fn() }) }));
@@ -84,6 +84,28 @@ describe('Feishu notification origins', () => {
     expect(await resolveFeishuReplyInput(im, 'original', { ...input, feishuReply: { ...input.feishuReply, ownerId: 'ou_other' } })).toBeNull();
     expect(await resolveFeishuReplyInput(im, 'original', { ...input, feishuReply: { ...input.feishuReply, botContextId: 'cli_other' } })).toBeNull();
     expect(await resolveFeishuReplyInput(im, 'original', { im: 'feishu' })).toBeNull();
+    expect(sendNotification).not.toHaveBeenCalled();
+  });
+  // Unit regression for #14217 P1: ordinary topics have no notification receipt.
+  // Existing tests only restore notification topics. Exercise the production resolver
+  // with a live native/companion route, then archive or change that exact route.
+  it.each(['native', 'companion'])('restores an ordinary %s topic only with its live route', async (kind) => {
+    const scopeKey = 'feishu-topic:om_root:omt_topic:oc_chat';
+    const input = { im: 'feishu', feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner', scopeKey } };
+    mocks.origin = null;
+    mocks.session = { workingDir: '/tmp/task', status: 'active', source: 'feishu',
+      feishuBotAppId: 'cli_bot', feishuOpenId: scopeKey, imUserId: 'ou_owner' };
+    const buddy = kind === 'companion' ? 'buddy' : undefined;
+    mocks.activeLink = { botId: 'buddy', role: 'channel', routeKey: 'im:feishu:cli_bot:p:ou_owner:' + scopeKey };
+    expect(await resolveFeishuReplyInput(im, 'original', input, buddy)).toEqual({ userId: 'ou_owner', scopeKey });
+    mocks.session.status = 'archived';
+    expect(await resolveFeishuReplyInput(im, 'original', input, buddy)).toBeNull();
+    mocks.session.status = 'active';
+    mocks.session.feishuOpenId = 'feishu-topic:om_other:omt_other:oc_chat';
+    mocks.activeLink.routeKey = 'im:feishu:cli_bot:p:ou_owner:feishu-topic:om_other:omt_other:oc_chat';
+    expect(await resolveFeishuReplyInput(im, 'original', input, buddy)).toBeNull();
+    mocks.activeLink = null;
+    expect(await resolveFeishuReplyInput(im, 'original', input, buddy)).toBeNull();
     expect(sendNotification).not.toHaveBeenCalled();
   });
   it('stores the provider receipt and resolves the original session by bot, owner, chat and root', async () => {

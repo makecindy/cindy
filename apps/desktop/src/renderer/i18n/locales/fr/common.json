@@ -2690,6 +2690,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -5883,7 +5884,45 @@
       "title": "Animation des réponses",
       "label": "Apparition progressive du texte",
       "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s'affiche immédiatement. Cet effet reste désactivé lorsque votre système réduit les animations.",
-      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses"
+      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses",
+      "runningIndicator": {
+        "label": "Animation d'état",
+        "hint": "L'animation à côté de l'état, au-dessus de la zone de saisie, pendant que Cindy répond. Elle change à chaque étape. Une image fixe s'affiche lorsque votre système réduit les animations.",
+        "aria": "Choisir l'animation d'état",
+        "options": {
+          "sparkle": "Étincelle",
+          "orb": "Orbe",
+          "cat": "Chat pixel"
+        }
+      },
+      "sparkleColor": {
+        "label": "Couleur de l'étincelle",
+        "presets": {
+          "orange": "Orange chaud",
+          "crimson": "Cramoisi",
+          "ocean": "Océan",
+          "aurora": "Aurore",
+          "violet": "Violet",
+          "silver": "Argent"
+        }
+      },
+      "orbColor": {
+        "label": "Couleur de l'orbe",
+        "presets": {
+          "crimson": "Cramoisi",
+          "aurora": "Aurore",
+          "ocean": "Océan",
+          "sunset": "Coucher de soleil",
+          "mint": "Menthe",
+          "silver": "Argent"
+        }
+      },
+      "colorPicker": {
+        "hue": "Teinte",
+        "hex": "Code couleur",
+        "custom": "Couleur personnalisée",
+        "customSelected": "Couleur personnalisée : {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9360,7 +9399,9 @@
         "originLocalFolder": "Dossier local",
         "originSourceChanged": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour. Continuez uniquement si vous faites confiance au dépôt indiqué ci-dessus.",
         "sourceChangedIsolated": "Cette mise à jour provient d’une autre source que la version installée. Les comptes et données existants sont archivés séparément ; reconnectez vos comptes après la mise à jour.",
-        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour."
+        "marketSourceChanged": "Cette mise à jour passe à la version du marketplace de plugins. Les comptes et données existants sont archivés séparément. Reconnectez vos comptes après la mise à jour.",
+        "runningEngineTasksWarning": "Tâches actives utilisant le moteur de ce plugin : {{count}}. La mise à jour redémarre le moteur et interrompt ces tâches.",
+        "confirmUpdateRunningEngine": "Interrompre et mettre à jour"
       },
       "trust": {
         "official": "Plugin Cindy officiel",
@@ -9474,6 +9515,8 @@
         "agentModelPreferencesDetail": "Peut lire les modèles favoris et récemment utilisés sur cet ordinateur, y compris l’effort de raisonnement et Fast, et ajouter, modifier ou retirer des favoris. Les modifications apparaissent aussi dans le sélecteur de modèle de Cindy. Les modèles choisis dans le plugin ne sont pas ajoutés aux récents. Les modèles de vos autres ordinateurs ou partagés avec vous ne sont pas inclus, et aucun identifiant n’est transmis.",
         "harnesses": "Fournit des moteurs d'exécution : {{names}}",
         "harnessesDetail": "Dans vos tâches, peut lire et écrire dans le répertoire de travail, exécuter des commandes et utiliser les mêmes outils de Cindy que Pi intégré.",
+        "runtimeDefaultOn": "Activé par défaut pour toutes les tâches de cet ordinateur",
+        "runtimeDefaultOnDetail": "Dans toutes les tâches de cet ordinateur, il peut lire et ajuster ce qui est envoyé au modèle, y compris l'invite système et l'historique de la conversation. En cas d'erreur ou de dépassement de délai, la requête est envoyée telle quelle. Il cesse de s'appliquer lorsque vous désactivez ou désinstallez le plugin.",
         "agentErrand": "Créer des tâches, effectuer du travail et lire les résultats",
         "agentErrandDetail": "Les tâches créées apparaissent dans la liste des tâches de Cindy, où vous pouvez suivre leur progression et poursuivre la conversation.",
         "agentSchedule": "Peut vous demander de créer une automatisation",
@@ -9926,12 +9969,12 @@
         "cancel": "Annuler"
       },
       "library": {
-        "title": "Bibliothèque persistante",
+        "title": "Stockage du module",
         "loading": "Chargement des informations de la bibliothèque…",
         "loadFailed": "Échec du chargement des informations de la bibliothèque",
         "refresh": "Actualiser",
         "locationLabel": "Emplacement de stockage",
-        "locationDefault": "Emplacement géré par Cindy (dossier de données du système)",
+        "locationDefault": "Emplacement par défaut de Cindy",
         "locationCustomPrefix": "Personnalisé :",
         "usageLabel": "Espace utilisé",
         "filesUnit": "fichiers",
@@ -9958,7 +10001,7 @@
         "cloudWarningTitle": "Rappel : dossier synchronisé dans le cloud",
         "cloudWarningProceed": "Utiliser cet emplacement quand même",
         "cloudWarningToast": "Un dossier synchronisé dans le cloud est utilisé ; la synchronisation peut corrompre les fichiers de base de données. Envisagez de changer rapidement d'emplacement.",
-        "deleteData": "Supprimer les données de travail…",
+        "deleteData": "Supprimer les données stockées…",
         "deleteBusy": "Suppression…",
         "deleteConfirmTitle": "Supprimer toutes les données de travail de ce plugin ?",
         "deleteConfirmDescription": "Cette opération est distincte de la désinstallation du plugin. Les données supprimées sont déplacées vers un dossier corbeille et conservées 30 jours, puis supprimées définitivement. Désinstaller ou réinstaller le plugin n'affecte pas ces données.",
@@ -12979,6 +13022,7 @@
         "allHint": "Personnes uniquement",
         "label": "Mentionner un ami",
         "allBots": "Tous les amis",
+        "groupBuddyTag": "Ami du groupe",
         "allBotsHint": "Amis uniquement"
       },
       "composer": {
@@ -16006,7 +16050,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Création du worktree · saisie désactivée",
       "subtitle": "Branche cible {{branch}} · déverrouillage automatique",
-      "elapsed": "En attente depuis {{duration}}"
+      "elapsed": "En attente depuis {{duration}}",
+      "progressCloningFiles": "Clonage de {{count}} fichiers",
+      "progressCloning": "Clonage des fichiers",
+      "progressCheckout": "Extraction des fichiers",
+      "progressRefreshingIndex": "Actualisation de l'index"
     },
     "worktree": {
       "detecting": "Détection de l'environnement…",
@@ -17759,6 +17807,7 @@
       "editStopTimeout": "Délai dépassé en attendant l'arrêt de la tâche : veuillez réessayer",
       "editQueueNotEmpty": "Cette session contient des messages en file d'attente : envoyez-les ou supprimez-les avant de modifier",
       "editNotLast": "Un message plus récent existe dans cette session : celui-ci n'est plus le dernier et ne peut pas être modifié",
+      "editPendingPersist": "Ce message n’a pas encore été envoyé et ne peut pas être modifié",
       "editFailed": "Échec de la modification et du renvoi, veuillez réessayer",
       "editCancel": "Annuler",
       "editSend": "Envoyer",
@@ -18194,6 +18243,7 @@
       "limitedUntil": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Réinitialisation prévue : {{resetAt}}. Attendez cette date ou choisissez une autre source de modèles.",
       "loginRequired": "Le compte avec abonnement utilisé par cette tâche nécessite une nouvelle connexion. Reconnectez-vous sur l’ordinateur qui exécute la tâche, puis réessayez.",
       "verificationRequired": "Le compte Google utilisé par cette tâche doit être validé. Connectez-vous à Google avec ce compte dans un navigateur, terminez la validation, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
+      "licenseRequired": "Le compte Google utilisé par cette tâche n’a pas de licence pour ce service. Pour un compte professionnel ou scolaire, demandez à votre administrateur de vous attribuer une licence. Pour un compte personnel, mettez Antigravity à jour vers la dernière version, reconnectez-vous, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
       "signingIn": "La connexion au compte avec abonnement utilisé par cette tâche est en cours. Réessayez une fois la connexion terminée.",
       "unavailable": "Le compte avec abonnement affecté à cette tâche ne peut pas être utilisé pour cette demande. Vérifiez le compte dans les paramètres du fournisseur de modèles sur l’ordinateur d’exécution, ou choisissez une autre source de modèles.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
@@ -22961,7 +23011,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24931,7 +24983,7 @@
       },
       "order": {
         "title": "Dans l'ordre",
-        "hint": "Passe à la source suivante seulement si celle du dessus est inutilisable."
+        "hint": "Commence toujours par la première source ; passe à la suivante uniquement si elle est inutilisable, puis y revient dès son rétablissement."
       },
       "rotate": {
         "title": "À tour de rôle",
@@ -24942,7 +24994,7 @@
         "hint": "Utilise d'abord les abonnements qui ont encore du quota, sans coût supplémentaire ; le reste suit du prix affiché le plus bas au plus élevé, et les sources sans prix passent en dernier."
       },
       "drain": {
-        "title": "Épuiser puis passer",
+        "title": "Épuiser une source puis passer",
         "hint": "Continue d’utiliser la dernière source jusqu’à épuisement de son quota ou indisponibilité, puis passe à la suivante ; ne revient pas en arrière quand les précédentes se rétablissent."
       },
       "headroom": {
@@ -24950,8 +25002,8 @@
         "hint": "Utilise d’abord la source qui a la plus grande part de quota restant (le quota hebdomadaire s’il existe) ; les sources sans quota lisible passent en dernier."
       },
       "weighted": {
-        "title": "Par poids",
-        "hint": "Répartit les nouvelles tâches entre les sources selon leur poids, en alternance ; les sources indisponibles ne participent pas cette fois."
+        "title": "Répartir par ratio",
+        "hint": "Répartit les nouvelles tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
       }
     },
     "picker": {
@@ -24960,6 +25012,7 @@
       "deviceTitle": "Routage intelligent · {{device}}",
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : elle n’a pas été choisie.",
       "mergedLabel_many": "{{name}} · route ({{count}} sources)",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
@@ -24968,7 +25021,11 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
-      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé."
+      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
+      "autoTab": "Auto",
+      "routeDefault": "Défaut de route",
+      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
+      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -24991,7 +25048,7 @@
       "drainNext": "La source précédente était épuisée ou indisponible, d’où le passage à celle-ci",
       "headroom": "Le plus de quota restant",
       "headroomQuota": "Il lui reste {{left}} % de quota, plus que toute autre source",
-      "weighted": "Son tour selon le poids",
+      "weighted": "Son tour selon le ratio",
       "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "exceptionImage": "Le message contient des images : seules les sources capables de les voir ont été prises en compte",
       "exceptionImageFallback": "Le message contient des images, mais aucune source ne peut les voir : choix habituel",
@@ -25033,7 +25090,7 @@
       "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
-      "weightHint": "Avec « Par poids », un poids plus élevé reçoit plus de nouvelles tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",

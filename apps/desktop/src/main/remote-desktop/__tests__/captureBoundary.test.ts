@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   gnomeSession: false,
   gnomeReady: false,
   x11Clipboard: false,
+  x11Capture: false,
+  x11LocalOnly: false,
+  x11PrivacyInput: false,
   gnomeClipboard: false,
   stopGnomeClipboard: vi.fn(),
   linuxInput: false,
@@ -52,8 +55,11 @@ const h = vi.hoisted(() => ({
   releaseControl: vi.fn(),
   inputFailure: null as null | (() => void),
   nativeStop: vi.fn(),
-  nativeFrame: vi.fn(async () => 'frame'),
+  nativeFrame: vi.fn(async () => 'frame' as string | null),
   setWindow: vi.fn(),
+  setExcludedWindows: vi.fn(),
+  preparePrivacy: vi.fn(async () => {}),
+  getSources: vi.fn(),
   handoff: null as null | { windowId: number; pid: number },
   input: vi.fn(),
   viewHeartbeat: vi.fn(),
@@ -69,7 +75,8 @@ vi.mock('../waylandCapture', async (original) => ({
   ...(await original<typeof import('../waylandCapture')>()),
   isWaylandDesktop: () => h.wayland,
 }));
-vi.mock('../linuxInput', () => ({
+vi.mock('../linuxInput', async (original) => ({
+  ...(await original<typeof import('../linuxInput')>()),
   readLinuxDesktopInputSupport: async () => h.linuxInput,
   isX11Desktop: () => process.platform === 'linux' && !h.wayland,
 }));
@@ -85,7 +92,8 @@ vi.mock('../linuxDesktop', () => ({
 }));
 vi.mock('../linuxCapture', () => ({
   readLinuxCursorSupport: async () => false,
-  readLinuxX11CaptureSupport: async () => false,
+  readLinuxX11CaptureSupport: async () => h.x11Capture,
+  readLinuxX11LocalOnlySupport: async () => h.x11LocalOnly,
   resolveLinuxCaptureBinary: async () => '/missing/capture',
 }));
 vi.mock('../linuxSessionLock', () => ({
@@ -99,6 +107,10 @@ vi.mock('../linuxSessionLock', () => ({
         ? { kind: 'session', id: '2' }
         : { kind: 'none' };
   },
+}));
+vi.mock('../privacyInput', async (original) => ({
+  ...(await original<typeof import('../privacyInput')>()),
+  readLinuxX11PrivacyInputSupport: async () => h.x11PrivacyInput,
 }));
 vi.mock('../linuxAudio', () => ({
   probeRawOutputArgs: h.probeRawOutputArgs,
@@ -145,7 +157,10 @@ vi.mock('electron', () => ({
   },
   systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
-    getSources: () => h.source ?? Promise.resolve([{ id: 'screen:1', display_id: '1' }]),
+    getSources: () => {
+      h.getSources();
+      return h.source ?? Promise.resolve([{ id: 'screen:1', display_id: '1' }]);
+    },
   },
   ipcMain: { handle: (key: string, value: any) => h.handlers.set(key, value) },
   powerSaveBlocker: { start: () => 1, stop: vi.fn() },
@@ -233,11 +248,14 @@ vi.mock('../controller', () => ({
     viewHeartbeat = h.viewHeartbeat;
   },
 }));
-vi.mock('../nativeCapture', () => ({
+vi.mock('../nativeCapture', async (original) => ({
+  ...(await original<typeof import('../nativeCapture')>()),
   NativeDesktopCapture: class {
     stop = h.nativeStop;
     frame = h.nativeFrame;
     setWindow = h.setWindow;
+    setExcludedWindows = h.setExcludedWindows;
+    preparePrivacy = h.preparePrivacy;
   },
 }));
 vi.mock('../inputHost', () => ({
@@ -269,7 +287,9 @@ vi.mock('../permissions', () => ({
   },
 }));
 vi.mock('../windowsHost', () => ({
-  readWindowsDesktopSupport: vi.fn(async () => 'ready'),
+  readWindowsDesktopSupport: vi.fn(async () =>
+    process.platform === 'win32' ? 'ready' : 'unsupported',
+  ),
   configureWindowsDesktopSupport: vi.fn(),
 }));
 vi.mock('../clipboard', () => ({
@@ -297,6 +317,7 @@ vi.mock('../gnomeDesktop', () => ({
     height: m.height,
   }),
   gnomeMonitor: vi.fn(),
+  waitForGnomeDisplay: vi.fn(),
 }));
 vi.mock('../../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({}),
@@ -330,6 +351,9 @@ beforeEach(() => {
   h.gnomeSession = false;
   h.gnomeReady = false;
   h.x11Clipboard = false;
+  h.x11Capture = false;
+  h.x11LocalOnly = false;
+  h.x11PrivacyInput = false;
   h.gnomeClipboard = false;
   h.stopGnomeClipboard.mockReset();
   h.linuxInput = false;
@@ -356,8 +380,11 @@ beforeEach(() => {
   h.stop.mockClear();
   h.releaseControl.mockClear();
   h.nativeStop.mockClear();
-  h.nativeFrame.mockClear();
+  h.nativeFrame.mockReset().mockResolvedValue('frame');
   h.setWindow.mockClear();
+  h.setExcludedWindows.mockClear();
+  h.preparePrivacy.mockReset().mockResolvedValue(undefined);
+  h.getSources.mockClear();
   h.handoff = null;
   h.input.mockReset();
   h.viewHeartbeat.mockClear();
@@ -1857,6 +1884,228 @@ it('keeps pure Portal Wayland without system audio, PipeWire capture, or loopbac
       'PERMISSION_DENIED',
     );
   } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop capabilities().displayModes & resolution settle on GNOME Wayland.
+// Basis: GNOME Wayland hosts enumerate Mutter monitors and switch modes via org.gnome.Mutter.DisplayConfig;
+// generic portal-only Wayland desktops have no connector layout and must keep displayModes: false.
+// Gap: capabilities().displayModes previously checked only darwin and Hyprland linuxDisplays.
+// Minimal failing input: Linux GNOME Wayland with gnomeReady=true calling capabilities().
+// Tier: unit.
+it.each([
+  { mode: 'gnome-wayland', gnome: true, expected: true },
+  { mode: 'portal-wayland', gnome: false, expected: false },
+])('advertises displayModes on Linux $mode: $expected', async ({ gnome, expected }) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = gnome;
+    h.gnomeReady = gnome;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+    expect((await h.deps.capabilities()).displayModes).toBe(expected);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop deps.resolution & deps.restoreResolution on GNOME Wayland.
+// Basis: non-temporary resolution switches stop the active lease inside beforeChange() once;
+// calling waitForGnomeDisplay afterwards re-invokes beforeChange() and throws DESKTOP_LEASE_EXPIRED
+// even though the Mutter mode change succeeded.
+// Gap: index.ts called waitForGnomeDisplay unconditionally on gnomeWayland() even when expected was undefined.
+// Minimal failing input: GNOME Wayland deps.resolution('gnome:eDP-1', '1', oneShotBeforeChange, undefined).
+// Tier: unit.
+it('skips waitForGnomeDisplay on non-temporary GNOME Wayland resolution so one-shot beforeChange is not called twice', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = true;
+    h.gnomeReady = true;
+    const { setDesktopDisplayMode } = await import('../inputHost');
+    const { waitForGnomeDisplay } = await import('../gnomeDesktop');
+    vi.mocked(setDesktopDisplayMode).mockImplementationOnce(async (_id, _mode, beforeChange) => {
+      beforeChange();
+    });
+    vi.mocked(waitForGnomeDisplay).mockImplementation(async (_id, _expected, current) => {
+      current();
+    });
+    let stopped = false;
+    const oneShotBeforeChange = vi.fn(() => {
+      if (stopped) throw new Error('DESKTOP_LEASE_EXPIRED');
+      stopped = true;
+    });
+
+    await expect(
+      h.deps.resolution('gnome:eDP-1', '1', oneShotBeforeChange),
+    ).resolves.toBeUndefined();
+    expect(oneShotBeforeChange).toHaveBeenCalledTimes(1);
+    expect(waitForGnomeDisplay).not.toHaveBeenCalled();
+
+    // Temporary switch (with expected geometry) and restoreResolution still wait for GNOME settle.
+    const expected = { width: 1920, height: 1200 };
+    const guard = vi.fn();
+    vi.mocked(setDesktopDisplayMode).mockResolvedValueOnce(undefined);
+    await h.deps.resolution('gnome:eDP-1', '2', guard, expected);
+    expect(waitForGnomeDisplay).toHaveBeenCalledWith('gnome:eDP-1', expected, guard);
+
+    vi.mocked(waitForGnomeDisplay).mockClear();
+    vi.mocked(setDesktopDisplayMode).mockResolvedValueOnce(undefined);
+    await h.deps.restoreResolution('gnome:eDP-1', '1', guard, expected);
+    expect(waitForGnomeDisplay).toHaveBeenCalledWith('gnome:eDP-1', expected, guard);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop capabilities().privacyScreen & privacyScreen(true) on Linux X11.
+// Basis: Linux X11 privacy screen requires all three runtime layers (X11 capture, XComposite
+// local-only rebuild, and XInput2 physical-input isolation) and fails closed if any is absent.
+// Gap: Linux X11 previously advertised privacyScreen: false and routed every Linux call to Hyprland.
+// Minimal failing input: Linux X11 with x11Capture=x11LocalOnly=x11PrivacyInput=true.
+// Tier: unit.
+it.each([
+  { label: 'all X11 layers ready', wayland: false, cap: true, local: true, input: true, expected: true },
+  { label: 'XComposite local-only missing', wayland: false, cap: true, local: false, input: true, expected: false },
+  { label: 'XInput2 privacy helper missing', wayland: false, cap: true, local: true, input: false, expected: false },
+  { label: 'X11 capture missing', wayland: false, cap: false, local: true, input: true, expected: false },
+  { label: 'Wayland session (non-Hyprland)', wayland: true, cap: true, local: true, input: true, expected: false },
+])('gates Linux X11 privacyScreen capability ($label -> $expected)', async ({ wayland, cap, local, input, expected }) => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = wayland;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    h.x11Capture = cap;
+    h.x11LocalOnly = local;
+    h.x11PrivacyInput = input;
+    const settings = await import('../../device-link/settings-store.desktop');
+    const { screen } = await import('electron');
+    vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
+      { id: 1, size: { width: 1600, height: 1000 }, bounds: { x: 0, y: 0, width: 1600, height: 1000 } },
+    ] as unknown as Electron.Display[]);
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+    expect((await h.deps.capabilities()).privacyScreen).toBe(expected);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+it('fails closed when X11 privacyScreen is requested without an active X11 Composite capture lease', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.x11Capture = true;
+    h.x11LocalOnly = true;
+    h.x11PrivacyInput = true;
+    await expect(h.deps.privacyScreen(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop deps.frame() while Linux X11 privacy masks are active.
+// Basis: X11 privacy masks are local-only; falling back to desktopCapturer thumbnail exposes the
+// blackout mask to the remote viewer whenever native XComposite capture returns null (busy/failed).
+// Gap: frame() previously checked only overlayExcluded.length and fell back to desktopCapturer when
+// privacyExcluded was non-empty.
+// Minimal failing input: Linux X11 active privacyScreen (privacyExcluded=[0x400001]) + nativeFrame=null.
+// Tier: unit.
+it('never falls back to desktopCapturer screenshot on Linux X11 while privacy masks are active', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  const maskExcludedSpy = vi
+    .spyOn(PrivacyScreen.prototype, 'set')
+    .mockImplementation(async function (this: PrivacyScreen, enabled: boolean) {
+      const excluded = (this as unknown as { excluded: (ids: number[]) => void }).excluded;
+      excluded(enabled ? [0x400001] : []);
+    });
+  const maskStopSpy = vi.spyOn(PrivacyScreen.prototype, 'stop').mockImplementation(function (
+    this: PrivacyScreen,
+  ) {
+    const excluded = (this as unknown as { excluded: (ids: number[]) => void }).excluded;
+    excluded([]);
+  });
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.x11Capture = true;
+    h.x11LocalOnly = true;
+    h.x11PrivacyInput = true;
+    h.controllerState = { peer: 'peer-1', controlling: true };
+    const { screen } = await import('electron');
+    vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
+      {
+        id: 1,
+        scaleFactor: 1,
+        size: { width: 1600, height: 1000 },
+        bounds: { x: 0, y: 0, width: 1600, height: 1000 },
+      },
+    ] as unknown as Electron.Display[]);
+    await h.deps.capabilities();
+    const pending = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      true,
+      'attempt',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await flush();
+    const command = h.owner.send.mock.calls[0][1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+    await pending;
+    await h.deps.privacyScreen(true, () => true);
+    expect(maskExcludedSpy).toHaveBeenCalled();
+
+    const leakedThumbnail = {
+      isEmpty: () => false,
+      getSize: () => ({ width: 1600, height: 1000 }),
+      resize() {
+        return this;
+      },
+      toJPEG: () => Buffer.from('leaked-privacy-mask'),
+    };
+    h.source = Promise.resolve([{ id: 'screen:1', display_id: '1', thumbnail: leakedThumbnail }]);
+    h.getSources.mockClear();
+    h.nativeFrame.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+
+    await expect(h.deps.frame('1', true)).resolves.toBeNull();
+    await expect(h.deps.frame('1', false)).resolves.toBeNull();
+    expect(h.getSources).not.toHaveBeenCalled();
+    // A pointer-less request still reads the mask-excluded native frame instead of going blank.
+    h.nativeFrame.mockClear();
+    await expect(h.deps.frame('1', false)).resolves.not.toBeNull();
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', false, undefined);
+    expect(h.getSources).not.toHaveBeenCalled();
+
+    h.deps.stopPrivacyScreen();
+    expect(maskStopSpy).toHaveBeenCalled();
+    await expect(h.deps.frame('1', false)).resolves.toBe(
+      Buffer.from('leaked-privacy-mask').toString('base64'),
+    );
+    expect(h.getSources).toHaveBeenCalledTimes(1);
+  } finally {
+    h.deps.stopPrivacyScreen();
+    h.controllerState = null;
+    maskExcludedSpy.mockRestore();
+    maskStopSpy.mockRestore();
     Object.defineProperty(process, 'platform', { value: platform });
   }
 });

@@ -49,6 +49,7 @@ import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import type { RewindFilesResult } from '@cindy/maker-core';
 
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { createLogger } from '../logger';
 import { setLastAssistantTranscriptUuid } from '../messagePersistBroadcaster.desktop.js';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
@@ -130,7 +131,12 @@ async function targetHasNewerVisibleUserMessage(
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
   const newer = await db
-    .select({ rowid: messageRowid })
+    .select({
+      rowid: messageRowid,
+      clientId: messages.clientId,
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    })
     .from(messages)
     .where(
       and(
@@ -142,9 +148,15 @@ async function targetHasNewerVisibleUserMessage(
           and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
         ),
       ),
-    )
-    .limit(1);
-  return newer.length > 0;
+    );
+  return newer.some((row) =>
+    isEditableVisibleUserRow({
+      role: 'user',
+      clientId: row.clientId,
+      content: row.content,
+      agentMeta: row.agentMeta,
+    }),
+  );
 }
 
 function findDbPreserveMessageUuidForClaudeAnchor(

@@ -280,8 +280,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
 
   // Unit: the Desktop launcher must install the exact source before provider dispatch.
   // The shared Host script test alone cannot catch a missing channel port in Desktop.
-  it('passes the original accepted input through the Desktop scheduler dispatch port', async () => {
-    const request = { sessionId: 'original-task', clientId: 'accepted-input' };
+  it.each([undefined, { sessionId: 'original-task', clientId: 'accepted-input' }])('marks legacy and input-bound Desktop dispatches as scheduled followups (%j)', async (request) => {
     const listener = vi.fn();
     const stop = onChannelTurn(listener);
     onTestFinished(stop);

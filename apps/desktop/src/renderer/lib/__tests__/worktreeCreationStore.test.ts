@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { worktreeCreationStore } from '../worktreeCreationStore';
+import { formatWorktreeCreationProgress, worktreeCreationStore } from '../worktreeCreationStore';
 
 afterEach(() => {
   worktreeCreationStore.reset();
@@ -94,5 +94,49 @@ describe('worktreeCreationStore host provisioning sync', () => {
     } finally {
       unsub();
     }
+  });
+
+  // Regression (#14454 review): local worktree:create progress updates renderer-owned creating
+  // entries without disturbing ownership, and non-numeric phases render via i18n keys.
+  it('updates live progress on creating entries and formats structured phases through i18n', () => {
+    worktreeCreationStore.set('local-1', {
+      status: 'creating',
+      name: 'cindy/demo',
+      startedAt: 1000,
+    });
+    worktreeCreationStore.updateProgress('local-1', {
+      phase: 'cloning',
+      filesTotal: 50000,
+    });
+    expect(worktreeCreationStore.get('local-1')).toEqual({
+      status: 'creating',
+      name: 'cindy/demo',
+      startedAt: 1000,
+      progress: { phase: 'cloning', filesTotal: 50000 },
+    });
+
+    // Ignores unknown or non-creating sessions.
+    worktreeCreationStore.updateProgress('missing', { phase: 'checkout' });
+    expect(worktreeCreationStore.get('missing')).toBeUndefined();
+
+    const t = ((key: string, opts?: Record<string, unknown>) =>
+      opts?.count !== undefined ? `${key}:${opts.count}` : key) as unknown as Parameters<
+      typeof formatWorktreeCreationProgress
+    >[1];
+    expect(formatWorktreeCreationProgress({ phase: 'cloning', filesTotal: 50000 }, t)).toBe(
+      'newChat.worktreeCreatingOverlay.progressCloningFiles:50000',
+    );
+    expect(
+      formatWorktreeCreationProgress(
+        { phase: 'cloning', percent: 42, filesDone: 4200, filesTotal: 10000, bytesText: '12.3/30.0 GiB' },
+        t,
+      ),
+    ).toBe('42% · 12.3/30.0 GiB');
+    expect(formatWorktreeCreationProgress({ phase: 'checkout' }, t)).toBe(
+      'newChat.worktreeCreatingOverlay.progressCheckout',
+    );
+    expect(formatWorktreeCreationProgress({ phase: 'refreshing' }, t)).toBe(
+      'newChat.worktreeCreatingOverlay.progressRefreshingIndex',
+    );
   });
 });
