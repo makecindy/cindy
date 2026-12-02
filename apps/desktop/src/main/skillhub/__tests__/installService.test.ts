@@ -708,6 +708,8 @@ describe('skillhub/installService', () => {
   // silently releases recovery barriers. Unit tier, no real trash or user data.
   // A rounded ID can still be disproved by a changed legacy projection, creation
   // time or entry type (#14596 review); exercise those through the same disk retry.
+  // A saved readlink target also disproves a rounded identity: recreate actual
+  // links with identical legacy projections, then recover both entry roles.
   it('recovers provable legacy and precise receipts but retains ambiguous identities after restart', async () => {
     const journal = await import('../uninstallJournal');
     const prefs = await import('../autoSyncPreferences');
@@ -722,6 +724,7 @@ describe('skillhub/installService', () => {
     const ids = new Map<string, bigint>();
     const devices = new Map<string, bigint>();
     const times = new Map<string, { ns: bigint; ms: number }>();
+    let beforeFollow: ((file: string) => void) | undefined;
     // Expand parent aliases without following the final entry: a link has its
     // own injected inode, while stat follows it to the source's injected inode.
     const entryKey = (file: string) =>
@@ -730,6 +733,7 @@ describe('skillhub/installService', () => {
       ((file, options) => {
         const value = read(file, options as { bigint: true });
         const input = String(file);
+        if (follow) beforeFollow?.(input);
         if (
           !input.startsWith(recoveryRoot + path.sep) &&
           !input.startsWith(canonicalRoot + path.sep)
@@ -757,6 +761,7 @@ describe('skillhub/installService', () => {
       link: string;
       phase: string;
       pending: boolean;
+      replacement?: string;
     }> = [];
     try {
       // One representative per recovery outcome and identity role; signed IDs
@@ -779,6 +784,10 @@ describe('skillhub/installService', () => {
         ['source-inode', 'removed-replaced-source'],
         ['operation-dev', 'prepared-replaced-operation'],
         ['link-type', 'removed-replaced-link'],
+        ['link-target', 'removed-retargeted-link'],
+        ['link-target-negative', 'removed-retargeted-link'],
+        ['operation-target', 'prepared-retargeted-operation'],
+        ['operation-target-negative', 'prepared-retargeted-operation'],
         ['precise', 'prepared-live'],
         ['precise-negative', 'prepared-removed'],
         ['precise', 'removed'],
@@ -806,7 +815,7 @@ describe('skillhub/installService', () => {
         const precise = precision.startsWith('precise') || deferred;
         const sign = precision.endsWith('negative') ? -1n : 1n;
         const evidence = precision.split('-')[1];
-        const disproved = ['birthtime', 'inode', 'dev', 'type'].includes(evidence);
+        const disproved = ['birthtime', 'inode', 'dev', 'type', 'target'].includes(evidence);
         for (const [role, file] of [
           ['source', source],
           ['operation', operation],
@@ -844,7 +853,12 @@ describe('skillhub/installService', () => {
           operationIdentity: identity(operation),
           linkOnly: true,
           registryMatch: null,
-          links: [{ path: link, value: fs.readlinkSync(link), identity: identity(link) }],
+          links: [
+            ...(precision.startsWith('operation-target')
+              ? [{ path: operation, value: fs.readlinkSync(operation), identity: identity(operation) }]
+              : []),
+            { path: link, value: fs.readlinkSync(link), identity: identity(link) },
+          ],
           activation: null,
           undoIgnore: true,
           ...(deferred ? { deferIgnore: true as const } : {}),
@@ -880,6 +894,17 @@ describe('skillhub/installService', () => {
             times.set(entryKey(source), { ns: time.ns + BigInt(offset) * 1_000_000n, ms: time.ms + offset });
           }
         }
+        let replacement: string | undefined;
+        if (evidence === 'target') {
+          replacement = source + '-replacement';
+          fs.mkdirSync(replacement);
+          fs.writeFileSync(path.join(replacement, 'SKILL.md'), name);
+          const entry = phase === 'removed-retargeted-link' ? link : operation;
+          if (entry === link) fs.renameSync(link, link + '-old');
+          makeDirectoryLink(entry, replacement);
+          ids.set(entryKey(entry), ids.get(entryKey(entry))! + sign);
+          times.set(entryKey(entry), originalTimes.get(entryKey(entry))!);
+        }
         const ambiguous = ['source', 'operation', 'link'].includes(precision.split('-')[0]);
         // A missing operation is proven absent even if its old ID was rounded.
         const pending =
@@ -887,7 +912,7 @@ describe('skillhub/installService', () => {
           ambiguous &&
           !disproved &&
           (precision.split('-')[0] !== 'operation' || phase === 'prepared-live');
-        cases.push({ token, name, source, operation, link, phase, pending });
+        cases.push({ token, name, source, operation, link, phase, pending, replacement });
       }
       // reset-modules: verify receipt/lease recovery from disk, not warm module state.
       vi.resetModules();
@@ -899,6 +924,42 @@ describe('skillhub/installService', () => {
       const { shell } = await import('electron');
       for (const row of cases) {
         expect(disk.readUninstallCleanup(row.token), row.name).not.toBeNull();
+        if (row.replacement) {
+          const entry = row.phase === 'removed-retargeted-link' ? row.link : row.operation;
+          const readlink = fs.readlinkSync;
+          const denied = vi.spyOn(fs, 'readlinkSync').mockImplementation((...args) => {
+            if (String(args[0]) === entry)
+              throw Object.assign(new Error('link target unavailable'), { code: 'EACCES' });
+            return readlink(...args);
+          });
+          try {
+            expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
+            expect(disk.readUninstallCleanup(row.token)).not.toBeNull();
+            expect(await locks.acquireSharedSkillMutationLease([row.name])).toBeNull();
+          } finally {
+            denied.mockRestore();
+          }
+        }
+        if (row.name === 'operation-target-prepared-retargeted-operation') {
+          // An external writer retargets the operation back while its sibling's
+          // source is inspected, after preflight but before the final unlink.
+          beforeFollow = (file) => {
+            if (file !== row.link) return;
+            beforeFollow = undefined;
+            fs.unlinkSync(row.operation);
+            makeDirectoryLink(row.operation, row.source);
+          };
+          try {
+            expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
+            expect(disk.readUninstallCleanup(row.token)).not.toBeNull();
+            expect(fs.existsSync(row.link)).toBe(true);
+            expect(await locks.acquireSharedSkillMutationLease([row.name])).toBeNull();
+          } finally {
+            beforeFollow = undefined;
+            fs.unlinkSync(row.operation);
+            makeDirectoryLink(row.operation, row.replacement!);
+          }
+        }
         if (row.name === 'deferred-removed') {
           const failIgnore = vi.spyOn(ignored, 'ignoreAutoSyncSkill').mockRejectedValueOnce(new Error('preference write unavailable'));
           expect(await restarted.retryUninstallCleanup(row.token, () => true)).toBe(false);
@@ -912,6 +973,11 @@ describe('skillhub/installService', () => {
         );
         expect(disk.readUninstallCleanup(row.token) !== null, row.name).toBe(row.pending);
         expect(fs.readFileSync(path.join(row.source, 'SKILL.md'), 'utf8')).toBe(row.name);
+        if (row.replacement) {
+          const entry = row.phase === 'removed-retargeted-link' ? row.link : row.operation;
+          expect(fs.realpathSync.native(entry)).toBe(fs.realpathSync.native(row.replacement));
+          expect(fs.readFileSync(path.join(row.replacement, 'SKILL.md'), 'utf8')).toBe(row.name);
+        }
         if (row.name.startsWith('link-type'))
           expect(fs.readFileSync(path.join(row.link, 'replacement.txt'), 'utf8')).toBe(row.name);
         if (row.phase === 'prepared-replaced-operation')
@@ -921,6 +987,7 @@ describe('skillhub/installService', () => {
             row.phase === 'prepared-live' ||
             row.phase === 'completed' ||
             row.name === 'deferred-prepared-replaced-operation' ||
+            row.phase === 'removed-retargeted-link' ||
             row.phase.startsWith('removed-replaced'),
         );
         expect((await ignored.listIgnoredAutoSyncSkills('user-1')).has(row.name), row.name).toBe(

@@ -509,7 +509,8 @@ SkillHub 的后台对账和卸载回执共用 `skillhub/uninstallJournal.ts` 的
 读取 version 1 时，只有 dev／ino 都是安全整数、ino 非零，且原 Number birthtimeMs
 与当前纳秒时间按 Node 的 seconds * 1000 + nanoseconds / 1e6 计算一致，才认可相同身份。
 已证明缺失或替换的目录项可继续按旧恢复条件收尾：即使旧 dev／ino 不安全，只要当前
-dev／ino 的旧 Number 投影、原 birthtimeMs 或链接类型不匹配，就已证明不是原项；
+dev／ino 的旧 Number 投影、原 birthtimeMs、链接类型或已保存的 readlink 目标不匹配，
+就已证明不是原项。操作项和发现链接共用完整条目判定；目标不可读时保留回执和屏障。
 投影全部相同但旧身份精度不可证明时，保留数据、回执与原共享
 mutation 屏障，不把跳过清理当成完成。completed 阶段只重试最终收尾，不重放身份相关副作用。
 存量回执不批量转换，不改变 owner、批准、卸载授权或租约范围。

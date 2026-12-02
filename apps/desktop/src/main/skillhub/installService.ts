@@ -1343,6 +1343,21 @@ export function listPendingUninstallCleanups(): Array<{ token: string; name: str
     .map((record) => ({ token: record.token, name: record.skillName }));
 }
 
+/** A changed saved target disproves a link even when its old inode was rounded. */
+function compareUninstallEntryIdentity(
+  file: string,
+  identity: string,
+  savedLink?: UninstallCleanup['links'][number],
+) {
+  const state = compareFileIdentity(file, identity);
+  if (
+    (state === 'same' || state === 'unknown') &&
+    savedLink &&
+    fs.readlinkSync(file) !== savedLink.value
+  ) return 'different';
+  return state;
+}
+
 async function finishUninstallCleanup(
   cleanup: UninstallCleanup,
   lease: SkillMutationRelease,
@@ -1351,17 +1366,21 @@ async function finishUninstallCleanup(
   if (!canMutate()) return false;
   try {
     if (cleanup.phase !== 'completed') {
-      // Inspect every identity before any path cleanup. Legacy rounded IDs must
-      // retain both the receipt and shared barrier, rather than silently skipping
-      // a link and marking the whole operation completed.
+      // Inspect all saved evidence before cleanup. Target changes can disprove
+      // rounded link IDs; genuinely ambiguous entries retain receipt and barrier.
       lease.retainUntilComplete(cleanup.token);
+      const operationLink = cleanup.links.find((link) => link.path === cleanup.operationPath);
+      const compareOperation = () => compareUninstallEntryIdentity(
+        cleanup.operationPath, cleanup.operationIdentity, operationLink,
+      );
       const operationState = cleanup.cancelledBeforeTrash
         ? null
-        : compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity);
+        : compareOperation();
       if (!cleanup.cancelledBeforeTrash && (
         operationState === 'unknown' ||
         compareFileIdentity(cleanup.resolved, cleanup.sourceIdentity, true) === 'unknown' ||
-        cleanup.links.some((link) => compareFileIdentity(link.path, link.identity) === 'unknown')
+        cleanup.links.some((link) =>
+          compareUninstallEntryIdentity(link.path, link.identity, link) === 'unknown')
       ))
         return false;
       if (
@@ -1388,17 +1407,21 @@ async function finishUninstallCleanup(
         }
         for (const link of cleanup.links) {
           if (!canMutate()) return false;
-          const linkIdentity = compareFileIdentity(link.path, link.identity);
+          const linkIdentity = compareUninstallEntryIdentity(link.path, link.identity, link);
           if (linkIdentity === 'unknown') return false;
-          if (linkIdentity !== 'same' || fs.readlinkSync(link.path) !== link.value) continue;
+          if (linkIdentity !== 'same') continue;
           const currentTarget = compareFileIdentity(link.path, cleanup.sourceIdentity, true);
           if (currentTarget === 'unknown') return false;
+          const currentOperation = cleanup.linkOnly && currentTarget === 'same'
+            ? compareOperation()
+            : null;
+          if (currentOperation === 'unknown') return false;
           // Remove only links still serving the old source (external imports),
           // or broken links whose source is still absent. A replaced source wins.
           if (
             (cleanup.linkOnly &&
               currentTarget === 'same' &&
-              compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) !== 'same') ||
+              currentOperation !== 'same') ||
             (currentTarget === 'missing' && fileIdentity(cleanup.resolved, true) === null)
           )
             fs.unlinkSync(link.path);
