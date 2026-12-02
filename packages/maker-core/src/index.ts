@@ -155,3 +155,5 @@ export {
 } from './voice-call.js';
 
 export { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, isolatedBotProfile } from './agents/base-agent.js';
+
+export { scanWorkspaceFileResources } from './agents/shared/palette-scanner.js';
