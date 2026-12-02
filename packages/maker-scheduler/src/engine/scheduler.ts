@@ -689,19 +689,26 @@ function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): 
 }
 
 /**
- * An automatic `claimDueFire` atomically clears `nextFireAt` on the schedule row.
- * That claim still owns the schedule's next firing slot (and one-shot consumption) as long as
- * the row remains active, automatic (`!manual`), with `nextFireAt === undefined`, and its cadence
- * (`cronExpr`/`timezone`/`intervalMs`) has not been replaced by another edit:
- * - Edits that take over scheduling (`cronExpr`/`timezone`/`intervalMs`/`manual`/pause/restore)
- *   write a new `nextFireAt` (or change `status`/`manual`), transferring ownership to the new plan;
- *   if another claim subsequently claims that replaced cadence (ABA), cadence differs from `claimed`.
+ * An automatic `claimDueFire` atomically clears `nextFireAt` and advances `scheduleRevision`
+ * on the persisted schedule row. That claim owns the schedule's next firing slot (and one-shot
+ * consumption) iff the row remains active, automatic (`!manual`), with `nextFireAt === undefined`,
+ * and with the exact same `scheduleRevision`:
+ * - Any write that takes over scheduling (recomputing `nextFireAt` even with the same `cronExpr`,
+ *   `pause`, `resume`, `manual`, or a subsequent `claimDueFire`) advances `scheduleRevision`, so a
+ *   stale claim loses write ownership permanently even across same-cron reschedule + reclaim (ABA).
  * - Mid-run edits that intentionally leave `nextFireAt === undefined` (`expireAt` while in-flight,
- *   `recurring`-only toggle, metadata edits, or concurrent `runNow`) still rely on this claim to
- *   complete defer retry, recurring replan, or one-shot consumption using the latest row.
+ *   `recurring`-only toggle, metadata edits, or concurrent `runNow` `{ lastFiredAt }`) use
+ *   `mode: 'preserve-claim'` so SQLite preserves `scheduleRevision` while the claim holds the row.
  */
 function automaticClaimStillOwnsSchedule(claimed: Schedule, current: Schedule): boolean {
   if (current.status !== 'active' || current.manual || current.nextFireAt !== undefined) {
+    return false;
+  }
+  if (
+    claimed.scheduleRevision !== undefined &&
+    current.scheduleRevision !== undefined &&
+    current.scheduleRevision !== claimed.scheduleRevision
+  ) {
     return false;
   }
   if (
@@ -2469,13 +2476,14 @@ export class Scheduler extends EventEmitter {
   private async updateSchedulingSnapshot(
     id: string,
     buildPatch: (current: Schedule) => Partial<Schedule> | null,
+    mode?: 'preserve-claim',
   ): Promise<{ current: Schedule | null; written: Schedule | null }> {
     for (;;) {
       const current = await this.storage.get(id);
       if (!current) return { current: null, written: null };
       const patch = buildPatch(current);
       if (!patch) return { current, written: null };
-      const updated = await this.storage.update(id, patch, current);
+      const updated = await this.storage.update(id, patch, current, mode);
       if (updated) return { current: updated, written: updated };
     }
   }
@@ -2505,6 +2513,7 @@ export class Scheduler extends EventEmitter {
         !interruptedAutomaticRun &&
         row.status === 'active' &&
         !row.manual &&
+        row.nextFireAt !== undefined &&
         row.lastFiredAt === schedule.lastFiredAt &&
         row.expireAt !== schedule.expireAt &&
         row.cronExpr === schedule.cronExpr &&
@@ -2699,7 +2708,8 @@ export class Scheduler extends EventEmitter {
     }
     // 立刻把 lastFiredAt 落到 schedule row —— 不等 finished，让 UI 列表立刻反映
     // "刚跑了一次"。同时若 activeSchedules 里有这条，同步内存副本。
-    if (!recovery) await this.storage.update(schedule.id, { lastFiredAt: firedAt });
+    // 若同时存在自动认领（active && !manual && nextFireAt IS NULL），保留该认领的 scheduleRevision。
+    if (!recovery) await this.storage.update(schedule.id, { lastFiredAt: firedAt }, undefined, 'preserve-claim');
     const cached = this.activeSchedules.get(schedule.id);
     if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
     // stop() 竞态守卫,与 fireOneInner 同款(codex review P1):storage.get/insertRun/
@@ -2854,7 +2864,7 @@ export class Scheduler extends EventEmitter {
           patch.lastFiredAt = schedule.lastFiredAt;
         }
         return Object.keys(patch).length > 0 ? patch : null;
-      });
+      }, options?.deferToCaller ? 'preserve-claim' : undefined);
       const latest = written ?? current;
       if (latest && latest.status === 'active') {
         this.activeSchedules.set(latest.id, latest);
@@ -3329,7 +3339,20 @@ export class Scheduler extends EventEmitter {
       if (!hasExpired(nextSchedule, now)) updates.status = 'paused';
       updates.nextFireAt = undefined;
     }
-    const updated = await this.storage.update(id, updates, existing);
+    const preservesInflightClaim =
+      existing.status === 'active' &&
+      !existing.manual &&
+      existing.nextFireAt === undefined &&
+      !needsRecompute &&
+      !pauseOnUpdate &&
+      updates.status === undefined &&
+      updates.nextFireAt === undefined;
+    const updated = await this.storage.update(
+      id,
+      updates,
+      existing,
+      preservesInflightClaim ? 'preserve-claim' : undefined,
+    );
     // Do not reuse scheduling or validation decisions after a concurrent write.
     // A deleted row or stale approval guard is rejected by the fresh read.
     if (!updated) return this.updateUnlocked(id, patch, expected);

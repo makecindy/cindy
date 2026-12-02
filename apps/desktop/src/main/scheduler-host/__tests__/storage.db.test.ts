@@ -3166,3 +3166,272 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
     }
   } finally { h.close(); }
 });
+
+// 2026-12-02 review (#11999 16:48Z #6155207887), DB tier (two real Schedulers sharing real SQLite
+// DrizzleScheduleStorage):
+// (1) Same-cronExpr reschedule + new claim (B) vs stale skipped claim (A): A must NOT expire B's
+//     in-flight claim; B's 30s defer retry must still run v2 once.
+// (2) Same-cronExpr reschedule + new claim (B) vs stale deferred claim (A): A must NOT write a
+//     retry slot that causes B's v2 prompt to execute a second time.
+// (3) Mid-run edits that keep nextFireAt empty (extend expireAt before defer, recurring false->true,
+//     recurring true->false) preserve the active claim's scheduleRevision on SQLite and complete cleanly.
+it('preserves claim ownership on SQLite across same-cron reschedule/reclaim and mid-run claim-preserving edits', async () => {
+  const h = createStorageHarness();
+  try {
+    const baseOneShot = {
+      name: 'one-shot-job',
+      kind: 'cron' as const,
+      cronExpr: '* * * * *',
+      timezone: 'UTC',
+      recurring: false,
+      agentKind: 'claude-code' as const,
+      useWorktree: false,
+      notify: { desktop: false, feishu: false },
+    };
+
+    // --- Scenario 1: A claims -> pauses before skipped; B saves SAME cronExpr + v2 -> B claims -> pauses before deferred;
+    //     A resumes skipped -> must NOT expire B; B resumes deferred -> retries at +30s and runs v2 once. ---
+    {
+      let now = Date.UTC(2026, 5, 1, 9, 0, 0);
+      let releaseA!: () => void;
+      const aWaiting = new Promise<void>((r) => { releaseA = r; });
+      let notifyAEntered!: () => void;
+      const aEntered = new Promise<void>((r) => { notifyAEntered = r; });
+
+      let releaseB!: () => void;
+      const bWaiting = new Promise<void>((r) => { releaseB = r; });
+      let notifyBEntered!: () => void;
+      const bEntered = new Promise<void>((r) => { notifyBEntered = r; });
+      let bCalls = 0;
+      const bPrompts: string[] = [];
+
+      const schedulerA = new Scheduler({
+        storage: h.storage,
+        clock: { now: () => now },
+        runner: {
+          fire: async () => {
+            notifyAEntered();
+            await aWaiting;
+            return { sessionId: '', skipped: true };
+          },
+        },
+      });
+      const schedulerB = new Scheduler({
+        storage: h.storage,
+        clock: { now: () => now },
+        runner: {
+          fire: async (schedule) => {
+            bCalls += 1;
+            if (bCalls === 1) {
+              notifyBEntered();
+              await bWaiting;
+              return { sessionId: '', deferred: true, deferRetryMs: 30_000, deferReason: 'guard-unreadable' };
+            }
+            bPrompts.push(schedule.prompt);
+            return { sessionId: 'sess-b-v2' };
+          },
+        },
+      });
+      try {
+        await schedulerA.start();
+        await schedulerB.start();
+        const sch = await schedulerA.create({ ...baseOneShot, prompt: 'v1' });
+        now = sch.nextFireAt! + 1_000;
+        const tickA = schedulerA.tick();
+        await aEntered;
+
+        // B updates with the EXACT SAME cronExpr + new prompt v2 -> new nextFireAt.
+        const updatedByB = await schedulerB.update(sch.id, { cronExpr: '* * * * *', prompt: 'v2' });
+        expect(updatedByB.nextFireAt).toBeGreaterThan(now);
+
+        // Advance to B's new due time: B claims (clearing nextFireAt again) and waits before returning deferred.
+        now = updatedByB.nextFireAt! + 1_000;
+        const tickB1 = schedulerB.tick();
+        await bEntered;
+
+        // Release A (returns skipped): must NOT mark B's active claimed row as expired!
+        releaseA();
+        await tickA;
+        expect((await h.storage.get(sch.id))?.status).toBe('active');
+        expect((await h.storage.get(sch.id))?.prompt).toBe('v2');
+
+        // Now release B (returns deferred 30s): B must write nextFireAt = now + 30s and retry once.
+        releaseB();
+        await tickB1;
+        const deferredB = await h.storage.get(sch.id);
+        expect(deferredB?.status).toBe('active');
+        expect(deferredB?.nextFireAt).toBe(now + 30_000);
+
+        now += 31_000;
+        await schedulerB.tick();
+        expect(bPrompts).toEqual(['v2']);
+        expect((await h.storage.get(sch.id))?.status).toBe('expired');
+      } finally {
+        await schedulerA.stop();
+        await schedulerB.stop();
+      }
+    }
+
+    // --- Scenario 2 (reverse): A claims -> waits before deferred; B saves SAME cronExpr + v2 -> B claims & succeeds
+    //     (or holds claim while A wakes up) -> releasing A must NEVER cause v2 to execute a second time. ---
+    {
+      let now = Date.UTC(2026, 5, 1, 10, 0, 0);
+      let releaseA!: () => void;
+      const aWaiting = new Promise<void>((r) => { releaseA = r; });
+      let notifyAEntered!: () => void;
+      const aEntered = new Promise<void>((r) => { notifyAEntered = r; });
+      let releaseB!: () => void;
+      const bWaiting = new Promise<void>((r) => { releaseB = r; });
+      let notifyBEntered!: () => void;
+      const bEntered = new Promise<void>((r) => { notifyBEntered = r; });
+      const bPrompts: string[] = [];
+
+      const schedulerA = new Scheduler({
+        storage: h.storage,
+        clock: { now: () => now },
+        runner: {
+          fire: async () => {
+            notifyAEntered();
+            await aWaiting;
+            return { sessionId: '', deferred: true, deferRetryMs: 30_000, deferReason: 'guard-unreadable' };
+          },
+        },
+      });
+      const schedulerB = new Scheduler({
+        storage: h.storage,
+        clock: { now: () => now },
+        runner: {
+          fire: async (schedule) => {
+            bPrompts.push(schedule.prompt);
+            if (bPrompts.length === 1) {
+              notifyBEntered();
+              await bWaiting;
+            }
+            return { sessionId: `sess-rev-${bPrompts.length}` };
+          },
+        },
+      });
+      try {
+        await schedulerA.start();
+        await schedulerB.start();
+        const sch = await schedulerA.create({ ...baseOneShot, prompt: 'rev-v1' });
+        now = sch.nextFireAt! + 1_000;
+        const tickA = schedulerA.tick();
+        await aEntered;
+
+        const updatedByB = await schedulerB.update(sch.id, { cronExpr: '* * * * *', prompt: 'rev-v2' });
+        now = updatedByB.nextFireAt! + 1_000;
+        const tickB = schedulerB.tick();
+        await bEntered;
+
+        // Release A while B holds the new claim: A must NOT overwrite nextFireAt with +30s!
+        releaseA();
+        await tickA;
+        expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
+
+        // Now B completes v2 -> expires cleanly.
+        releaseB();
+        await tickB;
+        expect((await h.storage.get(sch.id))?.status).toBe('expired');
+        expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
+
+        // Advance past +30s and tick both schedulers: v2 must NOT run a second time.
+        now += 60_000;
+        await schedulerA.tick();
+        await schedulerB.tick();
+        expect(bPrompts).toEqual(['rev-v2']);
+      } finally {
+        await schedulerA.stop();
+        await schedulerB.stop();
+      }
+    }
+
+    // --- Scenario 3: Real SQLite mid-run edits (extend expireAt before defer, recurring false->true, true->false) ---
+    {
+      let now = Date.UTC(2026, 5, 1, 11, 0, 0);
+      let calls = 0;
+      let mode: 'extend-defer' | 'once-to-rec' | 'rec-to-once' = 'extend-defer';
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler = new Scheduler({
+        storage: h.storage,
+        clock: { now: () => now },
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            if (mode === 'extend-defer' && calls === 1) {
+              const edited = await ref.scheduler!.update(schedule.id, { expireAt: now + 3_600_000 });
+              expect(edited.nextFireAt).toBeUndefined();
+              return { sessionId: '', deferred: true, deferRetryMs: 30_000, deferReason: 'guard-unreadable' };
+            }
+            if (mode === 'once-to-rec' && calls === 1) {
+              const edited = await ref.scheduler!.update(schedule.id, { recurring: true });
+              expect(edited.nextFireAt).toBeUndefined();
+            }
+            if (mode === 'rec-to-once' && calls === 1) {
+              const edited = await ref.scheduler!.update(schedule.id, { recurring: false });
+              expect(edited.nextFireAt).toBeUndefined();
+            }
+            return { sessionId: `sess-s3-${calls}` };
+          },
+        },
+      });
+      ref.scheduler = scheduler;
+      try {
+        await scheduler.start();
+        // 3a: extend expireAt before defer -> retries at +30s and succeeds
+        const s3a = await scheduler.create({ ...baseOneShot, prompt: 's3a', expireAt: now + 600_000 });
+        now = s3a.nextFireAt! + 1_000;
+        await scheduler.tick();
+        expect((await h.storage.get(s3a.id))?.nextFireAt).toBe(now + 30_000);
+        now += 31_000;
+        await scheduler.tick();
+        expect(calls).toBe(2);
+        expect((await h.storage.get(s3a.id))?.status).toBe('expired');
+
+        // 3b: recurring false -> true mid-run -> replans next cycle and runs again
+        mode = 'once-to-rec';
+        calls = 0;
+        const s3b = await scheduler.create({ ...baseOneShot, prompt: 's3b', recurring: false });
+        now = s3b.nextFireAt! + 1_000;
+        await scheduler.tick();
+        const after3b = await h.storage.get(s3b.id);
+        expect(after3b?.status).toBe('active');
+        expect(after3b?.nextFireAt).toBeGreaterThan(now);
+        now = after3b!.nextFireAt! + 1_000;
+        await scheduler.tick();
+        expect(calls).toBe(2);
+        await scheduler.delete(s3b.id);
+
+        // 3c: recurring true -> false mid-run -> expires with lastFiredAt, restart does NOT re-run
+        mode = 'rec-to-once';
+        calls = 0;
+        const s3c = await scheduler.create({ ...baseOneShot, prompt: 's3c', recurring: true });
+        now = s3c.nextFireAt! + 1_000;
+        await scheduler.tick();
+        const after3c = await h.storage.get(s3c.id);
+        expect(after3c?.status).toBe('expired');
+        expect(after3c?.lastFiredAt).toBeDefined();
+        await scheduler.stop();
+
+        const restartedFire = vi.fn(async () => ({ sessionId: 'dup' }));
+        const restarted = new Scheduler({
+          storage: h.storage,
+          clock: { now: () => now },
+          runner: { fire: restartedFire },
+        });
+        try {
+          await restarted.start();
+          now += 120_000;
+          await restarted.tick();
+          expect(restartedFire).not.toHaveBeenCalled();
+        } finally {
+          await restarted.stop();
+        }
+      } finally {
+        await scheduler.stop();
+      }
+    }
+  } finally {
+    h.close();
+  }
+});

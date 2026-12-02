@@ -561,16 +561,24 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'preserve-claim' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
-    // All ordinary scheduling writes invalidate prior replan receipts, including
-    // pause/resume into the same slot. Metadata edits preserve their generation.
+    // All ordinary scheduling writes advance scheduleRevision so stale claims and prior replan
+    // receipts lose ownership, including pause/resume or same-cron reschedules. Metadata edits
+    // and mid-run claim-preserving writes (`preserve-claim` while active, !manual, nextFireAt IS NULL)
+    // keep the active automatic claim's scheduleRevision intact while full CAS still guards every field.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+    const preservesClaim =
+      mode === 'preserve-claim'
+      && !['status', 'manual', 'cronExpr', 'timezone', 'intervalMs'].some(key => Object.hasOwn(patch, key))
+      && patch.nextFireAt === undefined;
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {
-        scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+        scheduleRevision: preservesClaim
+          ? sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL THEN ${schedules.scheduleRevision} ELSE ${schedules.scheduleRevision} + 1 END`
+          : sql`${schedules.scheduleRevision} + 1`,
       } : {}),
       // Completion time is a watermark, including ordinary writes after a
       // recovery loses CAS. Compare in the write, never in a prior SELECT.

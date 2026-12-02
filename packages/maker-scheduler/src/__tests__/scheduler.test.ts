@@ -10057,11 +10057,11 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     await h.scheduler.stop();
   });
 
-  // 2026-12-02 review (#11999 16:16Z #6154704691), unit (production scheduleRevision CAS semantics):
+  // 2026-12-02 review (#11999 16:16Z #6154704691 & 16:48Z #6155207887), unit (production scheduleRevision CAS semantics):
   // Mid-run edits that do NOT recompute nextFireAt (extending expireAt while in-flight, or toggling
-  // recurring only) bump scheduleRevision on DrizzleScheduleStorage while still relying on the
-  // in-flight automatic claim to write the deferred retry, replan the next recurring cycle, or
-  // consume the one-shot so restart cannot fire it a second time.
+  // recurring only) pass mode='preserve-claim' so DrizzleScheduleStorage keeps the active automatic
+  // claim's scheduleRevision intact while still relying on that claim to write the deferred retry,
+  // replan the next recurring cycle, or consume the one-shot so restart cannot fire it a second time.
   it('completes defer retry, recurring replan, and one-shot consumption after mid-run edits that keep nextFireAt empty under scheduleRevision CAS', async () => {
     const schedulingKeys = ['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
       'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const;
@@ -10069,7 +10069,12 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       override async insert(schedule: Schedule): Promise<Schedule> {
         return super.insert({ ...schedule, scheduleRevision: schedule.scheduleRevision ?? 0 });
       }
-      override async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
+      override async update(
+        id: string,
+        patch: Partial<Schedule>,
+        expected?: Schedule,
+        mode?: 'replan' | 'preserve-claim',
+      ): Promise<Schedule | null> {
         const ex = this.schedules.get(id);
         if (!ex) return null;
         if (expected) {
@@ -10077,10 +10082,19 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
           if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
         }
         const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
+        const preservesClaim =
+          mode === 'preserve-claim' &&
+          !['status', 'manual', 'cronExpr', 'timezone', 'intervalMs'].some((k) => Object.hasOwn(patch, k)) &&
+          patch.nextFireAt === undefined &&
+          ex.status === 'active' &&
+          !ex.manual &&
+          ex.nextFireAt === undefined;
         const merged: Schedule = {
           ...ex,
           ...patch,
-          ...(changesScheduling ? { scheduleRevision: (ex.scheduleRevision ?? 0) + 1 } : {}),
+          ...(changesScheduling && mode !== 'replan' && !preservesClaim
+            ? { scheduleRevision: (ex.scheduleRevision ?? 0) + 1 }
+            : {}),
         };
         if (patch.lastFinishedAt !== undefined) {
           merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
