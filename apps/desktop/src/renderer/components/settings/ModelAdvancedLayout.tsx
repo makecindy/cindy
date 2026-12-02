@@ -112,16 +112,18 @@ export function ModelAdvancedRow({
 }
 
 export function ModelAdvancedSection({
+  id,
   title,
   hint,
   children,
 }: {
+  id?: string;
   title: string;
   hint?: string;
   children: ReactNode;
 }) {
   return (
-    <section className="pt-5 first:pt-1">
+    <section id={id} className="pt-5 first:pt-1">
       <div className="flex items-center gap-1.5">
         <h4 className="text-12 font-medium text-[var(--text-secondary)]">{title}</h4>
         {hint && (

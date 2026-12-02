@@ -10,7 +10,8 @@ import { persistUserMessage } from '../messagePersistence.js';
 import { getDesktopCcPrefs } from '../index.js';
 import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
 import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
-import { readDeviceProviderViews, readRemotePluginEngines } from '../../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../../remote-agent/controller/deviceCatalog.desktop.js';
 import { remoteBackgroundInvoke } from '../../device-link/index.js';
 import { agentHandoffPending } from '../../maker-ipc/agentHandoffPendingSingleton.js';
 import { readInterruptedTurnAutoResumeSettings } from '../../maker-host/interrupted-turn-auto-resume-store.js';
@@ -22,6 +23,8 @@ import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../share
 import { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
 import { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
+import { tryGetDbClient } from '../../localDb/client/current.js';
+import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
@@ -35,6 +38,10 @@ export function bindDesktopImRuntime(): void {
     readDefaults: channel => readImDefaultSettings(channel),
     sessionControl,
     persistUserMessage: input => persistUserMessage(input),
+    readAutoReviewHistory: async (sessionId) => {
+      if (!tryGetDbClient()) return [];
+      return readAutoReviewHistoryPage(sessionId);
+    },
     enqueueDurableWrite: (_sessionId, label, write) => enqueueDurableWrite(label, write),
     redactToolInputForUntrustedBoundary: (...args) => redactToolInputForUntrustedBoundary(...args),
     resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveMedia(url) : resolveImage(url)).absPath,

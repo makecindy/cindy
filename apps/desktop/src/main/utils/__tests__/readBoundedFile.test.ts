@@ -517,6 +517,36 @@ describe('readBoundedFileNoFollowSync', () => {
     expect(readBoundedFileNoFollowSync(big, 1024)).toBeNull();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：readBoundedFileNoFollowSync 的 acquireBuffer 选项在容量足够时直接复用调用方
+  //   scratch buffer 返回精确切片，容量不足时安全回退为独立 Buffer，且内容与限量语义不变。
+  // - Bug/规则依据：GLOBAL-96ZM-N6GP 主进程每次同步读取大 receipt 重复 Buffer.alloc 引发 GC 风暴。
+  // - 现有覆盖缺口：既有用例未覆盖 acquireBuffer 复用与不足容量回退分支。
+  // - 最小失败输入：1 个普通文件 + 足够大 / 过小的 scratch buffer + 0 字节文件。
+  // - tier：unit（临时目录真实文件 IO）；实测耗时：全文件 ~0.1s。
+  it('reuses acquireBuffer when large enough and falls back cleanly when undersized', async () => {
+    const file = path.join(workDir, 'scratch.json');
+    const payload = '{"hello":"world"}';
+    await fs.promises.writeFile(file, payload);
+
+    // Pre-fill scratch buffer with non-zero bytes to verify exact subarray framing (no trailing junk).
+    const scratch = Buffer.alloc(64, 0xaa);
+    const reused = readBoundedFileNoFollowSync(file, 1024, { acquireBuffer: () => scratch });
+    expect(reused?.toString('utf8')).toBe(payload);
+    expect(reused?.buffer).toBe(scratch.buffer);
+    expect(reused?.byteLength).toBe(Buffer.byteLength(payload));
+
+    const emptyFile = path.join(workDir, 'empty.json');
+    await fs.promises.writeFile(emptyFile, '');
+    const emptyRes = readBoundedFileNoFollowSync(emptyFile, 1024, { acquireBuffer: () => scratch });
+    expect(emptyRes?.byteLength).toBe(0);
+
+    const tiny = Buffer.alloc(4);
+    const fallback = readBoundedFileNoFollowSync(file, 1024, { acquireBuffer: () => tiny });
+    expect(fallback?.toString('utf8')).toBe(payload);
+    expect(fallback?.buffer).not.toBe(tiny.buffer);
+  });
+
   it.runIf(process.platform !== 'win32')(
     '符号链接:O_NOFOLLOW 拒于 open,回退闸拒于 lstat',
     async () => {

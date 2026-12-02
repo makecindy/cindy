@@ -120,6 +120,22 @@
         "wordmark": "Logotipo do Cindy",
         "mark": "Símbolo do Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Tamanho de leitura",
+      "options": {
+        "xs": "Muito pequeno",
+        "sm": "Pequeno",
+        "md": "Padrão",
+        "lg": "Grande",
+        "xl": "Muito grande"
+      },
+      "preview": "Reuni os pontos principais para você poder reler depois.",
+      "saveFailed": "Não foi possível salvar esta configuração."
+    },
+    "colorBlindFriendly": {
+      "title": "Cores de status acessíveis",
+      "saveFailed": "Não foi possível salvar esta configuração."
     }
   },
   "language": {
@@ -137,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

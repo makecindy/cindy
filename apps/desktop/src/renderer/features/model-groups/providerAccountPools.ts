@@ -18,9 +18,14 @@ import { buildSubscriptionAccountUsageCard, quotaWindowLabel, type UsageCardAcco
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@/lib/subscriptionPlanLabel';
 import { createLogger } from '@/lib/logger';
 import { tightestRemainingPercent } from '@/lib/quotaHeadline';
-import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { effectivePluginWindowMinutes, selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
-import { resetTimeLevel, strongerQuotaLevel, willLeaveQuotaUnused, type QuotaLevel } from '@cindy/maker-shared/quota-level';
+import {
+  accountRemainingPercent,
+  accountResetSoon as sharedAccountResetSoon,
+  labelHasModelScope,
+  scopedLabelAppliesToModel,
+  type AccountResetSoon as SharedAccountResetSoon,
+} from '@cindy/maker-shared/mixed-balance';
+import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 
 import type { ProviderShareQuotaAccount } from '../../../shared/providerShareInsights';
 import {
@@ -101,65 +106,24 @@ export function accountUsageCard(
  * 与任务右下角的用量指示器同一个挑法(selectPluginWindowsForModel)——Gemini 的来源不被 Claude 那一组的额度拖低。
  */
 export function accountLeftPercent(
-  account: Pick<SubscriptionAccountView, 'usage'>, t: TFunction, nowMs: number, model?: PluginQuotaModelRef | null,
+  account: Pick<SubscriptionAccountView, 'usage'>, _t: TFunction, nowMs: number, model?: PluginQuotaModelRef | null,
 ): number | null {
-  const reported = account.usage?.plugin?.windows;
-  const plugin = (model && reported?.length
-    ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false }).windows
-    : reported
-  )?.filter((window) => window.resetsAt === undefined || window.resetsAt > nowMs);
-  if (plugin?.length) return tightestRemainingPercent(plugin.map((window) => window.remainingPercent));
-  const card = buildSubscriptionAccountUsageCard(account.usage, t, nowMs);
-  return tightestRemainingPercent((card?.windows ?? [])
-    .filter(({ window }) => Number.isFinite(window.utilization) && !(window.resetsAt != null && window.resetsAt * 1000 <= nowMs))
-    .map(({ window }) => 100 - window.utilization));
+  // 算法在各端共用的模块里：Mobile 的选择器与任务菜单写的是同一个数。看的窗口与余额卡(buildSubscriptionAccountUsageCard)列的相同。
+  return accountRemainingPercent(account.usage, nowMs, model);
 }
-
-/** 估计到重置时至少还剩这么多个百分点才提醒(用户说的是「有一定量的余额」)。 */
-const RESET_SOON_MIN_UNUSED = 10;
 
 /** 一个账号里「快重置了、照现在的速度用不完」的那份额度。 */
-export interface AccountResetSoon {
-  /** 一天内重置为 warn，六小时内为 crit(与各端共用的 resetTimeLevel)。 */
-  level: Exclude<QuotaLevel, 'normal'>;
-  /** 那个窗口还剩多少(%)。 */
-  remaining: number;
-  /** 那个窗口什么时候重置(epoch 秒)。 */
-  resetsAt: number;
-}
+export type AccountResetSoon = SharedAccountResetSoon;
 
 /**
  * 这个账号有没有快重置、照现在的速度到重置时还用不完的额度——混合余额的界面上唯一要用户自己留意的事(2026-11-30 用户裁决：
  * 哪个账号快用完由路由去换，用户不用关心；快重置了还没用完的才需要他加快用)。判断用各端共用的那一条(quota-level 的
  * willLeaveQuotaUnused / resetTimeLevel)：只看超过一天的窗口(周限)，5 小时窗口总在一天内重置，不算。几个窗口都是时取最急的。
  */
-export function accountResetSoon(account: Pick<SubscriptionAccountView, 'usage'>, nowMs: number): AccountResetSoon | null {
-  const usage = account.usage;
-  const codex = usage?.codex ? matchCodexBucketForModel(usage.codex.buckets, undefined, nowMs) : null;
-  const windows: { usedPercent: number | null | undefined; resetsAtMs: number | null | undefined; minutes: number | null | undefined }[] = [
-    ...(usage?.claude?.sevenDay
-      ? [{ usedPercent: usage.claude.sevenDay.utilization, resetsAtMs: (usage.claude.sevenDay.resetsAt ?? 0) * 1000, minutes: 10_080 }] : []),
-    ...[codex?.primary, codex?.secondary].flatMap((window) => (window
-      ? [{ usedPercent: window.usedPercent, resetsAtMs: (window.resetsAt ?? 0) * 1000, minutes: window.windowMinutes }] : [])),
-    ...(usage?.plugin?.windows ?? []).map((window) => ({
-      usedPercent: 100 - window.remainingPercent, resetsAtMs: window.resetsAt, minutes: effectivePluginWindowMinutes(window),
-    })),
-  ];
-  let found: AccountResetSoon | null = null;
-  for (const window of windows) {
-    if (typeof window.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) continue;
-    if (typeof window.resetsAtMs !== 'number' || !Number.isFinite(window.resetsAtMs) || !window.minutes) continue;
-    const leftMs = window.resetsAtMs - nowMs;
-    const windowMs = window.minutes * 60_000;
-    // 「一定量」：照现在的速度用到重置，估计还会剩下不到 RESET_SOON_MIN_UNUSED 个百分点的不提醒——差不多正好用完，不值得打扰。
-    const elapsedMs = windowMs - leftMs;
-    const projectedUnused = elapsedMs > 0 ? 100 - window.usedPercent - (window.usedPercent / elapsedMs) * leftMs : 0;
-    if (projectedUnused < RESET_SOON_MIN_UNUSED) continue;
-    const level = resetTimeLevel(leftMs, willLeaveQuotaUnused({ usedPercent: window.usedPercent, windowMs, leftMs }));
-    if (level === 'normal' || (found && strongerQuotaLevel(found.level, level) === found.level)) continue;
-    found = { level, remaining: Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent))), resetsAt: window.resetsAtMs / 1000 };
-  }
-  return found;
+export function accountResetSoon(
+  account: Pick<SubscriptionAccountView, 'usage'>, nowMs: number, model?: PluginQuotaModelRef | null,
+): AccountResetSoon | null {
+  return sharedAccountResetSoon(account.usage, nowMs, model);
 }
 
 /** 这几个本机供应商各自的账号池；读不到或还没读回来的不在结果里。 */
@@ -273,11 +237,13 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
     const owner = getDataOwnerGeneration();
     let cancelled = false;
     const state = new Map(list.map((target) => [remoteAccountPoolKey(target), { target, reading: false, again: false, timer: 0, online: null as boolean | null }]));
+    const offline = new Set<string>();
     const sharedKey = (target: RemoteAccountPoolTarget) => JSON.stringify([owner, target.deviceId, target.providerId]);
     /** changed：那边变了(推来「账号变了」、从离线回到在线)，手头共用的那份作废，必须重新读。 */
     const read = async (entry: NonNullable<ReturnType<typeof state.get>>, changed = false) => {
       if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
       const key = sharedKey(entry.target);
+      if (offline.has(key)) return;
       let shared = sharedRemotePoolReads.get(key);
       if (shared && changed) shared.dirty = true;
       if (entry.reading) { entry.again = true; return; }
@@ -300,7 +266,7 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
       let next: SubscriptionPoolView | null = null;
       try {
         next = await shared.flight;
-        entry.online = true;
+        if (!shared.dirty) entry.online = true;
       } catch (error) {
         // 离线、旧版本或那里不是账号池：只画到那台电脑，等它重新上线或账号变了再读。
         entry.online = false;
@@ -309,8 +275,9 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
         entry.reading = false;
       }
       if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      if (offline.has(key)) return;
       const id = remoteAccountPoolKey(entry.target);
-      setPools((previous) => {
+      if (!shared.dirty) setPools((previous) => {
         const merged = new Map(previous);
         if (next) merged.set(id, next);
         else merged.delete(id);
@@ -336,8 +303,21 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
         if (entry.target.deviceId !== snapshot.deviceId) continue;
         // 只在它从读不到变回在线时补读；在线期间的忙闲、改名不触发。
         const was = entry.online;
-        if (!snapshot.online) entry.online = false;
-        else if (was === false) {
+        const key = sharedKey(entry.target);
+        if (!snapshot.online) {
+          entry.online = false;
+          offline.add(key);
+          const shared = sharedRemotePoolReads.get(key);
+          if (shared) shared.dirty = true;
+          const id = remoteAccountPoolKey(entry.target);
+          setPools((previous) => {
+            if (!previous.has(id)) return previous;
+            const next = new Map(previous);
+            next.delete(id);
+            return next;
+          });
+        } else if (was === false || offline.has(key)) {
+          offline.delete(key);
           const shared = sharedRemotePoolReads.get(sharedKey(entry.target));
           if (shared) shared.dirty = true;
           if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, 0);
@@ -411,11 +391,19 @@ export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<
   return quota;
 }
 
-/** 分享带过来的一个不记名账号还剩多少：没过期的窗口里最紧的那个；没有可读的窗口(未开放、不限量、读不到)时为 null。 */
-export function shareAccountLeftPercent(account: ProviderShareQuotaAccount, nowMs: number): number | null {
+/**
+ * 分享带过来的一个不记名账号还剩多少：没过期的窗口里最紧的那个；没有可读的窗口(未开放、不限量、读不到)时为 null。
+ * 给了 `model` 时，只管某几个模型的窗口(`kind === 'scoped'`)只算命中的那一份，其它模型的分模型周限不拖低当前模型。
+ */
+export function shareAccountLeftPercent(
+  account: ProviderShareQuotaAccount, nowMs: number, model?: PluginQuotaModelRef | null,
+): number | null {
   if (account.state !== 'ready') return null;
   return tightestRemainingPercent(account.windows
-    .filter((window) => !(window.resetsAt != null && window.resetsAt <= nowMs))
+    .filter((window) => !(window.resetsAt != null && window.resetsAt <= nowMs)
+      && (!model
+        || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+        || scopedLabelAppliesToModel(window.label, model)))
     .map((window) => window.remainingPercent));
 }
 

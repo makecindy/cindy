@@ -32,7 +32,7 @@ import { getDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
 import { createLogger } from '../logger.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
-import { readGitHead, type GitHeadInfo } from './headReader.js';
+import { mayBeInsideLinkedWorktree, readGitHead, type GitHeadInfo } from './headReader.js';
 
 const log = createLogger('git-context/session-dir');
 
@@ -518,6 +518,7 @@ export async function resolveSessionGitDirLive(input: {
     probeGitDir: (dir) => readGitHead(dir),
     isLinkedWorktree: async (dir) => {
       try {
+        if (!(await mayBeInsideLinkedWorktree(dir))) return false;
         const result = await detectCwd(dir);
         return result.isGitRepo && result.isInsideWorktree;
       } catch {
@@ -542,6 +543,7 @@ export async function findLiveLinkedWorktreeLive(
       },
       resolveLinkedWorktreeRoot: async (dir) => {
         try {
+          if (!(await mayBeInsideLinkedWorktree(dir))) return null;
           const detected = await detectCwd(dir);
           if (!detected.isInsideWorktree) return null;
           return detected.repoRoot ?? path.resolve(dir);

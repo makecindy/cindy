@@ -51,6 +51,10 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
 }));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'owner-a',
+  ownerScopedPath: (...parts: string[]) => path.join(h.root, ...parts),
+}));
 vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
   return { desktopMakerLogger: logger };
@@ -88,6 +92,8 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  canSwitchHostedPluginEngineAccount,
+  listPluginEnginePoolSources,
   readPluginEnginePoolAccountUsages,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
@@ -98,6 +104,8 @@ const {
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
+const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 
 const ENGINE = 'dsh-plugin:dsh';
@@ -272,6 +280,13 @@ describe('plugin engine account pool', () => {
     expect(starts.map(dir => dir && path.basename(dir))).toEqual([A, B]);
     expect(readPluginEngineBinding(ENGINE, 'task:t1')?.accountId).toBe(B);
     expect(Object.keys(h.cooling[ENGINE] ?? {})).toEqual([A]);
+    // The flattened routing catalog retains both accounts, but its per-model
+    // eligibility already agrees with startup before usage has been refreshed.
+    expect(listPluginEnginePoolSources(PROVIDER)).toEqual(expect.arrayContaining([expect.objectContaining({ id: A, usable: true })]));
+    expect(listPluginEnginePoolSources(PROVIDER, 'default')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+      expect.objectContaining({ id: B, usable: true }),
+    ]));
     // The cooled account is skipped for the next new task while another account can take it.
     const next = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
     expect(next!.accountId).toBe(B);
@@ -301,6 +316,49 @@ describe('plugin engine account pool', () => {
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
     await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+  });
+
+  // model-groups.md §3.5, unit: the real route binding, pre-send step and ACP start must agree.
+  // The normal pool can see B even though this route picked only A. Neither quota nor pause lets it use B.
+  it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {
+    const sid = 'routed-task';
+    const model = 'dsh-v1';
+    const selection = { type: 'route', id: 'dsh-route' } as const;
+    const choose = (accountId: string) => bindModelGroupSession(sid, selection, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId,
+    }));
+    expect(choose(A)).toBe(true);
+    await writePluginEngineBindings(ENGINE, ['task:routed-task', 'native:native-a'], A, PROVIDER);
+    if (reason === 'paused') {
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+      }));
+    } else {
+      const lease = await acquirePluginEngineAccount(PROVIDER, model, ['task:routed-task']);
+      lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, model, 'run');
+      lease!.release();
+    }
+    const rebuild = vi.fn();
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model, sdkSessionId: 'native-a' });
+    expect(await preparePluginEngineAccountForSend(sid, { readSession, isRunning: () => false, rebuild })).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount(sid, readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:routed-task')?.accountId).toBe(A);
+
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: 'native-b' } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+    await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(start).not.toHaveBeenCalled();
+
+    // An explicit route switch may start B, but cannot resume A's native history on B.
+    expect(choose(B)).toBe(true);
+    await expect(agent.startSession({ ...options, resumeSessionId: 'native-a' })).rejects.toThrow('The task subscription account changed');
+    const handle = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-a')?.accountId).toBe(A);
+    expect(handle.id).toBe('native-b');
+    expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
   // An idle task's sign-in can lapse after its account was last read (review of #12242). Minimal
@@ -746,6 +804,115 @@ describe('plugin engine account pool', () => {
     expect(lease?.accountId).toBe(B);
     lease?.release();
   });
+
+  // 测试价值：与内置订阅账号池一致，其余账号暂停时唯一启用插件账号不应因冷却被锁死。
+  // 生产入口 acquirePluginEngineAccount；最小失败输入：池内其余账号 paused、唯一启用账号处于冷却；tier: unit。
+  it('does not lock out the sole unpaused plugin account with cooling when siblings are paused', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== A })),
+    }));
+    h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
+    const solo = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(solo?.accountId).toBe(A);
+    solo?.release();
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === B ? { ...account, paused: false } : account),
+    }));
+    const failover = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(failover?.accountId).toBe(B);
+    failover?.release();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：withPluginEngineAccounts(deviceHosted.guest: true) + canSwitchHostedPluginEngineAccount；
+  //   分享方删除、暂停、移出到私密子供应商或原账号不再提供当前模型后，受邀端续接旧会话在启动前按稳定码失败，宿主只读探测仅在
+  //   公开分享供应商内存在健康替代账号时返回 true，随后受邀端无 resumeSessionId 重开可自动绑定新账号且不越界到私密供应商。
+  // - 规则依据：docs/dev-rules/acp-plugin-harness.md、protocol-compatibility/plugin-harnesses.md「分享插件引擎的账号失效交接」。
+  // - 现有覆盖缺口：此前用例只测同账号远程（readPluginEngineSessionAccount），未测分享受邀端（guest）删号/停用/移出/模型不提供后的准入与替代探测。
+  // - 最小失败输入与 tier：unit（实测耗时：< 1s），guest 任务绑定账号 A 后分别删除、暂停、移至独立子供应商、模型不再提供、仅私密供应商有空闲号，以及无可用替代账号。
+  it.each(['removed', 'paused', 'moved-private', 'model-unsupported', 'private-only-spare', 'no-spare'] as const)(
+    'gates and probes shared guest plugin engine account handoff when bound account is %s',
+    async (mode) => {
+      await writePluginEngineBindings(ENGINE, ['task:guest-s1', 'native:guest-native-a'], A, PROVIDER);
+      if (mode === 'removed') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts.filter(account => account.id !== A),
+        }));
+      } else if (mode === 'paused') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+        }));
+      } else if (mode === 'moved-private') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          providers: { priv1234: { strategy: 'rotate' } },
+          placement: { [A]: 'priv1234' },
+        }));
+      } else if (mode === 'model-unsupported') {
+        h.status.set(A, { state: 'signed-in', models: ['other-model'] });
+        h.status.set(B, { state: 'signed-in', models: ['gemini-4-neon'] });
+      } else if (mode === 'private-only-spare') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          providers: { priv1234: { strategy: 'rotate' } },
+          placement: { [A]: 'priv1234', [B]: 'priv1234' },
+        }));
+      } else {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts
+            .filter(account => account.id !== A)
+            .map(account => ({ ...account, paused: true })),
+        }));
+      }
+
+      const start = vi.fn(async (options: StartSessionOptions) => ({
+        id: options.resumeSessionId ?? 'guest-native-b',
+      } as AgentSessionHandle));
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const guestBase = {
+        providerId: PROVIDER,
+        sessionId: 'guest-s1',
+        model: 'gemini-4-neon',
+        workingDir: '/w',
+        deviceHosted: { guest: true },
+      } as unknown as StartSessionOptions;
+
+      await expect(agent.startSession({ ...guestBase, resumeSessionId: 'guest-native-a' }))
+        .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+      expect(start).not.toHaveBeenCalled();
+
+      const hasPublicSpare = mode !== 'no-spare' && mode !== 'private-only-spare';
+      const switchable = await canSwitchHostedPluginEngineAccount(PROVIDER, 'guest-s1', 'gemini-4-neon', 'guest-native-a');
+      expect(switchable).toBe(hasPublicSpare);
+
+      if (hasPublicSpare) {
+        const fresh = await agent.startSession(guestBase);
+        expect(fresh.id).toBe('guest-native-b');
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+        expect(readPluginEngineBinding(ENGINE, 'task:guest-s1')?.accountId).toBe(B);
+        expect(readPluginEngineBinding(ENGINE, 'native:guest-native-b')?.accountId).toBe(B);
+        if (mode === 'removed') {
+          // Removing the live session's bound account before idle reclaim must reject the next send with the stable code.
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: pool.accounts.filter(account => account.id !== B),
+          }));
+          await expect(fresh.send({ type: 'user', content: 'next turn after live removal' }))
+            .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+        }
+      } else if (mode === 'private-only-spare') {
+        await expect(agent.startSession(guestBase)).rejects.toThrow();
+        expect(start).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字

@@ -4,6 +4,9 @@ import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
 
 import { defineConfig } from 'vitest/config';
+import { resolveLocalVitestMaxWorkers } from '../../scripts/shared/vitest-local-workers.mjs';
+
+const localMaxWorkers = resolveLocalVitestMaxWorkers();
 
 export default defineConfig({
   define: {
@@ -49,6 +52,7 @@ export default defineConfig({
     },
   },
   test: {
+    ...(localMaxWorkers !== undefined ? { maxWorkers: localMaxWorkers } : {}),
     server: { deps: { inline: ['react-i18next', '@testing-library/react'] } },
     environment: 'node',
     // The release-script tests spawn a real bash + shell script + curl/python

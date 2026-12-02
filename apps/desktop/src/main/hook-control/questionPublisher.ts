@@ -13,7 +13,8 @@ export function createHookQuestionPublisher(deps: {
   register(id: string, answer: (button: string, text?: string) => Promise<boolean>): () => void;
   /**
    * 一题一张卡（官方飞书 / Lark）：每道题各发一张卡，答完一题再发下一题，最后一题答完才把
-   * 全部答案一次交给 Host。缺省为多题合卡（官方 Slack）。
+   * 全部答案一次交给 Host。缺省为多题合卡（官方 Slack）。同时启用飞书 / Lark 的版式：灰色说明字、
+   * 没有短标签时用文字标题。
    */
   sequential?: boolean;
   /** 只记题号与阶段，不记题目、选项或答案。 */
@@ -74,11 +75,18 @@ export function createHookQuestionPublisher(deps: {
       : imText('imBot.text.questions.stepHint', { code });
   };
 
-  /** 有短标签时标题就是它（「发布环境 1/2」）；没有时才用「❓」占位，协议要求标题非空。 */
+  /**
+   * 题目没有短标签时的卡片标题（协议要求标题非空）。飞书 / Lark 卡片没有标题栏，标题是正文第一行
+   * 粗体：只放「❓」时整张卡读起来像机器人回了个问号（2026-12-02 线上群聊实踩）。异步提问一律没有
+   * 短标签（Codex 原生异步提问、ask_user_question_async 都不带），所以这不是少见情况。
+   */
+  const untitled = (): string => imText('imBot.text.questions.fallbackTitle');
+
+  /** 有短标签时标题就是它（「发布环境 1/2」）；没有时用文字标题。 */
   const stepTitle = (question: Question, index: number, total: number): string => {
     const header = question.header?.trim();
     const progress = total > 1 ? ` ${index + 1}/${total}` : '';
-    return `${header || '❓'}${progress}`;
+    return `${header || untitled()}${progress}`;
   };
 
   /** 飞书 / Lark 卡片正文的灰色字：选项说明、提示语和答完后回执里的原问题用它弱化。 */
@@ -140,7 +148,9 @@ export function createHookQuestionPublisher(deps: {
         await openSequence(request, controls);
         return;
       }
-      await openCard(request, controls, code => imText('imBot.text.questions.replyHint', { code }));
+      // 飞书 / Lark 合成的这张卡也用文字标题（见 untitled）；官方 Slack 仍是默认标题。
+      await openCard(request, controls, code => imText('imBot.text.questions.replyHint', { code }),
+        deps.sequential ? { title: untitled() } : undefined);
     },
     async drain() {
       accepting = false;

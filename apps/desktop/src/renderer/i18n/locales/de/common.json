@@ -2652,6 +2652,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -4435,7 +4436,8 @@
           },
           "codexContextUnknown": "CLI-Konfiguration nicht verfügbar",
           "codexContextValues": "Gesamt {{total}} · Nutzbar {{usable}} · Automatische Komprimierung {{compact}} Tokens",
-          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab."
+          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab.",
+          "contextLimitClaudeHint": "Claude-1M-Modelle verwenden standardmäßig höchstens 400K Kontext, um den Verbrauch zu senken; hier kannst du bis zu 1M einstellen. Gilt bei nachfolgenden Ausführungen für alle verfügbaren Engines dieses Modells. Die tatsächliche Kapazität hängt vom Modelldienst ab."
         },
         "kindFilter": {
           "all": "Alle",
@@ -5825,7 +5827,45 @@
       "title": "Antwortanimation",
       "label": "Text einblenden",
       "hint": "Wenn aktiviert, wird neuer Antworttext sanft eingeblendet, andernfalls erscheint er sofort. Dieser Effekt bleibt deaktiviert, wenn dein System Bewegungen reduziert.",
-      "toggleAria": "Sanftes Einblenden von Antworttext umschalten"
+      "toggleAria": "Sanftes Einblenden von Antworttext umschalten",
+      "runningIndicator": {
+        "label": "Statusanimation",
+        "hint": "Die Animation neben dem Status über dem Eingabefeld, während Cindy antwortet. Sie wechselt mit jedem Schritt. Wenn dein System Bewegungen reduziert, wird ein Standbild angezeigt.",
+        "aria": "Statusanimation auswählen",
+        "options": {
+          "sparkle": "Funkeln",
+          "orb": "Kugel",
+          "cat": "Pixelkatze"
+        }
+      },
+      "sparkleColor": {
+        "label": "Farbe des Funkelns",
+        "presets": {
+          "orange": "Warmes Orange",
+          "crimson": "Karmesin",
+          "ocean": "Ozean",
+          "aurora": "Polarlicht",
+          "violet": "Violett",
+          "silver": "Silber"
+        }
+      },
+      "orbColor": {
+        "label": "Farbe der Kugel",
+        "presets": {
+          "crimson": "Karmesin",
+          "aurora": "Polarlicht",
+          "ocean": "Ozean",
+          "sunset": "Sonnenuntergang",
+          "mint": "Minze",
+          "silver": "Silber"
+        }
+      },
+      "colorPicker": {
+        "hue": "Farbton",
+        "hex": "Hex-Farbwert",
+        "custom": "Eigene Farbe",
+        "customSelected": "Eigene Farbe: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9283,7 +9323,9 @@
         "originLocalFolder": "Lokaler Ordner",
         "originSourceChanged": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut. Fahre nur fort, wenn du dem oben angezeigten Repository vertraust.",
         "sourceChangedIsolated": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut.",
-        "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut."
+        "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut.",
+        "runningEngineTasksWarning": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Beim Aktualisieren wird die Engine neu gestartet und diese Aufgaben werden unterbrochen.",
+        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren"
       },
       "trust": {
         "official": "Offizielles Cindy-Plugin",
@@ -9397,6 +9439,8 @@
         "agentModelPreferencesDetail": "Kann die Modellfavoriten und zuletzt verwendeten Modelle auf diesem Computer lesen, einschließlich Denkintensität und Fast, und Favoriten hinzufügen, ändern oder entfernen. Änderungen erscheinen auch in der Modellauswahl von Cindy. Im Plugin gewählte Modelle werden nicht unter „Zuletzt verwendet“ erfasst. Modelle auf deinen anderen Computern oder mit dir geteilte Modelle sind nicht enthalten, und es werden keine Zugangsdaten weitergegeben.",
         "harnesses": "Stellt Ausführungs-Engines bereit: {{names}}",
         "harnessesDetail": "Kann in deinen Aufgaben das Arbeitsverzeichnis lesen und schreiben, Befehle ausführen und dieselben Cindy-Werkzeuge wie das integrierte Pi nutzen.",
+        "runtimeDefaultOn": "Standardmäßig für alle Aufgaben auf diesem Computer aktiv",
+        "runtimeDefaultOnDetail": "In allen Aufgaben auf diesem Computer kann es lesen und anpassen, was an das Modell gesendet wird, einschließlich Systemprompt und Gesprächsverlauf. Bei einem Fehler oder Timeout wird die Anfrage unverändert gesendet. Nach dem Deaktivieren oder Deinstallieren des Plugins gilt es nicht mehr.",
         "agentErrand": "Aufgaben erstellen, Arbeiten ausführen und Ergebnisse lesen",
         "agentErrandDetail": "Erstellte Aufgaben erscheinen in der Aufgabenliste von Cindy. Dort kannst du den Fortschritt ansehen und das Gespräch fortsetzen.",
         "agentSchedule": "Kann dich bitten, eine Automatisierung zu erstellen",
@@ -9848,12 +9892,12 @@
         "cancel": "Abbrechen"
       },
       "library": {
-        "title": "Dauerhafte Bibliothek",
+        "title": "Plugin-Speicher",
         "loading": "Bibliotheksinfos werden geladen…",
         "loadFailed": "Bibliotheksinfos konnten nicht geladen werden",
         "refresh": "Aktualisieren",
         "locationLabel": "Speicherort",
-        "locationDefault": "Von Cindy verwalteter Speicherort (Systemdatenordner)",
+        "locationDefault": "Cindy-Standardspeicherort",
         "locationCustomPrefix": "Benutzerdefiniert:",
         "usageLabel": "Nutzung",
         "filesUnit": "Dateien",
@@ -9880,7 +9924,7 @@
         "cloudWarningTitle": "Hinweis zu cloud-synchronisierten Ordnern",
         "cloudWarningProceed": "Diesen Speicherort trotzdem verwenden",
         "cloudWarningToast": "Ein cloud-synchronisierter Ordner wird verwendet. Die Synchronisierung kann Datenbankdateien beschädigen. Erwäge, den Speicherort bald zu ändern.",
-        "deleteData": "Arbeitsdaten löschen…",
+        "deleteData": "Gespeicherte Daten löschen…",
         "deleteBusy": "Wird gelöscht…",
         "deleteConfirmTitle": "Alle Arbeitsdaten dieses Plugins löschen?",
         "deleteConfirmDescription": "Dies ist unabhängig von der Deinstallation des Plugins. Gelöschte Daten werden in einen Papierkorbordner verschoben, 30 Tage aufbewahrt und anschließend endgültig gelöscht. Eine Deinstallation oder Neuinstallation des Plugins hat keinen Einfluss auf diese Daten.",
@@ -10237,7 +10281,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "Das Paket stimmt nicht mit dem Einreichungsziel überein. Prüfe die Plugin-ID und die Version.",
           "PUBLISH_STORAGE_UNAVAILABLE": "Der Dateispeicher ist vorübergehend nicht verfügbar. Bitte versuche es später erneut.",
           "PUBLISH_INTERNAL_ERROR": "Der Server konnte die Anfrage nicht verarbeiten. Bitte versuche es später erneut.",
-          "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Vervollständige ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein.",
+          "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Verfasse die Versionshinweise in einer Sprache in ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein. Erfasse Übersetzungen separat auf der Marktplatzplattform.",
           "VERSION_ALREADY_SUBMITTED": "Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
@@ -12880,6 +12924,7 @@
         "allHint": "Nur Personen",
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
+        "groupBuddyTag": "Gruppenfreund",
         "allBotsHint": "Nur Freunde"
       },
       "composer": {
@@ -15258,6 +15303,7 @@
         "stepHint": "Nur die anfragende Person kann antworten. Tippe auf eine Option oder sende {{code}} gefolgt von deiner Antwort.",
         "stepSubmitHint": "Nur die anfragende Person kann antworten. Wähle aus und tippe dann auf „{{action}}“ – oder sende {{code}} gefolgt von deiner Antwort und danach {{code}} OK.",
         "stepTextHint": "Nur die anfragende Person kann antworten. Sende {{code}} gefolgt von deiner Antwort.",
+        "fallbackTitle": "Deine Antwort wird benötigt",
         "unanswered": "⚠️ Noch nicht beantwortet: Frage {{numbers}}. Beantworte alle Fragen und sende dann ab.",
         "unansweredSingle": "⚠️ Noch keine Antwort. Wähle zuerst eine Option oder gib eine Antwort ein.",
         "numberSeparator": ", "
@@ -15879,7 +15925,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Worktree wird erstellt · Eingabe deaktiviert",
       "subtitle": "Zielbranch {{branch}} · wird automatisch freigegeben",
-      "elapsed": "Wartet seit {{duration}}"
+      "elapsed": "Wartet seit {{duration}}",
+      "progressCloningFiles": "{{count}} Dateien werden geklont",
+      "progressCloning": "Dateien werden geklont",
+      "progressCheckout": "Checkout wird ausgeführt",
+      "progressRefreshingIndex": "Index wird aktualisiert"
     },
     "worktree": {
       "detecting": "Umgebung wird erkannt…",
@@ -17597,6 +17647,7 @@
       "editStopTimeout": "Zeitüberschreitung beim Warten auf das Beenden der Aufgabe – versuch es erneut",
       "editQueueNotEmpty": "Diese Sitzung hat Nachrichten in der Warteschlange – sende oder entferne sie vor dem Bearbeiten",
       "editNotLast": "In dieser Sitzung gibt es eine neuere Nachricht – diese ist nicht mehr die neueste und kann nicht bearbeitet werden",
+      "editPendingPersist": "Diese Nachricht wurde noch nicht gesendet und kann noch nicht bearbeitet werden",
       "editFailed": "Bearbeiten und erneutes Senden fehlgeschlagen. Versuch es erneut",
       "editCancel": "Abbrechen",
       "editSend": "Senden",
@@ -18022,6 +18073,7 @@
       "limitedUntil": "Das Abonnementkonto dieser Aufgabe hat sein Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}. Warte bis dahin oder wähle eine andere Modellquelle.",
       "loginRequired": "Das Abonnementkonto dieser Aufgabe erfordert eine erneute Anmeldung. Melde dich auf dem Computer, der die Aufgabe ausführt, erneut an und versuche es dann noch einmal.",
       "verificationRequired": "Das Google-Konto dieser Aufgabe muss bestätigt werden. Melde dich im Browser mit diesem Konto bei Google an, schließe die Bestätigung ab und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
+      "licenseRequired": "Das Google-Konto dieser Aufgabe hat keine Lizenz für diesen Dienst. Bei einem Arbeits- oder Schulkonto bitte deinen Administrator, dir eine Lizenz zuzuweisen. Bei einem privaten Konto aktualisiere Antigravity auf die neueste Version, melde dich erneut an und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
@@ -22740,7 +22792,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24688,7 +24742,7 @@
       },
       "order": {
         "title": "Der Reihe nach",
-        "hint": "Wechselt erst zur nächsten Quelle, wenn die darüber nicht nutzbar ist."
+        "hint": "Nutzt immer zuerst die oberste Quelle; wechselt nur zur nächsten, wenn sie nicht nutzbar ist, und kehrt bei Erholung zurück."
       },
       "rotate": {
         "title": "Abwechselnd",
@@ -24699,7 +24753,7 @@
         "hint": "Nutzt zuerst Abos mit verbleibendem Kontingent, ohne Zusatzkosten; der Rest folgt vom niedrigsten zum höchsten Listenpreis, Quellen ohne Preis kommen zuletzt."
       },
       "drain": {
-        "title": "Aufbrauchen, dann weiter",
+        "title": "Eine aufbrauchen, dann weiter",
         "hint": "Nutzt die zuletzt verwendete Quelle weiter, bis ihr Kontingent aufgebraucht oder sie nicht verfügbar ist, und wechselt dann zur nächsten; bei Erholung früherer Quellen wird nicht zurückgewechselt."
       },
       "headroom": {
@@ -24707,8 +24761,8 @@
         "hint": "Nutzt zuerst die Quelle mit dem größten Anteil an verbleibendem Kontingent (das Wochenkontingent, falls vorhanden); Quellen ohne lesbares Kontingent kommen zuletzt."
       },
       "weighted": {
-        "title": "Nach Gewichtung",
-        "hint": "Verteilt neue Aufgaben im Verhältnis der Gewichtungen abwechselnd auf die Quellen; nicht verfügbare Quellen setzen diesmal aus."
+        "title": "Nach Verhältnis aufteilen",
+        "hint": "Verteilt neue Aufgaben anteilig und abwechselnd nach Verhältnis; nicht nutzbare Quellen setzen diesmal aus."
       }
     },
     "picker": {
@@ -24717,6 +24771,7 @@
       "deviceTitle": "Smartes Routing · {{device}}",
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "mergedLabel_one": "{{name}} · Route ({{count}} Quelle)",
       "mergedLabel_other": "{{name}} · Route ({{count}} Quellen)",
@@ -24724,7 +24779,11 @@
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
-      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv."
+      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
+      "autoTab": "Auto",
+      "routeDefault": "Routenstandard",
+      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
+      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -24747,7 +24806,7 @@
       "drainNext": "Die vorige Quelle war aufgebraucht oder nicht verfügbar, daher diese",
       "headroom": "Meistes Restkontingent",
       "headroomQuota": "Noch {{left}} % Kontingent, mehr als jede andere Quelle",
-      "weighted": "Laut Gewichtung an der Reihe",
+      "weighted": "Laut Verhältnis an der Reihe",
       "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "exceptionImage": "Die Nachricht enthält Bilder, daher wurden nur Quellen berücksichtigt, die Bilder sehen können",
       "exceptionImageFallback": "Die Nachricht enthält Bilder, aber keine Quelle kann Bilder sehen – daher wie üblich gewählt",
@@ -24789,7 +24848,7 @@
       "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
-      "weightHint": "Bei „Nach Gewichtung“ erhält eine höhere Gewichtung mehr neue Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",

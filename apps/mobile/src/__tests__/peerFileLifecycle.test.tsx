@@ -31,6 +31,8 @@ const state = vi.hoisted(() => ({
   debug: false,
   log: vi.fn(),
   written: [] as number[],
+  uploadBytes: null as Uint8Array | null,
+  invokeHandler: null as ((payload: any) => unknown) | null,
 }));
 vi.mock("@/debug/mobileDebugLog", () => ({
   mobileDebugEnabled: () => state.debug,
@@ -66,7 +68,12 @@ vi.mock("react-native-webview", async () => {
           if (message.action === "receive" && state.holdReceive) return;
           const result =
             message.action === "invoke"
-              ? JSON.stringify({ ok: true, result: state.rangeFile ?? "preview" })
+              ? JSON.stringify({
+                  ok: true,
+                  result: state.invokeHandler
+                    ? state.invokeHandler(JSON.parse(message.args[1]))
+                    : (state.rangeFile ?? "preview"),
+                })
               : message.action === "stats"
                 ? state.stats()
                 : "v=0";
@@ -96,7 +103,21 @@ vi.mock("expo-file-system", () => ({
     uri = "/staging";
     exists = true;
     create() {}
-    open() { return { close() {}, writeBytesSync(bytes: Uint8Array) { state.written.push(bytes.length); } }; }
+    open() {
+      let currentOffset = 0;
+      return {
+        get offset() { return currentOffset; },
+        set offset(value: number) { currentOffset = value; },
+        async readBytes(length: number) {
+          const source = state.uploadBytes ?? new Uint8Array(0);
+          const slice = source.subarray(currentOffset, currentOffset + length);
+          currentOffset += slice.length;
+          return slice;
+        },
+        close() {},
+        writeBytesSync(bytes: Uint8Array) { state.written.push(bytes.length); },
+      };
+    }
     delete() { this.exists = false; state.deleted(); }
   },
   Paths: { cache: "/cache", availableDiskSpace: 10 * 1024 ** 3 },
@@ -180,6 +201,8 @@ beforeEach(() => {
   state.rangeFile = undefined;
   state.debug = false;
   state.written = [];
+  state.uploadBytes = null;
+  state.invokeHandler = null;
   state.log.mockClear();
   state.stats.mockReset().mockReturnValue(JSON.stringify({ path: "relay" }));
   state.deleted.mockClear();
@@ -532,4 +555,40 @@ it('starts range activity only after dequeue and reports actual acknowledged fil
   expect(progress).toHaveBeenLastCalledWith(2, 2);
   act(() => message({ type: 'reply', id: receive.id, ok: true, result: null }));
   await outcome;
+});
+
+// Direct peer attachment upload: verifies chunked Base64 encoding across multiple 8 KiB slices
+// and a non-multiple-of-3 binary tail through the real mounted PeerFileTransport upload path.
+it("encodes multi-slice binary attachment chunks losslessly over peer upload", async () => {
+  const payload = new Uint8Array(8192 * 2 + 137);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = i & 0xff;
+  state.uploadBytes = payload;
+  const ticket = "11111111-1111-4111-8111-111111111111";
+  const writtenBase64: string[] = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) =>
+    request.action === "caps"
+      ? { version: 1, streaming: true, attachments: true, idleMs: 300_000, sessionBound: true }
+      : { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" },
+  );
+  state.invokeHandler = (rpc) => {
+    const req = rpc.args?.[0]?.request;
+    if (req?.op === "begin") return { ticket };
+    if (req?.op === "write") {
+      writtenBase64.push(req.data);
+      return { ok: true };
+    }
+    if (req?.op === "finish") return { ok: true };
+    return { ok: true };
+  };
+
+  const ref = await state.upload("device", "file:///cache/clip.mp4", {
+    size: payload.length,
+    sha256: "a".repeat(64),
+    mimeType: "video/mp4",
+    originalName: "clip.mp4",
+  });
+
+  expect(ref).toMatch(/^cindy-peer-attach:\/\//);
+  expect(writtenBase64).toHaveLength(1);
+  expect(Buffer.from(writtenBase64[0]!, "base64").equals(Buffer.from(payload))).toBe(true);
 });

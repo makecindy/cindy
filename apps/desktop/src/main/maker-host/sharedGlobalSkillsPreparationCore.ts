@@ -60,14 +60,18 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
     const scope = ports.preparationScope();
     // The opt-in setting and root listings are part of the key so a cached completion
     // never hides a crossAgentSyncEnabled toggle or an added/removed global skill.
-    const key = JSON.stringify([scope.key, await sharedGlobalSkillLinksFingerprint()]);
-    await sharedSkillsPreparation.ensure(key, async () => {
-      const success = await runEnsureSharedGlobalSkills(scope.ownerId);
-      return success && scope.current();
+    const fingerprint = await sharedGlobalSkillLinksFingerprint();
+    const keyFor = (value: string) => JSON.stringify([scope.key, value]);
+    await sharedSkillsPreparation.ensure(keyFor(fingerprint), async () => {
+      const verified = await runEnsureSharedGlobalSkills(scope, fingerprint);
+      return verified !== null && scope.current() ? keyFor(verified) : false;
     });
   }
 
-  async function runEnsureSharedGlobalSkills(ownerId: string | null): Promise<boolean> {
+  async function runEnsureSharedGlobalSkills(
+    scope: ReturnType<typeof preparationScope>, initialFingerprint: string,
+  ): Promise<string | null> {
+    const { ownerId } = scope;
     try {
       const result = await withSharedGlobalSkillProjectionMutation(ownerId, async () => {
         // Bundle publication keeps every managed Agent link on one stable
@@ -78,25 +82,31 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           userDataDir: ports.userDataDir(),
           appDataDir: ports.appDataDir(),
         });
-        const migrationWarnings = preparedBuiltIns.projectionSafe
-          ? await migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() })
-          : [];
-        const sharedProjection = await prepareSharedGlobalSkillLinks({
-          assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
-        });
-        const persistentWarnings = [
-          ...(preparedBuiltIns.persistentWarnings ?? []),
-          ...sharedProjection.persistentWarnings,
-        ];
-        const persistent = new Set(persistentWarnings);
-        return {
-          warnings: [
+        let before = initialFingerprint;
+        for (let pass = 0; ; pass++) {
+          const migrationWarnings = preparedBuiltIns.projectionSafe
+            ? await migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() })
+            : [];
+          const sharedProjection = await prepareSharedGlobalSkillLinks({
+            assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
+          });
+          const persistentWarnings = [
+            ...(preparedBuiltIns.persistentWarnings ?? []),
+            ...sharedProjection.persistentWarnings,
+          ];
+          const persistent = new Set(persistentWarnings);
+          const warnings = [
             ...preparedBuiltIns.warnings.filter((warning) => !persistent.has(warning)),
             ...migrationWarnings,
             ...sharedProjection.warnings.filter((warning) => !persistent.has(warning)),
-          ],
-          persistentWarnings,
-        };
+          ];
+          if (warnings.length || !scope.current()) return { warnings, persistentWarnings, verified: null };
+          const after = await sharedGlobalSkillLinksFingerprint();
+          if (before === after) return { warnings, persistentWarnings, verified: after };
+          // Recheck migration and links against the changed roots once, under the same lease.
+          if (pass === 1 || !scope.current()) return { warnings, persistentWarnings, verified: null };
+          before = after;
+        }
       });
       for (const warning of result.warnings) {
         assetPrepLog.warn('shared global skill warning', { warning });
@@ -114,12 +124,12 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           }
         }
       }
-      return result.warnings.length === 0;
+      return result.verified;
     } catch (error) {
       assetPrepLog.warn('prepare shared global skills failed', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return null;
     }
   }
 

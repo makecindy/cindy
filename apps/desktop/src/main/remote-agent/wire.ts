@@ -246,7 +246,25 @@ export function managedSkillPluginLayout(command: string): { root: string; dir: 
   return { root, dir: `${root}/skills/${parts.skill}` };
 }
 
+export function assertRemoteRuntimeSelectionReceipt(value: unknown, expected: {
+  deviceId?: string; providerId?: string | null; requestedModel: string; wireModelId?: string;
+  effort: unknown; fastMode: unknown;
+}, actualModel?: string): void {
+  if (!value || typeof value !== 'object' || !expected.deviceId || !expected.providerId ||
+      !('deviceId' in value) || value.deviceId !== expected.deviceId ||
+      !('providerId' in value) || value.providerId !== expected.providerId ||
+      !('requestedModel' in value) || value.requestedModel !== expected.requestedModel ||
+      !('model' in value) || typeof value.model !== 'string' || !value.model ||
+      (value.model !== expected.requestedModel && value.model !== expected.wireModelId) ||
+      (actualModel !== undefined && actualModel !== value.model) ||
+      !('effort' in value) || value.effort !== expected.effort ||
+      !('fastMode' in value) || value.fastMode !== expected.fastMode) {
+    throw new Error('[REMOTE_AGENT_RUNTIME_UNCONFIRMED] The execution computer did not confirm the selected runtime settings.');
+  }
+}
+
 export interface RemoteAgentOpenPayload {
+  requireRuntimeSelection?: true;
   /** Controller can acknowledge durable image delivery; absent on legacy controllers. */
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
@@ -453,6 +471,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
   });
   return {
     sessionId,
+    ...(value.requireRuntimeSelection === true ? { requireRuntimeSelection: true } : {}),
     ...(value.acceptsImageDeliveryReceipts === true ? { acceptsImageDeliveryReceipts: true } : {}),
     ...(value.acceptsNativeHistoryBackup === true ? { acceptsNativeHistoryBackup: true } : {}),
     ...(value.acceptsAttachmentPreservation === true ? { acceptsAttachmentPreservation: true } : {}),

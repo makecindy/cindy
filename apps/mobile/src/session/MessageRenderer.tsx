@@ -51,7 +51,11 @@ import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionR
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
-import { messageReadingPosition } from './messageReadingPosition';
+import {
+  messageReadingPosition,
+  shouldRestoreMobileReadingPosition,
+  type MessageReadingPosition,
+} from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
@@ -425,7 +429,9 @@ import { logUnhandledRenderItem } from '@/session/assertNever';
 import type { OrcaCollabCard as OrcaCollabCardModel } from '@/session/orcaCollab';
 import {
   buildMessageLoadEarlierAction,
+  DEFAULT_NEAR_BOTTOM_THRESHOLD,
   evaluateMessageWindowUpdate,
+  isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -477,6 +483,7 @@ import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { iconSize, iconStroke, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { isOwnUserBubble } from './userBubbleOwnership';
 import { i18n } from '@/i18n';
@@ -485,7 +492,7 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
-import type { HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 // The message list is imported by history renderers that never open this sheet.
 const PiSubagentControlSheet = lazy(async () => ({
@@ -772,6 +779,8 @@ export function MessageRenderer({
   followLatestRequestKey,
   items,
   itemsStructureKey,
+  readingTail,
+  readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
   onSideChatMessage,
@@ -862,6 +871,10 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   /** Stable while streaming only changes row content; structural list derivations key off this. */
   itemsStructureKey?: unknown;
+  /** Latest source message or lazy history endpoint, independent of loaded details. */
+  readingTail?: HistoryReadingTail;
+  /** A cached outline can position the list but cannot consume the entry check. */
+  readingTailFresh?: boolean | (() => boolean);
   /** Oldest loaded host cursor; synthetic cards must not mask successful history prepends. */
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -923,6 +936,31 @@ export function MessageRenderer({
   const itemStructureIdentity = itemsStructureKey ?? items;
   const itemsForStructureRef = useRef(items);
   itemsForStructureRef.current = items;
+  const readingTailRef = useRef(readingTail);
+  readingTailRef.current = readingTail;
+  const canUseReadingTail = useCallback(
+    () => typeof readingTailFresh === 'function' ? readingTailFresh() : readingTailFresh, [readingTailFresh],
+  );
+  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
+    reopeningPosition, canUseReadingTail() ? readingTailRef.current : undefined,
+  );
+  // undefined = new activation; null = consumed or yielded to a user action.
+  const entryBookmarkRef = useRef<MessageReadingPosition | null | undefined>(undefined);
+  const lastActiveTailRef = useRef<HistoryReadingTail>(undefined);
+  useLayoutEffect(() => {
+    if (historyActive && historyPositioning && canUseReadingTail() && readingTail) {
+      lastActiveTailRef.current = readingTail;
+    }
+  }, [historyActive, historyPositioning, readingPosition, readingTail, canUseReadingTail]);
+  useLayoutEffect(() => {
+    if (!historyActive || !readingPosition) return;
+    return () => {
+      const saved = readingPosition.read();
+      const tail = lastActiveTailRef.current;
+      lastActiveTailRef.current = undefined;
+      if (saved && !saved.atEnd && tail) readingPosition.write({ ...saved, readingTail: tail });
+    };
+  }, [historyActive, readingPosition]);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -949,7 +987,7 @@ export function MessageRenderer({
   const wideContentInset = viewportLayout.wideViewport
     ? Math.max(0, (windowDimensions.width - viewportLayout.contentMaxWidth) / 2)
     : 0;
-  const nearBottomRef = useRef(reopeningPosition?.atEnd ?? true);
+  const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   // ── 拖动手势追踪(贴底跟随的意图解除用)──
   // 拖动期间(onScrollBeginDrag ~ onScrollEndDrag)相对起点累计上移超过死区
   // → 立即解除跟随(shouldUnpinMobileFollowOnDrag),不看近底距离阈值——
@@ -1086,7 +1124,7 @@ export function MessageRenderer({
     processViewport.resume();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
-    nearBottomRef.current = reopeningPosition?.atEnd ?? true;
+    nearBottomRef.current = !shouldRestoreSavedPosition;
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
@@ -1130,6 +1168,7 @@ export function MessageRenderer({
     tailFollowerRef.current?.reset();
     tailFollowerRef.current = null;
     initialAnchorDoneRef.current = false;
+    entryBookmarkRef.current = undefined;
     reopeningAnchorRef.current = null;
     if (reopeningFrameRef.current !== null) {
       cancelAnimationFrame(reopeningFrameRef.current);
@@ -2222,13 +2261,14 @@ export function MessageRenderer({
   }, []);
   // 贴底跟随由 handleContentSize 的手动补滚承担(nearBottomRef 是跟随意图的唯一真相);
   // 跳底先命令式 scrollToEnd,随后复用同一轮有界落底校验。
-  const scrollToBottom = useCallback(() => {
+  const scrollToBottom = useCallback((animated = true) => {
+    entryBookmarkRef.current = null;
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
     setIsAwayFromBottom(false);
     setHasNewMessages(false);
-    scrollToEndProgrammatically(true, 'explicit');
+    scrollToEndProgrammatically(animated, 'explicit');
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
 
   // The send-time follow runs before the local bubble exists, so the bubble would then land through
@@ -2520,6 +2560,35 @@ export function MessageRenderer({
   // 近底/跟随态迁移 + 「跳到底部」浮标与新消息红点;metrics 也供 DEV harness 读取。
   // 「解除跟随」的主路径是拖动意图(shouldUnpinMobileFollowOnDrag):拖动中相对起点
   // 上移超过死区立即解除(nearBottomRef 翻 false 即关掉 handleContentSize 的贴底补滚)。
+  const saveCurrentReadingPosition = useCallback(() => {
+    if (!readingPosition || !historyActiveRef.current || !initialAnchorDoneRef.current
+      || programmaticScrollInFlightRef.current || readingOlderRef.current || reopeningAnchorRef.current
+      || !(readingPositionActiveRef.current?.() ?? true)) return;
+    const metrics = scrollMetricsRef.current;
+    const atEnd = nearBottomRef.current || (metrics.viewportHeight > 0 && metrics.contentHeight > 0
+      && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD));
+    const anchor = captureCurrentHistoryAnchor(true);
+    if (!anchor) return;
+    const tail = !atEnd ? readingTailRef.current : undefined;
+    readingPosition.write({ anchor, atEnd, ...(tail ? { readingTail: tail } : {}) });
+  }, [captureCurrentHistoryAnchor, readingPosition]);
+
+  const refreshReadingPositionAfterResize = useCallback((previous: typeof scrollMetricsRef.current) => {
+    // Content can grow (e.g. an image loads) without moving the native offset.
+    // Reclassify the provisional bookmark only if the near-bottom boundary changed.
+    if (!nearBottomRef.current && previous.contentHeight > 0 && previous.viewportHeight > 0
+      && scrollMetricsRef.current.contentHeight > 0
+      && isNearMessageListBottom(previous, DEFAULT_NEAR_BOTTOM_THRESHOLD)
+        !== isNearMessageListBottom(scrollMetricsRef.current, DEFAULT_NEAR_BOTTOM_THRESHOLD)) {
+      saveCurrentReadingPosition();
+    }
+  }, [saveCurrentReadingPosition]);
+
+  const takeOverEntryPosition = useCallback(() => {
+    entryBookmarkRef.current = null;
+    reopeningAnchorRef.current = null;
+  }, []);
+
   // 「恢复跟随」走 resolveMobileNearBottomOnScroll:距离 + 明确向下方向。读历史
   // (readingOlderRef)期间禁止方向性恢复——load-earlier prepend 的 mVCP 补偿会产生
   // 程序化向下增量,短会话里会被误判成「用户滑回底部」。
@@ -2540,8 +2609,9 @@ export function MessageRenderer({
       offsetY: event.nativeEvent.contentOffset.y,
       viewportHeight: event.nativeEvent.layoutMeasurement.height,
     };
-    const previousOffsetY = scrollMetricsRef.current.offsetY;
-    const previousViewportHeight = scrollMetricsRef.current.viewportHeight;
+    const previous = scrollMetricsRef.current;
+    const previousOffsetY = previous.offsetY;
+    const previousViewportHeight = previous.viewportHeight;
     if (isDragSample && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight,
@@ -2569,6 +2639,17 @@ export function MessageRenderer({
     }
     // Preloads need real geometry, but must not publish bookmarks or trigger user work.
     if (!historyActiveRef.current) return;
+    // Controller and accessibility scrolling can move the native list without a drag.
+    // Ignore seek/anchor corrections, layout changes and overscroll, which do not imply takeover.
+    if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
+      && Date.now() >= mvcpSettleAtRef.current
+      && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
+      && metrics.contentHeight === previous.contentHeight
+      && Math.min(metrics.offsetY, previousOffsetY) >= 0
+      && Math.max(metrics.offsetY, previousOffsetY) <= metrics.contentHeight - metrics.viewportHeight
+      && Math.abs(metrics.offsetY - previousOffsetY) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      takeOverEntryPosition();
+    }
     const debugFlags = Number(isDragSample) | (Number(isMomentumScrollingRef.current) << 1)
       | (Number(readingOlderRef.current) << 2) | (Number(nearBottomRef.current) << 3);
     if (mobileDebugEnabled() && sampleScrollDebug(debugFlags, isFinalDragSample)) mobileDebugLog('debug', 'scroll', 'list scroll', {
@@ -2592,7 +2673,8 @@ export function MessageRenderer({
           && !programmaticScrollInFlightRef.current
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
-          if (anchor) readingPosition?.write({ anchor, atEnd: false });
+          const tail = readingTailRef.current;
+          if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
         }
       }
       // Prepend layout can transiently report an empty/short content range. Never feed those
@@ -2678,19 +2760,16 @@ export function MessageRenderer({
     attemptAutoLoadEarlier(metrics);
     // 分享模式:滚动驱动吸顶 check 的几何重判(内部节流,非分享模式直接返回)。
     if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
-    if (initialAnchorDoneRef.current && !programmaticScrollInFlightRef.current && !readingOlderRef.current
-      && (readingPositionActiveRef.current?.() ?? true)) {
-      const anchor = captureCurrentHistoryAnchor(true);
-      if (anchor && !reopeningAnchorRef.current) readingPosition?.write({ anchor, atEnd: nearBottomRef.current });
-    }
+    saveCurrentReadingPosition();
   }, [
     isUserControllingScroll,
     runStickToLatestVerify,
     captureCurrentHistoryAnchor,
-    reopeningPosition,
+    saveCurrentReadingPosition,
     getCurrentHistoryTopOffsetAdjustment,
     revealPositionedHistory,
     readingPosition,
+    takeOverEntryPosition,
     remoteDeviceId,
     scrollResetKey,
     attemptAutoLoadEarlier,
@@ -2705,17 +2784,17 @@ export function MessageRenderer({
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
-    reopeningAnchorRef.current = null;
+    takeOverEntryPosition();
     // Android may omit momentum-end when a new finger stops a fling. The new touch owns the
     // ScrollView now, so the old momentum flag must not keep a queued history request suspended.
     isMomentumScrollingRef.current = false;
     historyTouchStartYRef.current = event.nativeEvent.pageY;
     historyTouchTriggeredRef.current = false;
     clearProgrammaticScroll();
-    // Touch-start only means the finger holds the ScrollView; it is not a viewport takeover yet.
+    // Touch-start pauses entry positioning, but does not take over a prepend transaction.
     // maybeTriggerHistoryTouch / onScrollBeginDrag report the real move once it clears the dead zone.
     handoffHistoryPrependToUser(false);
-  }, [clearProgrammaticScroll, handoffHistoryPrependToUser]);
+  }, [clearProgrammaticScroll, handoffHistoryPrependToUser, takeOverEntryPosition]);
 
   const maybeTriggerHistoryTouch = useCallback((pageY: number) => {
     const startY = historyTouchStartYRef.current;
@@ -2767,8 +2846,8 @@ export function MessageRenderer({
   // shouldUnpinMobileFollowOnDrag 判「相对起点累计上移」。
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
+    takeOverEntryPosition();
     richContent?.onScroll();
-    reopeningAnchorRef.current = null;
     const nativeMetrics = {
       contentHeight: event.nativeEvent.contentSize.height,
       offsetY: event.nativeEvent.contentOffset.y,
@@ -2789,7 +2868,7 @@ export function MessageRenderer({
     // 翻完 refs 立即补一次电平评估:列表已顶死时(Android 无 bounce 尤甚)这次拖动不产生
     // offset 变化,不会有 onScroll / onStartReached,ref 写入也不驱动 effect——没有这一刀,
     // 「失败后停在顶部再拖一下重试」的信号会整体丢失(review P2)。
-  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent]);
+  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
 
   // 原生 endDrag 自带最终位置，不依赖最后一帧 onScroll 的投递顺序。
   // 先结算本次拖动再清理起点，避免把后续 MVCP 布局校正误判成用户上翻。
@@ -2908,12 +2987,14 @@ export function MessageRenderer({
     }
     markMobileMvcpSettle();
     if (nearBottomRef.current) runStickToLatestVerify();
+    else refreshReadingPositionAfterResize(previous);
     acknowledgeCompanionReadRef.current();
   }, [
     isUserControllingScroll,
     messageListVisibility,
     markMobileMvcpSettle,
     processViewport.inspecting,
+    refreshReadingPositionAfterResize,
     runStickToLatestVerify,
     setHasNewMessages,
     setIsAwayFromBottom,
@@ -2945,7 +3026,8 @@ export function MessageRenderer({
     messageListVisibility.viewportChanged();
     reconcileReopeningAnchor();
     markMobileMvcpSettle();
-    scrollMetricsRef.current = { ...scrollMetricsRef.current, contentHeight: height };
+    const previous = scrollMetricsRef.current;
+    scrollMetricsRef.current = { ...previous, contentHeight: height };
     // readingOlderRef:load-earlier 的 prepend 也会撑高 contentHeight,但那是顶部增长、不该贴底(review P1)。
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
@@ -2964,6 +3046,7 @@ export function MessageRenderer({
       }
       return;
     }
+    refreshReadingPositionAfterResize(previous);
     getTailFollower().contentChanged();
     acknowledgeCompanionReadRef.current();
   }, [
@@ -2971,6 +3054,7 @@ export function MessageRenderer({
     messageListVisibility,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
+    refreshReadingPositionAfterResize,
     restoreHistoryAnchorOnce,
     scheduleHistoryAnchorRestore,
   ]);
@@ -3020,20 +3104,21 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, canUseReadingTail() ? readingTailRef.current : undefined);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
-    } else if (saved && !saved.atEnd && savedIndex >= 0) {
-      reopeningAnchorRef.current = { anchor: saved.anchor!, expires: Date.now() + 1500, corrections: 0 };
+    } else if (saved?.anchor && restoreSaved && savedIndex >= 0) {
+      reopeningAnchorRef.current = { anchor: saved.anchor, expires: Date.now() + 1500, corrections: 0 };
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       markProgrammaticScroll(false);
       // One positioning command, using the same list-owned measurement path as message links.
       // Do not enable initialScrollIndex: it conflicts with this list's dynamic measurement.
       void listRef.current?.scrollToIndex({ animated: false, index: savedIndex,
-        viewPosition: 0, viewOffset: saved.anchor!.viewportOffset });
+        viewPosition: 0, viewOffset: saved.anchor.viewportOffset });
       reconcileReopeningAnchor();
     } else {
       nearBottomRef.current = true;
@@ -3043,6 +3128,7 @@ export function MessageRenderer({
   }, [
     historyPositioning,
     reopeningPosition,
+    canUseReadingTail,
     reconcileReopeningAnchor,
     markProgrammaticScroll,
     initialRevealProgress,
@@ -3051,14 +3137,29 @@ export function MessageRenderer({
     scrollToEndProgrammatically,
   ]);
 
-  // 会话切换(scrollResetKey):重置浮标/近底等 UI 状态;LegendList 本体完整重挂并重新落底。
-  // 滚动/自动加载相关的 ref 复位已在渲染期同步块完成(见 prevScrollResetKeyRef,防切会话
-  // 竞态误触发自动拉历史),此处不重复。
+  // The initial or retained list may already be positioned on cached rows.
+  // Consume this activation's bookmark at the first fresh tail, not on the
+  // next live update. User gestures and explicit navigation take precedence.
+  useLayoutEffect(() => {
+    if (!historyActive) {
+      entryBookmarkRef.current = undefined;
+      return;
+    }
+    if (!historyPositioning || !initialAnchorDoneRef.current) return;
+    if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
+    if (!canUseReadingTail() && !focusedItemKeyRef.current) return;
+    const saved = entryBookmarkRef.current;
+    entryBookmarkRef.current = null;
+    if (!saved || focusedItemKeyRef.current || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
+    if (!nearBottomRef.current) scrollToBottom(false);
+    else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
+  }, [historyActive, historyPositioning, canUseReadingTail, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
+
+  // 会话切换(scrollResetKey):清掉上一条对话的定位与新消息提示。
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
-    setIsAwayFromBottom(!(reopeningPosition?.atEnd ?? true));
     setHasNewMessages(false);
-  }, [scrollResetKey, reopeningPosition]);
+  }, [scrollResetKey]);
   // 卸载时清掉在飞的定时器/rAF(闭包引用 listRef,卸载后触发是无害 no-op,
   // 但不留悬挂句柄)。
   useEffect(() => () => {
@@ -3341,7 +3442,7 @@ export function MessageRenderer({
         </View>
       ) : null}
       {inlineEditorCount === 0 && (hasNewMessages || showJumpToLatest) ? (
-        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={scrollToBottom}
+        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={() => scrollToBottom()}
           style={{ position: 'absolute', bottom: floatingBottomOffset, right: scrollToBottomFabRight }}
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
@@ -3885,7 +3986,7 @@ function MessageBubble({
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { user: viewer } = useAuth();
   const { selected: wallpaper } = useWallpaper();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useMessageReadingStyles();
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const [copyState, setCopyState] = useRecyclingState<CopyMessageStatus | 'idle' | 'copying'>('idle');
@@ -5311,17 +5412,16 @@ const AGENT_TASK_PROVIDER_LABEL: Record<AgentTaskCardModel['provider'], string> 
 function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTaskStatus; size?: number;
 }) {
   const { colors } = useTheme();
-  // Black/white reverse design: status reads from the icon SHAPE, not colour (no reds).
   if (status === 'completed') return (
-      <CircleCheck color={colors.textPrimary} size={size} strokeWidth={iconStroke.regular} />
+      <CircleCheck color={colors.taskDone} size={size} strokeWidth={iconStroke.regular} />
     );
   if (status === 'failed') return (
-      <CircleAlert color={colors.errorText} size={size} strokeWidth={iconStroke.regular} />
+      <CircleAlert color={colors.toolError} size={size} strokeWidth={iconStroke.regular} />
     );
   if (status === 'stopped') return (
       <CircleStop color={colors.textTertiary} size={size} strokeWidth={iconStroke.regular} />
     );
-  if (status === 'running') return <CompactActivityIndicator color={colors.textTertiary} size={size} />;
+  if (status === 'running') return <CompactActivityIndicator color={colors.toolRunning} size={size} />;
   return (
     <CircleDashed color={colors.textTertiary} size={size} strokeWidth={iconStroke.regular} />
   );
@@ -6631,7 +6731,7 @@ function MarkdownBodyBase({
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useMessageReadingStyles();
   const chatFilePathContext = useContext(ChatFilePathContext);
   const resolveMarkdownMedia = useContext(MarkdownRemoteMediaContext);
   // iOS UITextView 在 stretch/百分比宽度下会偶发只量出部分高度,LegendList 按这次
@@ -6867,7 +6967,7 @@ function MarkdownBodyBase({
     content.push(...renderInlines(block.inlines, spanFor(runSelectable, hasNestedLists), baseStyle, block.key));
     if (block.type === 'list_item' && (block.depth ?? 0) > 0) {
       spans.push(<MarkdownListParagraph key={`${block.key}:paragraph`}
-        indent={(block.depth ?? 0) * typeScale.bodyLarge}
+        indent={(block.depth ?? 0) * styles.messageText.fontSize}
         continuation={'textRunContinuation' in block && block.textRunContinuation === true}>
         {content}
       </MarkdownListParagraph>);
@@ -7017,12 +7117,12 @@ function MarkdownBodyBase({
       return (
         <View
           key={block.key}
-          style={[styles.markdownListRow, { gap: layout.markdownListGap, paddingLeft: (block.depth ?? 0) * typeScale.bodyLarge }]}
+          style={[styles.markdownListRow, { gap: layout.markdownListGap, paddingLeft: (block.depth ?? 0) * styles.messageText.fontSize }]}
           testID={task ? 'message.markdownTaskItem' : undefined}
         >
           <Text style={[
             styles.markdownListMarker,
-            { width: layout.markdownListMarkerWidth },
+            { width: layout.markdownListMarkerWidth * (styles.messageText.fontSize / typeScale.bodyLarge) },
             task && styles.markdownTaskMarker,
           ]}>
             {task ? block.checked ? '✓' : ''
@@ -7468,7 +7568,7 @@ function renderInline(
       return <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`strike:${index}`)} style={[ctx.baseStyle, styles.markdownStrike]}>{inline.text}</StaticSpan>;
     case 'math': {
       const mathSegments = tokenizeInlineMath(inline.text);
-      const baseFontSize = StyleSheet.flatten(ctx.baseStyle)?.fontSize ?? typeScale.bodyLarge;
+      const baseFontSize = StyleSheet.flatten(ctx.baseStyle)?.fontSize ?? styles.messageText.fontSize;
       const subFontSize =
         baseFontSize <= typeScale.bodySmall
           ? typeScale.micro
@@ -7761,7 +7861,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
 }) {
   const { blocks, error, retry, hidden } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
-  const styles = useThemedStyles(makeStyles);
+  const styles = useMessageReadingStyles();
   const { t } = useTranslation();
   if (hidden) return null;
   // Desktop draws every plugin card in a frame; mail cards already draw their own.
@@ -10952,6 +11052,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   todoDone: { fontWeight: fontWeight.medium },
 });
 
+const useMessageReadingStyles = createReadingStyles(makeStyles, [
+  'messageText', 'companionLetterBody', 'pluginResultCardText',
+  'markdownHeadingLarge', 'markdownHeadingMedium', 'markdownHeadingSmall',
+  'markdownInlineCode', 'markdownCodeText', 'markdownListMarker', 'markdownTableCell',
+]);
+
 export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   const instanceKey = useId();
   const origin = useContext(ChatFilePathContext);
@@ -10990,7 +11096,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
 /** Each composed column supplies its actual width; media never assumes a full message row. */
 function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useMessageReadingStyles();
   const origin = useContext(ChatFilePathContext);
   const resolver = useContext(MarkdownRemoteMediaContext);
   const visible = useContext(MessageHeavyContentVisibilityContext);

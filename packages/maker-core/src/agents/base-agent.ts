@@ -160,6 +160,7 @@ export interface McpToolResultQuery {
   serverName: string;
   toolName: string;
   input?: unknown;
+  requireExactInput?: boolean;
 }
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
@@ -755,6 +756,11 @@ export interface PiSubagentRunnerLaunchRequest {
   env: NodeJS.ProcessEnv;
 }
 
+export type CodexNativeRequestCatalog =
+  | { kind: 'default' }
+  | { kind: 'pinned'; catalogPath: string; extraArgs: string[] }
+  | { kind: 'unconfirmed' };
+
 export interface AgentDeps {
   /** Opaque companion credential identity, freshly resolved at startup. No values enter the harness. */
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
@@ -1096,6 +1102,19 @@ export interface AgentDeps {
     codexHome?: string,
   ) => Promise<CodexContextWindowInfo | null>;
 
+  /** Pin a configured model catalog in the native app-server startup arguments. */
+  prepareCodexNativeRequestCatalog?: (
+    codexHome: string, extraArgs: string[],
+  ) => Promise<CodexNativeRequestCatalog>;
+
+  /** Local evidence from the concrete Codex app-server's execution catalog. */
+  supportsCodexNativeRequestTier?: (route: {
+    codexHome: string;
+    model: string;
+    pinnedCatalogPath?: string;
+    tier: 'priority' | 'ultrafast';
+  }) => Promise<boolean>;
+
   /** Private native catalog with executable edit tools removed for a host-owned conversation. */
   prepareCodexHostToolCatalog?: (modelId: string, contextWindow: number | null) => Promise<string>;
 
@@ -1109,6 +1128,7 @@ export interface AgentDeps {
   resolveVerifiedContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
+    workingBudget?: number,
   ) => number | null;
 
   /**
@@ -2068,6 +2088,12 @@ export interface DeviceHostedSession {
    * 不提供时按固定上限。
    */
   linkActivity?: () => DeviceHostedLinkActivity;
+  /**
+   * 本机 Claude Code 子进程实际使用的配置目录(含多账号订阅 profile 的 CLAUDE_CONFIG_DIR)。
+   * 仅进程内回调，不跨网络；runHost 据此只允许当前任务经 cindy_exec Read 读取本机自己落盘的
+   * tool-results 溢出文件。
+   */
+  onClaudeConfigDir?: (configDir: string) => void;
 }
 
 /**
@@ -2129,7 +2155,21 @@ export interface LocalAgentClient {
 export const TASK_SYSTEM_PROMPT = Symbol('cindy.task-system-prompt');
 export interface HostSessionSkill { name: string; description: string; path: string; filePath: string; pluginRoot: string }
 
+export interface RemoteRuntimeAxes {
+  effort: Effort | null;
+  fastMode: boolean | 'ultrafast';
+}
+
+/** Engine-owned result of this operation, independent of optimistic session state. */
+export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
+  model: string;
+}
+
 export interface StartSessionOptions {
+  /** Execution-side opt-in to collecting native evidence for the initial thread. */
+  confirmHostedRuntimeSelection?: true;
+  requireRemoteRuntimeSelection?: true;
+  remoteRuntimeWireModelId?: string;
   /** Host-owned task instructions, appended after the native fixed prompt. */
   readonly [TASK_SYSTEM_PROMPT]?: string;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
@@ -2707,6 +2747,12 @@ export interface AgentMcpServerToolsReport {
 }
 
 export interface AgentSessionHandle {
+  /** Native startup reply for a hosted selection that requested confirmation. */
+  readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
+  /** Apply and confirm the complete configuration on the current native session. */
+  applyHostedRuntimeSelection?(
+    model: string, options: RemoteRuntimeAxes & { providerId: string },
+  ): Promise<AppliedRemoteRuntimeSelection>;
   /** The sharing computer confirmed that it reclaimed this idle native run. */
   hasReclaimedSharedRun?(): boolean;
   /** Canonical physical Skill identities frozen at native runtime startup. */
@@ -2930,6 +2976,8 @@ export interface AgentSessionHandle {
     opts?: {
       providerId?: string | null;
       effort?: Effort;
+      remoteRuntimeAxes?: RemoteRuntimeAxes;
+      remoteRuntimeWireModelId?: string;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限
@@ -2953,7 +3001,7 @@ export interface AgentSessionHandle {
    */
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes },
   ): boolean | Promise<boolean>;
 
   /** 运行时切换 effort */

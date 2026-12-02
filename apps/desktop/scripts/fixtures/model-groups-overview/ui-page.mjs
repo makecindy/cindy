@@ -33,6 +33,7 @@ export default {
   },
   cases: {
     default: { about: 'One route by model and two that combine whole providers' },
+    'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
     'merged-source': { about: 'A route by model takes a model of a combined provider as one source: the map, the source row and the picker', data: { mergedSource: true }, viewport: { width: 1100, height: 860 } },
@@ -41,15 +42,41 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'quota-history') {
+      await page.waitForFunction(() => document.querySelector('[data-model-group-node="route:quota"] [data-model-group-node-left]')?.textContent === '80%');
+      assert.equal(await page.locator('[data-model-group-node^="source:"]').count(), 2);
+      assert.equal(await page.locator('[data-model-group-node^="source:"] [data-model-group-node-left]').allTextContents().then((texts) => texts.includes('20%')), false);
+      await ui.capture('current-quota');
+      return;
+    }
     if (ui.case === 'merged-source-busy') {
       await page.locator('[data-model-group-node="route:code"]').waitFor();
+      await page.waitForFunction(() => document.querySelectorAll('[data-model-group-node^="account:"]').length === 10);
+      const sonnetRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first();
+      const opusRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Opus' }).first();
+      const agyMember = page.locator('[data-model-group-node^="source:provider"]').filter({ hasText: 'Antigravity' }).first();
+      const agyAccount = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'kai@example.com' }).first();
+      // Antigravity only lends Claude Opus, not Claude Sonnet: Sonnet shows 3 sources while Opus shows 4.
+      assert.match(await sonnetRef.locator('[data-model-group-node-detail]').textContent(), /3/);
+      assert.match(await opusRef.locator('[data-model-group-node-detail]').textContent(), /4/);
       await ui.capture('map');
       await page.locator('[data-model-group-node="route:code"]').hover();
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity accounts');
       await ui.capture('hover-route');
       await page.locator('[data-model-group-node="route:auto:anthropic"]').hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), '');
       await ui.capture('hover-merged');
-      await page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first().hover();
+      await sonnetRef.hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity accounts');
       await ui.capture('hover-reference');
+      // Reverse hover: hovering Antigravity highlights Opus reference and routes using Opus, but never Sonnet or route:code.
+      await agyMember.hover();
+      assert.equal(await opusRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), null);
+      assert.equal(await page.locator('[data-model-group-node="route:code"]').getAttribute('data-model-group-related'), null);
       return;
     }
     if (ui.case === 'merged-source') {
@@ -74,8 +101,8 @@ export default {
       await detail.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.addSource')) }).click();
       await page.getByRole('listbox').waitFor();
       await ui.capture('picker');
-      console.log('RAIL', JSON.stringify(await page.locator('[data-rail-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-rail-item')))));
-      await page.locator('[data-rail-item="provider:sroute:auto:openai"]').click();
+      await page.locator('[data-rail-item="model-groups"]').click();
+      await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
       await ui.capture('picker-merged');
       await page.getByRole('option').filter({ hasText: 'GPT-6-Astra' }).first().getByText('GPT-6-Astra', { exact: true }).click();
       await detail.locator('[data-model-group-candidate-merged]').nth(1).waitFor();

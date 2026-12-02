@@ -1,3 +1,5 @@
+import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
+import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
@@ -119,6 +121,8 @@ import {
 import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
+import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
+import { resolveHomeAvatarConnection } from './homeAvatarConnection';
 import { TEAMMATE_COLLECTION_ID } from '@/session/useTeammateRoster';
 import { AccountSwitcherSheet } from '@/session/AccountSwitcherSheet';
 import { HomeChromeFrost } from '@/session/HomeChromeFrost';
@@ -237,7 +241,7 @@ import {
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
-import { hydrateRemoteProjectAliases, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hydrateRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import {
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
@@ -656,6 +660,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const {
     connectionEpoch,
     connectionIssue,
+    getConnectionState,
     getPresenceAvailability,
     invoke,
     lastPresenceSnapshot,
@@ -854,6 +859,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     actionSheetContext,
+    allowMenuAiRename, aiRenameBusy, generateAiRename,
     archiveSession,
     closeRenameSession,
     confirmRenameSession,
@@ -1351,6 +1357,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     updateDeviceConnectionState(device.deviceId, 'syncing');
     const freshnessToken = homeListFreshnessRef.current.capture(device.deviceId);
     try {
+      const cacheScopeAtStart = getColdStartScope();
       const assertCurrentScope = () => {
         if (
           homeAccountGenerationRef.current !== expectedAccountGeneration
@@ -1429,6 +1436,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         };
       }
       const nextSessions = Array.isArray(list) ? list : [];
+      if (requestedListFilter !== 'archived' && cacheScopeAtStart === getColdStartScope()) {
+        putColdStartValue('directories', device.deviceId, buildRecentWorkspaceOptions(nextSessions, device.deviceId, 6, remoteProjectAliasesSnapshot()));
+      }
       remoteSessionStore.batch(() => {
         remoteSessionStore.setDeviceSessions(
           device.deviceId,
@@ -2924,7 +2934,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onCommit: commitDisplayOrder,
   });
   const searchResults = indexedSearch.results;
-  const sections = useMemo(() => {
+  const sections = useMemo<HomeSection[]>(() => {
     if (!shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status)) return homeSections;
     // SectionList counts section headers/footers even with no rows, suppressing
     // ListEmptyComponent. Leave the list truly empty while searching or on no hits.
@@ -3016,6 +3026,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const activeConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable' ? connectionIssue : null;
   const network = useLocalNetworkStatus();
   const networkUnavailable = network === 'unavailable';
+  const avatarConnection = useMemo(() => resolveHomeAvatarConnection(
+    networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState,
+  ), [networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState, presenceVersion, connectionEpoch]);
+  const avatarValue = t(`deviceLink.avatarConnection.${avatarConnection}`);
+  const avatarName = user?.name.trim() || user?.email;
+  const avatarImage = user?.avatar;
+  const menuAvatar = useMemo(() => homeCacheUserId ? {
+    artwork: <HomeConnectionAvatar size="compact" imageUrl={avatarImage} name={avatarName}
+      connection={avatarConnection} visible={!chromeMenuOpen} />,
+    value: avatarValue,
+  } : undefined, [homeCacheUserId, avatarImage, avatarName, avatarConnection, chromeMenuOpen, avatarValue]);
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
@@ -4492,6 +4513,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           displayA11y={displayA11y}
           displayActions={stableDisplayActions}
           menuA11y={t('devices.list.a11y.openMenu')}
+          menuAvatar={menuAvatar}
           onDisplayAction={stableDisplayAction}
           onOpenDeviceMenu={openDeviceMenu}
           onOpenMenu={openChromeMenu}
@@ -4521,10 +4543,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         {/* 临时任务列表抽屉同样放系统菜单:关闭走遮罩、左滑和系统返回。 */}
         <HomeHeaderGlassButton
           accessibilityLabel={t('devices.list.a11y.openMenu')}
+          accessibilityValue={menuAvatar?.value}
+          artworkSize={menuAvatar ? iconSize.display : iconSize.action}
           onPress={openChromeMenu}
           testID="home.chromeMenu"
         >
-          <Menu color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+          {menuAvatar?.artwork ?? <Menu color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />}
         </HomeHeaderGlassButton>
         </View>
         {showRemoteGuide ? (
@@ -4693,6 +4717,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         visible={deviceMenuOpen}
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={chromeMenuOpen}>{() => <HomeChromeDrawer
+        accountAvatar={user && <View accessible accessibilityRole="image"
+          accessibilityLabel={t('deviceLink.avatarConnection.label')} accessibilityValue={{ text: avatarValue }}>
+          <HomeConnectionAvatar size="regular" imageUrl={avatarImage} name={avatarName}
+            connection={avatarConnection} visible={chromeMenuOpen} />
+        </View>}
         footer={chromeMenuOpen ? <DrawerUsage
           onOpen={() => {
             pendingMenuActionRef.current = null;
@@ -4886,6 +4915,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
       }}</MountOnFirstOpen>
       <MountOnFirstOpen open={actionSheetSession !== null}>{() => <SessionOptionsPresenter
+        allowAiRename={allowMenuAiRename}
         inboxMode={sessionOptionsInboxMode(taskListMode === 'inbox', actionSheetContext)}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
@@ -4899,6 +4929,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onClose={closeSnooze} onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />}</MountOnFirstOpen>
       <MountOnFirstOpen open={renameSessionTarget !== null}>{() => <RenameSessionModal
         draft={renameSessionDraft}
+        generating={aiRenameBusy}
+        onGenerate={generateAiRename}
         onCancel={closeRenameSession}
         onChangeDraft={setRenameSessionDraft}
         onConfirm={confirmRenameSession}

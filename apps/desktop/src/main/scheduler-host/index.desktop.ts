@@ -11,7 +11,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
 import { getDbClient } from '../localDb/client/current';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
-import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
   resolveDefaultScheduleRoute,
   resolveRouteCopyCapabilities,
@@ -103,6 +103,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifier,
       logger: deps.logger,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
+      resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -116,7 +117,14 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: acquirePendingAgentSwitchForDirectSend,
+      acquirePendingAgentSwitch: (sessionId, selection, scheduledModelOverride, preSendPolicy) =>
+        acquirePendingAgentSwitchForDirectSend(
+          sessionId,
+          selection,
+          scheduledModelOverride,
+          preSendPolicy,
+          { scheduled: true },
+        ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
@@ -180,6 +188,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifier,
       getDb: deps.getDb,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
+      resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
     });
     return { notifier, promptRunner, scriptRunner };
   },

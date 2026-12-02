@@ -44,6 +44,23 @@ describe('successful preparation cache', () => {
     expect(other).toHaveBeenCalledTimes(1);
   });
 
+  // #14841, unit: requests can arrive for the reconciled root and a later change
+  // while the first preparation still owns the queue.
+  it('reuses a verified final key for its waiter and prepares the next distinct key', async () => {
+    const cache = new PreparationCache(30_000);
+    let release!: (key: string) => void;
+    const first = cache.ensure('missing', () => new Promise<string>((resolve) => { release = resolve; }));
+    const reconciled = vi.fn(async () => true);
+    const changed = vi.fn(async () => true);
+    const second = cache.ensure('created', reconciled);
+    const third = cache.ensure('modified', changed);
+    await Promise.resolve();
+    release('created');
+    await Promise.all([first, second, third]);
+    expect(reconciled).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it('never caches sequential capability checks at TTL zero, even when the clock moves backwards', async () => {
     let now = 100;
     const cache = new PreparationCache(0, () => now);

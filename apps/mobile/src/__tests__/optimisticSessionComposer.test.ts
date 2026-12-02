@@ -336,7 +336,6 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(branch).toContain("takeOutboxForSession(sessionId, 'cancel')");
     expect(branch).toContain('useFailedCreationReturnToEdit({');
     expect(branch).not.toContain('Alert.alert');
-    expect(source).not.toContain('retryNewSessionCreation');
     expect(branch).toContain('stashDraft: prepared => {');
     const recovery = readSource('src/session/returnNewSessionToEdit.ts');
     const stash = recovery.indexOf('stashDraft(prepared);');

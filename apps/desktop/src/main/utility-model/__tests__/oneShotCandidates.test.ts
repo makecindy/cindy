@@ -165,6 +165,7 @@ import { __testing as health, dismissAuxiliaryModelNotice, setAuxiliaryModelHeal
 import { resetUtilityReasoningMemory } from '../utilityReasoningPlan.js';
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../shared/auxiliaryModelChain.js';
 import { setAuxiliaryChainOutcomeListener } from '../auxiliaryChainOutcomeSink.js';
+import { trustedHttpError } from '../auxiliaryUpstreamError.js';
 
 const getProfiles = vi.mocked(getUtilityModelChainProfiles);
 const appCapabilities = vi.mocked(getAppCapabilities);
@@ -2919,6 +2920,95 @@ describe('utility one-shot candidates', () => {
     expect(headers.get('openai-intent')).toBe(official ? 'conversation-edits' : null);
     expect(headers.get('copilot-integration-id')).toBe(official ? 'vscode-chat' : null);
     if (explicit) expect(headers.get('editor-version')).toBe('fixture-editor');
+  });
+
+  // 测试价值（engineering-conventions.md §3.2）
+  // - 生产入口与可观察结果：经公开入口 requestUtilityText 发出请求，在 undiciFetch 边界断言
+  //   出站 URL、请求头、Messages max_tokens，以及 trustedHttpError(result.attempts?.[0]) 脱敏文案。
+  // - Bug／规则依据：#14378、#14393 跟进修复；docs/dev-rules/log-upload-and-redaction.md。
+  // - 现有覆盖缺口：相邻 #14393 表驱动用例仅覆盖默认路径的 200 成功转发，未覆盖自定义
+  //   requestPath 隔离、省略 maxTokens 时的 Messages max_tokens 上限，以及 403 报错经
+  //   secretsFor 脱敏时“豁免代码注入默认头 vs 保留用户同名覆盖头脱敏”的区分。
+  // - 最小失败输入：(1) 官方根地址 + requestPath '/custom'；(2) maxOutput=16384 且省略 maxTokens；
+  //   (3) 403 报错含 "user" 与用户自定义头 X-Private；(4) 官方/非官方端点显式覆盖 X-Initiator/Editor-Version 且 403 回显。
+  // - tier 与性能预算：unit（node 环境，并入既有 oneShotCandidates.test.ts 复用顶部静态 import 与内存
+  //   fetchMock；无新文件、无 vi.resetModules()、无真实等待、无源码文本读取；该文件既有基线 4135ms
+  //   见 apps/desktop/src/test/vitest/fileTimings.json，在 5s 单文件预算内；本次精简重整环境未装
+  //   node_modules，重整后墙钟由本 PR CI 确认）。
+  describe('Copilot auxiliary follow-up safeguards', () => {
+    const origin = 'https://api.individual.githubcopilot.com';
+    const token = 'fixture-token;proxy-ep=proxy.business.githubcopilot.com;';
+
+    function setCopilotRoute(
+      overrides: { upstream?: string; requestPath?: string; headerOverride?: Record<string, string> } = {},
+    ) {
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'copilot-followup', name: 'GitHub Copilot', source: 'user', agents: ['claude-code'],
+        auth: { method: 'oauth', oauth: { clientId: 'fixture' } },
+        routing: { 'claude-code': { upstream: origin, authStrategy: 'oauth-token', ...overrides } },
+        models: { 'claude-code': [{ id: 'claude-haiku-5.5', name: 'Haiku', contextWindow: 200_000, maxOutput: 16_384 }] },
+      }] } as never);
+      readGenericOAuthToken.mockReturnValue(token);
+      return { providerId: 'copilot-followup', agentKind: 'claude-code' as const, model: 'claude-haiku-5.5' };
+    }
+
+    it('skips Copilot host rewrite and protocol headers when a custom requestPath is set', async () => {
+      const route = setCopilotRoute({ requestPath: '/custom' });
+      fetchMock.mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }) as never);
+
+      expect((await requestUtilityText(makerMock(false), 'hello', route)).ok).toBe(true);
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(String(url)).toBe(`${origin}/custom`);
+      const headers = new Headers(init?.headers as Record<string, string>);
+      for (const name of ['user-agent', 'editor-version', 'editor-plugin-version', 'copilot-integration-id', 'x-initiator', 'openai-intent']) {
+        expect(headers.has(name)).toBe(false);
+      }
+    });
+
+    it('uses the Messages catalog output limit when the caller omits maxTokens', async () => {
+      const route = setCopilotRoute();
+      fetchMock.mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }) as never);
+
+      expect((await requestUtilityText(makerMock(false), 'hello', route)).ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).max_tokens).toBe(16_384);
+    });
+
+    it('keeps ordinary words from code-injected Copilot defaults while redacting user headers', async () => {
+      const route = setCopilotRoute({ headerOverride: { 'X-Private': 'fixture-private-value' } });
+      fetchMock.mockResolvedValueOnce(Response.json({
+        error: { message: 'The user cannot access fixture-private-value.' },
+      }, { status: 403 }) as never);
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        ...route, source: 'auxiliary-model-connection-test',
+      });
+      expect(result.ok).toBe(false);
+      expect(trustedHttpError(result.attempts?.[0])).toMatchObject({
+        httpStatus: 403, upstreamMessage: 'The user cannot access [REDACTED].',
+      });
+    });
+
+    it.each([
+      origin,
+      'https://custom-proxy.example',
+    ])('still redacts user-supplied Copilot header overrides on %s', async upstream => {
+      const route = setCopilotRoute({
+        upstream,
+        headerOverride: { 'X-Initiator': 'tenant-opaque-42', 'Editor-Version': 'tenant-ed-99' },
+      });
+      fetchMock.mockResolvedValueOnce(Response.json({
+        error: { message: 'Rejected tenant-opaque-42 and tenant-ed-99.' },
+      }, { status: 403 }) as never);
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        ...route, source: 'auxiliary-model-connection-test',
+      });
+      expect(result.ok).toBe(false);
+      expect(trustedHttpError(result.attempts?.[0])).toMatchObject({
+        httpStatus: 403, upstreamMessage: 'Rejected [REDACTED] and [REDACTED].',
+      });
+    });
   });
 
   it('uses a generic OAuth token for a custom Claude provider without sending x-api-key', async () => {

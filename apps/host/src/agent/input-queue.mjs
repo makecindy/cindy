@@ -8,7 +8,7 @@ import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvok
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
-import { assertHostTaskExecutionSupported } from './send-preflight.ts';
+import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
 import { createHostProductTurn } from './product-turn.ts';
@@ -45,7 +45,8 @@ export function storedSessionOptions(stored) {
     workingDir: stored.workingDir || '', effort: stored.effort || undefined,
     permissionMode: stored.permissionMode || undefined, providerId: stored.providerId ?? undefined,
     fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined,
-    resumeSessionId: stored.sdkSessionId || undefined };
+    resumeSessionId: stored.sdkSessionId || undefined,
+    ...(isScheduledDeviceAgentTask(stored) ? { agentDeviceId: stored.agentDeviceId } : {}) };
 }
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
@@ -1122,9 +1123,10 @@ export function createInputQueue(deps) {
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
-            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()));
+            const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, scheduledDeviceAgent);
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
-            deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
+            if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
@@ -1146,6 +1148,7 @@ export function createInputQueue(deps) {
           }
           let accepted = false;
           let writeStarted = false;
+          let releaseFirstGroupInput;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
             if (assertCompanionInput) checkCompanion(await deps.readSession(id, readOptions));
@@ -1174,6 +1177,9 @@ export function createInputQueue(deps) {
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
+            if (handoff?.onFirstGroupInputAccepted) {
+              releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
+            }
             coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
@@ -1194,6 +1200,7 @@ export function createInputQueue(deps) {
               throw new Error('[DELIVERY_UNKNOWN] Worker assignment was not confirmed. Check this input before retrying.');
             throw error;
           } finally {
+            if (!accepted) releaseFirstGroupInput?.();
             if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
@@ -1332,7 +1339,8 @@ export function createInputQueue(deps) {
             refuseWhileHeld();
             caller?.assertInputDeliveryAccess?.();
             assertExpectedClearBoundary(id, expected);
-            assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true);
+            assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true,
+              deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(row));
             if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
               throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
             const result = await coordinator.mutateUnsentInput(id, mutation);

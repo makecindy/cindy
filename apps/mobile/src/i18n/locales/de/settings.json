@@ -120,6 +120,22 @@
         "wordmark": "Cindy-Wortmarke",
         "mark": "Cindy-Symbol"
       }
+    },
+    "readingScale": {
+      "title": "Leseschriftgröße",
+      "options": {
+        "xs": "Sehr klein",
+        "sm": "Klein",
+        "md": "Standard",
+        "lg": "Groß",
+        "xl": "Sehr groß"
+      },
+      "preview": "Ich habe die wichtigsten Punkte zum Nachlesen zusammengestellt.",
+      "saveFailed": "Diese Einstellung konnte nicht gespeichert werden."
+    },
+    "colorBlindFriendly": {
+      "title": "Farben für barrierefreie Statusanzeigen",
+      "saveFailed": "Diese Einstellung konnte nicht gespeichert werden."
     }
   },
   "language": {
@@ -137,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {
