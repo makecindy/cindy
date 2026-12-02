@@ -1948,7 +1948,7 @@ it('keeps the saved Codex Flash route selected and callable after Claude Code be
 
 it('loads and saves voices for a global speech model without a default voice', async () => {
   const previous = { id: 'gpt-4o-mini-tts', name: 'OpenAI', protocol: 'openai', defaultVoice: 'alloy' } as const;
-  const next = { id: 'eleven_multilingual_v2', name: 'ElevenLabs', providerId: 'el', agent: 'codex', protocol: 'elevenlabs', protocolLocked: true } as const;
+  const next = { id: 'eleven_multilingual_v2', name: 'ElevenLabs', providerId: 'el', agent: 'codex', protocol: 'openai', protocolLocked: false } as const;
   models = [previous, next];
   const pref = {
     mode: 'speech' as const, modeCustomized: true, realtimeSelection: null,
@@ -1961,13 +1961,22 @@ it('loads and saves voices for a global speech model without a default voice', a
   const catalog = new Promise<SpeechVoiceCatalog>((resolve) => { finishCatalog = resolve; });
   Object.assign(api, { globalPreference: async () => pref, setGlobalMode: async () => pref, setGlobalSpeechPreference: save });
   vi.mocked(api.voices).mockImplementation(async (route) =>
-    route.modelId === next.id ? catalog : { source: 'manual', voices: [] },
+    route.modelId === next.id && route.protocol === 'elevenlabs'
+      ? catalog
+      : { source: 'manual', voices: [] },
   );
   render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
   const picker = await screen.findByRole('combobox', { name: 'settings.voiceInput.conversation.speechModel.label' });
   fireEvent.change(picker, { target: { value: voiceModelKey(next) } });
   await waitFor(() => expect(api.voices).toHaveBeenCalledWith(expect.objectContaining({ modelId: next.id, providerId: 'el' })));
   expect(save).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('combobox', { name: 'bots.voiceMode.protocol' }), {
+    target: { value: 'elevenlabs' },
+  });
+  await waitFor(() => expect(api.voices).toHaveBeenCalledWith(expect.objectContaining({
+    modelId: next.id, providerId: 'el', protocol: 'elevenlabs',
+  })));
+  expect(save).not.toHaveBeenCalled();
   await act(async () => finishCatalog({ source: 'provider', voices: [{ id: 'custom-voice', name: 'Custom voice' }] }));
-  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelId: next.id, providerId: 'el', voice: 'custom-voice' }), undefined));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelId: next.id, providerId: 'el', protocol: 'elevenlabs', voice: 'custom-voice' }), undefined));
 });

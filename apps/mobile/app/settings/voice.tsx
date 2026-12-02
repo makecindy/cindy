@@ -125,7 +125,10 @@ export default function VoiceSettingsScreen() {
   );
 
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(requestedDeviceId);
-  const [data, setData] = useState<RemoteVoiceCallSettingsResult | null>(null);
+  const [loadedSettings, setLoadedSettings] = useState<{
+    deviceId: string;
+    data: RemoteVoiceCallSettingsResult;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorKind, setErrorKind] = useState<'unsupported_host' | 'offline' | 'failed' | null>(null);
@@ -136,14 +139,19 @@ export default function VoiceSettingsScreen() {
   const [realtimeManualVoice, setRealtimeManualVoice] = useState('');
   const [speechManualOpen, setSpeechManualOpen] = useState(false);
   const [speechManualVoice, setSpeechManualVoice] = useState('');
-  const [speechVoices, setSpeechVoices] = useState<RemoteVoiceCallVoiceOption[]>([]);
-  const [speechVoicesLoading, setSpeechVoicesLoading] = useState(false);
+  const [speechDraft, setSpeechDraft] = useState<{
+    deviceId: string;
+    selection: RemoteVoiceCallSpeechSelection;
+  } | null>(null);
+  const [speechCatalog, setSpeechCatalog] = useState<{
+    key: string;
+    voices: RemoteVoiceCallVoiceOption[];
+  }>();
 
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
   const [cachedHostIds, setCachedHostIds] = useState<string[]>([]);
 
   const epochRef = useRef(0);
-  const voicesEpochRef = useRef(0);
   const savingRef = useRef(false);
 
   // Hydrate shared local voice capabilities (speaker filter + dictionary cache count).
@@ -204,9 +212,13 @@ export default function VoiceSettingsScreen() {
     }
   }, [activeDevice, selectedDeviceId]);
 
+  const deviceId = activeDevice?.deviceId;
+  const data = loadedSettings?.deviceId === deviceId ? loadedSettings?.data : undefined;
+  const draftSpeechSelection = speechDraft?.deviceId === deviceId ? speechDraft?.selection : undefined;
+
   const loadSettings = useCallback(async () => {
     if (!activeDevice) {
-      setData(null);
+      setLoadedSettings(null);
       setErrorKind('offline');
       return;
     }
@@ -226,11 +238,11 @@ export default function VoiceSettingsScreen() {
       if (epochRef.current !== epoch) return;
       const parsed = parseRemoteVoiceSettingsResult(raw);
       if (!parsed || !isRemoteVoiceSettingsV2(parsed)) {
-        setData(null);
+        setLoadedSettings(null);
         setErrorKind('unsupported_host');
         return;
       }
-      setData(parsed);
+      setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
     } catch (cause) {
       if (epochRef.current !== epoch) return;
       setErrorKind(classifyRemoteVoiceSettingsError(cause));
@@ -240,14 +252,17 @@ export default function VoiceSettingsScreen() {
   }, [activeDevice, invoke, openLink]);
 
   useEffect(() => {
-    setData(null);
+    setLoadedSettings(null);
+    setSpeechDraft(null);
     setRealtimeManualOpen(false);
     setSpeechManualOpen(false);
     if (activeDevice?.online) {
       void loadSettings();
     } else {
+      setLoading(false);
       setErrorKind('offline');
     }
+    return () => { ++epochRef.current; };
   }, [activeDevice?.deviceId, activeDevice?.online, loadSettings]);
 
   const persistGlobal = useCallback(
@@ -270,11 +285,14 @@ export default function VoiceSettingsScreen() {
         if (epochRef.current !== epoch) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
         if (parsed && isRemoteVoiceSettingsV2(parsed)) {
-          setData(parsed);
+          setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
           setRealtimeManualOpen(false);
           setRealtimeManualVoice('');
-          setSpeechManualOpen(false);
-          setSpeechManualVoice('');
+          if (patch.speechSelection !== undefined) {
+            setSpeechDraft(null);
+            setSpeechManualOpen(false);
+            setSpeechManualVoice('');
+          }
         } else {
           setSaveError(true);
         }
@@ -322,70 +340,58 @@ export default function VoiceSettingsScreen() {
   const speechModels = data?.speechModels ?? [];
   const globalSpeechSelection = data?.globalSpeechSelection ?? null;
   const resolvedSpeechDefault = data?.resolvedSpeechDefault ?? null;
-  const activeSpeechSelection = globalSpeechSelection ?? resolvedSpeechDefault;
+  const activeSpeechSelection = draftSpeechSelection ?? globalSpeechSelection ?? resolvedSpeechDefault;
   const visibleSpeechModels = useMemo(
-    () => visibleRemoteSpeechModels(speechModels, globalSpeechSelection),
-    [globalSpeechSelection, speechModels],
+    () => visibleRemoteSpeechModels(speechModels, draftSpeechSelection ?? globalSpeechSelection),
+    [draftSpeechSelection, globalSpeechSelection, speechModels],
   );
   const activeSpeechModel = useMemo(
     () => findRemoteSpeechModel(speechModels, activeSpeechSelection),
     [activeSpeechSelection, speechModels],
   );
-  const activeSpeechSelectionKey = activeSpeechSelection
-    ? remoteSpeechSelectionKey(activeSpeechSelection)
+  const speechProviderId = activeSpeechSelection?.providerId;
+  const speechAgent = activeSpeechSelection?.agent;
+  const speechModelId = activeSpeechSelection?.modelId;
+  const detectedSpeechProtocol = activeSpeechModel?.protocol ??
+    (activeSpeechModel?.providerId === 'xd' ? 'openai' : undefined);
+  const speechProtocol = activeSpeechModel?.protocolLocked
+    ? detectedSpeechProtocol
+    : activeSpeechSelection?.protocol ?? detectedSpeechProtocol;
+  const speechDeviceId = activeDevice?.online ? activeDevice.deviceId : undefined;
+  const speechCatalogKey = speechDeviceId && speechModelId && speechProtocol &&
+    (globalMode === 'speech' || secondaryExpanded)
+    ? JSON.stringify([speechDeviceId, speechProviderId, speechAgent, speechModelId, speechProtocol])
     : null;
-  const shouldFetchSpeechVoices = Boolean(
-    activeDevice?.online &&
-      data &&
-      activeSpeechSelection &&
-      (globalMode === 'speech' || secondaryExpanded),
-  );
+  const listedSpeechVoices = speechCatalog?.key === speechCatalogKey ? speechCatalog.voices : undefined;
+  const speechVoicesLoading = !!speechCatalogKey && listedSpeechVoices === undefined;
 
   useEffect(() => {
-    if (!shouldFetchSpeechVoices || !activeDevice || !activeSpeechSelection) {
-      setSpeechVoices(activeSpeechModel?.voices ?? []);
-      setSpeechVoicesLoading(false);
-      return;
-    }
-    setSpeechVoices(activeSpeechModel?.voices ?? []);
-    const epoch = ++voicesEpochRef.current;
-    setSpeechVoicesLoading(true);
-    void openLink(activeDevice.deviceId)
-      .then(() =>
-        invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
+    if (!speechCatalogKey || !speechDeviceId || !speechModelId || !speechProtocol) return;
+    let current = true;
+    setSpeechCatalog(undefined);
+    void openLink(speechDeviceId)
+      .then(() => {
+        if (!current) return;
+        return invoke(speechDeviceId, DL_VOICE_CALL_CHANNEL, [
           {
             op: 'get-voices',
-            ...(activeSpeechSelection.providerId
-              ? { providerId: activeSpeechSelection.providerId }
-              : {}),
-            ...(activeSpeechSelection.agent ? { agent: activeSpeechSelection.agent } : {}),
-            modelId: activeSpeechSelection.modelId,
-            ...(activeSpeechSelection.protocol
-              ? { protocol: activeSpeechSelection.protocol }
-              : {}),
+            ...(speechProviderId ? { providerId: speechProviderId } : {}),
+            ...(speechAgent ? { agent: speechAgent } : {}),
+            modelId: speechModelId,
+            protocol: speechProtocol,
           },
-        ]),
-      )
+        ]);
+      })
       .then((raw) => {
-        if (voicesEpochRef.current !== epoch) return;
-        const parsed = parseRemoteVoiceVoicesResult(raw);
-        if (parsed && parsed.voices.length > 0) {
-          setSpeechVoices(parsed.voices);
+        if (current) {
+          setSpeechCatalog({ key: speechCatalogKey, voices: parseRemoteVoiceVoicesResult(raw)?.voices ?? [] });
         }
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (voicesEpochRef.current === epoch) setSpeechVoicesLoading(false);
+      .catch(() => {
+        if (current) setSpeechCatalog({ key: speechCatalogKey, voices: [] });
       });
-  }, [
-    activeDevice,
-    activeSpeechModel,
-    activeSpeechSelection,
-    activeSpeechSelectionKey,
-    invoke,
-    openLink,
-    shouldFetchSpeechVoices,
-  ]);
+    return () => { current = false; };
+  }, [speechCatalogKey, speechDeviceId, speechProviderId, speechAgent, speechModelId, speechProtocol, invoke, openLink]);
 
   const formatRealtimeModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'providerName' | 'id' | 'name'>) => {
@@ -452,30 +458,28 @@ export default function VoiceSettingsScreen() {
     [activeRealtimeSelection, persistGlobal],
   );
 
-  const selectSpeechVoice = useCallback(
-    (voice: string) => {
-      const trimmed = voice.trim();
-      if (!trimmed || !activeSpeechSelection) return;
-      void persistGlobal({ speechSelection: { ...activeSpeechSelection, voice: trimmed } });
-    },
-    [activeSpeechSelection, persistGlobal],
-  );
+  const selectSpeechRoute = (model: RemoteVoiceCallSpeechModelOption, protocol?: RemoteVoiceCallSpeechProtocol) => {
+    const draft = buildSpeechSelectionForModel(model, activeSpeechSelection, protocol);
+    if (!deviceId) return;
+    setSpeechDraft({ deviceId, selection: draft });
+    setSpeechManualOpen(false);
+    setSpeechManualVoice('');
+    setSaveError(false);
+    if (draft.voice && draft.protocol) void persistGlobal({ speechSelection: draft });
+  };
 
-  const selectSpeechProtocol = useCallback(
-    (protocol: RemoteVoiceCallSpeechProtocol) => {
-      if (!activeSpeechSelection) return;
-      void persistGlobal({ speechSelection: { ...activeSpeechSelection, protocol } });
-    },
-    [activeSpeechSelection, persistGlobal],
-  );
+  const selectSpeechVoice = (voice: string) => {
+    const trimmed = voice.trim();
+    if (!trimmed || !activeSpeechSelection || !speechProtocol) return;
+    void persistGlobal({ speechSelection: { ...activeSpeechSelection, voice: trimmed } });
+  };
 
-  const selectSpeechSpeed = useCallback(
-    (speed: number) => {
-      if (!activeSpeechSelection) return;
-      void persistGlobal({ speechSelection: { ...activeSpeechSelection, speed } });
-    },
-    [activeSpeechSelection, persistGlobal],
-  );
+  const selectSpeechSpeed = (speed: number) => {
+    if (!activeSpeechSelection || !deviceId) return;
+    const next = { ...activeSpeechSelection, speed };
+    if (next.voice && speechProtocol) void persistGlobal({ speechSelection: next });
+    else setSpeechDraft({ deviceId, selection: next });
+  };
 
   const renderRealtimeConfig = () => {
     const selectedKey = globalRealtimeSelection
@@ -715,12 +719,11 @@ export default function VoiceSettingsScreen() {
   };
 
   const renderSpeechConfig = () => {
-    const selectedKey = globalSpeechSelection
-      ? remoteSpeechSelectionKey(globalSpeechSelection)
-      : null;
+    const explicitSelection = draftSpeechSelection ?? globalSpeechSelection;
+    const selectedKey = explicitSelection ? remoteSpeechSelectionKey(explicitSelection) : null;
     const currentVoice = activeSpeechSelection?.voice ?? '';
-    const effectiveSpeechVoices =
-      speechVoices.length > 0 ? speechVoices : activeSpeechModel?.voices ?? [];
+    const referenceVoices = speechProtocol === detectedSpeechProtocol ? activeSpeechModel?.voices : undefined;
+    const effectiveSpeechVoices = listedSpeechVoices?.length ? listedSpeechVoices : referenceVoices ?? [];
     const hasCustomVoice =
       Boolean(currentVoice) && !effectiveSpeechVoices.some((o) => o.id === currentVoice);
     const defaultLabel = resolvedSpeechDefault
@@ -745,7 +748,7 @@ export default function VoiceSettingsScreen() {
             key="sp-default"
             accessibilityRole="radio"
             accessibilityState={{
-              checked: globalSpeechSelection === null,
+              checked: explicitSelection === null,
               disabled: controlsDisabled,
             }}
             disabled={controlsDisabled}
@@ -759,7 +762,7 @@ export default function VoiceSettingsScreen() {
                 {t('message.voiceCall.settings.followDefaultHint', { model: defaultLabel })}
               </Text>
             </View>
-            {globalSpeechSelection === null ? (
+            {explicitSelection === null ? (
               <Check size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textPrimary} />
             ) : null}
           </Pressable>
@@ -772,11 +775,7 @@ export default function VoiceSettingsScreen() {
                 accessibilityRole="radio"
                 accessibilityState={{ checked: selected, disabled: controlsDisabled }}
                 disabled={controlsDisabled}
-                onPress={() =>
-                  void persistGlobal({
-                    speechSelection: buildSpeechSelectionForModel(model, globalSpeechSelection),
-                  })
-                }
+                onPress={() => selectSpeechRoute(model)}
                 style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
                 testID={`settings.voice.speech.model.${model.id}`}
               >
@@ -800,14 +799,14 @@ export default function VoiceSettingsScreen() {
         {activeSpeechSelection && activeSpeechModel && !activeSpeechModel.protocolLocked ? (
           <SettingsGroup title={t('message.voiceCall.settings.protocolSection')}>
             {COMPATIBLE_REMOTE_SPEECH_PROTOCOLS.map((protocol) => {
-              const selected = (activeSpeechSelection.protocol ?? 'openai') === protocol;
+              const selected = speechProtocol === protocol;
               return (
                 <Pressable
                   key={`sp-proto-${protocol}`}
                   accessibilityRole="radio"
                   accessibilityState={{ checked: selected, disabled: controlsDisabled }}
                   disabled={controlsDisabled}
-                  onPress={() => selectSpeechProtocol(protocol)}
+                  onPress={() => { if (!selected) selectSpeechRoute(activeSpeechModel, protocol); }}
                   style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
                 >
                   <Text style={styles.rowTitle}>{formatSpeechProtocolLabel(protocol)}</Text>
@@ -824,7 +823,7 @@ export default function VoiceSettingsScreen() {
           </SettingsGroup>
         ) : null}
 
-        {activeSpeechSelection ? (
+        {activeSpeechSelection && speechProtocol ? (
           <SettingsGroup
             title={t('message.voiceCall.settings.voiceSection')}
             titleAccessory={
@@ -884,7 +883,7 @@ export default function VoiceSettingsScreen() {
           </SettingsGroup>
         ) : null}
 
-        {speechManualOpen && activeSpeechSelection ? (
+        {speechManualOpen && activeSpeechSelection && speechProtocol ? (
           <View style={styles.manualRow}>
             <TextInput
               accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}

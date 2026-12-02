@@ -190,6 +190,21 @@ describe('mobileVoiceSettingsModel', () => {
     ).toEqual([{ id: 'alloy', name: 'Alloy' }]);
   });
 
+  it('keeps an empty voice on a new BYOK route until a voice is supplied', () => {
+    const model = { id: 'proxy-tts', name: 'Proxy', providerId: 'custom', providerName: 'Proxy',
+      agent: 'codex' as const, protocol: 'openai' as const, protocolLocked: false };
+    const saved = { modelId: 'tts-1', providerId: 'openai', voice: 'alloy' };
+    expect(buildSpeechSelectionForModel(model, saved)).toMatchObject({
+      modelId: model.id, protocol: 'openai', voice: '',
+    });
+    const selected = { ...buildSpeechSelectionForModel(model, saved), voice: 'provider-voice', speed: 1.1 };
+    expect(buildSpeechSelectionForModel(model, selected)).toEqual(selected);
+    expect(buildSpeechSelectionForModel(model, selected, 'elevenlabs')).toMatchObject({
+      modelId: model.id, protocol: 'elevenlabs', voice: '',
+    });
+    expect(buildSpeechSelectionForModel({ ...model, protocol: undefined }, saved)).not.toHaveProperty('protocol');
+  });
+
   it('clamps and snaps top-docked floating bar and collapsed edge-snapped pill coordinates', () => {
     expect(clampFloatingY(40, 100, 600)).toBe(100);
     expect(clampFloatingY(720, 100, 600)).toBe(600);

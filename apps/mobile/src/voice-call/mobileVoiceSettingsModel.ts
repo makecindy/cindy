@@ -213,22 +213,26 @@ export function findRemoteSpeechModel(
 export function buildSpeechSelectionForModel(
   model: RemoteVoiceCallSpeechModelOption,
   previousSelection: RemoteVoiceCallSpeechSelection | null,
+  protocolOverride?: RemoteVoiceCallSpeechProtocol,
 ): RemoteVoiceCallSpeechSelection {
   const key = remoteSpeechModelKey(model);
   const sameModel = previousSelection && remoteSpeechSelectionKey(previousSelection) === key;
-  const protocol = model.protocol ?? (sameModel ? previousSelection?.protocol : undefined) ?? 'openai';
+  const detectedProtocol = model.protocol ?? (model.providerId === 'xd' ? 'openai' : undefined);
+  const protocol = model.protocolLocked
+    ? detectedProtocol
+    : protocolOverride ?? (sameModel ? previousSelection.protocol : undefined) ?? detectedProtocol;
+  const sameRoute = sameModel && (previousSelection.protocol ?? detectedProtocol) === protocol;
   const voice =
-    (sameModel && previousSelection?.voice?.trim()) ||
-    model.defaultVoice ||
-    model.voices?.[0]?.id ||
-    'alloy';
-  const speed = sameModel ? previousSelection?.speed : undefined;
+    (sameRoute && previousSelection.voice?.trim()) ||
+    (protocol === detectedProtocol && (model.defaultVoice || model.voices?.[0]?.id)) ||
+    '';
+  const speed = sameRoute ? previousSelection.speed : undefined;
   return {
     mode: 'speech',
     providerId: model.providerId,
     ...(model.agent ? { agent: model.agent } : {}),
     modelId: model.id,
-    protocol,
+    ...(protocol ? { protocol } : {}),
     voice,
     ...(typeof speed === 'number' ? { speed } : {}),
   };

@@ -293,7 +293,10 @@ export function VoiceConversationGlobalSettingsCard() {
 
   // ── Persistence helpers ───────────────────────────────────────────────
   const runWrite = useCallback(
-    async (action: () => Promise<GlobalVoiceConversationPreference>, showResetToast = false) => {
+    async (
+      action: () => Promise<GlobalVoiceConversationPreference>,
+      { clearSpeechDraft = false, showResetToast = false } = {},
+    ) => {
       if (saving || !api) return;
       setSaving(true);
       setError(false);
@@ -302,10 +305,12 @@ export function VoiceConversationGlobalSettingsCard() {
         setPref(updated);
         setRtDraft(null);
         setRtSpeedDraft(undefined);
-        setSpeechModelDraft(null);
-        setSpeechVoiceDraft(undefined);
-        setSpeechSpeedDraft(undefined);
-        setSpeechAutoSelectVoice(false);
+        if (clearSpeechDraft) {
+          setSpeechModelDraft(null);
+          setSpeechVoiceDraft(undefined);
+          setSpeechSpeedDraft(undefined);
+          setSpeechAutoSelectVoice(false);
+        }
         if (showResetToast) toast.success(t('settings.defaults.restored'));
       } catch {
         setError(true);
@@ -339,10 +344,34 @@ export function VoiceConversationGlobalSettingsCard() {
   const handleSpeechSave = useCallback(
     (next: VoiceConversationSelection | null | undefined, sentencePlayback?: boolean | null) => {
       void preview.stop();
-      void runWrite(() => api.setGlobalSpeechPreference!(next, sentencePlayback));
+      void runWrite(() => api.setGlobalSpeechPreference!(next, sentencePlayback), {
+        clearSpeechDraft: next !== undefined,
+      });
     },
     [api, preview, runWrite],
   );
+
+  const selectSpeechRoute = (model: VoiceConversationModel, protocol: SpeechProtocol | undefined) => {
+    const detectedProtocol = model.protocol ?? ((model.providerId ?? 'xd') === 'xd' ? 'openai' : undefined);
+    const effectiveProtocol = protocol ?? detectedProtocol;
+    const voice =
+      (effectiveProtocol && effectiveProtocol === detectedProtocol ? model.defaultVoice : undefined) ||
+      referenceSpeechVoices(model.id, effectiveProtocol)[0] || '';
+    const draft = {
+      providerId: model.providerId,
+      agent: model.agent,
+      modelId: model.id,
+      protocol: model.protocolLocked ? undefined : protocol,
+      voice,
+    };
+    void preview.stop();
+    setSpeechModelDraft(draft);
+    setSpeechVoiceDraft(undefined);
+    setSpeechSpeedDraft(undefined);
+    const candidate = normalizeVoiceConversationSelection(draft);
+    setSpeechAutoSelectVoice(!candidate);
+    if (candidate) handleSpeechSave(candidate);
+  };
 
   const handleResetAll = useCallback(() => {
     void preview.stop();
@@ -350,7 +379,7 @@ export function VoiceConversationGlobalSettingsCard() {
       await api.setGlobalMode!(null);
       await api.setGlobalRealtimePreference!(null);
       return api.setGlobalSpeechPreference!(null, null);
-    }, true);
+    }, { clearSpeechDraft: true, showResetToast: true });
   }, [api, preview, runWrite]);
 
   if (!api?.globalPreference || !api?.setGlobalMode) return null;
@@ -578,23 +607,7 @@ export function VoiceConversationGlobalSettingsCard() {
               onValueChange={(key) => {
                 const model = speechModels.find((item) => voiceModelKey(item) === key);
                 if (!model) return;
-                const nextProtocol = model.protocol ?? ((model.providerId ?? 'xd') === 'xd' ? 'openai' : undefined);
-                const nextVoice =
-                  model.defaultVoice || referenceSpeechVoices(model.id, nextProtocol)[0] || '';
-                const next = {
-                  providerId: model.providerId,
-                  agent: model.agent,
-                  modelId: model.id,
-                  protocol: model.protocolLocked ? undefined : nextProtocol,
-                  voice: nextVoice,
-                };
-                void preview.stop();
-                setSpeechModelDraft(next);
-                setSpeechVoiceDraft(undefined);
-                setSpeechSpeedDraft(undefined);
-                const candidate = normalizeVoiceConversationSelection(next);
-                setSpeechAutoSelectVoice(!candidate);
-                if (candidate) handleSpeechSave(candidate);
+                selectSpeechRoute(model, undefined);
               }}
             />
             <Button
@@ -633,17 +646,9 @@ export function VoiceConversationGlobalSettingsCard() {
                 onValueChange={(nextProtocol) => {
                   const model = speechResolved.selectedModel;
                   if (!model) return;
-                  const nextVoice =
-                    referenceSpeechVoices(model.id, nextProtocol as SpeechProtocol)[0] ??
-                    speechResolved.selectedVoice;
-                  const candidate = normalizeVoiceConversationSelection({
-                    providerId: model.providerId,
-                    agent: model.agent,
-                    modelId: model.id,
-                    protocol: nextProtocol as SpeechProtocol,
-                    voice: nextVoice,
-                  });
-                  if (candidate) handleSpeechSave(candidate);
+                  if (nextProtocol !== speechResolved.protocol) {
+                    selectSpeechRoute(model, nextProtocol as SpeechProtocol);
+                  }
                 }}
               />
             </div>
@@ -651,7 +656,7 @@ export function VoiceConversationGlobalSettingsCard() {
         />
       ) : null}
 
-      {speechResolved.selectedModel ? (
+      {speechResolved.selectedModel && speechResolved.protocol ? (
         <SettingsBlock id={pref.mode === 'speech' ? voiceInputSettings.conversationVoice.targetId : undefined}>
           <SpeechVoicePicker
             label={t(voiceInputSettings.conversationVoice.titleKey)}
