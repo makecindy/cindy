@@ -31,7 +31,13 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
   // #14305, integration: previous cache-only requests could not expose mixed
   // strict serialization. Real Pi + generated MCP bridge, synthetic 12-tool
   // set, actual read and follow-up; not the reporter's original 15-tool gateway.
-  it.each([true, false])('preserves strict unless the endpoint rejects mixing (%s)', async rejectsMixed => {
+  // Also cover exact 400 -> strict-free 502 -> Pi native retry: the previous
+  // contrast-only case could not expose restoration of rejected strict flags.
+  it.each([
+    { rejectsMixed: true, retry502: false },
+    { rejectsMixed: false, retry502: false },
+    { rejectsMixed: true, retry502: true },
+  ])('preserves strict unless the endpoint rejects mixing (%j)', async ({ rejectsMixed, retry502 }) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-mixed-strict-'));
     const fixtureFile = path.join(root, 'fixture.txt');
     writeFileSync(fixtureFile, 'STRICT_FIXTURE_READ');
@@ -55,6 +61,10 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ object: 'error', message: 'Cannot use strict tool with non-strict tool in the same request',
           type: 'BadRequest', param: null, code: 400 })); return;
+      }
+      if (retry502 && received.length === 2) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'temporary gateway failure' } })); return;
       }
       const readResult = payload.messages.find((message: any) => message.role === 'tool');
       const delta = readResult ? { role: 'assistant', content: 'OK' }
@@ -89,13 +99,16 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
           events.push(event); if (event.type === 'done') return;
         } })();
         await handle!.send({ type: 'user', content: 'Read the fixture and reply OK' }); await done;
-        expect(events.filter(event => event.type === 'error')).toEqual([]);
+        expect(events.filter(event => event.type === 'error' && (event.data as any)?.willRetry !== true)).toEqual([]);
         expect(events.find(event => event.type === 'done')?.data).toMatchObject({ status: 'completed' });
         return events;
       };
       const first = await run(); await run();
+      expect(first.filter(event => event.type === 'error')).toHaveLength(retry502 ? 1 : 0);
+      if (retry502) expect(first.find(event => event.type === 'error')?.data)
+        .toMatchObject({ isTerminal: false, willRetry: true, sdkError: expect.stringContaining('502:') });
       expect(first.some(event => event.type === 'tool_result')).toBe(true);
-      expect(received).toHaveLength(rejectsMixed ? 4 : 3);
+      expect(received).toHaveLength(rejectsMixed ? (retry502 ? 5 : 4) : 3);
       expect(JSON.stringify(received.at(-1).messages)).toContain('STRICT_FIXTURE_READ');
       expect(received[0].tools.some((tool: any) => tool.function.strict === true)).toBe(true);
       expect(received[0].tools.some((tool: any) => tool.function.strict === false)).toBe(true);

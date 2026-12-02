@@ -157,6 +157,32 @@ describe('Pi native cache recovery', () => {
     expect(h.sent.at(-1)).toEqual(strictBody);
   });
 
+  // #14305: cache trials already survive native retries; strict trials must
+  // retain only the proven request projection after 400 -> 502, not learn early.
+  it('retains strict omission through a native retry and learns only its successful completion', async () => {
+    const h = fixture(); h.fresh();
+    const transient = failure('502: temporary gateway failure');
+    expect(await h.request([strictFailure, transient], {}, undefined, strictModel, strictBody))
+      .toMatchObject([{ type: 'error', error: { errorMessage: transient.error.errorMessage } }]);
+    expect(h.sent).toHaveLength(2);
+    await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent[2]).toEqual(h.sent[1]);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent[3]).toEqual(h.sent[1]);
+    expect(h.record()).toBeUndefined();
+  });
+
+  it.each(['fresh', 'credentials', 'payload', 'started'])(
+    'does not reuse a pending strict projection after %s changes', async mode => {
+      const h = fixture(); h.fresh();
+      await h.request([strictFailure, failure('502: temporary gateway failure')], {}, undefined, strictModel, strictBody);
+      if (mode === 'fresh') h.fresh();
+      if (mode === 'started') await h.request([[{ type: 'start' }, failure('502: stream interrupted')]], {}, undefined, strictModel, strictBody);
+      const payload = mode === 'payload' ? { ...strictBody, messages: [] } : strictBody;
+      await h.request([success], mode === 'credentials' ? { apiKey: 'different-fixture-key' } : {}, undefined, strictModel, payload);
+      expect(h.sent.at(-1)).toEqual(payload);
+    });
+
   it.each(['cancel', 'steer', 'payload', 'cache-field', 'credentials', 'model-select'])(
     'does not replay strict rejection after %s changes', async mode => {
       const h = fixture(); h.fresh();

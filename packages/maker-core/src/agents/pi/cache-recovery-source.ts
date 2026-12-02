@@ -483,8 +483,16 @@ function installCindyCacheRecovery(pi) {
         let originalIdentity;
         let hasCache = false;
         let hasMixedStrict = false;
+        let strictProjection = false;
         let skipped = false;
         const sameInput = () => turn === owner && owner.valid && owner.safe && !options?.signal?.aborted;
+        const learnStrict = (event) => {
+          if (strictProjection && event.type === 'done' && turn === owner && owner.valid
+            && !options?.signal?.aborted && ['stop', 'toolUse'].includes(event.message?.stopReason)) {
+            if (mixedStrictRoutes.size >= 128) mixedStrictRoutes.delete(mixedStrictRoutes.values().next().value);
+            mixedStrictRoutes.add(strictIdentity);
+          }
+        };
         const requestOptions = (trial) => ({ ...options,
           onPayload: async (payload, requestModel) => {
             const replacement = await options?.onPayload?.(payload, requestModel);
@@ -499,6 +507,12 @@ function installCindyCacheRecovery(pi) {
                 skipped = true;
                 throw new Error('CINDY_CACHE_RETRY_CONTEXT_CHANGED');
               }
+              if (trial === 'strict') {
+                // Preserve only this confirmed projection across Pi's native
+                // retries; a failed contrast must not teach other inputs.
+                owner.strictTrial = { identity: strictIdentity, fingerprint: originalStrictFingerprint };
+                strictProjection = true;
+              }
               const next = trial === 'strict' ? withoutStrict(finalPayload) : withoutCache(finalPayload);
               const cached = learned ? withoutCache(next) : next;
               return hasMixedStrict && learnedStrict ? withoutStrict(cached) : cached;
@@ -508,6 +522,8 @@ function installCindyCacheRecovery(pi) {
               && mixedStrictTools(finalPayload);
             strictIdentity = JSON.stringify([key, currentIdentity]);
             learnedStrict = hasMixedStrict && mixedStrictRoutes.has(strictIdentity);
+            strictProjection = hasMixedStrict && sameInput() && owner.strictTrial?.identity === strictIdentity
+              && owner.strictTrial.fingerprint === fingerprint(finalPayload, false);
             if ((hasCache || hasMixedStrict) && sameInput() && !owner.attempted && requestModel?.id === model.id
               && requestModel?.api === model.api && requestModel?.baseUrl === model.baseUrl) {
               originalFingerprint = fingerprint(finalPayload);
@@ -515,11 +531,12 @@ function installCindyCacheRecovery(pi) {
               originalIdentity = currentIdentity;
             }
             const next = learned || owner.trialKey === key ? withoutCache(finalPayload) : finalPayload;
-            return hasMixedStrict && learnedStrict ? withoutStrict(next) : next;
+            return hasMixedStrict && (learnedStrict || strictProjection) ? withoutStrict(next) : next;
           },
         });
         for await (const event of invoke(requestOptions(false))) {
           if (event.type !== 'error') {
+            learnStrict(event);
             // A successful response start rules out retrying an in-stream failure.
             owner.safe = false;
             yield event;
@@ -541,15 +558,11 @@ function installCindyCacheRecovery(pi) {
               yield options?.signal?.aborted ? retried : { ...event, error: { ...event.error, cindyCacheRecoveryHandled: true } };
               return;
             }
-            if (retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
+            learnStrict(retried);
+            if (!strictTrial && retried.type === 'done' && turn === owner && owner.valid && !options?.signal?.aborted
               && ['stop', 'toolUse'].includes(retried.message?.stopReason)) {
-              if (strictTrial) {
-                if (mixedStrictRoutes.size >= 128) mixedStrictRoutes.delete(mixedStrictRoutes.values().next().value);
-                mixedStrictRoutes.add(strictIdentity);
-              } else {
-                const record = remember(key, evidence, startedAt);
-                if (record) owner.learned.add(key);
-              }
+              const record = remember(key, evidence, startedAt);
+              if (record) owner.learned.add(key);
             }
             if (retried.type !== 'error') owner.safe = false;
             yield retried.type === 'error'
