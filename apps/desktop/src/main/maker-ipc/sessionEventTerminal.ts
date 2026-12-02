@@ -160,7 +160,7 @@ export interface FinishSessionTerminalEventDeps {
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
-  readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal'> | null;
+  readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal' | 'revokeOutOfTurnWorkerTarget'> | null;
 }
 
 export function finishSessionTerminalEvent(
@@ -633,6 +633,13 @@ export function finishSessionTerminalEvent(
       isAutoResumeDeferred:
         deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true,
     });
+    if (skipWorkerTerminal) {
+      // 被抑制的终态不是产品终态：这一轮还没结束（auto-resume 仍拥有这次失败），
+      // 刚登记的回合外补发资格要作废，否则退避期间的迟到文字会被当成这次派活的结果补发。
+      // capture 与这个判断之间没有 await，两者都在同一次事件投递里同步完成，
+      // 不会有片段插在中间被误丢。
+      deps.orcaTeamServiceForEvents?.revokeOutOfTurnWorkerTarget(session.id, workerTerminalCapture);
+    }
     if (!skipWorkerTerminal && providerGroupDoneHoldId !== null && deps.stashProviderGroupHeldWorkerTerminal) {
       // A missed error callback can be reconstructed by the coordinator from
       // Session's terminal snapshot while this outer event is still done. Keep

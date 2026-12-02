@@ -543,6 +543,11 @@ export function createTurnExecutor(deps) {
     if (suppressed) productTurn.defer(owner);
     listActivityInTurn.delete(sessionId);
     const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
+    // A terminal an automatic resume or a context recovery holds is not the product terminal: the
+    // turn has not ended, so the out-of-turn report target its capture registered is revoked
+    // (the desktop's sessionEventTerminal.ts skip path). The capture and this decision run in the
+    // same synchronous block, so no out-of-turn text can slip in between.
+    if (suppressed || recoveryOwns || resumeHeld) productTurn.revokeOutOfTurnTarget(owner);
     if (event.turnOrigin?.kind !== 'goal') {
       if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedTurnEvent(sessionId, event)) {
         productTurn.listActivity.deleteSession(sessionId);

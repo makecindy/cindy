@@ -383,6 +383,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       captureWorkerText: vi.fn(),
       reportOutOfTurnWorkerText: vi.fn(),
       captureWorkerTerminalTurn: vi.fn(() => ({ owner: 'old-turn' })),
+      revokeOutOfTurnWorkerTarget: vi.fn(),
       noteWorkerProductTerminal: vi.fn(),
       handleWorkerTerminalTurn: effects.fn('worker-terminal'),
     },
@@ -1990,6 +1991,8 @@ describe('production Session event pipeline', () => {
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'task', status: 'error' }),
     );
+    // 正常终态：补发资格留着，不撤销。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).not.toHaveBeenCalled();
     await h.dispose();
   });
 
@@ -2007,6 +2010,8 @@ describe('production Session event pipeline', () => {
     expect(h.deps.autoResumeBookkeeping.stashOrcaSuppressedTerminal).toHaveBeenCalledOnce();
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
     expect(h.deps.orcaTeamServiceForEvents.noteWorkerProductTerminal).not.toHaveBeenCalled();
+    // 被抑制的终态不是产品终态：这一轮还没结束，刚登记的回合外补发资格要作废。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
     expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
     await h.dispose();
   });
