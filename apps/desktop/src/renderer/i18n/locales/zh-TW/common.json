@@ -15200,6 +15200,7 @@
         "stepHint": "僅提問者可作答。點選選項即可作答，也可回覆 {{code}} 加文字答案。",
         "stepSubmitHint": "僅提問者可作答。選好後點「{{action}}」；也可回覆 {{code}} 加文字答案，再回覆 {{code}} OK。",
         "stepTextHint": "僅提問者可作答。回覆 {{code}} 加你的答案。",
+        "fallbackTitle": "需要你回答",
         "unanswered": "⚠️ 第 {{numbers}} 題尚未作答，全部答完後再送出。",
         "unansweredSingle": "⚠️ 尚未作答，請先選擇或填寫答案。",
         "numberSeparator": "、"

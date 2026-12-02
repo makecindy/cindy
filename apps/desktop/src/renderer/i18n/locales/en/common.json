@@ -15258,6 +15258,7 @@
         "stepHint": "Only the requester can answer. Tap an option to answer, or reply with {{code}} followed by your answer.",
         "stepSubmitHint": "Only the requester can answer. Choose, then tap “{{action}}”; or reply with {{code}} followed by your answer, then {{code}} OK.",
         "stepTextHint": "Only the requester can answer. Reply with {{code}} followed by your answer.",
+        "fallbackTitle": "Needs your answer",
         "unanswered": "⚠️ Not answered yet: question {{numbers}}. Answer every question, then submit.",
         "unansweredSingle": "⚠️ No answer yet. Choose an option or type an answer first.",
         "numberSeparator": ", "

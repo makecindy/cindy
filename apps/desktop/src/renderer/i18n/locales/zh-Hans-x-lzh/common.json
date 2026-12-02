@@ -15200,6 +15200,7 @@
         "stepHint": "唯提问者可答。点选即答，亦可以 {{code}} 接所答。",
         "stepSubmitHint": "唯提问者可答。择毕点「{{action}}」；亦可以 {{code}} 接所答，再回 {{code}} OK。",
         "stepTextHint": "唯提问者可答。以 {{code}} 接所答。",
+        "fallbackTitle": "待君作答",
         "unanswered": "⚠️ 第 {{numbers}} 问未答，尽答而后呈。",
         "unansweredSingle": "⚠️ 尚未作答，请先择之或书之。",
         "numberSeparator": "、"
