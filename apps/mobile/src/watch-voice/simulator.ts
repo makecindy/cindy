@@ -607,7 +607,7 @@ export class SimulatedAppleWatchVoiceClient {
           this.chunker.setMuted(effect.muted);
           break;
         case 'stop_playback':
-          this.jitterBuffer.stop(this.machine.getState().playbackGeneration + 1);
+          this.jitterBuffer.stop(this.machine.getState().playbackGeneration);
           this.chunker.setAssistantSpeaking(false);
           break;
         case 'play_cue':

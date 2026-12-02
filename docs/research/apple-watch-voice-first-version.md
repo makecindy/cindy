@@ -49,12 +49,13 @@ flowchart LR
 
 ## 3. WatchConnectivity 协议与 4:1 IMA-ADPCM 音频帧
 
-### 3.1 控制消息（JSON over `sendMessage` / `updateApplicationContext`）
+### 3.1 控制消息（property-list 字典，经 `sendMessage` / `updateApplicationContext`）
 
 - 协议版本：`WATCH_VOICE_PROTOCOL_VERSION = 1`（TS：`apps/mobile/src/watch-voice/protocol.ts`，Swift：`apps/mobile/modules/cindy-watch-voice/ios/CindyWatchVoiceCodec.swift`）。
 - **Watch → iPhone**：`hello`、`sync_roster`、`select_companion`、`start_call`（支持 `watch_audio` 与 `phone_audio` 双音频模式）、`set_muted`、`interrupt`（携带 `playbackGeneration` 与 `{ itemId, playedMs }`）、`end_call`、`wrist_state`、`playback_progress`、`audio_route_changed`、`ping`。
 - **iPhone → Watch**：`snapshot`（经 `updateApplicationContext` 持久同步伙伴列表、选中伙伴、不可用原因与当前通话快照）、`call_state`、`transcript`（最多 12 条紧凑字幕 + 实时草稿）、`stop_playback`、`audio_cue`、`pong`。
 - 伙伴选择按 `cindy:watch:companion:v1:<realm>:<userId>` 隔离持久化，默认选中 Cindy，不污染手机主界面的当前打开任务。
+- iPhone 原生桥在两种控制消息出口递归省略可空字段。手表将 `snapshot` 中缺失的 `call` 解释为当前无通话，并停止此前已建立通话的采集和播放。
 
 ### 3.2 二进制音频帧（`"CW"` Frame over `sendMessageData`）
 
@@ -71,7 +72,7 @@ WatchConnectivity 蓝牙传输带宽与突发吞吐受限，原始 16 kHz 上行
 | 场景 | 状态流转与策略 |
 | --- | --- |
 | **连续说话与 VAD 切片** | 启动通话后进入 `listening`，连续 80 ms 帧切片，无需按住说话；维护 240 ms pre-roll 环形缓冲防丢首字；动态噪声底估计 + 120 ms 起音确认；语音结束后保持 **1,400 ms hangover**（大于 OpenAI Realtime 服务端 850 ms `silence_duration_ms`，确保服务端稳定判停）；静音段可发零载荷 `SILENCE_DTX` 保活帧省电省带宽。 |
-| **流式回复与抖动缓冲** | 下行音频进入 `WatchPlaybackJitterBuffer`（2 帧 / ~160 ms 起播预缓冲、按 `seq` 重排、过期代次帧丢弃、溢出淘汰最旧帧），驱动 `speaking` 阶段并周期回传 `playback_progress(itemId, playedMs)` 给 iPhone 维护服务端上下文对齐。 |
+| **流式回复与抖动缓冲** | 下行音频按 `seq` 排序、过期代次帧丢弃、溢出淘汰最旧帧。手表最多向播放器提前排入两块；在音频块实际播完后回传 `playback_progress(itemId, playedMs)`，空结束帧等待前面的音频播完。打断位置按已播完的音频块计，不包含尚未播出的队列。 |
 | **打断 / 插话（Barge-in）** | 支持三种打断路径：(1) **自动声学插话**：播报期间结合输出路由使用分级阈值（手表外放 `watch_speaker` 需更高能量与持续帧以防自激，AirPods/蓝牙耳机 `bluetooth_headphones` 更灵敏）；(2) **手动打断**：点按表盘立即停止播放并重回聆听；(3) **服务端打断**：收到 `stop_playback` 递增 `playbackGeneration`。本地打断立即递增 `playbackGeneration`、清空播放队列并上报当前 `{ itemId, playedMs }`，供桌面端精确截断模型记忆。 |
 | **断线与重连** | 区分两类断链：(1) **桌面↔模型上游重连**（`source: 'realtime'`）：手表显示重连进度并在 `realtime-reconnected` 后无缝恢复；(2) **Watch↔iPhone 蓝牙短断**（`source: 'phone_link'`）：立即进入 **12 秒宽限期**，暂停音频收发但保留会话与字幕；宽限期内恢复则继续通话，超时则手表转入 `paused(error: 'phone_away')` 保留字幕，同时 iPhone 侧主动调用 `endCall()` 通知桌面端释放供应商连接（即使静音状态也不会残留僵尸会话）。 |
 | **抬腕 / 落腕 / Always-On** | 监听 watchOS `scenePhase` 与 `isLuminanceReduced`：通话中落腕或进入 Always-On 息屏**不会挂断通话**（依托 `WKBackgroundModes: audio`），但立即开启 `lowPowerUi` 并向 iPhone 上报 `wrist_state`，iPhone 端停止向手表推送高频音频电平以控功耗；若用户在**静音状态下持续落腕超过 60 秒**，自动暂停通话并释放麦克风，防止长时间遗忘挂断；再次抬腕立即取消定时器并刷新完整字幕与状态。 |

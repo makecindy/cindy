@@ -13,7 +13,7 @@ final class WatchVoiceAudioEngine {
   var onUplinkFrame: ((Data) -> Void)?
   var onVadSpeech: ((Bool, Double) -> Void)?
   var onBargeIn: (() -> Void)?
-  var onPlaybackProgress: ((String, Int, Double, Bool) -> Void)?
+  var onPlaybackProgress: ((String, UInt32, String, Int, Double, Bool) -> Void)?
   var onAudioError: ((String) -> Void)?
   var onAudioInterruption: ((Bool, Bool) -> Void)? // (began, shouldResume)
   var onRouteChanged: ((CindyWatchAudioRoute) -> Void)?
@@ -28,6 +28,10 @@ final class WatchVoiceAudioEngine {
   private var interruptionObserver: NSObjectProtocol?
   private var routeObserver: NSObjectProtocol?
   private var isRunning = false
+  private var inputTapInstalled = false
+  private var playbackEpoch: UInt64 = 0
+  private var scheduledBuffers = 0
+  private var callId = ""
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
   private var uplinkSeq: UInt32 = 0
@@ -41,15 +45,15 @@ final class WatchVoiceAudioEngine {
     interleaved: true
   )!
 
-  func start(codec: CindyWatchAudioCodec, inputGeneration: UInt32) {
+  func start(callId: String, codec: CindyWatchAudioCodec, inputGeneration: UInt32, playbackGeneration: UInt32) {
     queue.async { [weak self] in
-      self?.startLocked(codec: codec, inputGeneration: inputGeneration)
+      self?.startLocked(callId: callId, codec: codec, inputGeneration: inputGeneration, playbackGeneration: playbackGeneration)
     }
   }
 
-  func stop() {
+  func stop(preservingInterruption: Bool = false) {
     queue.async { [weak self] in
-      self?.stopLocked()
+      self?.stopLocked(preservingInterruption: preservingInterruption)
     }
   }
 
@@ -75,12 +79,18 @@ final class WatchVoiceAudioEngine {
     }
   }
 
-  func stopPlayback(nextGeneration: UInt32) -> (itemId: String?, playedMs: Int) {
+  func stopPlayback(nextGeneration: UInt32) {
     queue.sync {
-      self.player.stop()
-      self.chunker.setAssistantSpeaking(false)
-      return self.jitterBuffer.stop(nextGeneration: nextGeneration)
+      self.stopPlaybackLocked(nextGeneration: nextGeneration)
     }
+  }
+
+  private func stopPlaybackLocked(nextGeneration: UInt32) {
+    playbackEpoch &+= 1
+    scheduledBuffers = 0
+    player.stop()
+    chunker.setAssistantSpeaking(false)
+    jitterBuffer.reset(generation: nextGeneration)
   }
 
   func currentRoute() -> CindyWatchAudioRoute {
@@ -97,12 +107,16 @@ final class WatchVoiceAudioEngine {
     return .watchSpeaker
   }
 
-  private func startLocked(codec: CindyWatchAudioCodec, inputGeneration: UInt32) {
+  private func startLocked(callId: String, codec: CindyWatchAudioCodec, inputGeneration: UInt32, playbackGeneration: UInt32) {
     stopLocked()
+    jitterBuffer.reset(generation: playbackGeneration)
     self.negotiatedCodec = codec
+    if self.callId != callId {
+      self.callId = callId
+      self.uplinkSeq = 0
+      self.callStartedAt = Date()
+    }
     self.inputGeneration = inputGeneration
-    self.uplinkSeq = 0
-    self.callStartedAt = Date()
     self.chunker.reset()
 
     let session = AVAudioSession.sharedInstance()
@@ -126,6 +140,7 @@ final class WatchVoiceAudioEngine {
     let inputNode = engine.inputNode
     let hwFormat = inputNode.inputFormat(forBus: 0)
     guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+      stopLocked()
       onAudioError?("Watch microphone input format unavailable.")
       return
     }
@@ -143,10 +158,10 @@ final class WatchVoiceAudioEngine {
     activePlaybackFormat = playbackFormat
     engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
 
-    inputNode.removeTap(onBus: 0)
     inputNode.installTap(onBus: 0, bufferSize: 1_024, format: hwFormat) { [weak self] buffer, _ in
       self?.handleCapturedBuffer(buffer)
     }
+    inputTapInstalled = true
 
     do {
       engine.prepare()
@@ -159,20 +174,22 @@ final class WatchVoiceAudioEngine {
     }
   }
 
-  private func stopLocked() {
+  private func stopLocked(preservingInterruption: Bool = false) {
     playbackTimer?.cancel()
     playbackTimer = nil
-    removeObservers()
-    if isRunning {
+    stopPlaybackLocked(nextGeneration: jitterBuffer.generation)
+    if !preservingInterruption { removeObservers() }
+    if inputTapInstalled {
       engine.inputNode.removeTap(onBus: 0)
-      player.stop()
-      engine.stop()
+      inputTapInstalled = false
     }
+    if engine.isRunning { engine.stop() }
     isRunning = false
     inputConverter = nil
     chunker.reset()
-    _ = jitterBuffer.stop()
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    if !preservingInterruption {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
   }
 
   private func startPlaybackDrainTimerLocked() {
@@ -188,7 +205,7 @@ final class WatchVoiceAudioEngine {
 
   private func drainJitterLocked() {
     guard isRunning, let format = activePlaybackFormat else { return }
-    while let ready = jitterBuffer.pullNext() {
+    while scheduledBuffers < 2, let ready = jitterBuffer.pullNext(allowEmptyEnd: scheduledBuffers == 0) {
       let chunk = ready.chunk
       if !chunk.pcm16.isEmpty {
         let pcm16Data = chunk.sampleRate == 16_000
@@ -204,17 +221,28 @@ final class WatchVoiceAudioEngine {
               floatChannel[i] = Float(sample) / 32_768.0
             }
           }
-          if !player.isPlaying {
-            player.play()
+          let epoch = playbackEpoch
+          scheduledBuffers += 1
+          player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            self?.queue.async { [weak self] in
+              guard let self, self.playbackEpoch == epoch else { return }
+              self.scheduledBuffers -= 1
+              self.reportPlaybackLocked(chunk: chunk, playedMs: ready.playedMs, level: ready.level, finished: ready.finished)
+              self.drainJitterLocked()
+            }
           }
-          player.scheduleBuffer(buffer)
+          if !player.isPlaying { player.play() }
         }
+      } else {
+        reportPlaybackLocked(chunk: chunk, playedMs: ready.playedMs, level: ready.level, finished: ready.finished)
       }
-      if ready.finished {
-        chunker.setAssistantSpeaking(false)
-      }
-      onPlaybackProgress?(chunk.itemId, ready.playedMs, ready.level, ready.finished)
     }
+  }
+
+  private func reportPlaybackLocked(chunk: CindyWatchJitterChunk, playedMs: Int, level: Double, finished: Bool) {
+    guard chunk.itemId == jitterBuffer.itemId else { return }
+    if finished { chunker.setAssistantSpeaking(false) }
+    onPlaybackProgress?(callId, chunk.generation, chunk.itemId, playedMs, level, finished)
   }
 
   private func handleCapturedBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -242,7 +270,6 @@ final class WatchVoiceAudioEngine {
       let pcmData = Data(bytes: int16Ptr, count: Int(converted.frameLength) * 2)
       let result = self.chunker.pushPcm16(pcmData)
       if result.bargeInTriggered {
-        self.player.stop()
         self.onBargeIn?()
       } else {
         self.onVadSpeech?(result.speechActive, result.level)

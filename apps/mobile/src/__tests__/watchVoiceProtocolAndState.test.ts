@@ -150,9 +150,11 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
   it('matches Swift golden IMA-ADPCM vector and resamples 24 kHz downlink to 16 kHz', () => {
     const goldenSamples = new Int16Array([0, 1000, 2000, -1500, 500]);
     const packet = encodeImaAdpcmPacket(samplesToPcm16Bytes(goldenSamples));
-    expect(packet.byteLength).toBe(6);
-    expect(packet[3]).toBe(0);
-    expect(decodeImaAdpcmPacket(packet)?.byteLength).toBe(10);
+    const goldenPacket = new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x77, 0x7f]);
+    expect(packet).toEqual(goldenPacket);
+    expect(decodeImaAdpcmPacket(goldenPacket)).toEqual(
+      samplesToPcm16Bytes(new Int16Array([0, 11, 41, -22, 114])),
+    );
     // Reject invalid stepIndex > 88.
     const bad = packet.slice();
     bad[2] = 99;
@@ -454,6 +456,7 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       route: 'watch_speaker',
     });
     expect(machine.shouldStreamUplink()).toBe(true);
+    expect(machine.shouldAcceptDownlinkFrame(1)).toBe(true);
 
     // Jitter buffer reorders out-of-order downlink packets and drops older generations.
     const jitter = new WatchPlaybackJitterBuffer({ prebufferMs: 80, maxQueuedMs: 400 });

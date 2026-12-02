@@ -372,7 +372,6 @@ export class WatchVoiceSessionMachine {
             ? 'listening'
             : this.state.phase;
       }
-      const nextGen = this.state.playbackGeneration + 1;
       this.ensureCapture(false, effects);
       effects.push({ type: 'stop_playback' });
       effects.push({ type: 'play_cue', kind: 'disconnect' });
@@ -384,7 +383,6 @@ export class WatchVoiceSessionMachine {
       });
       this.patch({
         phase: 'reconnecting',
-        playbackGeneration: nextGen,
         activePlaybackItemId: null,
         activePlaybackPlayedMs: 0,
         level: 0,
@@ -713,7 +711,6 @@ export class WatchVoiceSessionMachine {
     });
     this.patch({
       audioInterrupted: true,
-      playbackGeneration: this.state.playbackGeneration + 1,
       activePlaybackItemId: null,
       activePlaybackPlayedMs: 0,
       level: 0,
@@ -790,9 +787,11 @@ export class WatchVoiceSessionMachine {
         });
         if (event.call) {
           this.applyPhoneCallSnapshot(event.call, effects);
-        } else if (isWatchCallLivePhase(this.state.phase) && this.state.phase !== 'connecting') {
+        } else if (this.state.callId) {
           this.ensureCapture(false, effects);
           effects.push({ type: 'stop_playback' });
+          effects.push({ type: 'cancel_timer', id: 'phone_reconnect_grace' });
+          effects.push({ type: 'cancel_timer', id: 'audio_interruption_grace' });
           this.patch({
             phase: 'idle',
             callId: null,
@@ -803,6 +802,9 @@ export class WatchVoiceSessionMachine {
             exitCountdownSeconds: null,
             activePlaybackItemId: null,
             activePlaybackPlayedMs: 0,
+            playbackGeneration: 0,
+            inputGeneration: 0,
+            audioInterrupted: false,
           });
         }
         return;
@@ -819,10 +821,10 @@ export class WatchVoiceSessionMachine {
         }
         return;
       case 'stop_playback':
-        if (this.state.callId && event.callId !== this.state.callId) return;
+        if (event.callId !== this.state.callId || event.playbackGeneration <= this.state.playbackGeneration) return;
         effects.push({ type: 'stop_playback' });
         this.patch({
-          playbackGeneration: Math.max(this.state.playbackGeneration + 1, event.playbackGeneration),
+          playbackGeneration: event.playbackGeneration,
           activePlaybackItemId: null,
           activePlaybackPlayedMs: 0,
           ...(this.state.phase === 'speaking' || this.state.phase === 'preparing'
@@ -846,15 +848,27 @@ export class WatchVoiceSessionMachine {
 
   private applyPhoneCallSnapshot(call: WatchCallSnapshot, effects: WatchVoiceEffect[]): void {
     const prevPhase = this.state.phase;
+    const callChanged = this.state.callId !== call.callId;
+    const audioChanged = callChanged || call.audioMode !== this.state.audioMode;
+    const playbackGeneration = callChanged
+      ? call.playbackGeneration
+      : Math.max(this.state.playbackGeneration, call.playbackGeneration);
+    const resetPlayback = audioChanged || playbackGeneration !== this.state.playbackGeneration ||
+      call.phase === 'reconnecting' || !isWatchCallLivePhase(call.phase);
+    if (audioChanged) {
+      this.ensureCapture(false, effects);
+      effects.push({ type: 'cancel_timer', id: 'phone_reconnect_grace' });
+      effects.push({ type: 'cancel_timer', id: 'audio_interruption_grace' });
+    }
     const isNowLive = isWatchCallLivePhase(call.phase);
     const shouldCapture =
       isNowLive &&
       call.audioMode === 'watch_audio' &&
       call.phase !== 'connecting' &&
       call.phase !== 'reconnecting' &&
-      !this.state.audioInterrupted;
+      (audioChanged || !this.state.audioInterrupted);
 
-    if (call.phase === 'reconnecting' || !isNowLive) {
+    if (resetPlayback) {
       effects.push({ type: 'stop_playback' });
     }
 
@@ -866,13 +880,14 @@ export class WatchVoiceSessionMachine {
       activeHostName: call.hostName ?? this.state.activeHostName,
       muted: call.muted,
       level: this.state.emitLiveLevels ? call.level : 0,
-      playbackGeneration: Math.max(this.state.playbackGeneration, call.playbackGeneration),
-      inputGeneration: Math.max(this.state.inputGeneration, call.inputGeneration),
+      playbackGeneration,
+      inputGeneration: callChanged ? call.inputGeneration : Math.max(this.state.inputGeneration, call.inputGeneration),
+      ...(audioChanged ? { audioInterrupted: false, canResumeWhenPhoneReturns: false } : {}),
       reconnecting: call.reconnecting,
       exitCountdownSeconds: call.exitCountdownSeconds,
       speakerFiltered: call.speakerFiltered,
       error: call.error,
-      ...(call.phase === 'idle' || call.phase === 'error' || call.phase === 'paused'
+      ...(resetPlayback
         ? { activePlaybackItemId: null, activePlaybackPlayedMs: 0, speechActive: false }
         : {}),
     });

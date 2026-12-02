@@ -59,7 +59,7 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
           session.isReachable else {
       return false
     }
-    session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+    session.sendMessage(CindyWatchControlPayload.propertyList(payload), replyHandler: nil, errorHandler: nil)
     return true
   }
 
@@ -72,7 +72,7 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
       return false
     }
     do {
-      try session.updateApplicationContext(payload)
+      try session.updateApplicationContext(CindyWatchControlPayload.propertyList(payload))
       return true
     } catch {
       return false

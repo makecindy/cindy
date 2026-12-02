@@ -473,8 +473,9 @@ public final class CindyWatchPlaybackJitterBuffer {
     return true
   }
 
-  public func pullNext() -> (chunk: CindyWatchJitterChunk, playedMs: Int, level: Double, finished: Bool)? {
+  public func pullNext(allowEmptyEnd: Bool = true) -> (chunk: CindyWatchJitterChunk, playedMs: Int, level: Double, finished: Bool)? {
     guard primed, !queued.isEmpty else { return nil }
+    guard allowEmptyEnd || !queued[0].pcm16.isEmpty else { return nil }
     let chunk = queued.removeFirst()
     queuedMs = max(0, queuedMs - chunk.durationMs)
     playedMs += chunk.durationMs
@@ -502,6 +503,21 @@ public final class CindyWatchPlaybackJitterBuffer {
     primed = false
     receivedDone = false
     queued.removeAll(keepingCapacity: true)
+  }
+}
+
+enum CindyWatchControlPayload {
+  static func propertyList(_ payload: [String: Any]) -> [String: Any] {
+    payload.compactMapValues(propertyListValue)
+  }
+
+  private static func propertyListValue(_ value: Any) -> Any? {
+    switch value {
+    case is NSNull: return nil
+    case let dictionary as [String: Any]: return propertyList(dictionary)
+    case let array as [Any]: return array.compactMap(propertyListValue)
+    default: return value
+    }
   }
 }
 
@@ -637,13 +653,29 @@ public final class CindyWatchSessionCore {
     phase: CindyWatchVoicePhase,
     muted: Bool,
     playbackGeneration: UInt32,
-    error: CindyWatchVoiceErrorCode? = nil
+    error: CindyWatchVoiceErrorCode? = nil,
+    audioMode: CindyWatchAudioMode? = nil
   ) -> [CindyWatchSessionAction] {
     var actions: [CindyWatchSessionAction] = []
+    let callChanged = state.callId != callId
+    let nextAudioMode = audioMode ?? state.audioMode
+    let audioChanged = callChanged || nextAudioMode != state.audioMode
+    let nextGeneration = callChanged ? playbackGeneration : max(state.playbackGeneration, playbackGeneration)
+    if audioChanged {
+      if state.audioInterrupted && !captureRunning { actions.append(.stopCapture) }
+      state.audioInterrupted = false
+      state.canResumeWhenPhoneReturns = false
+      phaseBeforeAudioInterrupt = nil
+      phaseBeforePhoneDrop = nil
+      actions.append(.cancelPhoneReconnectGrace)
+      syncCapture(false, into: &actions)
+    }
+    let resetPlayback = audioChanged || nextGeneration != state.playbackGeneration || !phase.isLive || phase == .reconnecting
     state.callId = callId
+    state.audioMode = nextAudioMode
     state.phase = phase
     state.muted = muted
-    state.playbackGeneration = max(state.playbackGeneration, playbackGeneration)
+    state.playbackGeneration = nextGeneration
     state.error = error
 
     let shouldRunCapture = phase.isLive
@@ -651,7 +683,7 @@ public final class CindyWatchSessionCore {
       && phase != .connecting
       && phase != .reconnecting
       && !state.audioInterrupted
-    if !phase.isLive || phase == .reconnecting {
+    if resetPlayback {
       actions.append(.stopPlayback)
       state.activePlaybackItemId = nil
       state.activePlaybackPlayedMs = 0
@@ -662,6 +694,11 @@ public final class CindyWatchSessionCore {
     }
     syncWristMutedIdle(into: &actions)
     return actions
+  }
+
+  public func applyEmptyPhoneSnapshot() -> [CindyWatchSessionAction] {
+    guard state.callId != nil else { return [] }
+    return applyPhoneCallState(callId: nil, phase: .idle, muted: false, playbackGeneration: 0)
   }
 
   @discardableResult
@@ -714,7 +751,6 @@ public final class CindyWatchSessionCore {
       actions.append(.stopPlayback)
       actions.append(.schedulePhoneReconnectGrace)
       state.phase = .reconnecting
-      state.playbackGeneration &+= 1
       state.activePlaybackItemId = nil
       state.activePlaybackPlayedMs = 0
       state.canResumeWhenPhoneReturns = true
@@ -777,7 +813,6 @@ public final class CindyWatchSessionCore {
     phaseBeforeAudioInterrupt = (state.phase == .speaking || state.phase == .preparing) ? .listening : state.phase
     mutedBeforeAudioInterrupt = state.muted
     state.audioInterrupted = true
-    state.playbackGeneration &+= 1
     state.activePlaybackItemId = nil
     state.activePlaybackPlayedMs = 0
     syncCapture(false, into: &actions)
@@ -796,13 +831,18 @@ public final class CindyWatchSessionCore {
       }
       state.phase = .idle
       state.callId = nil
+      phaseBeforeAudioInterrupt = nil
+      actions.append(.stopCapture)
       return actions
     }
     let restored = phaseBeforeAudioInterrupt ?? .listening
     phaseBeforeAudioInterrupt = nil
+    guard state.phoneProximity == .nearbyReachable, state.phase.isLive else {
+      return [.stopCapture]
+    }
     state.phase = restored
     state.muted = mutedBeforeAudioInterrupt
-    if restored.isLive {
+    if restored.isLive && restored != .connecting && restored != .reconnecting {
       syncCapture(true, into: &actions)
       if state.muted { actions.append(.setCaptureMuted(true)) }
     }

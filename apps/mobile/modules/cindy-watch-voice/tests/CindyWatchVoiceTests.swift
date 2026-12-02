@@ -70,11 +70,9 @@ final class CindyWatchVoiceTests: XCTestCase {
       pcm.append(UInt8(bits & 0xff))
       pcm.append(UInt8((bits >> 8) & 0xff))
     }
-    let adpcm = CindyWatchImaAdpcm.encode(pcm16: pcm)
-    XCTAssertEqual(adpcm.count, 6) // 4-byte header + 2 nibble bytes (4 nibbles, trailingUnused = 0)
-    XCTAssertEqual(adpcm[3], 0)
-    let roundTripped = CindyWatchImaAdpcm.decode(packet: adpcm)
-    XCTAssertEqual(roundTripped?.count, 10)
+    let goldenPacket = Data([0x00, 0x00, 0x00, 0x00, 0x77, 0x7f])
+    XCTAssertEqual(CindyWatchImaAdpcm.encode(pcm16: pcm), goldenPacket)
+    XCTAssertEqual(CindyWatchImaAdpcm.decode(packet: goldenPacket), Data([0, 0, 11, 0, 41, 0, 234, 255, 114, 0]))
   }
 
   func testChunkerContinuousSpeechPreRollHangoverAndRouteAwareBargeIn() {
@@ -191,6 +189,85 @@ final class CindyWatchVoiceTests: XCTestCase {
     _ = core.handleProximityChanged(.nearbyReachable)
     XCTAssertEqual(core.state.phase, .idle)
     XCTAssertNil(core.state.error)
+  }
+
+  func testControlSnapshotsRoundTripThroughPropertyList() throws {
+    let idle = CindyWatchControlPayload.propertyList([
+      "type": "snapshot",
+      "call": NSNull(),
+      "companions": [["id": "cindy", "hostName": NSNull()]],
+    ])
+    let live = CindyWatchControlPayload.propertyList([
+      "type": "call_state",
+      "call": ["callId": "call-1", "reconnecting": NSNull(), "muted": false],
+    ])
+    for payload in [idle, live] {
+      let data = try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
+      let decoded = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+      XCTAssertEqual(decoded["type"] as? String, payload["type"] as? String)
+    }
+    XCTAssertNil(idle["call"])
+    let companion = try XCTUnwrap((idle["companions"] as? [[String: Any]])?.first)
+    XCTAssertEqual(companion["id"] as? String, "cindy")
+    XCTAssertNil(companion["hostName"])
+    let call = try XCTUnwrap(live["call"] as? [String: Any])
+    XCTAssertEqual(call["callId"] as? String, "call-1")
+    XCTAssertEqual(call["muted"] as? Bool, false)
+    XCTAssertNil(call["reconnecting"])
+  }
+
+  func testPhoneHangupStopsInterruptedCallAndNextCallStartsAtItsOwnGeneration() {
+    let core = CindyWatchSessionCore(initial: CindyWatchSessionSnapshot(phoneProximity: .nearbyReachable))
+    _ = core.requestStartCall()
+    XCTAssertTrue(core.applyEmptyPhoneSnapshot().isEmpty)
+    _ = core.applyPhoneCallState(callId: "first", phase: .listening, muted: false, playbackGeneration: 4)
+    XCTAssertTrue(core.handleAudioInterruptionBegan().contains(.stopCapture))
+    XCTAssertFalse(core.shouldAcceptDownlink(generation: 4))
+    XCTAssertTrue(core.handleAudioInterruptionEnded(shouldResume: true).contains(.startCapture))
+    XCTAssertTrue(core.shouldAcceptDownlink(generation: 4))
+    _ = core.handleAudioInterruptionBegan()
+    let stopped = core.applyEmptyPhoneSnapshot()
+    XCTAssertTrue(stopped.contains(.stopCapture))
+    XCTAssertTrue(stopped.contains(.stopPlayback))
+    XCTAssertNil(core.state.callId)
+    XCTAssertEqual(core.state.phase, .idle)
+    XCTAssertTrue(core.handleAudioInterruptionEnded(shouldResume: true).isEmpty)
+
+    _ = core.requestStartCall()
+    XCTAssertTrue(core.applyPhoneCallState(callId: "second", phase: .listening, muted: false, playbackGeneration: 1).contains(.stopPlayback))
+    XCTAssertTrue(core.shouldAcceptDownlink(generation: 1))
+    XCTAssertFalse(core.shouldAcceptDownlink(generation: 4))
+    _ = core.handleProximityChanged(.awayStandalone)
+    XCTAssertFalse(core.shouldAcceptDownlink(generation: 1))
+    XCTAssertTrue(core.handleProximityChanged(.nearbyReachable).contains(.startCapture))
+    XCTAssertTrue(core.shouldAcceptDownlink(generation: 1))
+  }
+
+  func testPhoneAudioSnapshotNeverStartsWatchMicrophone() {
+    let core = CindyWatchSessionCore(initial: CindyWatchSessionSnapshot(phoneProximity: .nearbyReachable))
+    let actions = core.applyPhoneCallState(
+      callId: "phone", phase: .listening, muted: false, playbackGeneration: 1, audioMode: .phoneAudio
+    )
+    XCTAssertFalse(actions.contains(.startCapture))
+    XCTAssertFalse(core.shouldStreamUplink())
+    XCTAssertFalse(core.shouldAcceptDownlink(generation: 1))
+  }
+
+  func testJitterKeepsEmptyCompletionMarkerUntilScheduledAudioFinishes() throws {
+    let jitter = CindyWatchPlaybackJitterBuffer()
+    XCTAssertTrue(jitter.enqueue(CindyWatchAudioFrame(
+      direction: .downlink, codec: .pcm16, flags: [], sampleRate: 16_000,
+      seq: 0, generation: 1, timestampMs: 0, itemId: "reply", payload: makeSilencePcm16(sampleCount: 1_280)
+    )))
+    XCTAssertTrue(jitter.enqueue(CindyWatchAudioFrame(
+      direction: .downlink, codec: .pcm16, flags: [.done], sampleRate: 16_000,
+      seq: 1, generation: 1, timestampMs: 80, itemId: "reply", payload: Data()
+    )))
+    XCTAssertFalse(try XCTUnwrap(jitter.pullNext()).finished)
+    XCTAssertNil(jitter.pullNext(allowEmptyEnd: false))
+    let end = try XCTUnwrap(jitter.pullNext(allowEmptyEnd: true))
+    XCTAssertTrue(end.finished)
+    XCTAssertEqual(end.playedMs, 80)
   }
 
   func testJitterBufferOrdersFramesAndStopsCleanly() throws {

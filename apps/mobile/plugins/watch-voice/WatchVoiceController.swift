@@ -66,23 +66,22 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         WKInterfaceDevice.current().play(.click)
       }
     }
-    audioEngine.onPlaybackProgress = { [weak self] itemId, playedMs, nextLevel, finished in
+    audioEngine.onPlaybackProgress = { [weak self] callId, generation, itemId, playedMs, nextLevel, finished in
       Task { @MainActor in
-        guard let self else { return }
+        guard let self, self.core.state.callId == callId,
+              self.core.shouldAcceptDownlink(generation: generation) else { return }
         let actions = self.core.handlePlaybackProgress(itemId: itemId, playedMs: playedMs, finished: finished)
         self.level = self.core.state.emitLiveLevels ? nextLevel : 0
         self.syncState(actions)
-        if let callId = self.core.state.callId {
-          self.sendCommand([
-            "type": "playback_progress",
-            "callId": callId,
-            "itemId": itemId,
-            "playbackGeneration": Int(self.core.state.playbackGeneration),
-            "playedMs": playedMs,
-            "level": self.core.state.emitLiveLevels ? nextLevel : 0,
-            "finished": finished,
-          ])
-        }
+        self.sendCommand([
+          "type": "playback_progress",
+          "callId": callId,
+          "itemId": itemId,
+          "playbackGeneration": Int(generation),
+          "playedMs": playedMs,
+          "level": self.core.state.emitLiveLevels ? nextLevel : 0,
+          "finished": finished,
+        ])
       }
     }
     audioEngine.onAudioError = { [weak self] _ in
@@ -261,13 +260,14 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     for action in actions {
       switch action {
       case .startCapture:
-        audioEngine.start(codec: negotiatedCodec, inputGeneration: inputGeneration)
+        guard let callId = core.state.callId else { continue }
+        audioEngine.start(callId: callId, codec: negotiatedCodec, inputGeneration: inputGeneration, playbackGeneration: core.state.playbackGeneration)
       case .stopCapture:
-        audioEngine.stop()
+        audioEngine.stop(preservingInterruption: core.state.audioInterrupted)
       case .setCaptureMuted(let muted):
         audioEngine.setMuted(muted)
       case .stopPlayback:
-        _ = audioEngine.stopPlayback(nextGeneration: core.state.playbackGeneration)
+        audioEngine.stopPlayback(nextGeneration: core.state.playbackGeneration)
       case .sendInterrupt(let callId, let gen, let itemId, let playedMs):
         var cmd: [String: Any] = [
           "type": "interrupt",
@@ -312,7 +312,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     switch type {
     case "snapshot":
       if let reason = payload["reason"] as? String { unavailableReason = reason }
-      if let selectedId = payload["selectedCompanionId"] as? String { selectedCompanionId = selectedId }
+      selectedCompanionId = (payload["selectedCompanionId"] as? String) ?? ""
       if let rawList = payload["companions"] as? [[String: Any]] {
         companions = rawList.compactMap { row in
           guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
@@ -331,6 +331,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       }
       if let call = payload["call"] as? [String: Any] {
         applyPhoneCallDictionary(call)
+      } else {
+        let actions = core.applyEmptyPhoneSnapshot()
+        if !actions.isEmpty {
+          level = 0
+          liveDraft = ""
+          syncState(actions)
+        }
       }
     case "call_state":
       if let call = payload["call"] as? [String: Any] {
@@ -349,8 +356,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         }
       }
     case "stop_playback":
-      let gen = UInt32((payload["playbackGeneration"] as? Int) ?? Int(core.state.playbackGeneration &+ 1))
-      _ = audioEngine.stopPlayback(nextGeneration: gen)
+      guard let callId = core.state.callId, payload["callId"] as? String == callId,
+            let rawGeneration = payload["playbackGeneration"] as? Int,
+            let gen = UInt32(exactly: rawGeneration), gen > core.state.playbackGeneration else { return }
       let actions = core.applyPhoneCallState(
         callId: core.state.callId,
         phase: core.state.phase == .speaking || core.state.phase == .preparing ? .listening : core.state.phase,
@@ -375,6 +383,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     let callId = call["callId"] as? String
     let rawPhase = (call["phase"] as? String) ?? "idle"
     let phase = CindyWatchVoicePhase(rawValue: rawPhase) ?? .idle
+    let audioMode = (call["audioMode"] as? String).flatMap(CindyWatchAudioMode.init(rawValue:)) ?? .phoneAudio
     let muted = (call["muted"] as? Bool) ?? false
     let playbackGen = UInt32((call["playbackGeneration"] as? Int) ?? 0)
     let inputGen = UInt32((call["inputGeneration"] as? Int) ?? 0)
@@ -392,7 +401,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       phase: phase,
       muted: muted,
       playbackGeneration: playbackGen,
-      error: error
+      error: error,
+      audioMode: audioMode
     )
     syncState(actions)
   }
