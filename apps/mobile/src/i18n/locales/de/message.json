@@ -133,6 +133,10 @@
     "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
   },
   "renderer": {
+    "turnChanges": {
+      "title": "{{count}} Dateien geändert",
+      "partial": "Es werden nur exakt erfasste Änderungen angezeigt"
+    },
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
     "sourceLocalAppId": "App-ID: {{id}}",
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",

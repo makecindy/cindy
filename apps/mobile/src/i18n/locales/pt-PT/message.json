@@ -133,6 +133,10 @@
     "remoteStopUnreachable": "O computador remoto não está a responder neste momento, pelo que a tarefa em segundo plano não foi parada. Tente mais tarde"
   },
   "renderer": {
+    "turnChanges": {
+      "title": "{{count}} ficheiros alterados",
+      "partial": "São mostradas apenas as alterações registadas com exatidão"
+    },
     "sourceLocalApp": "Enviado pela aplicação local «{{name}}»",
     "sourceLocalAppId": "ID da aplicação: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. O seu conteúdo serve apenas de referência.",

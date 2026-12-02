@@ -133,6 +133,10 @@
     "remoteStopUnreachable": "Komputer jarak jauh tidak merespons saat ini, jadi tugas latar belakang tidak dihentikan. Coba lagi nanti"
   },
   "renderer": {
+    "turnChanges": {
+      "title": "Berkas yang diubah ({{count}})",
+      "partial": "Hanya perubahan yang tercatat secara tepat yang ditampilkan"
+    },
     "sourceLocalApp": "Dikirim oleh aplikasi lokal “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
     "failedSamplingAttempt": "Balasan ini belum selesai. Isinya hanya untuk referensi.",

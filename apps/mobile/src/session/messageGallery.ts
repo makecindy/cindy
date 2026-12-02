@@ -195,8 +195,9 @@ export function collectMobileMessageGalleryImages(
       case 'fork_origin':
         // fork 来源标记只含导航 UI,no-op。
         break;
+      case 'turn_changes':
       case 'bot_started_tasks':
-        // 伙伴开启任务卡只含任务跳转胶囊,无相册图片,no-op。
+        // 文件变更摘要和伙伴开启任务卡不含相册图片。
         break;
       case 'pending_send':
         item.thumbs.forEach((thumb, slot) => {

@@ -133,6 +133,10 @@
     "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
   },
   "renderer": {
+    "turnChanges": {
+      "title": "已更改 {{count}} 个文件",
+      "partial": "仅显示已精确记录的变更"
+    },
     "sourceLocalApp": "由本机应用「{{name}}」发送",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",

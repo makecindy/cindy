@@ -133,6 +133,10 @@
     "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
   },
   "renderer": {
+    "turnChanges": {
+      "title": "Changed files ({{count}})",
+      "partial": "Only the changes captured exactly are shown"
+    },
     "sourceLocalApp": "Sent by local app “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
