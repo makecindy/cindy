@@ -1194,4 +1194,63 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       await h.host.dispose();
     }
   });
+
+  // 回归：内存危险水位回收在异步探测与进程关闭完成前必须保留批次占位，且冷却从关闭完成起算，
+  // 防止慢探测或慢关闭导致两批重叠或缩短留给 OS 回收 RSS 的冷却窗口。
+  it('holds the memory-pressure batch slot until probe and close complete, then starts cooldown', async () => {
+    const h = await createHarness({
+      idleMinutes: 30,
+      readMemory: () => ({ totalBytes: 16 * GIB, availableBytes: 1.0 * GIB }),
+      policy: {
+        maxIdleResident: 0,
+        memoryPressureEnabled: true,
+        memoryPressureMinIdleMs: 5 * 60_000,
+        memoryPressureEvictBatch: 1,
+        memoryPressureCooldownMs: 15_000,
+      },
+    });
+    let releaseClose!: () => void;
+    let resolveProbe!: (busy: boolean) => void;
+    try {
+      const r1 = await h.openRun(1); clock += 1_000;
+      const r2 = await h.openRun(2);
+      const closeStarted = whenStarted();
+      r1.controlled.setBusy({ liveBackground: () => new Promise<boolean>(resolve => { resolveProbe = resolve; }) });
+      r1.controlled.handle.close = async () => {
+        closeStarted.resolve();
+        await new Promise<void>(resolve => { releaseClose = resolve; });
+      };
+
+      // 触发第一批（r1 开始异步探测）；10 秒内探测尚未返回，第二批（r2）不得重叠启动。
+      await h.advanceAndSweep(6 * 60_000);
+      await h.advanceAndSweep(10_000);
+      expect(h.host.runCount()).toBe(2);
+      expect(h.closedRowOf(r2.id)).toBeUndefined();
+
+      // 探测返回空闲后进入慢 close；再过 20 秒（已超 15 秒冷却）仍在关闭中，第二批仍被占位阻挡。
+      resolveProbe(false);
+      await closeStarted.promise;
+      await h.advanceAndSweep(20_000);
+      expect(h.closedRowOf(r1.id)).toBeUndefined();
+      expect(h.closedRowOf(r2.id)).toBeUndefined();
+
+      // r1 实际关闭完成，此时才开始计算 15 秒冷却；10 秒后仍处于冷却期内，r2 不被收回。
+      releaseClose();
+      await settle();
+      await h.pollAll();
+      expect(h.closedRowOf(r1.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+      await h.advanceAndSweep(10_000);
+      expect(h.host.runCount()).toBe(1);
+      expect(h.closedRowOf(r2.id)).toBeUndefined();
+
+      // 距 r1 关闭完成满 15 秒冷却后，才温和收回第二批 r2。
+      await h.advanceAndSweep(5_000);
+      expect(h.host.runCount()).toBe(0);
+      expect(h.closedRowOf(r2.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+    } finally {
+      resolveProbe?.(true);
+      releaseClose?.();
+      await h.host.dispose();
+    }
+  });
 });

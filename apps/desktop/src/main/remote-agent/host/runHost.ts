@@ -906,6 +906,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   });
   /** 正在做异步后台工作探测（hasLiveBackgroundWork）的冷进程，避免跨巡检重复触发或超量驱逐。 */
   const probingReclaimRuns = new WeakSet<Run>();
+  /** 内存危险水位当前在途批次（含异步探测与异步关闭）；批次全部落定前不启动下一批，关闭完成后才起算冷却。 */
+  const memoryReclaimInFlight = new Set<Run>();
   let lruPressureActive = false;
   let memoryPressureActive = false;
   let lastMemoryReclaimAt = -Infinity;
@@ -1404,6 +1406,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (runs.size === 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
+      memoryReclaimInFlight.clear();
     }
     if (sweepTimer && runs.size === 0 && uploads.size === 0 && pendingStandbyCompletions.size === 0) {
       clearInterval(sweepTimer);
@@ -1449,6 +1452,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     minIdleMs: number,
     t: number,
     meta: Record<string, unknown>,
+    onSettled?: (reclaimed: boolean) => void,
   ): boolean {
     if (probingReclaimRuns.has(run)) return false;
     const finishGentle = (checkAt: number) => {
@@ -1460,7 +1464,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       });
       // 复用既有的无感收回通道：控制端保留本机任务状态，下次发消息按原 nativeId 无缝重连。
       run.idleReclaimed = true;
-      void finishRun(run, 'ended', 'navigation');
+      void finishRun(run, 'ended', 'navigation').finally(() => onSettled?.(true));
     };
     if (typeof run.handle?.hasLiveBackgroundWork === 'function') {
       const handle = run.handle;
@@ -1470,21 +1474,35 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .catch(() => true)
         .then((liveWork) => {
           probingReclaimRuns.delete(run);
-          if (disposed || run.closedAt !== undefined || run.closing || run.handle !== handle) return;
+          if (disposed || run.closedAt !== undefined || run.closing || run.handle !== handle) {
+            onSettled?.(false);
+            return;
+          }
           const checkAt = now();
           if (liveWork) {
             run.activeAt = checkAt;
+            onSettled?.(false);
             return;
           }
           let currentReclaimMs = 0;
           try {
             currentReclaimMs = idleReclaimMinutes() * 60_000;
           } catch {
+            onSettled?.(false);
             return;
           }
-          if (currentReclaimMs <= 0) return;
-          if (busyForReclaim(run) || run.asyncQuestionPendingAt !== undefined || !canResumeRunAfterReclaim(run)) return;
-          if (checkAt - run.activeAt < minIdleMs) return;
+          if (currentReclaimMs <= 0) {
+            onSettled?.(false);
+            return;
+          }
+          if (busyForReclaim(run) || run.asyncQuestionPendingAt !== undefined || !canResumeRunAfterReclaim(run)) {
+            onSettled?.(false);
+            return;
+          }
+          if (checkAt - run.activeAt < minIdleMs) {
+            onSettled?.(false);
+            return;
+          }
           finishGentle(checkAt);
         });
       return true;
@@ -1595,22 +1613,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (
               memoryPressureActive
               && pressureEligible.length > 0
+              && memoryReclaimInFlight.size === 0
               && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs
             ) {
               let taken = 0;
               for (const run of pressureEligible) {
                 if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
+                memoryReclaimInFlight.add(run);
                 if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
                   availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
                   totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
                   enterMiB: Math.round(enterBytes / (1024 * 1024)),
                   exitMiB: Math.round(exitBytes / (1024 * 1024)),
-                })) continue;
+                }, (reclaimed) => {
+                  memoryReclaimInFlight.delete(run);
+                  // 冷却从进程实际关闭完成起算，给操作系统留足归还 RSS 的窗口并防止两批重叠。
+                  if (reclaimed) lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                })) {
+                  memoryReclaimInFlight.delete(run);
+                  continue;
+                }
                 evicted.add(run);
                 idleLocalCount -= 1;
                 taken += 1;
               }
-              if (taken > 0) lastMemoryReclaimAt = t;
             }
           }
         }
@@ -5046,6 +5072,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (sweepTimer) clearInterval(sweepTimer);
       sweepTimer = null;
       disposed = true;
+      memoryReclaimInFlight.clear();
       memorySampler.dispose();
       sharedImageJobs.dispose();
       pendingStandbyCompletions.clear();
