@@ -3046,7 +3046,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           // 供应商路由下的模型在面板里是普通模型行：选中后只补记这条路由，不动刚选的模型、思考深度与 Fast(SSH 不合并跨机供应商路由)。
           ...(effectiveRemoteHostId ? {} : {
-            onAttach: (selection: ModelGroupSelection) => patchDraft({ modelGroup: selection, sourcePinned: false }),
+            onAttach: (selection: ModelGroupSelection, taskEffort?: string) => {
+              patchDraft({ modelGroup: selection, sourcePinned: false });
+              if (taskEffort) setRouteTaskEffort({ key: `${selection.deviceId ?? ''}\n${selection.id}`, effort: taskEffort });
+            },
           }),
           // 这份草稿是在某一家自己那一格里选的：面板不再把它算进合并后的供应商。
           memberPinned: draft.sourcePinned,
@@ -6022,8 +6025,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 // 选中的来源支持才生效(主进程核对)。
                 context: {
                   hasImages: !!files?.some((file) => file.category === 'image'),
-                  effort: routeTaskEffortAtSend || activePluginEngine?.effort || sendBaseRoute.submittedEffort || undefined,
-                  ...(routeTaskEffortAtSend || (pluginSourceRoute && activePluginEngine?.effort) ? { taskEffort: true as const } : {}),
+                  effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
+                  ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
                   ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                 },
               })

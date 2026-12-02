@@ -251,6 +251,14 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   }),
 }));
 
+const remoteCatalogs = vi.hoisted(() => new Map<string, { providers: unknown[]; loading: boolean; error: null }>());
+vi.mock('@/hooks/useDevicesProviders', () => ({
+  useDevicesProviders: (keys: readonly string[]) => new Map(keys.flatMap((key) => {
+    const catalog = remoteCatalogs.get(key);
+    return catalog ? [[key, catalog] as const] : [];
+  })),
+}));
+
 // selectVisibleModels 只喂 trigger 的 currentModel(分组列表另有来源),既有用例一律按
 // 空清单跑 —— trigger 显示占位符。pill 形态的用例需要一个**真实模型名 + 档位**才能验,
 // 故走 hoisted ref 逐用例开洞,默认值不动,既有用例行为逐字节不变。
@@ -283,6 +291,7 @@ import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/Model
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
 
 beforeEach(() => {
+  remoteCatalogs.clear();
   requestProviderModelsAutoRefresh.mockClear();
   floatingUiMocks.autoUpdate.mockClear();
   floatingUiMocks.flip.mockClear();
@@ -1622,7 +1631,7 @@ describe('saved user routes', () => {
   // - 现有覆盖缺口：此前 pendingSwitch 用例仅测收起态文案，未测展开态待用内置路由行调档及草稿插件引擎快捷调档。
   // - 最小失败输入：Codex 任务待切到 Anthropic 合并路由（deferredEffort:'high'）；草稿合并插件引擎从触发器调档。
   // - tier：unit（jsdom）。
-  it('uses deferred effort for pending cross-engine built-in source routes and keeps draft plugin source route attached on trigger effort edit', async () => {
+  it.each([false, true])('uses the pending route catalog (remote=%s) and preserves explicit draft plugin effort', async (remoteMember) => {
     const codexProvider = {
       id: 'openai',
       name: 'OpenAI',
@@ -1642,12 +1651,15 @@ describe('saved user routes', () => {
       agents: ['claude-code'],
       auth: { method: 'oauth' },
       connected: true,
+      remoteInvocationEnabled: true,
       routing: { 'claude-code': {} },
       models: {
         'claude-code': [{ id: 'claude-opus-5', name: 'Claude Opus 5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' }],
       },
     } as unknown as ProviderView;
-    providersRef.providers = [codexProvider, anthropicProvider];
+    providersRef.providers = remoteMember ? [codexProvider] : [codexProvider, anthropicProvider];
+    const memberLocation = remoteMember ? { agentDeviceId: 'route-member-device' } : {};
+    if (remoteMember) remoteCatalogs.set('route-member-device', { providers: [anthropicProvider], loading: false, error: null });
     const onEffortChange = vi.fn(async () => true);
     const selection = { type: 'route' as const, id: 'src:anthropic-opus' };
     const cfg = {
@@ -1656,14 +1668,14 @@ describe('saved user routes', () => {
         name: 'Anthropic',
         strategy: 'expiring' as const,
         auto: true as const,
-        sources: [{ providerId: 'anthropic' }],
+        sources: [{ providerId: 'anthropic', ...memberLocation }],
       }],
       routes: [{
         id: selection.id,
         name: 'Claude Opus 5',
         strategy: 'expiring' as const,
         parent: { id: 'auto:anthropic', name: 'Anthropic' },
-        candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }],
+        candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5', ...memberLocation }],
       }],
     };
     const pendingView = renderSelector({
@@ -1693,7 +1705,7 @@ describe('saved user routes', () => {
           isSourceRoute: true,
           autoSwitch: true,
           pendingSwitch: true,
-          deferredEffort: 'high',
+          ...(remoteMember ? {} : { deferredEffort: 'high' }),
         },
         onSelect: vi.fn(),
         onPickMerged: vi.fn(),
@@ -1701,6 +1713,16 @@ describe('saved user routes', () => {
     });
     const pendingTrigger = screen.getByRole('button', { name: /Claude Opus 5/ });
     expect(pendingTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
+    if (remoteMember) {
+      const remoteEffortButton = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(remoteEffortButton).toBeTruthy();
+      await act(async () => fireEvent.click(remoteEffortButton!));
+      const remoteSlider = await screen.findByRole('slider');
+      expect(remoteSlider.getAttribute('aria-valuenow')).toBe('1');
+      await act(async () => fireEvent.keyDown(remoteSlider, { key: 'ArrowRight' }));
+      expect(onEffortChange).toHaveBeenCalledWith('high');
+      return;
+    }
     await act(async () => {
       fireEvent.click(pendingTrigger);
     });
@@ -1799,6 +1821,6 @@ describe('saved user routes', () => {
       modelId: 'gemini-4-neon',
       effort: 'high',
     });
-    expect(onAttach).toHaveBeenCalledWith(draftRouteSelection);
+    expect(onAttach).toHaveBeenCalledWith(draftRouteSelection, 'high');
   });
 });

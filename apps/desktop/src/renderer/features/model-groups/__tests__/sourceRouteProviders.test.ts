@@ -844,6 +844,12 @@ describe('modelSelectorSmartRouting', () => {
     expect(merged.mergedOf(providerId, 'gemini-4-neon', 'mac-studio')).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
     expect(merged.mergedOf(providerId, 'gemini-4-neon', 'mac-off')).toBeNull();
     expect(merged.mergedOf(providerId, 'only-direct', null)).toBeNull();
+    const overlap = withSourceRoutePluginEngines([remoteEngine, localEngine, offEngine], {
+      ...cfg,
+      sourceRoutes: [...cfg.sourceRoutes!, { ...cfg.sourceRoutes![0], id: 'manual:agy', auto: undefined }],
+      routes: [...cfg.routes, { ...cfg.routes[0], id: 'src:manual-agy', parent: { id: 'manual:agy', name: 'Antigravity' } }],
+    });
+    expect(overlap.mergedOf(providerId, 'gemini-4-neon')).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
 
     // 去虚拟化落盘：尽管首位候选是远端成员，仍优先保存真实本地成员身份，绝不把 sroute: 写进收藏。
     expect(resolveStoredPluginEngineIdentity(merged, 'sroute:auto:antigravity', 'gemini-4-neon')).toEqual({

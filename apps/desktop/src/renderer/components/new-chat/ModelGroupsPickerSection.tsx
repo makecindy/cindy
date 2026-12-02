@@ -62,7 +62,7 @@ export interface ModelGroupsPickerProps {
    * 新任务草稿才传：选了供应商路由下的一个模型后，只记下「这次由这条路由决定用哪个成员」，不动刚选好的模型、
    * 思考深度与 Fast。传了它，面板就把供应商路由当成普通供应商列出来(sourceRouteProviders.ts)。
    */
-  onAttach?(selection: ModelGroupSelection): void;
+  onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
   /**
    * 进行中的任务才传(与 onAttach 二选一)：面板同样把供应商路由当成普通供应商列出来，但选中其中一个模型时不先换到某个成员，
    * 而是交给这里——按路由在任务所在的位置挑成员再换，带上用户在那一行选的思考深度与 Fast。

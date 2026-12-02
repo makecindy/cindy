@@ -5460,6 +5460,22 @@ export function ModelSelector({
     activeRouteBadgeName,
     shownModelGroupRow,
   } = triggerRouting;
+  const pendingMergedRoute = modelGroups?.managedMeta?.pendingSwitch && modelGroups.managedMeta.isSourceRoute
+    ? modelGroups.config.routes.find((route) => route.id === modelGroups.managedMeta?.selection.id)
+    : undefined;
+  const routeCatalogHostId = remoteAgent?.catalogHostDeviceId ?? remoteAgent?.homeDeviceId ?? deviceId;
+  const pendingRouteCatalogKeys = [...new Set((pendingMergedRoute?.candidates ?? []).flatMap((candidate) => {
+    if (candidate.off || candidate.agentKind === 'acp' || !candidate.agentDeviceId) return [];
+    const key = modelCatalogKey(candidate.agentDeviceId, routeCatalogHostId);
+    return key ? [key] : [];
+  }))];
+  const pendingRouteCatalogs = useDevicesProviders(pendingRouteCatalogKeys, { retainDisplaySnapshot: true });
+  const pendingRouteProvidersAt = (candidateDeviceId?: string) => {
+    if (!candidateDeviceId) return providers;
+    const key = modelCatalogKey(candidateDeviceId, routeCatalogHostId);
+    const catalog = key ? pendingRouteCatalogs.get(key) : undefined;
+    return catalog ? remoteAgentProviders(catalog.providers) : [];
+  };
   // 自定义智能路由持续托管且已落地到具体模型（非待切换态）时，在收起态路由名后以半角括号显示极简模型短名，
   // 并在收起态与菜单内都按当前实际运行模型的真实思考强度展示与调节（2026-12-02 用户裁决）。
   const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
@@ -5815,15 +5831,12 @@ export function ModelSelector({
       // 调档直写待用路由的 deferredEffort，不碰旧运行模型。
       if (modelGroups?.managedMeta?.pendingSwitch && modelGroups.managedMeta.isSourceRoute) {
         if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
-        const pendingRoute = modelGroups.config.routes.find(
-          (item) => item.id === modelGroups.managedMeta?.selection.id,
-        );
-        const uniform = pendingRoute ? modelGroupUniformEffort(pendingRoute) : null;
+        const uniform = pendingMergedRoute ? modelGroupUniformEffort(pendingMergedRoute) : null;
         let resolvedEfforts: readonly Effort[] = [];
         let resolvedDefault: Effort | null = null;
         let resolvedCatalogModel: CatalogModel | null = null;
         let resolvedLabelOf = routeLabelOf;
-        for (const candidate of pendingRoute?.candidates ?? []) {
+        for (const candidate of pendingMergedRoute?.candidates ?? []) {
           if (candidate.off) continue;
           if (candidate.agentKind === 'acp') {
             const candidateEngine = pluginEngines?.engines.find((item) =>
@@ -5840,7 +5853,7 @@ export function ModelSelector({
             }
           } else {
             const candidateAgent: AgentKind = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
-            const candidateProvider = providers.find((item) => item.id === candidate.providerId);
+            const candidateProvider = pendingRouteProvidersAt(candidate.agentDeviceId).find((item) => item.id === candidate.providerId);
             const candidateModel = candidateProvider ? getModel(candidateProvider, candidate.model, candidateAgent) : undefined;
             if (candidateModel?.efforts && candidateModel.efforts.length >= 2) {
               resolvedEfforts = candidateModel.efforts;
@@ -6011,7 +6024,7 @@ export function ModelSelector({
           });
           // 草稿选着合并插件引擎路由时，在胶囊右侧快捷调档必须保持路由附挂，不能退回单成员。
           return activeSourceRouteName && effectiveTriggerModelGroup && modelGroups?.onAttach
-            ? applyDraftSourceRouteAttach(applied, effectiveTriggerModelGroup.id, modelGroups.onAttach)
+            ? applyDraftSourceRouteAttach(applied, effectiveTriggerModelGroup.id, modelGroups.onAttach, value)
             : applied;
         },
         speed: null,
@@ -6298,14 +6311,11 @@ export function ModelSelector({
             if (!modelGroups?.managedMeta?.pendingSwitch || !modelGroups.managedMeta.isSourceRoute) {
               return <ModelGroupIcon size={14} />;
             }
-            const pendingRoute = modelGroups.config.routes.find(
-              (item) => item.id === modelGroups.managedMeta?.selection.id,
-            );
             const iconColor = isCreateAgentVariant
               ? 'text-[var(--create-agent-control-icon)]'
               : 'text-[var(--model-trigger-text)]';
             const iconSize = isCreateAgentVariant ? 12 : dense ? 12.3 : 13;
-            for (const candidate of pendingRoute?.candidates ?? []) {
+            for (const candidate of pendingMergedRoute?.candidates ?? []) {
               if (candidate.off) continue;
               if (candidate.agentKind === 'acp') {
                 const candidateEngine = pluginEngines?.engines.find((item) =>
@@ -6321,7 +6331,7 @@ export function ModelSelector({
                 );
               }
               const candidateAgent: AgentKind = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
-              const candidateProvider = providers.find((item) => item.id === candidate.providerId);
+              const candidateProvider = pendingRouteProvidersAt(candidate.agentDeviceId).find((item) => item.id === candidate.providerId);
               if (!candidateProvider) continue;
               const candidateModel = getModel(candidateProvider, candidate.model, candidateAgent);
               return (

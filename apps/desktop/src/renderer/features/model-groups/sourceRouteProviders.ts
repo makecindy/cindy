@@ -367,7 +367,6 @@ export function withSourceRoutePluginEngines(
   const hits = new Map<string, SourceRouteHit>();
   const byRoute = new Map<string, string>();
   const routeRepModel = new Map<string, string>();
-  const memberOf = new Map<string, string>();
   const candidateRepModel = new Map<string, { routeProviderId: string; modelId: string }>();
   const shortNames = new Map<string, string>();
   const virtual: PluginEngineChoice[] = [];
@@ -431,7 +430,9 @@ export function withSourceRoutePluginEngines(
       routeRepModel.set(child.id, repModelId);
       for (const candidate of child.candidates) {
         if (candidate.off || candidate.agentKind !== 'acp') continue;
-        const key = `${memberKey(candidate.agentDeviceId, candidate.providerId)}\u0000${candidate.model}`;
+        const identity = memberKey(candidate.agentDeviceId, candidate.providerId);
+        if (!seenMembers.has(identity)) continue;
+        const key = `${identity}\u0000${candidate.model}`;
         if (!candidateRepModel.has(key)) {
           candidateRepModel.set(key, { routeProviderId: id, modelId: repModelId });
         }
@@ -464,7 +465,6 @@ export function withSourceRoutePluginEngines(
       hidden: undefined,
       suspended: undefined,
     });
-    for (const member of members) memberOf.set(memberKey(member.deviceId, member.providerId), id);
   }
   if (virtual.length === 0) return none;
   return {
@@ -473,12 +473,8 @@ export function withSourceRoutePluginEngines(
     shownAs: (_providerId, activeRouteId) => (activeRouteId ? byRoute.get(activeRouteId) ?? null : null),
     shownModelId: (activeRouteId) => (activeRouteId ? routeRepModel.get(activeRouteId) ?? null : null),
     mergedOf: (providerId, modelId, deviceId) => {
-      const merged = memberOf.get(memberKey(deviceId, providerId));
-      if (!merged) return null;
       const mapped = candidateRepModel.get(`${memberKey(deviceId, providerId)}\u0000${modelId}`);
-      return mapped?.routeProviderId === merged
-        ? { providerId: merged, modelId: mapped.modelId }
-        : null;
+      return mapped ? { providerId: mapped.routeProviderId, modelId: mapped.modelId } : null;
     },
     shortName: (providerId) => shortNames.get(providerId) ?? null,
   };

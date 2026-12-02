@@ -290,10 +290,14 @@ export function buildMergedPickContext(
 export function applyDraftSourceRouteAttach<T extends void | boolean | Promise<void | boolean>>(
   applied: T,
   routeId: string,
-  onAttach?: (selection: ModelGroupSelection) => void,
+  onAttach?: ModelGroupsPickerProps['onAttach'],
+  taskEffort?: string,
 ): T {
   const attach = (ok: void | boolean) => {
-    if (ok !== false) onAttach?.({ type: 'route', id: routeId });
+    if (ok === false || !onAttach) return;
+    const selection = { type: 'route' as const, id: routeId };
+    if (taskEffort) onAttach(selection, taskEffort);
+    else onAttach(selection);
   };
   if (applied instanceof Promise) void applied.then(attach);
   else attach(applied);
@@ -648,7 +652,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         modelId: hit.candidate.model,
         ...(hit.candidate.agentDeviceId ? { deviceId: hit.candidate.agentDeviceId } : { deviceId: undefined }),
       });
-      return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
+      return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute, selection.effort);
     };
     return {
       ...pluginEngines,
