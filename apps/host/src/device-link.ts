@@ -58,6 +58,7 @@ import { withoutPhaseOneUsagePushes } from './agent/usage-push-channels.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { TASK_TAG_CHANNEL } from '../../desktop/src/main/localDb/ipc/taskTagService.js';
@@ -1544,8 +1545,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const raw = await call('/api/runtime/sessions', { options });
     if (Array.isArray(raw)) return attachActivityToRows(raw);
     if (raw && typeof raw === 'object' && Array.isArray((raw as { sessions?: unknown }).sessions)) {
-      const snapshot = raw as { format?: unknown; sessions: unknown[] };
-      return { ...snapshot, sessions: attachActivityToRows(snapshot.sessions) };
+      const snapshot = raw as { format?: unknown; sessions: Array<Record<string, unknown>> };
+      const caller = readDeviceLinkModelSelectionOrigin() === 'owner' ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
+      const sessions = await attachRemoteWorkerModelIdentities(snapshot.sessions, options, caller);
+      assertCurrent();
+      return { ...snapshot, sessions: attachActivityToRows(sessions) };
     }
     return raw;
   });

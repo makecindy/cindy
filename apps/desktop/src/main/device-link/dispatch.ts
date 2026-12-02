@@ -1,4 +1,5 @@
 import {
+  orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
   TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
 } from '@cindy/device-link';
@@ -1249,12 +1250,16 @@ function projectInvokeResultForTunnel(
     ))) {
     const complete = !Array.isArray(result);
     const rows = Array.isArray(result) ? result : (result as { sessions: unknown[] }).sessions;
+    const workerModelIds = new Set(sameAccountController ? orcaWorkerModelSessionIds(options) : []);
     const projected = rows.map((item: unknown) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
       const row = item as Record<string, unknown>;
+      const workerModelIdentity = typeof row.sessionId === 'string' && workerModelIds.has(row.sessionId)
+        ? readOrcaWorkerModelIdentity(row.workerModelIdentity) : undefined;
       return {
         sessionId: row.sessionId,
         isTurnRunning: row.isTurnRunning,
+        ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
         ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'

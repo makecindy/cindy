@@ -50,6 +50,7 @@ const h = vi.hoisted(() => ({
   }>(),
   inputFocus: vi.fn(),
   inputBlur: vi.fn(),
+  keyboardDismiss: vi.fn(),
   inputFocused: false,
   keyboardVisible: false,
   inputs: {} as Record<string, any>,
@@ -190,7 +191,7 @@ vi.mock('react-native', () => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
     BackHandler: { addEventListener: (_event: string, fn: () => boolean) => { h.hardwareBack = fn; return { remove() {} }; } },
-    Keyboard: { dismiss: () => {}, isVisible: () => h.keyboardVisible },
+    Keyboard: { dismiss: h.keyboardDismiss, isVisible: () => h.keyboardVisible },
     AccessibilityInfo: {
       isScreenReaderEnabled: () => Promise.resolve(h.screenReader),
       addEventListener: (_event: string, listener: (enabled: boolean) => void) => {
@@ -2460,18 +2461,31 @@ describe('group attachments', () => {
     await focusComposer();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
     expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
-    // Sending waits for the upload and carries it.
+    // Sending dismisses the keyboard immediately while waiting for the upload, keeps the upload tray visible, then folds once sent.
     const photo = uploaded('att-1', 'a.jpg');
-    h.local.wait.mockImplementationOnce(async () => { await finishUpload(photo); return { failedCount: 0 }; });
+    let finishPendingUpload!: () => void;
+    h.local.wait.mockImplementationOnce(() => new Promise<{ failedCount: number }>((resolve) => {
+      finishPendingUpload = () => {
+        void finishUpload(photo).then(() => resolve({ failedCount: 0 }));
+      };
+    }));
     await act(async () => { h.row.onChangeText('看看这张'); });
-    await click('botGroup.composer.send');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    let sendPromise!: Promise<void>;
+    await act(async () => {
+      sendPromise = Promise.resolve((byId('botGroup.composer.send') as HTMLButtonElement).click());
+    });
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+    expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
+    await act(async () => { finishPendingUpload(); await sendPromise; });
     expect(h.chat.act).toHaveBeenLastCalledWith('send', {
       text: '看看这张', mentions: { all: false, botIds: [] }, clientId: 'uuid-1', attachments: [photo],
     });
     // Sent attachments leave the tray and are not reclaimed by the phone (the computer took them).
     expect(byId('botGroup.attachmentTray')).toBeNull();
-    // A delivered message folds the composer and keyboard away; a failed one keeps them (below).
-    expect(h.inputBlur).toHaveBeenCalled();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
     expect(h.local.release).toHaveBeenCalledWith(['att-1']);
     expect(h.discarded).toEqual([]);
@@ -2488,16 +2502,24 @@ describe('group attachments', () => {
     expect(byId('tray.attachment.att-2')).not.toBeNull();
     // With only an attachment the button sends, even while a round runs.
     expect(byId('botGroup.composer.stop')).toBeNull();
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
     h.chat.act.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: '', clientId: 'uuid-1', attachments: [file] }));
     expect(h.chat.act.mock.calls.at(-1)?.[1].alsoSendToMain).toBe(topic ? true : undefined);
     expect(h.alert).toHaveBeenCalledWith('groupChat.composer.sendFailed');
+    // Tapping send dismisses the keyboard immediately; the failed attachment stays on the collapsed badge and expands when refocused.
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentTray')).toBeNull();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     expect(byId('tray.attachment.att-2')).not.toBeNull();
-    // The retry is the same message.
     await act(async () => h.row.onBlur());
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    // The retry is the same message.
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1', attachments: [file] }));
     expect(byId('tray.attachment.att-2')).toBeNull();
@@ -2515,6 +2537,9 @@ describe('group attachments', () => {
     await click('botGroup.composer.send');
     expect(h.chat.act).not.toHaveBeenCalled();
     expect(h.row.value).toBe('配图');
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     await click('tray.attachment.att-3');
     expect(h.discarded).toEqual([photo]);
     expect(byId('botGroup.attachmentTray')).toBeNull();
