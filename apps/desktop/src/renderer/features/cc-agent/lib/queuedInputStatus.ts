@@ -10,6 +10,9 @@
  * - `queuedCount` 队列里还没派发的条数。
  * - `queuePaused` 用户按过 Stop、队列被暂停 —— 那是有意搁置，不是「还在等」。
  *   状态可以解释，不需要额外的等待提示。
+ *
+ * 同一底部状态栏的另一条判定 `resolveComposerBackgroundWork`：回合已结束、任务还在后台
+ * 工作时状态栏切到后台模式。
  */
 
 /** 队列中是否有输入，且队列和任务执行均未暂停。 */
@@ -50,5 +53,45 @@ export function resolveComposerRuntimeStatus(input: ComposerRuntimeInput) {
   return {
     queuedWaiting,
     visible: !input.pendingPlanReview && (runtimeActive || queuedWaiting),
+  };
+}
+
+type ComposerBackgroundWorkInput = {
+  hasSession: boolean;
+  /** 回合在跑或仍在流式输出：列表与状态栏本来就显示运行中，后台模式让位。 */
+  foregroundRunning: boolean;
+  /** 后台子 agent 仍在调模型，或插件引擎回答完仍在回合外工作。 */
+  modelActive: boolean;
+  /** 本机 Claude Code 仍在运行的后台 Bash 任务数(含长驻服务)。 */
+  bashTaskCount: number;
+  pluginEngine: boolean;
+  /** Agent 在另一台电脑上运行、文件与命令经 cindy_exec 留在本机执行的任务。 */
+  agentOnAnotherComputer: boolean;
+  /** main 广播的「回合已结束但后台命令仍在工作」。 */
+  commandWorkActive: boolean;
+};
+
+/**
+ * 底部状态栏的后台模式：回合已结束，任务还在后台工作。
+ *
+ * Agent 在另一台电脑上运行时，run_in_background 的 Bash 经 cindy_exec 在本机执行，工具调用立即返回、
+ * 没有本机任务事件；命令跑完执行器会唤醒会话续跑。这段时间只有 main 按执行器上报广播的
+ * `commandWorkActive`，状态栏写「正在后台继续工作」，不让会话看起来已经空闲。
+ * 本机任务的 `commandWorkActive` 是本机 Claude Code 后台 Bash 的另一份投影，已由 `bashTaskCount`
+ * 表达，这里不再计入，本机行为不变。
+ */
+export function resolveComposerBackgroundWork(input: ComposerBackgroundWorkInput) {
+  const executorWork = input.agentOnAnotherComputer && input.commandWorkActive;
+  const active = input.hasSession
+    && !input.foregroundRunning
+    && (input.modelActive || input.bashTaskCount > 0 || executorWork);
+  // 插件引擎回合外工作：消息流按进行中显示(Agent 还没报完成的工具调用带转圈)。
+  const pluginEngineWork = active && input.modelActive && input.pluginEngine;
+  return {
+    active,
+    pluginEngineWork,
+    executorWork: active && executorWork,
+    /** 状态栏写「正在后台继续工作」：Agent 自己接着干活，不是后台子任务。 */
+    continuingWork: pluginEngineWork || (active && executorWork),
   };
 }
