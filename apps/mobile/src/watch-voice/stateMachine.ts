@@ -1,16 +1,24 @@
 import type {
   PhoneToWatchEvent,
+  WatchApprovalDecision,
+  WatchApprovalItem,
   WatchAudioCodec,
   WatchAudioMode,
   WatchAudioRoute,
   WatchCallSnapshot,
   WatchCompanionSummary,
   WatchPhoneProximity,
+  WatchSessionDetail,
+  WatchSessionSummary,
+  WatchStandaloneAuthStatus,
   WatchToPhoneCommand,
   WatchTranscriptItem,
+  WatchTransportMode,
   WatchUnavailableReason,
   WatchVoiceErrorCode,
   WatchVoicePhase,
+  WatchVoiceSelection,
+  WatchVoiceSettingsSnapshot,
   WatchWristState,
 } from './protocol';
 
@@ -19,13 +27,21 @@ export type WatchVoiceTimerId =
   | 'wrist_muted_idle'
   | 'audio_interruption_grace';
 
-export type WatchVoiceHapticKind = 'connected' | 'barge_in' | 'reconnecting' | 'ended' | 'error';
+export type WatchVoiceHapticKind =
+  | 'connected'
+  | 'barge_in'
+  | 'reconnecting'
+  | 'ended'
+  | 'error'
+  | 'approval_prompt'
+  | 'approval_resolved';
 
 export type WatchVoiceEffect =
   | { type: 'send_command'; command: WatchToPhoneCommand }
   | { type: 'start_capture'; sampleRate: number; codec: WatchAudioCodec; route: WatchAudioRoute }
   | { type: 'stop_capture' }
   | { type: 'set_capture_muted'; muted: boolean }
+  | { type: 'set_output_volume'; volume: number }
   | { type: 'stop_playback' }
   | { type: 'play_cue'; kind: 'connected' | 'disconnect' | 'reconnected' }
   | { type: 'play_haptic'; kind: WatchVoiceHapticKind }
@@ -38,13 +54,18 @@ export type WatchVoiceSessionState = {
   audioMode: WatchAudioMode;
   negotiatedCodec: WatchAudioCodec;
   phoneProximity: WatchPhoneProximity;
+  transportMode: WatchTransportMode;
+  standaloneReady: boolean;
+  standaloneStatus: WatchStandaloneAuthStatus;
   phoneAccountReady: boolean;
   unavailableReason: WatchUnavailableReason;
   wristState: WatchWristState;
   lowPowerUi: boolean;
   emitLiveLevels: boolean;
   route: WatchAudioRoute;
+  outputVolume: number;
   audioInterrupted: boolean;
+  canResumeAfterInterruption: boolean;
   muted: boolean;
   level: number;
   speechActive: boolean;
@@ -56,6 +77,11 @@ export type WatchVoiceSessionState = {
   selectedCompanionId: string;
   activeCompanionName: string;
   activeHostName: string;
+  sessions: WatchSessionSummary[];
+  activeSessionDetail: WatchSessionDetail | null;
+  approvals: WatchApprovalItem[];
+  submittingApprovalIds: string[];
+  voiceSettings: WatchVoiceSettingsSnapshot | null;
   liveDraft: string;
   transcript: WatchTranscriptItem[];
   reconnecting: { attempt: number; maxAttempts: number; source: 'phone_link' | 'realtime' } | null;
@@ -67,13 +93,29 @@ export type WatchVoiceSessionState = {
 
 export type WatchVoiceInputEvent =
   | { type: 'proximity_changed'; proximity: WatchPhoneProximity }
+  | { type: 'standalone_status_changed'; ready: boolean; status?: WatchStandaloneAuthStatus }
   | { type: 'wrist_changed'; state: WatchWristState }
   | { type: 'route_changed'; route: WatchAudioRoute }
+  | { type: 'user_set_volume'; volume: number }
   | { type: 'select_companion'; companionId: string }
-  | { type: 'user_start_call'; companionId?: string; audioMode?: WatchAudioMode; startRequestId?: string }
+  | {
+      type: 'user_start_call';
+      companionId?: string;
+      sessionId?: string;
+      deviceId?: string;
+      audioMode?: WatchAudioMode;
+      startRequestId?: string;
+    }
+  | { type: 'user_resume_call'; audioMode?: WatchAudioMode }
   | { type: 'user_toggle_mute' }
   | { type: 'user_manual_interrupt' }
   | { type: 'user_end_call' }
+  | { type: 'user_create_session'; clientRequestId: string; deviceId?: string; title?: string; initialMessage?: string }
+  | { type: 'user_open_session'; deviceId: string; sessionId: string }
+  | { type: 'user_send_session_message'; deviceId: string; sessionId: string; text: string; clientId: string }
+  | { type: 'user_resolve_approval'; deviceId: string; sessionId: string; requestId: string; decision: WatchApprovalDecision }
+  | { type: 'user_request_voice_settings'; companionId?: string }
+  | { type: 'user_update_voice_settings'; companionId?: string; selection: WatchVoiceSelection | null }
   | { type: 'mic_permission_denied' }
   | { type: 'local_vad_speech'; active: boolean; level: number }
   | { type: 'local_barge_in' }
@@ -109,22 +151,42 @@ export function isWatchCallLivePhase(phase: WatchVoicePhase): boolean {
   );
 }
 
+export function resolveWatchTransportMode(
+  phoneProximity: WatchPhoneProximity,
+  standaloneReady: boolean,
+): WatchTransportMode {
+  if (phoneProximity === 'nearby_reachable') return 'phone_companion';
+  if (phoneProximity === 'away_standalone' && standaloneReady) return 'standalone_direct';
+  return 'offline';
+}
+
 export function createInitialWatchVoiceState(
   overrides: Partial<WatchVoiceSessionState> = {},
 ): WatchVoiceSessionState {
+  const phoneProximity = overrides.phoneProximity ?? 'nearby_paired_unreachable';
+  const standaloneReady = overrides.standaloneReady ?? false;
   return {
     phase: 'idle',
     callId: null,
     audioMode: 'watch_audio',
     negotiatedCodec: 'ima_adpcm',
-    phoneProximity: 'nearby_paired_unreachable',
+    phoneProximity,
+    transportMode: overrides.transportMode ?? resolveWatchTransportMode(phoneProximity, standaloneReady),
+    standaloneReady,
+    standaloneStatus: overrides.standaloneStatus ?? {
+      provisioned: false,
+      valid: false,
+      reason: 'not_provisioned',
+    },
     phoneAccountReady: false,
     unavailableReason: 'connecting',
     wristState: 'raised',
     lowPowerUi: false,
     emitLiveLevels: true,
     route: 'watch_speaker',
+    outputVolume: 1.0,
     audioInterrupted: false,
+    canResumeAfterInterruption: false,
     muted: false,
     level: 0,
     speechActive: false,
@@ -136,6 +198,11 @@ export function createInitialWatchVoiceState(
     selectedCompanionId: '',
     activeCompanionName: 'Cindy',
     activeHostName: '',
+    sessions: [],
+    activeSessionDetail: null,
+    approvals: [],
+    submittingApprovalIds: [],
+    voiceSettings: null,
     liveDraft: '',
     transcript: [],
     reconnecting: null,
@@ -203,14 +270,19 @@ export class WatchVoiceSessionMachine {
     return generation === this.state.playbackGeneration;
   }
 
-  /** Returns true when Watch mic frames should be uploaded to iPhone. */
+  /** True when the Watch currently has an active command transport (iPhone nearby OR standalone Wi-Fi/Cellular). */
+  canSendCommands(): boolean {
+    return this.state.transportMode !== 'offline';
+  }
+
+  /** Returns true when Watch mic frames should be uploaded (via iPhone or standalone relay). */
   shouldStreamUplink(): boolean {
     return (
       this.captureRunning &&
       this.state.audioMode === 'watch_audio' &&
       !this.state.muted &&
       !this.state.audioInterrupted &&
-      this.state.phoneProximity === 'nearby_reachable' &&
+      this.canSendCommands() &&
       (this.state.phase === 'listening' ||
         this.state.phase === 'thinking' ||
         this.state.phase === 'preparing' ||
@@ -227,17 +299,33 @@ export class WatchVoiceSessionMachine {
       case 'proximity_changed':
         this.handleProximityChanged(input.proximity, effects);
         break;
+      case 'standalone_status_changed':
+        this.handleStandaloneStatusChanged(input.ready, input.status, effects);
+        break;
       case 'wrist_changed':
         this.handleWristChanged(input.state, effects);
         break;
       case 'route_changed':
         this.handleRouteChanged(input.route, effects);
         break;
+      case 'user_set_volume':
+        this.handleUserSetVolume(input.volume, effects);
+        break;
       case 'select_companion':
         this.handleSelectCompanion(input.companionId, effects);
         break;
       case 'user_start_call':
-        this.handleUserStartCall(input.companionId, input.audioMode, input.startRequestId, effects);
+        this.handleUserStartCall(
+          input.companionId,
+          input.audioMode,
+          input.startRequestId,
+          effects,
+          input.sessionId,
+          input.deviceId,
+        );
+        break;
+      case 'user_resume_call':
+        this.handleUserResumeCall(input.audioMode, effects);
         break;
       case 'user_toggle_mute':
         this.handleUserToggleMute(effects);
@@ -250,6 +338,57 @@ export class WatchVoiceSessionMachine {
         break;
       case 'user_end_call':
         this.handleUserEndCall('user', effects);
+        break;
+      case 'user_create_session':
+        this.handleUserCreateSession(input, effects);
+        break;
+      case 'user_open_session':
+        if (this.canSendCommands()) {
+          effects.push({
+            type: 'send_command',
+            command: { type: 'open_session', deviceId: input.deviceId, sessionId: input.sessionId },
+          });
+        }
+        break;
+      case 'user_send_session_message':
+        if (this.canSendCommands() && input.text.trim()) {
+          effects.push({
+            type: 'send_command',
+            command: {
+              type: 'send_session_message',
+              deviceId: input.deviceId,
+              sessionId: input.sessionId,
+              text: input.text.trim().slice(0, 2_000),
+              clientId: input.clientId,
+            },
+          });
+        }
+        break;
+      case 'user_resolve_approval':
+        this.handleUserResolveApproval(input, effects);
+        break;
+      case 'user_request_voice_settings':
+        if (this.canSendCommands()) {
+          effects.push({
+            type: 'send_command',
+            command: {
+              type: 'get_voice_settings',
+              ...(input.companionId ? { companionId: input.companionId } : {}),
+            },
+          });
+        }
+        break;
+      case 'user_update_voice_settings':
+        if (this.canSendCommands()) {
+          effects.push({
+            type: 'send_command',
+            command: {
+              type: 'set_voice_settings',
+              ...(input.companionId ? { companionId: input.companionId } : {}),
+              selection: input.selection,
+            },
+          });
+        }
         break;
       case 'mic_permission_denied':
         this.failCall('mic_permission', effects);
@@ -321,7 +460,8 @@ export class WatchVoiceSessionMachine {
     const prev = this.state.phoneProximity;
     if (prev === proximity) return;
 
-    this.patch({ phoneProximity: proximity });
+    const nextTransport = resolveWatchTransportMode(proximity, this.state.standaloneReady);
+    this.patch({ phoneProximity: proximity, transportMode: nextTransport });
 
     if (proximity === 'nearby_reachable') {
       effects.push({ type: 'cancel_timer', id: 'phone_reconnect_grace' });
@@ -348,7 +488,9 @@ export class WatchVoiceSessionMachine {
         this.state.phase === 'error' &&
         (this.state.error === 'phone_away' ||
           this.state.error === 'phone_unreachable' ||
-          this.state.error === 'phone_not_paired')
+          this.state.error === 'phone_not_paired' ||
+          this.state.error === 'standalone_auth_expired' ||
+          this.state.error === 'standalone_network_unavailable')
       ) {
         this.patch({
           phase: 'idle',
@@ -390,17 +532,122 @@ export class WatchVoiceSessionMachine {
         speechActive: false,
         reconnecting: { attempt: 1, maxAttempts: 1, source: 'phone_link' },
         canResumeWhenPhoneReturns: true,
-        unavailableReason: proximity === 'away_standalone' ? 'phoneAway' : 'connectionFailed',
+        unavailableReason: proximity === 'away_standalone'
+          ? (this.state.standaloneReady ? 'standaloneReady' : 'phoneAway')
+          : 'connectionFailed',
       });
       return;
     }
 
     // Idle / paused / error state when iPhone moves away
     if (proximity === 'away_standalone') {
-      this.patch({ unavailableReason: 'phoneAway' });
+      this.patch({
+        unavailableReason: this.state.standaloneReady
+          ? 'standaloneReady'
+          : this.state.standaloneStatus.reason === 'expired'
+            ? 'standaloneAuthExpired'
+            : 'phoneAway',
+      });
     } else if (proximity === 'not_paired' || proximity === 'app_not_installed') {
       this.patch({ unavailableReason: 'connectionFailed' });
     }
+  }
+
+  private handleStandaloneStatusChanged(
+    ready: boolean,
+    status: WatchStandaloneAuthStatus | undefined,
+    effects: WatchVoiceEffect[],
+  ): void {
+    const nextStatus: WatchStandaloneAuthStatus = status ?? {
+      provisioned: ready,
+      valid: ready,
+      reason: ready ? 'ready' : 'not_provisioned',
+    };
+    const nextTransport = resolveWatchTransportMode(this.state.phoneProximity, ready);
+    this.patch({
+      standaloneReady: ready,
+      standaloneStatus: nextStatus,
+      transportMode: nextTransport,
+      ...(this.state.phoneProximity === 'away_standalone'
+        ? {
+            unavailableReason: ready
+              ? 'standaloneReady'
+              : nextStatus.reason === 'expired'
+                ? 'standaloneAuthExpired'
+                : 'phoneAway',
+          }
+        : {}),
+    });
+    if (
+      ready &&
+      this.state.phoneProximity === 'away_standalone' &&
+      this.state.phase === 'error' &&
+      (this.state.error === 'phone_away' ||
+        this.state.error === 'standalone_auth_expired' ||
+        this.state.error === 'standalone_network_unavailable')
+    ) {
+      this.patch({ phase: 'idle', error: null });
+    }
+    if (!ready && this.state.phoneProximity === 'away_standalone' && isWatchCallLivePhase(this.state.phase)) {
+      this.failCall(
+        nextStatus.reason === 'expired' ? 'standalone_auth_expired' : 'standalone_network_unavailable',
+        effects,
+      );
+    }
+  }
+
+  private handleUserSetVolume(volume: number, effects: WatchVoiceEffect[]): void {
+    if (!Number.isFinite(volume)) return;
+    const clamped = Math.max(0, Math.min(1, Math.round(volume * 100) / 100));
+    if (clamped === this.state.outputVolume) return;
+    this.patch({ outputVolume: clamped });
+    effects.push({ type: 'set_output_volume', volume: clamped });
+  }
+
+  private handleUserCreateSession(
+    input: Extract<WatchVoiceInputEvent, { type: 'user_create_session' }>,
+    effects: WatchVoiceEffect[],
+  ): void {
+    if (!this.canSendCommands()) return;
+    effects.push({
+      type: 'send_command',
+      command: {
+        type: 'create_session',
+        clientRequestId: input.clientRequestId,
+        ...(input.deviceId ? { deviceId: input.deviceId } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.initialMessage ? { initialMessage: input.initialMessage } : {}),
+      },
+    });
+  }
+
+  private handleUserResolveApproval(
+    input: Extract<WatchVoiceInputEvent, { type: 'user_resolve_approval' }>,
+    effects: WatchVoiceEffect[],
+  ): void {
+    if (!this.canSendCommands()) return;
+    // Duplicate-submission guard on Watch side.
+    if (this.state.submittingApprovalIds.includes(input.requestId)) return;
+    const item = this.state.approvals.find((a) => a.requestId === input.requestId);
+    if (!item) return;
+    // Security invariant: never dispatch always_allow if disallowed or high-risk.
+    const safeDecision: WatchApprovalDecision =
+      input.decision === 'always_allow' && (!item.canAlwaysAllow || Boolean(item.riskSummary))
+        ? 'allow_once'
+        : input.decision;
+    this.patch({
+      submittingApprovalIds: [...this.state.submittingApprovalIds, input.requestId],
+    });
+    effects.push({
+      type: 'send_command',
+      command: {
+        type: 'resolve_approval',
+        deviceId: input.deviceId,
+        sessionId: input.sessionId,
+        requestId: input.requestId,
+        decision: safeDecision,
+      },
+    });
   }
 
   private handleWristChanged(wristState: WatchWristState, effects: WatchVoiceEffect[]): void {
@@ -469,8 +716,13 @@ export class WatchVoiceSessionMachine {
     requestedMode: WatchAudioMode | undefined,
     startRequestId: string | undefined,
     effects: WatchVoiceEffect[],
+    sessionId?: string,
+    deviceId?: string,
   ): void {
-    const audioMode = requestedMode ?? this.state.audioMode;
+    const isStandalone = this.state.transportMode === 'standalone_direct';
+    const audioMode: WatchAudioMode = isStandalone
+      ? 'watch_audio'
+      : requestedMode ?? this.state.audioMode;
 
     if (
       this.state.phoneProximity === 'not_paired' ||
@@ -479,15 +731,20 @@ export class WatchVoiceSessionMachine {
       this.failCall('phone_not_paired', effects);
       return;
     }
-    if (this.state.phoneProximity === 'away_standalone') {
-      this.failCall('phone_away', effects);
+    if (this.state.phoneProximity === 'away_standalone' && !this.state.standaloneReady) {
+      this.failCall(
+        this.state.standaloneStatus.reason === 'expired'
+          ? 'standalone_auth_expired'
+          : 'phone_away',
+        effects,
+      );
       return;
     }
-    if (this.state.phoneProximity !== 'nearby_reachable') {
+    if (!this.canSendCommands()) {
       this.failCall('phone_unreachable', effects);
       return;
     }
-    if (!this.state.phoneAccountReady && this.state.unavailableReason === 'signIn') {
+    if (!isStandalone && !this.state.phoneAccountReady && this.state.unavailableReason === 'signIn') {
       this.failCall('phone_sign_in_required', effects);
       return;
     }
@@ -508,6 +765,7 @@ export class WatchVoiceSessionMachine {
       level: 0,
       speechActive: false,
       audioInterrupted: false,
+      canResumeAfterInterruption: false,
       reconnecting: null,
       exitCountdownSeconds: null,
       speakerFiltered: false,
@@ -531,6 +789,67 @@ export class WatchVoiceSessionMachine {
         type: 'start_call',
         ...(startRequestId ? { startRequestId } : {}),
         ...(targetId ? { companionId: targetId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        audioMode,
+        preferredCodec: this.preferredCodec,
+        wristState: this.state.wristState,
+      },
+    });
+  }
+
+  private handleUserResumeCall(
+    requestedMode: WatchAudioMode | undefined,
+    effects: WatchVoiceEffect[],
+  ): void {
+    if (this.state.phase !== 'paused' && !this.state.canResumeAfterInterruption) {
+      this.handleUserStartCall(
+        this.state.selectedCompanionId || undefined,
+        requestedMode,
+        undefined,
+        effects,
+      );
+      return;
+    }
+    const isStandalone = this.state.transportMode === 'standalone_direct';
+    const audioMode: WatchAudioMode = isStandalone
+      ? 'watch_audio'
+      : requestedMode ?? this.state.audioMode;
+
+    if (!this.canSendCommands()) {
+      this.failCall(
+        this.state.phoneProximity === 'away_standalone'
+          ? this.state.standaloneStatus.reason === 'expired'
+            ? 'standalone_auth_expired'
+            : 'phone_away'
+          : 'phone_unreachable',
+        effects,
+      );
+      return;
+    }
+
+    const targetId = this.state.selectedCompanionId || undefined;
+    this.phaseBeforePhoneDrop = null;
+    this.phaseBeforeAudioInterrupt = null;
+    this.patch({
+      phase: 'connecting',
+      audioMode,
+      muted: false,
+      level: 0,
+      speechActive: false,
+      audioInterrupted: false,
+      canResumeAfterInterruption: false,
+      canResumeWhenPhoneReturns: false,
+      reconnecting: null,
+      error: null,
+    });
+    effects.push({ type: 'cancel_timer', id: 'phone_reconnect_grace' });
+    effects.push({ type: 'cancel_timer', id: 'wrist_muted_idle' });
+    effects.push({
+      type: 'send_command',
+      command: {
+        type: 'resume_call',
+        ...(targetId ? { companionId: targetId } : {}),
         audioMode,
         preferredCodec: this.preferredCodec,
         wristState: this.state.wristState,
@@ -548,7 +867,7 @@ export class WatchVoiceSessionMachine {
     if (this.state.audioMode === 'watch_audio') {
       effects.push({ type: 'set_capture_muted', muted: nextMuted });
     }
-    if (this.state.phoneProximity === 'nearby_reachable') {
+    if (this.canSendCommands()) {
       effects.push({
         type: 'send_command',
         command: { type: 'set_muted', callId: this.state.callId, muted: nextMuted },
@@ -577,7 +896,7 @@ export class WatchVoiceSessionMachine {
     // Immediately silence Watch playback without waiting for iPhone/Desktop RTT.
     effects.push({ type: 'stop_playback' });
     effects.push({ type: 'play_haptic', kind: 'barge_in' });
-    if (this.state.phoneProximity === 'nearby_reachable') {
+    if (this.canSendCommands()) {
       effects.push({
         type: 'send_command',
         command: {
@@ -600,7 +919,7 @@ export class WatchVoiceSessionMachine {
   }
 
   private handleUserEndCall(
-    reason: 'user' | 'wrist_idle' | 'audio_error',
+    reason: 'user' | 'wrist_idle' | 'audio_error' | 'audio_interrupted',
     effects: WatchVoiceEffect[],
   ): void {
     const callId = this.state.callId;
@@ -612,7 +931,7 @@ export class WatchVoiceSessionMachine {
     effects.push({ type: 'cancel_timer', id: 'phone_reconnect_grace' });
     effects.push({ type: 'cancel_timer', id: 'wrist_muted_idle' });
     effects.push({ type: 'cancel_timer', id: 'audio_interruption_grace' });
-    if (callId && this.state.phoneProximity === 'nearby_reachable') {
+    if (callId && this.canSendCommands()) {
       effects.push({
         type: 'send_command',
         command: { type: 'end_call', callId, reason },
@@ -624,13 +943,15 @@ export class WatchVoiceSessionMachine {
     if (wasLive) {
       effects.push({ type: 'play_haptic', kind: 'ended' });
     }
+    const paused = reason === 'wrist_idle' || reason === 'audio_interrupted';
     this.patch({
-      phase: reason === 'wrist_idle' ? 'paused' : 'idle',
+      phase: paused ? 'paused' : 'idle',
       callId: null,
       muted: false,
       level: 0,
       speechActive: false,
       audioInterrupted: false,
+      canResumeAfterInterruption: reason === 'audio_interrupted',
       playbackGeneration: this.state.playbackGeneration + 1,
       activePlaybackItemId: null,
       activePlaybackPlayedMs: 0,
@@ -745,13 +1066,14 @@ export class WatchVoiceSessionMachine {
     effects.push({ type: 'cancel_timer', id: 'audio_interruption_grace' });
     if (!shouldResume) {
       this.patch({ audioInterrupted: false });
-      this.handleUserEndCall('audio_error', effects);
+      this.handleUserEndCall('audio_interrupted', effects);
       return;
     }
     const restoredPhase = this.phaseBeforeAudioInterrupt ?? 'listening';
     this.phaseBeforeAudioInterrupt = null;
     this.patch({
       audioInterrupted: false,
+      canResumeAfterInterruption: false,
       phase: restoredPhase,
       muted: this.mutedBeforeAudioInterrupt,
     });
@@ -761,7 +1083,7 @@ export class WatchVoiceSessionMachine {
         effects.push({ type: 'set_capture_muted', muted: true });
       }
     }
-    if (this.state.phoneProximity === 'nearby_reachable') {
+    if (this.canSendCommands()) {
       effects.push({
         type: 'send_command',
         command: {
@@ -783,16 +1105,33 @@ export class WatchVoiceSessionMachine {
           ? this.preferredCodec
           : event.capabilities.supportedCodecs[0] ?? 'pcm16';
         const selected = event.companions.find((c) => c.id === event.selectedCompanionId);
+        const prevApprovalIds = new Set(this.state.approvals.map((a) => a.requestId));
+        const nextApprovals = event.approvals ?? this.state.approvals;
+        const hasNewApproval = nextApprovals.some((a) => !prevApprovalIds.has(a.requestId));
+        const nextApprovalIdSet = new Set(nextApprovals.map((a) => a.requestId));
         this.patch({
           phoneAccountReady: event.phoneAccountReady,
           unavailableReason: event.reason,
           companions: event.companions,
           selectedCompanionId: event.selectedCompanionId,
           negotiatedCodec: nextCodec,
+          ...(event.sessions !== undefined ? { sessions: event.sessions } : {}),
+          ...(event.approvals !== undefined
+            ? {
+                approvals: event.approvals,
+                submittingApprovalIds: this.state.submittingApprovalIds.filter((id) =>
+                  nextApprovalIdSet.has(id),
+                ),
+              }
+            : {}),
+          ...(event.standaloneStatus ? { standaloneStatus: event.standaloneStatus } : {}),
           ...(selected
             ? { activeCompanionName: selected.name, activeHostName: selected.hostName ?? '' }
             : {}),
         });
+        if (hasNewApproval) {
+          effects.push({ type: 'play_haptic', kind: 'approval_prompt' });
+        }
         if (event.call) {
           this.applyPhoneCallSnapshot(event.call, effects);
         } else if (this.state.callId) {
@@ -849,6 +1188,81 @@ export class WatchVoiceSessionMachine {
         } else if (event.kind === 'disconnect') {
           effects.push({ type: 'play_haptic', kind: 'reconnecting' });
         }
+        return;
+      case 'sessions_update':
+        this.patch({ sessions: event.sessions });
+        return;
+      case 'session_detail':
+        this.patch({ activeSessionDetail: event.detail });
+        return;
+      case 'session_created':
+        if (event.ok && event.session) {
+          const next = [
+            event.session,
+            ...this.state.sessions.filter((s) => s.id !== event.session!.id),
+          ];
+          this.patch({ sessions: next });
+        }
+        return;
+      case 'session_message_result':
+        return;
+      case 'approval_update': {
+        const prevIds = new Set(this.state.approvals.map((a) => a.requestId));
+        const hasNew = event.approvals.some((a) => !prevIds.has(a.requestId));
+        const nextIds = new Set(event.approvals.map((a) => a.requestId));
+        this.patch({
+          approvals: event.approvals,
+          submittingApprovalIds: this.state.submittingApprovalIds.filter((id) => nextIds.has(id)),
+        });
+        if (hasNew) {
+          effects.push({ type: 'play_haptic', kind: 'approval_prompt' });
+        }
+        return;
+      }
+      case 'approval_result': {
+        const remainingSubmitting = this.state.submittingApprovalIds.filter(
+          (id) => id !== event.requestId,
+        );
+        const remainingApprovals =
+          event.outcome === 'resolved' || event.outcome === 'already_resolved'
+            ? this.state.approvals.filter((a) => a.requestId !== event.requestId)
+            : this.state.approvals;
+        this.patch({
+          submittingApprovalIds: remainingSubmitting,
+          approvals: remainingApprovals,
+        });
+        if (event.outcome === 'resolved' || event.outcome === 'already_resolved') {
+          effects.push({ type: 'play_haptic', kind: 'approval_resolved' });
+        } else {
+          effects.push({ type: 'play_haptic', kind: 'error' });
+        }
+        return;
+      }
+      case 'voice_settings':
+        this.patch({ voiceSettings: event.settings });
+        return;
+      case 'standalone_auth_sync':
+        this.patch({
+          standaloneStatus: {
+            provisioned: true,
+            valid: event.bundle.expiresAtMs > Date.now(),
+            expiresAtMs: event.bundle.expiresAtMs,
+            realm: event.bundle.realm,
+            reason: event.bundle.expiresAtMs > Date.now() ? 'ready' : 'expired',
+          },
+        });
+        return;
+      case 'standalone_auth_revoke':
+        this.handleStandaloneStatusChanged(
+          false,
+          {
+            provisioned: false,
+            valid: false,
+            reason:
+              event.reason === 'self_hosted_relay' ? 'self_hosted_relay_unsupported' : 'signed_out',
+          },
+          effects,
+        );
         return;
       case 'pong':
         return;
@@ -956,7 +1370,7 @@ export class WatchVoiceSessionMachine {
       case 'audio_interruption_grace': {
         if (this.state.audioInterrupted) {
           this.patch({ audioInterrupted: false });
-          this.handleUserEndCall('audio_error', effects);
+          this.handleUserEndCall('audio_interrupted', effects);
         }
         return;
       }

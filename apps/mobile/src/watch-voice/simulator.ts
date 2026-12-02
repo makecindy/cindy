@@ -16,16 +16,23 @@ import {
   WATCH_AUDIO_FLAG_SILENCE_DTX,
   WATCH_AUDIO_FLAG_SPEECH_ACTIVE,
   WATCH_AUDIO_MAX_PACKET_BYTES,
+  WATCH_CONTROL_PROTOCOL_VERSION,
   WATCH_VOICE_PROTOCOL_VERSION,
   type PhoneToWatchEvent,
+  type WatchApprovalDecision,
   type WatchAudioCodec,
   type WatchAudioFrame,
   type WatchAudioMode,
   type WatchAudioRoute,
   type WatchPhoneProximity,
   type WatchToPhoneCommand,
+  type WatchVoiceSelection,
   type WatchWristState,
 } from './protocol';
+import {
+  WatchStandaloneAuthManager,
+  type WatchStandaloneAuthStorage,
+} from './standaloneRelay';
 import {
   WatchVoiceSessionMachine,
   type WatchVoiceEffect,
@@ -184,6 +191,7 @@ export class MockWatchConnectivityBus {
   private dropNextUplinkFrames = 0;
   private dropNextDownlinkFrames = 0;
   private latestApplicationContext: Record<string, unknown> | null = null;
+  private queuedUserInfoTransfers: Array<Record<string, unknown>> = [];
 
   private readonly phoneReachabilityListeners = new Set<(status: WatchReachabilityStatus) => void>();
   private readonly phoneCommandListeners = new Set<(command: Record<string, unknown>) => void>();
@@ -234,6 +242,18 @@ export class MockWatchConnectivityBus {
         const parsed = parsePhoneToWatchEvent(payload);
         if (parsed && bus.getPhoneStatus().reachable) {
           for (const listener of bus.watchEventListeners) listener(parsed);
+        }
+        return true;
+      },
+      async transferUserInfo(payload) {
+        if (!bus.paired || !bus.watchAppInstalled) return false;
+        if (bus.getPhoneStatus().reachable) {
+          const parsed = parsePhoneToWatchEvent(payload);
+          if (parsed) {
+            for (const listener of bus.watchEventListeners) listener(parsed);
+          }
+        } else {
+          bus.queuedUserInfoTransfers.push(payload);
         }
         return true;
       },
@@ -296,10 +316,21 @@ export class MockWatchConnectivityBus {
     for (const listener of this.phoneReachabilityListeners) listener(status);
     const proximity = this.getWatchProximity();
     for (const listener of this.watchProximityListeners) listener(proximity);
-    if (proximity === 'nearby_reachable' && this.latestApplicationContext) {
-      const parsed = parsePhoneToWatchEvent(this.latestApplicationContext);
-      if (parsed) {
-        for (const listener of this.watchEventListeners) listener(parsed);
+    if (proximity === 'nearby_reachable') {
+      if (this.latestApplicationContext) {
+        const parsed = parsePhoneToWatchEvent(this.latestApplicationContext);
+        if (parsed) {
+          for (const listener of this.watchEventListeners) listener(parsed);
+        }
+      }
+      if (this.queuedUserInfoTransfers.length > 0) {
+        const pending = this.queuedUserInfoTransfers.splice(0);
+        for (const item of pending) {
+          const parsed = parsePhoneToWatchEvent(item);
+          if (parsed) {
+            for (const listener of this.watchEventListeners) listener(parsed);
+          }
+        }
       }
     }
   }
@@ -363,6 +394,7 @@ export class SimulatedAppleWatchVoiceClient {
   readonly machine: WatchVoiceSessionMachine;
   readonly chunker: WatchAudioChunker;
   readonly jitterBuffer: WatchPlaybackJitterBuffer;
+  readonly standaloneAuth: WatchStandaloneAuthManager;
 
   private readonly unsubs: Array<() => void> = [];
   private readonly timers = new Map<WatchVoiceTimerId, ReturnType<typeof setTimeout>>();
@@ -372,6 +404,7 @@ export class SimulatedAppleWatchVoiceClient {
   readonly cues: Array<'connected' | 'disconnect' | 'reconnected'> = [];
   readonly haptics: WatchVoiceHapticKind[] = [];
   readonly sentUplinkFrames: WatchAudioFrame[] = [];
+  readonly receivedEvents: PhoneToWatchEvent[] = [];
   private droppedStaleDownlinkFrames = 0;
 
   constructor(
@@ -381,6 +414,7 @@ export class SimulatedAppleWatchVoiceClient {
       chunkerOptions?: WatchAudioChunkerOptions;
       jitterBufferOptions?: { prebufferMs?: number; maxQueuedMs?: number };
       watchAppVersion?: string;
+      standaloneAuthStorage?: WatchStandaloneAuthStorage;
     } = {},
   ) {
     this.machine = new WatchVoiceSessionMachine(
@@ -389,12 +423,19 @@ export class SimulatedAppleWatchVoiceClient {
     );
     this.chunker = new WatchAudioChunker(options.chunkerOptions);
     this.jitterBuffer = new WatchPlaybackJitterBuffer(options.jitterBufferOptions);
+    this.standaloneAuth = new WatchStandaloneAuthManager(options.standaloneAuthStorage);
 
     this.unsubs.push(
       bus.onWatchProximity((proximity) => {
         this.apply(this.machine.dispatch({ type: 'proximity_changed', proximity }).effects);
       }),
       bus.onWatchEvent((event) => {
+        this.receivedEvents.push(event);
+        if (event.type === 'standalone_auth_sync') {
+          this.standaloneAuth.store(event.bundle);
+        } else if (event.type === 'standalone_auth_revoke') {
+          this.standaloneAuth.revoke(event.accountId);
+        }
         this.apply(this.machine.dispatch({ type: 'phone_event', event }).effects);
       }),
       bus.onWatchAudioFrame((frameBytes) => {
@@ -406,13 +447,17 @@ export class SimulatedAppleWatchVoiceClient {
     if (bus.getWatchProximity() === 'nearby_reachable') {
       bus.sendCommandFromWatch({
         type: 'hello',
-        protocolVersion: WATCH_VOICE_PROTOCOL_VERSION,
-        watchAppVersion: options.watchAppVersion ?? '0.1.0-sim',
+        protocolVersion: WATCH_CONTROL_PROTOCOL_VERSION,
+        watchAppVersion: options.watchAppVersion ?? '0.2.0-sim',
         capabilities: {
           audioCodecs: ['ima_adpcm', 'pcm16'],
           supportsWatchAudio: true,
           supportsHardwareAec: true,
           maxPacketBytes: WATCH_AUDIO_MAX_PACKET_BYTES,
+          supportsApprovals: true,
+          supportsSessions: true,
+          supportsStandaloneDirect: true,
+          supportsVoiceSettings: true,
         },
         wristState: this.machine.getState().wristState,
         route: this.machine.getState().route,
@@ -463,6 +508,83 @@ export class SimulatedAppleWatchVoiceClient {
     const { state, effects } = this.machine.dispatch({ type: 'user_end_call' });
     this.apply(effects);
     return state;
+  }
+
+  resumeCall(audioMode?: WatchAudioMode): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({ type: 'user_resume_call', audioMode });
+    this.apply(effects);
+    return state;
+  }
+
+  setVolume(volume: number): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({ type: 'user_set_volume', volume });
+    this.apply(effects);
+    return state;
+  }
+
+  createSession(options: {
+    clientRequestId: string;
+    deviceId?: string;
+    title?: string;
+    initialMessage?: string;
+  }): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({ type: 'user_create_session', ...options });
+    this.apply(effects);
+    return state;
+  }
+
+  openSession(deviceId: string, sessionId: string): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({ type: 'user_open_session', deviceId, sessionId });
+    this.apply(effects);
+    return state;
+  }
+
+  sendSessionMessage(options: {
+    deviceId: string;
+    sessionId: string;
+    text: string;
+    clientId: string;
+  }): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({ type: 'user_send_session_message', ...options });
+    this.apply(effects);
+    return state;
+  }
+
+  resolveApproval(options: {
+    deviceId: string;
+    sessionId: string;
+    requestId: string;
+    decision: WatchApprovalDecision;
+  }): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({ type: 'user_resolve_approval', ...options });
+    this.apply(effects);
+    return state;
+  }
+
+  requestVoiceSettings(companionId?: string): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({
+      type: 'user_request_voice_settings',
+      companionId,
+    });
+    this.apply(effects);
+    return state;
+  }
+
+  updateVoiceSettings(
+    selection: WatchVoiceSelection | null,
+    companionId?: string,
+  ): WatchVoiceSessionState {
+    const { state, effects } = this.machine.dispatch({
+      type: 'user_update_voice_settings',
+      companionId,
+      selection,
+    });
+    this.apply(effects);
+    return state;
+  }
+
+  requestStandaloneAuthSync(): void {
+    this.bus.sendCommandFromWatch({ type: 'request_standalone_auth_sync' });
   }
 
   setWristState(wristState: WatchWristState): WatchVoiceSessionState {
