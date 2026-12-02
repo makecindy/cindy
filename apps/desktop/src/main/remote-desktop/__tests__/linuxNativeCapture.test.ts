@@ -18,7 +18,12 @@ vi.mock('../gnomeDesktop', async (load) => ({
   gnomeMonitor: h.gnomeMonitor,
 }));
 vi.mock('../windowsHost', () => ({ openWindowsDesktopConnection: vi.fn() }));
-import { NativeDesktopCapture, resolveX11CaptureDisplay, x11CaptureDisplay } from '../nativeCapture';
+import {
+  NativeDesktopCapture,
+  clearX11CaptureDisplayCache,
+  resolveX11CaptureDisplay,
+  x11CaptureDisplay,
+} from '../nativeCapture';
 const owners: NativeDesktopCapture[] = [];
 beforeEach(() => {
   vi.stubGlobal('process', { ...process, platform: 'linux' });
@@ -334,6 +339,111 @@ it('caches mixed-DPI X11 RandR capture display resolution while layout is stable
     });
     expect(h.readOutputs).toHaveBeenCalledTimes(2);
   } finally {
+    displays.mockRestore();
+  }
+});
+
+// 依据：#14379 评审 PRRT_kwDOTgdRUs6-i0r3 — 混合缩放 X11 捕获解析遇到瞬时 RandR 查询失败（如超时/临时报错）
+// 不得把 null 永久留在布局缓存里，否则 NativeDesktopCapture.frame() 收到空结果不调用 stop() 清缓存，
+// 后续同布局请求永不重试，原生视频流会因 5 秒无帧被中断；而查询成功后的「确定不支持」（如布局里无对应输出）
+// 仍按当前布局签名缓存，避免回退路径每帧重起 xrandr，布局变化后再重新探测。
+// 覆盖缺口：已有缓存单测仅测成功路径与布局变更，未覆盖「首次瞬时失败 -> 第二次恢复」及「确定不支持缓存」两条分支。
+// 最小失败输入：混合缩放布局下 readOutputs 首次 reject、第二次 resolve，经 NativeDesktopCapture.frame 与 resolveX11CaptureDisplay 连续调用。
+// tier: unit。
+it('does not cache transient RandR read failures so NativeDesktopCapture recovers on the next frame, while caching definitive unsupported layouts until layout changes', async () => {
+  vi.stubGlobal('process', {
+    ...process,
+    platform: 'linux',
+    env: { ...process.env, DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: '' },
+  });
+  clearX11CaptureDisplayCache();
+  h.readOutputs.mockReset();
+  let layout = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 960, y: 0, width: 1280, height: 800 } },
+  ];
+  const validOutputs = [
+    { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+    { name: 'DP-1', primary: true, normal: true, bounds: { x: 960, y: 0, width: 2560, height: 1600 } },
+  ];
+  const displays = vi.spyOn(screen, 'getAllDisplays').mockImplementation(() => layout as never);
+  try {
+    // 1. Transient RandR failure during NativeDesktopCapture.frame must NOT poison the cache:
+    // the very next frame retries without stop() and spawns the capture helper cleanly.
+    h.readOutputs
+      .mockRejectedValueOnce(new Error('xrandr timeout'))
+      .mockResolvedValueOnce(validOutputs);
+    const { child, owner } = setup();
+    await expect(owner.frame('2', true)).resolves.toBeNull();
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const recovered = owner.frame('2', true);
+    await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+    expect(h.spawn).toHaveBeenLastCalledWith(
+      '/capture',
+      ['cursor-overlay', '2', '80', 'x11:960,0,2560,1600'],
+      { stdio: 'pipe' },
+    );
+    const frame = { jpeg: 'anBlZw==', cursor: null };
+    child.stdout.write(JSON.stringify(frame) + '\n');
+    await expect(recovered).resolves.toEqual(frame);
+    expect(h.readOutputs).toHaveBeenCalledTimes(2);
+
+    // Once resolved, steady-state lookups on the same layout keep reusing the cached result.
+    for (let i = 0; i < 3; i++) {
+      await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+        output: 'x11:960,0,2560,1600',
+        scale: 2,
+      });
+    }
+    expect(h.readOutputs).toHaveBeenCalledTimes(2);
+    owner.stop();
+
+    // 2. Direct resolveX11CaptureDisplay entry: transient read failure retries on the 2nd call.
+    h.readOutputs.mockReset();
+    h.readOutputs
+      .mockRejectedValueOnce(new Error('xrandr busy'))
+      .mockResolvedValueOnce(validOutputs);
+    await expect(resolveX11CaptureDisplay('2')).resolves.toBeNull();
+    await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+      output: 'x11:960,0,2560,1600',
+      scale: 2,
+    });
+    await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+      output: 'x11:960,0,2560,1600',
+      scale: 2,
+    });
+    expect(h.readOutputs).toHaveBeenCalledTimes(2);
+
+    // 3. Definitive unsupported layout (RandR read succeeded, but no output matches the display):
+    // cached for the current layout signature so repeated checks only query RandR once,
+    // and re-queried immediately after layout changes.
+    clearX11CaptureDisplayCache();
+    h.readOutputs.mockReset();
+    h.readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 960, y: 0, width: 1920, height: 1080 } },
+    ]);
+    for (let i = 0; i < 4; i++) {
+      await expect(resolveX11CaptureDisplay('2')).resolves.toBeNull();
+    }
+    expect(h.readOutputs).toHaveBeenCalledTimes(1);
+
+    layout = [
+      { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, scaleFactor: 2, bounds: { x: 1920, y: 0, width: 1280, height: 800 } },
+    ];
+    h.readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 1920, y: 0, width: 2560, height: 1600 } },
+    ]);
+    await expect(resolveX11CaptureDisplay('2')).resolves.toEqual({
+      output: 'x11:1920,0,2560,1600',
+      scale: 2,
+    });
+    expect(h.readOutputs).toHaveBeenCalledTimes(2);
+  } finally {
+    clearX11CaptureDisplayCache();
     displays.mockRestore();
   }
 });

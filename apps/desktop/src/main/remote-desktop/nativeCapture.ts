@@ -27,6 +27,7 @@ import {
   type X11DisplayLike,
   type X11RandrOutputBounds,
 } from './linuxInput';
+import { linuxX11Modes } from './linuxX11Modes';
 import { GNOME_DISPLAY, gnomeMonitor, resolveGnomeCaptureBinary } from './gnomeDesktop';
 
 const log = createLogger('remote-desktop:native-capture');
@@ -247,10 +248,22 @@ export async function resolveX11CaptureDisplay(
   const existing = cache.results.get(display);
   if (existing) return existing;
   let pending: Promise<{ output: string; scale: number } | null> | undefined;
+  // Distinguish transient RandR read errors (timeout, busy X server) from
+  // definitive unsupported layouts (unmatched/ambiguous/oversized output):
+  // transient read errors must not stay cached so the next frame retries.
+  let transientFailure = false;
   pending = (async () => {
     try {
       const geometry = await resolveX11InputGeometry(displays, display, {
         primaryDisplayId,
+        readOutputs: async () => {
+          try {
+            return await linuxX11Modes.readOutputs();
+          } catch (error) {
+            transientFailure = true;
+            throw error;
+          }
+        },
       });
       return formatX11CaptureDisplay(displays, display, geometry);
     } catch {
@@ -262,11 +275,13 @@ export async function resolveX11CaptureDisplay(
           afterDisplays,
           screen.getPrimaryDisplay?.()?.id,
         );
-        if (afterSignature !== signature && pending && cache.results.get(display) === pending) {
+        const layoutChanged = afterSignature !== signature;
+        if ((transientFailure || layoutChanged) && pending && cache.results.get(display) === pending) {
           cache.results.delete(display);
-          if (cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
+          if (layoutChanged && cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
         }
       } catch {
+        if (pending && cache.results.get(display) === pending) cache.results.delete(display);
         if (cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
       }
     }

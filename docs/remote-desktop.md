@@ -1708,8 +1708,9 @@ bounds; mixed monitor scaling queries RandR CRTC physical bounds via the fixed
 by physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
 connector name equality, and primary flag. Capture resolution caches the parsed
 RandR result keyed by Electron's display layout signature (re-querying on cold
-start or layout/session changes) so screenshot fallback polling does not spawn
-`xrandr` per frame. Display-mode reads convert RandR physical sizes to Electron
+start or layout/session changes, while never caching transient RandR read
+failures so subsequent frames can recover) so screenshot fallback polling does
+not spawn `xrandr` per frame. Display-mode reads convert RandR physical sizes to Electron
 DIP logical sizes so mode waiting and lease geometry share one coordinate space,
 and temporary mode switches pin their pre-switch RandR output identity only for
 restorable changes (permanent switches clear any saved identity). Ambiguous
