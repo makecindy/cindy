@@ -596,14 +596,15 @@ export async function updateOrcaWorker(
  * 因此不能直接传 `Date.now()`（所有历史讨论都在提交之前，Worker 按 `order="asc"` 会读到空），
  * 也不能固定传 `0`（第二次给同一 Worker 派单会撞去重键被静默跳过）。
  */
-const DISPATCH_SNAPSHOT_OPEN_WINDOW_MS = 60_000_000;
 const DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS = 1_000;
 const DISPATCH_SNAPSHOT_MIN_RETAINED_SPAN_MS = 100;
 const DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS = 60_000;
 
 export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   messages?: readonly { role: string; createdAt?: string | null }[];
-  session?: Pick<RemoteSession, 'userSendAt' | 'lastActivityAt' | 'updatedAt' | 'createdAt'> | null;
+  session?: Pick<RemoteSession, 'userSendAt' | 'lastActivityAt' | 'updatedAt' | 'createdAt' | '_count'> | null;
+  /** 本地缓存页是否已被分页或载荷上限截断（宿主机仍有更早消息）。 */
+  hasOlderMessages?: boolean;
   usedSnapshotMs?: ReadonlySet<number>;
   nowMs?: number;
   recentLimit?: number;
@@ -641,6 +642,11 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
       ?? parseMs(params.session.createdAt);
   }
 
+  // 缓存页被载荷/分页截断时（显式 hasOlderMessages 或服务端总消息数多于已加载条数），不能当作完整历史向更早大跨度采样。
+  const hasUnloadedOlder = params.hasOlderMessages === true
+    || (typeof params.session?._count?.messages === 'number'
+      && params.session._count.messages > (params.messages?.length ?? 0));
+
   // 保证边界不晚于提交时刻，避免本地时钟超前或同毫秒边界漏掉刚落库的讨论。
   const maxAllowedMs = Math.max(0, nowMs - 1);
   let upperBound = Math.max(
@@ -649,18 +655,19 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
   );
   // 宿主机 runAssignmentOnce 以 (leadSessionId, workerSessionId, snapshotBeforeMs) 在整个主进程生命周期永久去重。
   // 在安全区间 [lowerBound, upperBound] 内结合提交时刻与随机盐分散取点，避免跨页面重挂/App 重启后二次派单撞上旧去重键：
-  // 1) 历史已加载且存在更早消息（windowStartIndex > 0）时，优先在最近窗口内向后寻找首个宽度 >= 1s 的相邻消息间隔
-  //    (historyTimestamps[i - 1], min(historyTimestamps[i], nowMs - 1)]：既严格排除窗口前的旧消息、保证最新讨论都在
+  // 1) 历史已加载且存在更早消息（windowStartIndex > 0 或缓存页被截断）时，优先在已加载窗口内向后寻找首个宽度 >= 1s 的相邻消息间隔
+  //    (historyTimestamps[i - 1], min(historyTimestamps[i], nowMs - 1)]：既严格排除更早旧消息、保证最新讨论落在
   //    read_lead_history(order="asc", limit=8) 首屏内，又能提供充足去重分散槽位；若无 >= 1s 间隔则保留窗口内最宽
-  //    (>= 100ms) 的间隔；仅当整个最近窗口全部挤在 < 100ms 内（如同毫秒批量写入）才向更早放宽 60s 防止 span 塌缩为 1；
-  // 2) 历史已加载且总条数 <= recentLimit 时无更早消息，可使用完整开放窗口；
-  // 3) 历史未加载仅回退 session 元数据时使用紧凑 60s 窗口，避免下探到数小时前的旧历史。
+  //    (>= 100ms) 间隔；仅当整个窗口无可分辨间隔（如单条截断页或全同毫秒批量写入）才回退紧凑 60s 区间；
+  // 2) 其余场景（完整短历史 <= recentLimit 或未加载历史仅回退 session 元数据）统一使用紧凑 60s 分散区间（60,000 槽位），
+  //    避免把未传截断标记的短缓存当作完整历史下探数小时前的旧消息。
   const compactLowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS + 1);
   let lowerBound: number;
-  if (hasLoadedRecentWindow && windowStartIndex > 0) {
+  if (hasLoadedRecentWindow && (windowStartIndex > 0 || hasUnloadedOlder)) {
+    const scanStartIndex = windowStartIndex > 0 ? windowStartIndex : 1;
     let selectedRange: { lo: number; hi: number } | null = null;
     let widestRange: { lo: number; hi: number; span: number } | null = null;
-    for (let i = windowStartIndex; i < historyTimestamps.length; i += 1) {
+    for (let i = scanStartIndex; i < historyTimestamps.length; i += 1) {
       const hi = Math.max(0, Math.floor(Math.min(historyTimestamps[i], maxAllowedMs)));
       const prev = historyTimestamps[i - 1];
       const lo = prev < hi ? prev + 1 : hi;
@@ -682,8 +689,6 @@ export function resolveOrcaDispatchSnapshotBeforeMs(params: {
     } else {
       lowerBound = compactLowerBound;
     }
-  } else if (hasLoadedRecentWindow) {
-    lowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_OPEN_WINDOW_MS);
   } else {
     lowerBound = compactLowerBound;
   }

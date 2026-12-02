@@ -606,6 +606,48 @@ describe('mobile Orca collaboration mutations', () => {
     expect(burstSnapB).toBeLessThanOrEqual(10_000_000);
     expect(burstSnapB).not.toBe(burstSnapA);
 
+    // 短缓存截断（因载荷裁剪只缓存了 < 8 条消息，但宿主机存在更早历史）：
+    // 1) 缓存页有 >= 2 条消息且传 hasOlderMessages=true（或 session._count.messages > messages.length）时，
+    //    在缓存页内部间隔取点，绝不向更早开放窗口下探拉到截断前的旧历史；
+    const truncatedShortMsgs = [
+      { role: 'user', createdAt: new Date(80_000_000).toISOString() },
+      { role: 'assistant', createdAt: new Date(80_005_000).toISOString() },
+      { role: 'user', createdAt: new Date(80_010_000).toISOString() },
+    ];
+    const truncatedByFlag = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: truncatedShortMsgs,
+      hasOlderMessages: true,
+      nowMs: 80_020_000,
+      salt: 5,
+    });
+    expect(truncatedByFlag).toBeGreaterThan(80_000_000);
+    expect(truncatedByFlag).toBeLessThanOrEqual(80_005_000);
+
+    const truncatedByCount = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: truncatedShortMsgs,
+      session: {
+        userSendAt: new Date(80_010_000).toISOString(),
+        lastActivityAt: new Date(80_010_000).toISOString(),
+        updatedAt: new Date(80_010_000).toISOString(),
+        createdAt: new Date(10_000_000).toISOString(),
+        _count: { messages: 42 },
+      },
+      nowMs: 80_020_000,
+      salt: 5,
+    });
+    expect(truncatedByCount).toBeGreaterThan(80_000_000);
+    expect(truncatedByCount).toBeLessThanOrEqual(80_005_000);
+
+    // 2) 仅缓存 1 条且截断（或完整短会话 <= 8 条），统一收敛在紧凑 60s 区间而非数小时开放窗口。
+    const truncatedSingleMsg = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: [{ role: 'user', createdAt: new Date(80_000_000).toISOString() }],
+      hasOlderMessages: true,
+      nowMs: 80_020_000,
+      salt: 9,
+    });
+    expect(truncatedSingleMsg).toBeGreaterThanOrEqual(80_000_000 - 60_000 + 1);
+    expect(truncatedSingleMsg).toBeLessThanOrEqual(80_000_000);
+
     // 未确认判定覆盖超时、DELIVERY_UNKNOWN 与传输断链；宿主机明确业务拒绝返回 false。
     for (const msg of [
       '[INVOKE_TIMEOUT] timed out',

@@ -2400,6 +2400,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     workerModelGroupSelectable: capabilities?.supportsOrcaWorkerModelGroup === true,
     screenFocused: pluginPushRefreshActive,
     canUpdateWorker: capabilities?.supportsOrcaWorkerUpdate === true,
+    hasOlderMessages: hasOlderMessages || historyView.snapshot.hasMore,
   });
   const { running: runningModel, pending: pendingModel } = taskModelCatalogRoutes(currentSession, deviceId);
   const composerDeviceProviders = useDeviceProviders(

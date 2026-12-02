@@ -1296,8 +1296,12 @@ export function useSessionOrcaCollab(params: {
   screenFocused?: boolean;
   /** 被控电脑支持修改 Worker 身份元数据(supportsOrcaWorkerUpdate)，旧端 fail-closed 隐藏入口。 */
   canUpdateWorker?: boolean;
+  /** 当前会话本地消息缓存页是否被截断（宿主机上仍有更早历史）。 */
+  hasOlderMessages?: boolean;
 }) {
   const { maker, deviceId, sessionId, session, prefsScope, connectionEpoch, getProviders, enabled, sheetView, sheetOpen, setSheetView, setSheetOpen, openSession } = params;
+  const hasOlderMessagesRef = useRef(params.hasOlderMessages === true);
+  hasOlderMessagesRef.current = params.hasOlderMessages === true;
   // 远端真实任务的团队在另一台电脑，不能走本机团队查询或嵌套开启协同。
   const remoteLead = enabled ? session?.orcaRemoteLead ?? null : null;
   const isRemoteWorker = !!remoteLead;
@@ -1647,6 +1651,7 @@ export function useSessionOrcaCollab(params: {
       snapshotBeforeMs = resolveOrcaDispatchSnapshotBeforeMs({
         messages: remoteSessionStore.getMessages(sessionId),
         session: sessionRef.current,
+        hasOlderMessages: hasOlderMessagesRef.current,
         usedSnapshotMs: used,
         salt: Math.floor(Math.random() * 0x7fffffff),
       });
