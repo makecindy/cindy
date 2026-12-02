@@ -14,7 +14,7 @@ import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/h
 import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
-import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
@@ -50,6 +50,7 @@ export function createHostSessionHandoff(ports: {
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
@@ -263,6 +264,7 @@ export function createHostSessionHandoff(ports: {
     send, create, listProjects,
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
     ...(ports.modelGroupStart ? { supportsModelGroupCreate: true as const } : {}),
+    ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();

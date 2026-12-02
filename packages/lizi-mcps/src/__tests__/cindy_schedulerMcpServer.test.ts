@@ -449,6 +449,32 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(fromMcp).toHaveLength(1);
     expect(fromMcp[0]).toEqual(createdData);
 
+    // schedule_list(compact: true, targetSessionId) omits bulky prompt while preserving key fields.
+    const compactRes = await h.client.callTool({
+      name: 'call_tool',
+      arguments: {
+        name: 'schedule_list',
+        args: { compact: true, targetSessionId: `dev-1::${createdData.targetSessionId ?? 'missing'}` },
+      },
+    });
+    const compactEnv = parseToolResult(compactRes as { content: unknown[]; isError?: boolean }).envelope;
+    expect(compactEnv.ok).toBe(true);
+    if (compactEnv.ok) {
+      const compactAll = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_list', args: { compact: true } },
+      });
+      const compactAllEnv = parseToolResult(compactAll as { content: unknown[]; isError?: boolean }).envelope;
+      expect(compactAllEnv.ok).toBe(true);
+      if (compactAllEnv.ok) {
+        const rows = compactAllEnv.data as Array<Record<string, unknown>>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0].id).toBe(createdData.id);
+        expect(rows[0].prompt).toBeUndefined();
+        expect(rows[0].promptChars).toBe(createdData.prompt.length);
+      }
+    }
+
     await h.cleanup();
   });
 

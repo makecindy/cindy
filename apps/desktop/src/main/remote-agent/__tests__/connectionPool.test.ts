@@ -521,7 +521,7 @@ let host: ReturnType<typeof createRemoteAgentHost>;
 let intercept: ((request: Record<string, unknown>) => unknown) | null;
 let opens: number;
 
-function createHost() {
+function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
     isAgentAvailable: () => true,
@@ -530,6 +530,7 @@ function createHost() {
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot: hostRoot,
+    ...extra,
   });
 }
 
@@ -2334,13 +2335,29 @@ describe('remote connection pool with a real host', () => {
   // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
   // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
   // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
-  it('auto-wakes the session when a cindy_exec background job exits and suppresses pre-abort jobs after abort()', async () => {
+  // 2026-12-02 回归(Antigravity 插件引擎)：回合在后台命令跑完前就结束，从回合结束到唤醒之间界面显示空闲。
+  // 执行器经 backgroundCommandWork 上报「仍会唤醒会话的命令有没有」：回合结束时命令还在跑报有，退出报没有，
+  // 停止回合后停止前的命令不再算(修复前没有任何上报)。远程 Claude Code 与插件引擎走同一条执行器路径。
+  it.each([
+    ['a remote Claude Code session', 'claude-code'],
+    ['a plugin engine session', 'acp'],
+  ] as const)('auto-wakes %s when a cindy_exec background job exits, reports the work until then, and suppresses pre-abort jobs after abort()', async (_label, kind) => {
+    if (kind === 'acp') {
+      await host.dispose();
+      host = createHost({
+        pluginEngines: {
+          isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+          start: async (input) => ({ ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const }),
+        },
+      });
+    }
     const sessionId = randomUUID();
     const dispatched: Array<{ sessionId: string; clientId: string; message: string }> = [];
-    const handle = await startRemoteAgentSession('claude-code', {
+    const work: Array<{ sessionId: string; reporterId: string; working: boolean }> = [];
+    const handle = await startRemoteAgentSession(kind, {
       sessionId,
       workingDir: project,
-      model: 'm1',
+      ...(kind === 'acp' ? { model: 'gemini-4-neon', providerId: 'acp-plugin:p:h' } : { model: 'm1' }),
     } as StartSessionOptions, {
       ...deps(undefined),
       backgroundContinuation: {
@@ -2350,16 +2367,21 @@ describe('remote connection pool with a real host', () => {
           return { ok: true, queuedMessageId: input.clientId };
         },
       },
+      backgroundCommandWork: (sid, reporterId, working) => work.push({ sessionId: sid, reporterId, working }),
     });
     opened.push(handle);
     const events = watch(handle);
     const goFile = path.join(project, 'bg.go');
     fs.rmSync(goFile, { force: true });
+    const reported = () => work.map((item) => item.working);
 
     const startedText = await ask(handle, events, 'bg');
     const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
     expect(firstId).toBeTruthy();
     expect(startedText).toContain('notified automatically when it finishes');
+    // 回合已经结束(ask 等到了 done)，命令还在跑：任务仍在后台工作。
+    expect(reported()).toEqual([true]);
+    expect(work[0]).toMatchObject({ sessionId });
 
     fs.writeFileSync(goFile, 'go');
     await vi.waitFor(() => {
@@ -2368,18 +2390,25 @@ describe('remote connection pool with a real host', () => {
     expect(dispatched[0]).toMatchObject({ sessionId });
     expect(dispatched[0]!.message).toContain(firstId!);
     expect(dispatched[0]!.message).toContain('exit code 0');
+    expect(reported()).toEqual([true, false]);
 
     // Start a second background job, then abort before it finishes: it must NOT wake the session.
     fs.rmSync(goFile, { force: true });
     const secondText = await ask(handle, events, 'bg');
     const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
     expect(secondId).toBeTruthy();
+    expect(reported()).toEqual([true, false, true]);
     await handle.abort();
+    // 停止前启动的命令跑完也不再唤醒会话：立即不再算作仍在工作。
+    expect(reported()).toEqual([true, false, true, false]);
     fs.writeFileSync(goFile, 'go');
     await vi.waitFor(async () => {
       const output = await ask(handle, events, `read ${secondId}`);
       expect(output).toContain('<status>completed</status>');
     }, { timeout: 5_000 });
     expect(dispatched).toHaveLength(1);
+    expect(reported()).toEqual([true, false, true, false]);
+    // 都来自同一个执行器。
+    expect(new Set(work.map((item) => item.reporterId)).size).toBe(1);
   });
 });
