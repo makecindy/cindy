@@ -4748,11 +4748,11 @@ describe('Orca worker queue stop point', () => {
     await expect(
       service.holdWorkerQueuedMessage({ callerLeadSessionId: 'lead-1', queuedMessageId: 'q-mine' }),
     ).resolves.toEqual({ ok: true, workerId: null, queuedMessageId: 'q-mine' });
-    expect(holdQueuedMessage).toHaveBeenCalledWith('lead-1', 'q-mine');
+    expect(holdQueuedMessage).toHaveBeenCalledWith('lead-1', 'q-mine', { assertAuthorized: undefined });
 
     await expect(service.releaseOwnQueueHold({ callerLeadSessionId: 'lead-1' }))
       .resolves.toEqual({ ok: true, released: true });
-    expect(releaseQueueHold).toHaveBeenCalledWith('lead-1');
+    expect(releaseQueueHold).toHaveBeenCalledWith('lead-1', { assertAuthorized: undefined });
   });
 
   it('refuses a stop point on a worker row the Lead did not send', async () => {
