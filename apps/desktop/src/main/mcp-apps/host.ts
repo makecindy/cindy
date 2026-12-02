@@ -339,6 +339,7 @@ interface View {
   unlisten: (() => void)[];
   stopContext?: () => void;
   links: Map<string, { url: string; claim: () => void; resolve: (success: boolean) => void }>;
+  parseCindyLink?: (url: string) => string | undefined;
   composerDrag?: ComposerDragTickets;
   composerAttachmentResources: Set<string>;
   composerAttachmentInFlight: boolean;
@@ -1281,7 +1282,7 @@ export class McpAppsHost {
         };
         bridge.onopenlink = async (params) => {
           await assertCurrent();
-          const url = safeAppLink(params.url);
+          const url = (config.plugin && view.parseCindyLink?.(params.url)) || safeAppLink(params.url);
           if (view.links.size >= 4) throw new Error('MCP_APP_LINK_LIMIT');
           const id = randomUUID();
           const success = await new Promise<boolean>((resolve) => {
@@ -1674,6 +1675,10 @@ export class McpAppsHost {
     if (!changed) return;
     if (view.suspended || view.resuming) { view.contextDirty = true; return; }
     if (view.initialized) view.bridge.setHostContext(view.context);
+  }
+
+  allowCindyLinks(caller: string, sessionId: string | null, viewId: string, parse: (url: string) => string | undefined): void {
+    this.ownedView(caller, sessionId, viewId).parseCindyLink = parse;
   }
 
   async authorizeLink(

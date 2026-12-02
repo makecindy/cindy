@@ -142,7 +142,8 @@ import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src
 import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
-import { createLogger, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { createHostIpcRoute } from './ipc-route.mjs';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -242,6 +243,7 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/s
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
+import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
@@ -1167,14 +1169,69 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
+  const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
+    runtime: 'host',
+    getAppVersion: () => layout.version,
+    getLogDir,
+    getCurrentMainLogPath,
+    getMainLogHealth: () => getLogStreamHealth().main,
+    listInstalledGhosts: () => plugins?.manager.list() ?? [],
+    getNodeDiagnostics: () => plugins?.node.getDiagnosticsSnapshot() ?? null,
+    getRuntimeStates: () => plugins?.runtimeStates().states ?? {},
+  }, pluginId);
+  const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
+    readHostMainLogTail({ getLogDir }, options);
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     sessionControl: hostSessionControl,
+    hostDiagnostics: {
+      getPluginRuntimeStatus: async ({ device, pluginId }) => {
+        if (!toolOwnerCurrent()) {
+          return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
+        }
+        const target = device?.trim();
+        if (target && target !== 'local' && target !== currentDeviceId) {
+          return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Node Host 暂不支持作为发起端跨电脑查询诊断。', scope: 'remote', deviceId: target };
+        }
+        return { ...(await readLocalHostPluginDiagnostics(pluginId)), scope: 'local' };
+      },
+      readHostLogs: async ({ device, date, lines, query, scope, level }) => {
+        if (!toolOwnerCurrent()) {
+          return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
+        }
+        const target = device?.trim();
+        if (target && target !== 'local' && target !== currentDeviceId) {
+          return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Node Host 暂不支持作为发起端跨电脑查询诊断。', scope: 'remote', deviceId: target };
+        }
+        return {
+          ...(await readLocalHostLogs({
+            ...(date !== undefined ? { date } : {}),
+            ...(lines !== undefined ? { lines } : {}),
+            ...(query !== undefined ? { query } : {}),
+            ...(scope !== undefined ? { scope } : {}),
+            ...(level !== undefined ? { level } : {}),
+          })),
+          scope: 'local',
+        };
+      },
+    },
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    groupChat: {
+      getService: () => groupEntry?.agentTools,
+      authorizeGroupLane: async sessionId => {
+        const input = inputQueue.activeGroupInput(sessionId);
+        if (!input) throw hostGroupTools.deny();
+        return hostGroupTools.authorizeOwnerAction(sessionId, input);
+      },
+      readLiveGroupSource: sessionId => {
+        const input = inputQueue.activeGroupInput(sessionId);
+        return input ? hostGroupTools.readOwnerSource(sessionId, input) : undefined;
+      },
+    },
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
@@ -1836,6 +1893,32 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  resolvePluginSkillProjection: () => {
+    if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
+    const ownerScope = activeOwnerScopeKey();
+    const manager = pluginManager;
+    try {
+      return {
+        skillsRoot: path.join(manager.approvalStateRoot(), 'agent-skills', 'skills'),
+        resolveStoragePart: (identity) => {
+          if (
+            isAppSessionBoundaryPending() ||
+            activeOwnerScopeKey() !== ownerScope ||
+            pluginManager !== manager
+          ) {
+            return null;
+          }
+          try {
+            return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+          } catch {
+            return null;
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  },
   provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
     captureOwner: () => {
       const owner = getCurrentDbClientSnapshot();
@@ -2468,7 +2551,7 @@ const serverDeps = {
    * The desktop's set-effort, set-fast-mode and set-thinking-enabled (runtime-selection.ts, the shared
    * handler bodies of sessionRuntimeAxisSettings.ts), with the desktop IPC's arguments.
    */
-  setSessionEffort: (sessionId: unknown, effort: unknown) => runtimeSelection.setEffort(sessionId, effort),
+  setSessionEffort: (sessionId: unknown, effort: unknown, options?: unknown) => runtimeSelection.setEffort(sessionId, effort, options),
   setSessionFastMode: (sessionId: unknown, requestedSpeed: unknown) => runtimeSelection.setFastMode(sessionId, requestedSpeed),
   setSessionThinkingEnabled: (sessionId: unknown, enabled: unknown) => runtimeSelection.setThinkingEnabled(sessionId, enabled),
   /**
@@ -2792,6 +2875,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   groupEntry = null;
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
+  stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
   remoteIdentityReady = false;
@@ -3069,7 +3153,7 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onNameSelected }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
@@ -3097,6 +3181,7 @@ function startDeviceLink(): void {
                 assertWriteAllowed,
                 ...(opts?.signal ? { signal: opts.signal } : {}),
                 ...(opts?.onStageChange ? { onStageChange: opts.onStageChange } : {}),
+                ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
               }),
           },
           undefined,
@@ -3105,6 +3190,7 @@ function startDeviceLink(): void {
             ...(sourceRef ? { sourceRef } : {}),
             signal,
             onStageChange,
+            onProgress,
             onNameSelected,
           },
         );
@@ -3115,7 +3201,7 @@ function startDeviceLink(): void {
         });
       },
       isQueueBusy: async (baseRepo) =>
-        isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo)),
+        isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
       onWorktreeBound: (sessionId, meta) => {
         eventHub.publish({
           type: 'session_changed',
@@ -3130,6 +3216,10 @@ function startDeviceLink(): void {
   if (!inputQueue.profileHoldReason()) {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
+    startMultiboxAutoUpdate({
+      getStateDir: () => profileDir,
+      isReady: () => !inputQueue.profileHoldReason(),
+    });
   }
   const chatRealm = () => (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const manifests = new Map<'cn' | 'global', ReturnType<typeof readAuthEndpoints>>();
@@ -3279,6 +3369,19 @@ function startDeviceLink(): void {
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
     captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
     sessionControl: hostSessionControl,
+    hostDiagnostics: {
+      getPluginRuntimeStatus: (pluginId) => readPluginRuntimeDiagnostics({
+        runtime: 'host',
+        getAppVersion: () => layout.version,
+        getLogDir,
+        getCurrentMainLogPath,
+        getMainLogHealth: () => getLogStreamHealth().main,
+        listInstalledGhosts: () => plugins?.manager.list() ?? [],
+        getNodeDiagnostics: () => plugins?.node.getDiagnosticsSnapshot() ?? null,
+        getRuntimeStates: () => plugins?.runtimeStates().states ?? {},
+      }, pluginId),
+      readHostLogs: (options) => readHostMainLogTail({ getLogDir }, options),
+    },
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     agents: () => agentGraph?.agents ?? [],
     hasCindyAiApiKey: () => currentGateway() !== null,

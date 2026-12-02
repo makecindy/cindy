@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   device: vi.fn(),
   change: vi.fn(),
   picker: null as any,
+  listModelGroups: null as null | (() => Promise<unknown>),
 }));
 vi.mock("react-native", () => ({
   StyleSheet: { create: (v: unknown) => v },
@@ -60,7 +61,7 @@ vi.mock("@/device-link/useDeviceProviders", () => ({
   },
 }));
 vi.mock("@/device-link/useMobileMakerTransport", () => ({
-  useMobileMakerTransport: () => ({}),
+  useMobileMakerTransport: () => (h.listModelGroups ? { listModelGroups: h.listModelGroups } : {}),
 }));
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({ user: { id: "owner" } }),
@@ -375,4 +376,56 @@ it('renders and selects remote/shared plugin engine companion routes', async () 
     fastMode: false,
     modelGroup: 'smart',
   });
+});
+
+// 回归：伙伴模型选择器接入合并供应商路由 sourceRoutesPayload 与 onAttach，保存后链条目展示展开路由与父供应商名。tier: unit。
+it('passes sourceRoutesPayload and attaches expanded source route in CompanionModelPicker and CompanionModelChain', async () => {
+  const { setMobileAuthOwner, __testing: authOwnerTesting } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  setMobileAuthOwner('companion-sroute-owner');
+  resetHostModelGroupsCacheForTests();
+  h.listModelGroups = vi.fn(async () => ({
+    routes: [],
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai:second' }] }],
+    expandedRoutes: [{
+      id: 'auto:openai:gpt-6',
+      name: 'GPT-6',
+      parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai:second', model: 'gpt-6' }],
+    }],
+  }));
+  try {
+    const select = vi.fn(() => true);
+    await act(async () => root.render(createElement(CompanionModelPicker, {
+      visible: true,
+      deviceId: 'remote-mac',
+      onClose() {},
+      onClosed() {},
+      onSelect: select,
+    })));
+    await act(async () => {});
+    expect(h.picker.unified.modelGroups?.sourceRoutesPayload?.sourceRoutes).toHaveLength(1);
+    await h.picker.unified.onSelect({
+      agent: 'codex',
+      modelId: 'gpt-6',
+      providerId: 'openai:second',
+      effort: 'high',
+      fast: true,
+    });
+    h.picker.unified.modelGroups.onAttach('auto:openai:gpt-6');
+    expect(select).toHaveBeenLastCalledWith({
+      ...route,
+      agentDeviceId: null,
+      modelGroup: 'auto:openai:gpt-6',
+    });
+
+    await render('remote-mac', [{ ...route, modelGroup: 'auto:openai:gpt-6' } as any]);
+    await act(async () => {});
+    expect(node.textContent).toContain('GPT-6');
+    expect(node.textContent).toContain('OpenAI');
+  } finally {
+    h.listModelGroups = null;
+    resetHostModelGroupsCacheForTests();
+    authOwnerTesting.reset();
+  }
 });
