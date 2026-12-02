@@ -303,6 +303,7 @@
     }
   },
   "screen": {
+    "fileUploadFailed": "Tidak bisa mengunggah “{{name}}”. {{reason}}",
     "thinking": "Berpikir…",
     "replyStreaming": "Membuat…",
     "tokenCount": "{{tokens}} tok",
