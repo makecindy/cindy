@@ -16,6 +16,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight } from 'lucide-react';
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { MENU_CURRENT_ROW_ATTR, currentMarkedRow } from '@/components/ui/dropdown-menu-highlight';
@@ -55,6 +56,7 @@ interface SlashCommandPaletteProps {
   commands: UnifiedCommand[];
   additionalCommands?: UnifiedCommand[];
   showBuddyNewHint?: boolean;
+  buddy?: { id: string; name: string };
   /** Currently focused row index within the filtered list. */
   focusedIndex: number;
   onFocusedIndexChange: (i: number) => void;
@@ -80,13 +82,18 @@ function metaLabel(cmd: UnifiedCommand): string | null {
   return cmd.meta ?? null; // 'desktop' 默认不显示标签,插件同名时显示来源
 }
 
-function displayName(cmd: UnifiedCommand): string {
+function displayName(cmd: UnifiedCommand, buddyPrefix?: string, buddyName?: string): string {
+  if (cmd.kind === 'agent-skill' && cmd.source === 'skill' && buddyPrefix
+    && cmd.name.startsWith(buddyPrefix) && cmd.name.length > buddyPrefix.length) {
+    const skillName = cmd.name.slice(buddyPrefix.length);
+    return buddyName ? `${buddyName}:${skillName}` : skillName;
+  }
   return cmd.kind === 'desktop' && cmd.label ? cmd.label : cmd.name;
 }
 
 /** 同名插件的两行显示名相同,读屏要连同「团队共享」标签一起报出才能区分。 */
-function accessibleName(cmd: UnifiedCommand): string {
-  return cmd.kind === 'desktop' && cmd.meta ? `${displayName(cmd)} ${cmd.meta}` : displayName(cmd);
+function accessibleName(cmd: UnifiedCommand, label: string): string {
+  return cmd.kind === 'desktop' && cmd.meta ? `${label} ${cmd.meta}` : label;
 }
 
 export function SlashCommandPalette({
@@ -94,6 +101,7 @@ export function SlashCommandPalette({
   commands,
   additionalCommands,
   showBuddyNewHint,
+  buddy,
   focusedIndex,
   onFocusedIndexChange,
   onSelect,
@@ -104,6 +112,10 @@ export function SlashCommandPalette({
   maxHeight = 400,
 }: SlashCommandPaletteProps) {
   const { t } = useTranslation();
+  // The native buddy plugin uses the host's sanitized folder name as its namespace.
+  const buddyFolder = buddy && teammateFolderName(buddy.id);
+  const buddyPrefix = buddyFolder ? `cindy-bot-${buddyFolder}:` : undefined;
+  const buddyName = buddy?.name.trim();
   const filtered = useMemo(() => {
     const original = filterSlashCommands(commands, query);
     return additionalCommands?.length ? [...original, ...additionalCommands] : original;
@@ -294,13 +306,15 @@ export function SlashCommandPalette({
             const focused = idx === focusedIndex;
             const unavailable = isSlashCommandUnavailable(cmd);
             const official = isCindyOfficialSlashCommand(cmd);
+            const label = displayName(cmd, buddyPrefix, buddyName);
+            const rowAccessibleName = accessibleName(cmd, label);
             return (
               <button
                 key={cmd.name}
                 ref={focused ? focusedRef : undefined}
                 type="button"
                 aria-disabled={unavailable}
-                aria-label={unavailable ? `${accessibleName(cmd)}: ${t('commandPalette.projectSkillNotLoaded')}` : accessibleName(cmd)}
+                aria-label={unavailable ? `${rowAccessibleName}: ${t('commandPalette.projectSkillNotLoaded')}` : rowAccessibleName}
                 title={unavailable ? t('commandPalette.projectSkillNotLoaded') : undefined}
                 // `onMouseDown` instead of `onClick` so the textarea
                 // keeps focus — click would fire after blur.
@@ -320,7 +334,7 @@ export function SlashCommandPalette({
                   unavailable && 'cursor-not-allowed opacity-50',
                 )}
               >
-                {withMenuLabels(<span className="truncate">{displayName(cmd)}</span>)}
+                {withMenuLabels(<span className="truncate">{label}</span>)}
                 {official ? (
                   <OfficialSkillBadge />
                 ) : metaLabel(cmd) && (
@@ -356,7 +370,7 @@ export function SlashCommandPalette({
           }}
         >
           <div className="flex items-center gap-1 text-14 font-medium text-[var(--cmd-palette-item-text)]">
-            <span className="min-w-0 truncate">{displayName(focusedCmd)}</span>
+            <span className="min-w-0 truncate">{displayName(focusedCmd, buddyPrefix, buddyName)}</span>
             {onOpenSkillDetails && focusedCmd.kind === 'agent-skill'
               && focusedCmd.source === 'skill' && focusedCmd.path && focusedCmd.origin !== 'package'
               && (allowProjectSkillDetails || focusedCmd.scope === 'global' || focusedCmd.scope === 'user') && (

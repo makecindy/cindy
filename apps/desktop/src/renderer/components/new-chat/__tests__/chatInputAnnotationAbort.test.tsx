@@ -1172,6 +1172,42 @@ it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending
   expect(screen.queryByTestId('test-slash-palette')).toBeNull();
 });
 
+// #14907 / unit: feed the real composer roster through its IPC boundary and
+// submit both rows. Existing palette tests exercised selection in isolation.
+it('shows the buddy Skill name and submits the selected invocation for each same-named Skill', async () => {
+  supplyRangeGeometry();
+  h.realSlashPalette = true;
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  const buddy = { id: 'bot_1234_123e4567-e89b-12d3-a456-426614174000', name: 'Jiavis' };
+  const buddyCommand = 'cindy-bot-bot_1234_123e4567-e89b-12d3-a456-426614174000:demo';
+  const pluginCommand = 'cindy-bot-external:demo';
+  h.localProviders = [sshProvider('buddy-provider', [sshModel('buddy-model')], 'claude-code')];
+  h.listAgentSkills.mockResolvedValue({ success: true, skills: [buddyCommand, 'demo', pluginCommand].map(name => ({
+    kind: 'agent-skill', name, source: 'skill', runtimeStatus: 'loaded',
+  })) });
+  const onSend = vi.fn().mockResolvedValue(true);
+  renderComposer({ sessionId: 'buddy-skill', runtimeAgentKind: 'claude-code', vendorKey: 'cc',
+    initialProviderId: 'buddy-provider', initialModel: 'buddy-model', buddy, onSend });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  for (const [label, invocation] of [['Jiavis:demo', buddyCommand], ['demo', 'demo']]) {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/demo</p>');
+      h.editor!.commands.setTextSelection(6);
+    });
+    const row = await screen.findByRole('button', { name: label });
+    expect(row.textContent).toContain(label);
+    expect(screen.queryByText(buddyCommand)).toBeNull();
+    expect(screen.getByRole('button', { name: pluginCommand })).toBeTruthy();
+    await act(async () => { fireEvent.mouseDown(row); });
+    await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await act(async () => { fireEvent.click(send); });
+    await waitFor(() => expect(onSend.mock.lastCall?.[0]).toBe(`/${invocation}`));
+  }
+});
+
 // #10456 unit: the real composer and palette used to show only the generic empty
 // state for /new. The scope and key checks catch a leaked hint or command row.
 it.each([
