@@ -93,10 +93,22 @@ export function createMobileCheckoutOperationId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const CHECKOUT_TIMEOUT_CODES = new Set([
+  'DEVICE_LINK_TIMEOUT',
+  'INVOKE_TIMEOUT',
+  'REQUEST_TIMEOUT',
+]);
+
 function resolveCheckoutErrorCode(error: unknown): 'timeout' | 'changed' | 'git' {
   const code = (error as { code?: unknown } | null | undefined)?.code;
   const message = error instanceof Error ? error.message : String(error ?? '');
-  if (code === 'DEVICE_LINK_TIMEOUT' || message.includes('checkout:timeout')) return 'timeout';
+  if (
+    (typeof code === 'string' && CHECKOUT_TIMEOUT_CODES.has(code))
+    || /\[(?:DEVICE_LINK_TIMEOUT|INVOKE_TIMEOUT|REQUEST_TIMEOUT)\]/.test(message)
+    || message.includes('checkout:timeout')
+  ) {
+    return 'timeout';
+  }
   if (message.includes('checkout:changed')) return 'changed';
   return 'git';
 }

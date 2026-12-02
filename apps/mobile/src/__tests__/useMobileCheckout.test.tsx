@@ -329,6 +329,45 @@ describe('useMobileCheckout', () => {
     expect(result.current.busy).toBe(false);
     expect(result.current.dialog?.branch).toBe('feat-b');
   });
+
+  it('classifies device-link timeout message prefixes and INVOKE_TIMEOUT codes as timeout errors', async () => {
+    const invoke = vi.fn((_deviceId: string, _channel: string, [req]: [MobileCheckoutRequest]) => {
+      if (req.action === 'status') {
+        return Promise.resolve({ status: makeStatus() });
+      }
+      if (req.action === 'switch' && req.branch === 'feat-prefix') {
+        return Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] invoke timed out'));
+      }
+      if (req.action === 'switch' && req.branch === 'feat-code') {
+        return Promise.reject(Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' }));
+      }
+      return Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] result lookup timed out'));
+    });
+
+    const { result } = renderHook(
+      () =>
+        useMobileCheckout({
+          deviceId: 'dev-1',
+          baseRepo: '/repo/a',
+          supported: true,
+          autoRefresh: false,
+          invoke: invoke as never,
+        }),
+      undefined,
+    );
+
+    await act(async () => {
+      await result.current.pick('feat-prefix');
+    });
+    expect(result.current.error).toBe('timeout');
+    expect(result.current.errorMessage).toBe('session.checkout.errors.timeout');
+
+    await act(async () => {
+      await result.current.pick('feat-code');
+    });
+    expect(result.current.error).toBe('timeout');
+    expect(result.current.errorMessage).toBe('session.checkout.errors.timeout');
+  });
 });
 
 describe('useMobileBranchSync sheet close/reopen lifecycle', () => {
