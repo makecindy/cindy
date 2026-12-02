@@ -536,6 +536,10 @@ describe('main 日志的记录边界（写侧）', () => {
           '    at queryEnd (https://example.test/hook?p=/Users/John Smith&next=/PRIVATE_NEXT.js:1:2)',
           '    at fileQuery (file:///Users/John Smith?token=PRIVATE_FILE_TOKEN:1:2)',
           "    at quotedSpaced (https://example.test/hook?token='PRIVATE_CRED/Users/John Smith/sub'&redirect=/PRIVATE_REDIR.js:1:2)",
+          "    at quotedAlphaSuffix (https://example.test/hook?token='PRIVATE_CRED_SUFFIX/home/alice'suffix/app.js:1:2)",
+          "    at quotedAfterUnclosed (https://example.test/hook?a='x&b=\"y&token='PRIVATE_CRED_UNCLOSED/home/alice'suffix/app.js:1:2)",
+          "    at quotedAfterApos (https://example.test/hook?a=it's&token='PRIVATE_CRED_AFTER_APOS/home/alice'suffix/app.js:1:2)",
+          "    at aposAfterClosed (https://example.test/hook?a='x'&p=C:\\Users\\Alice O'Connor\\PRIVATE_AFTER_CLOSED\\x.js:1:2)",
           "    at apostrophePath (C:\\Users\\Alice O'Connor\\app.js:1:2)",
           '    at parenPath (C:\\Users\\Alice (Dev)\\app.js:1:2)',
           "    at apostropheQuery (https://example.test/hook?p=C:\\Users\\Alice O'Connor\\PRIVATE_APOS\\x.js:1:2)",
@@ -552,6 +556,18 @@ describe('main 日志的记录边界（写侧）', () => {
     expect(delimiterBoundaryFormatted).toContain(
       'at quotedSpaced (https://example.test/hook?token=<redacted:sensitive-field>&redirect=<redacted:url-query-value>',
     );
+    expect(delimiterBoundaryFormatted).toContain(
+      'at quotedAlphaSuffix (https://example.test/hook?token=<redacted:sensitive-field>',
+    );
+    expect(delimiterBoundaryFormatted).toContain(
+      'at quotedAfterUnclosed (https://example.test/hook?a=',
+    );
+    expect(delimiterBoundaryFormatted).toContain(
+      "at quotedAfterApos (https://example.test/hook?a=<redacted:url-query-value>'s&token=<redacted:sensitive-field>",
+    );
+    expect(delimiterBoundaryFormatted).toContain(
+      "at aposAfterClosed (https://example.test/hook?a='x'&p=<redacted:url-query-value>",
+    );
     expect(delimiterBoundaryFormatted).toContain('at apostrophePath (C:\\Users\\<user>\\app.js:1:2)');
     expect(delimiterBoundaryFormatted).toContain('at parenPath (C:\\Users\\<user>\\app.js:1:2)');
     expect(delimiterBoundaryFormatted).toContain(
@@ -560,29 +576,53 @@ describe('main 日志的记录边界（写侧）', () => {
     expect(delimiterBoundaryFormatted).not.toContain('John');
     expect(delimiterBoundaryFormatted).not.toContain('Smith');
     expect(delimiterBoundaryFormatted).not.toContain('Alice');
+    expect(delimiterBoundaryFormatted).not.toContain('alice');
     expect(delimiterBoundaryFormatted).not.toContain('Connor');
     expect(delimiterBoundaryFormatted).not.toContain('(Dev)');
     expect(delimiterBoundaryFormatted).not.toContain('PRIVATE_');
 
+    // 回归：即便已知 homeDir 用户名本身恰好包含 `'`（如 `/home/alice'suffix`），在单引号敏感字段内也不得吞掉闭合单引号。
+    const knownAposInQuoted = formatMaxListenersWarning(
+      {
+        name: 'MaxListenersExceededWarning',
+        emitter: new EventEmitter(),
+        type: 'closed',
+        count: 11,
+        stack: [
+          'MaxListenersExceededWarning: leak',
+          "    at quotedKnown (https://example.test/hook?token='PRIVATE_KNOWN_APOS/home/alice'suffix/app.js:1:2)",
+        ].join('\n'),
+      },
+      { homeDir: "/home/alice'suffix" },
+    );
+    expect(knownAposInQuoted).toContain(
+      'at quotedKnown (https://example.test/hook?token=<redacted:sensitive-field>',
+    );
+    expect(knownAposInQuoted).not.toContain('PRIVATE_KNOWN_APOS');
+    expect(knownAposInQuoted).not.toContain('alice');
+
     // 回归：当系统真实 homeDir 本身含撇号/括号/`&` 时（如 C:\Users\Alice O'Connor、C:\Users\Alice (Dev)、C:\Users\Alice & Bob），
     // 已知 homeDir 锚定替换完整脱敏所有变体（反斜杠、file://、RFC3986 编码、URL query），且不误伤闭合引号。
-    for (const [homeDir, samplePath, encodedPath, forbidden] of [
+    for (const [homeDir, samplePath, encodedPath, quoteChar, forbidden] of [
       [
         "C:\\Users\\Alice O'Connor",
         "C:\\Users\\Alice O'Connor\\app.js:1:2",
         'file:///c:/users/Alice%20O%27Connor/app.js:1:2',
+        '"',
         ['Alice', 'Connor'],
       ],
       [
         'C:\\Users\\Alice (Dev)',
         'C:\\Users\\Alice (Dev)\\app.js:1:2',
         'file:///C:/Users/Alice%20%28Dev%29/app.js:1:2',
+        "'",
         ['Alice', 'Dev'],
       ],
       [
         'C:\\Users\\Alice & Bob',
         'C:\\Users\\Alice & Bob\\app.js:1:2',
         'file:///C:/Users/Alice%20%26%20Bob/app.js:1:2',
+        "'",
         ['Alice', 'Bob'],
       ],
     ] as const) {
@@ -596,7 +636,7 @@ describe('main 日志的记录边界（写侧）', () => {
             'MaxListenersExceededWarning: leak',
             `    at winPath (${samplePath})`,
             `    at urlPath (${encodedPath})`,
-            `    at quotedPath (https://example.test/hook?token='PRIVATE_VAL/${samplePath}'&redirect=/PRIVATE_R.js:1:2)`,
+            `    at quotedPath (https://example.test/hook?token=${quoteChar}PRIVATE_VAL/${samplePath}${quoteChar}&redirect=/PRIVATE_R.js:1:2)`,
           ].join('\n'),
         },
         { homeDir },

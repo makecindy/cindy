@@ -167,6 +167,44 @@ function pickHomeUserMaskToken(text: string, userName: string | null): string {
   }
 }
 
+function findNextUnescapedQuote(text: string, from: number, quoteChar: "'" | '"' | '`'): number {
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === quoteChar) return i;
+  }
+  return -1;
+}
+
+/**
+ * 判断位置 `pos` 是否落在某个开引号（且其首个未转义闭合引号位于 `pos` 及之后）的覆盖范围内。
+ * 逐个开引号向前找最近闭合点，不受更早位置的未闭合引号（如 `a='x&token='...` 或 `msg="x&token='...`）
+ * 干扰，总扫描区间互不重叠，严格 O(n)。
+ */
+function isProtectedByQuoteOpener(text: string, pos: number, quoteChar: "'" | '"' | '`'): boolean {
+  for (let k = 0; k < pos; k++) {
+    if (text[k] !== quoteChar) continue;
+    let backslashes = 0;
+    for (let b = k - 1; b >= 0 && text[b] === '\\'; b--) backslashes++;
+    if (backslashes % 2 === 1) continue;
+    // 单引号前紧邻字母/数字时是词内撇号（如 O'Brien、it's）或闭合引号（如 'x'），不视为开引号。
+    if (quoteChar === "'" && k > 0 && INTERNAL_APOSTROPHE_NEXT_RE.test(text[k - 1])) {
+      continue;
+    }
+    // 空引号字面量 '' / "" / `` 在原地闭合，不影响后续位置。
+    if (k + 1 < pos && text[k + 1] === quoteChar) {
+      k++;
+      continue;
+    }
+    const closeIdx = findNextUnescapedQuote(text, k + 1, quoteChar);
+    if (closeIdx >= pos) return true;
+  }
+  return false;
+}
+
 function maskKnownHomeDir(text: string, maskToken: string, homeDir?: string): string {
   if (!homeDir) return text;
   const trimmed = homeDir.replace(/[/\\]+$/, '');
@@ -202,7 +240,14 @@ function maskKnownHomeDir(text: string, maskToken: string, homeDir?: string): st
       `(${escapeRegExp(parentVariant)})${escapeRegExp(userVariant)}(?=[/\\\\?&#'"\`),;]|:\\d+:\\d+|$)`,
       caseInsensitive ? 'gi' : 'g',
     );
-    out = out.replace(pattern, `$1${maskToken}`);
+    out = out.replace(pattern, (full, matchedParent: string, offset: number) => {
+      for (const quoteChar of ["'", '"', '`'] as const) {
+        if (userVariant.includes(quoteChar) && isProtectedByQuoteOpener(out, offset, quoteChar)) {
+          return full;
+        }
+      }
+      return `${matchedParent}${maskToken}`;
+    });
   }
   return out;
 }
@@ -217,14 +262,18 @@ function maskStandardHomeDirSegments(text: string, maskToken: string): string {
     const segStart = match.index + match[0].length;
     if (segStart >= text.length || /\s/.test(text[segStart])) continue;
 
+    const inSingleQuote = isProtectedByQuoteOpener(text, match.index, "'");
+
     let i = segStart;
     let parenDepth = 0;
     while (i < text.length) {
       const ch = text[i];
       if (HOME_SEGMENT_HARD_STOP_RE.test(ch)) break;
       if (ch === "'") {
-        // 仅允许词内撇号（如 O'Connor），绝不吃掉引号包裹敏感字段的闭合单引号。
+        // 仅在非单引号字面量上下文中允许词内撇号（如 O'Connor）；
+        // 处于单引号敏感字段内时绝不吞掉闭合单引号（即便其后紧接字母如 'PRIVATE/home/alice'suffix）。
         if (
+          !inSingleQuote &&
           i > segStart &&
           !/\s/.test(text[i - 1]) &&
           INTERNAL_APOSTROPHE_NEXT_RE.test(text[i + 1] ?? '')
