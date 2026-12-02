@@ -885,6 +885,81 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.onMaxRunsReached).not.toHaveBeenCalled();
     h.queue.stop();
   });
+
+  // PR #14678 Codex P2: pre-handoff failure on concurrent batch B must not overwrite live
+  // dispatched=0 refunded by sibling batch A's deferral with B's stale previousDispatched=1.
+  it('preserves live dispatched count when a concurrent batch fails before handoff after a sibling deferred', async () => {
+    const h = setup();
+    let deferA!: () => void;
+    let failB!: () => void;
+    let inflight = 0;
+    let callCount = 0;
+    h.isBusy.mockImplementation((_id, maxConcurrency = 1) => inflight >= maxConcurrency);
+    h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+      callCount += 1;
+      const current = callCount;
+      inflight += 1;
+      try {
+        if (current === 1) {
+          await onRunCreated();
+          await new Promise<void>((resolve) => {
+            deferA = resolve;
+          });
+          return { deferred: true };
+        }
+        if (current === 2) {
+          // Wait before calling onRunCreated, then fail pre-handoff.
+          await new Promise<void>((resolve) => {
+            failB = resolve;
+          });
+          throw new Error('pre-handoff error');
+        }
+        await onRunCreated();
+        return {};
+      } finally {
+        inflight -= 1;
+      }
+    });
+    h.setSchedule({
+      id: 's1',
+      status: 'active',
+      maxConcurrency: 2,
+      webhookTrigger: {
+        endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu' }] },
+        maxRuns: 2,
+      },
+    } as Schedule);
+    await h.queue.start();
+
+    // Batch A hands off -> dispatched = 1.
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm1', type: 'message.received', occurredAt: 1, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+
+    // Batch B enters fire() before onRunCreated (captures previousDispatched = 1).
+    expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
+    await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+
+    // Batch A returns deferred -> refunds dispatched from 1 back to 0.
+    deferA();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.snapshot('s1').dispatched).toBe(0);
+
+    // Batch B fails pre-handoff -> must NOT restore stale previousDispatched=1.
+    failB();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.snapshot('s1').dispatched).toBe(0);
+
+    // Next retry executes the restored events as the first real run (dispatched = 1 < maxRuns = 2), no premature pause.
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    expect(h.onMaxRunsReached).not.toHaveBeenCalled();
+    h.queue.stop();
+  });
 });
 
 describe('scheduleWebhookEventMatches', () => {

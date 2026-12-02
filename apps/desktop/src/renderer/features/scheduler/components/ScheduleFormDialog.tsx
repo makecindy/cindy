@@ -42,7 +42,8 @@ import type { UtilityTextAttemptReason, UtilityTextFailure } from '../../../../s
 import { useFeishuBot } from '@/hooks/useFeishuBot';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
-import { MAX_SCHEDULE_CONCURRENCY, type Schedule, type CreateScheduleInput, type ScheduleTemplate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
+import { MAX_SCHEDULE_CONCURRENCY } from '@cindy/maker-scheduler/types';
+import type { Schedule, CreateScheduleInput, ScheduleTemplate, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { applyTemplateParams } from '@cindy/maker-scheduler/template-engine';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScriptCapabilityMultiSelect } from './ScriptCapabilityMultiSelect';

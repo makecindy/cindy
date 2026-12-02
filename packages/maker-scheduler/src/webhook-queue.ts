@@ -53,6 +53,10 @@ type RetryBatch = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
 
 type DeferredConcurrentRetry = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
   endpointId?: string;
+  /** True when the batch already incremented dispatched during onRunCreated and must refund 1 slot. */
+  refundBudget: boolean;
+  /** True when the batch failed/deferred before onRunCreated cleared endpoint.preparing. */
+  clearPreparing: boolean;
 };
 
 export interface ScheduleWebhookQueueDeps {
@@ -365,13 +369,16 @@ export class ScheduleWebhookQueue {
         if (!endpoint) continue;
         for (const item of list) {
           if (endpoint.endpointId !== item.endpointId) continue;
+          if (item.clearPreparing) endpoint.preparing = undefined;
           endpoint.pending = [...item.events, ...endpoint.pending];
           endpoint.omitted += item.omitted;
           endpoint.firstPendingAt = item.firstPendingAt !== undefined
             ? Math.min(item.firstPendingAt, endpoint.firstPendingAt ?? item.firstPendingAt)
             : endpoint.firstPendingAt;
           this.capPending(endpoint);
-          if ((endpoint.dispatched ?? 0) > 0) endpoint.dispatched = (endpoint.dispatched ?? 1) - 1;
+          if (item.refundBudget && (endpoint.dispatched ?? 0) > 0) {
+            endpoint.dispatched = (endpoint.dispatched ?? 1) - 1;
+          }
         }
       }
       const result = await change(snapshot);
@@ -521,15 +528,18 @@ export class ScheduleWebhookQueue {
         else this.activeFires.delete(id);
       }
       if (retry && !this.stopped) {
-        if (concurrent && handedOff) {
-          // Post-handoff deferral on a concurrent run must not clobber newer runs'
-          // dispatched/lastStartedAt, and must survive a failed save until a later write commits.
+        if (concurrent) {
+          // Concurrent runs (both pre-handoff failures and post-handoff deferrals) must not
+          // clobber sibling runs' live dispatched/lastStartedAt counters, and must survive a
+          // failed save until a later write commits.
           const list = this.deferredConcurrentRetries.get(id) ?? [];
           list.push({
             events: batch.events,
             omitted: batch.omitted,
             firstPendingAt: batch.firstPendingAt,
             endpointId: batch.endpointId,
+            refundBudget: handedOff,
+            clearPreparing: !handedOff,
           });
           this.deferredConcurrentRetries.set(id, list);
           try {
@@ -537,7 +547,7 @@ export class ScheduleWebhookQueue {
           } catch (error) {
             this.deps.onError?.('schedule webhook deferred restore failed', { scheduleId: id, error: String(error) });
           }
-          this.arm(id, SCHEDULE_WEBHOOK_LIMITS.retryMs);
+          if (handedOff) this.arm(id, SCHEDULE_WEBHOOK_LIMITS.retryMs);
         } else {
           this.retries.set(id, batch);
           await this.mutate(() => undefined);
@@ -572,7 +582,7 @@ export class ScheduleWebhookQueue {
     if ((this.activeFires.get(id) ?? 0) > 0) return null;
     const latest = await this.deps.getSchedule(id);
     const initialMaxRuns = latest?.webhookTrigger?.maxRuns;
-    const pendingRefunds = this.deferredConcurrentRetries.get(id)?.length ?? 0;
+    const pendingRefunds = (this.deferredConcurrentRetries.get(id) ?? []).filter(item => item.refundBudget).length;
     if (
       this.stopped
       || this.isCancelledSince(id, cancelGen)
