@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
@@ -87,17 +88,19 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
         <h2 id="ghost-background-tasks-title" className={HEADING_CLASS}>
           {t('settings.ghosts.backgroundTasks.title')}
         </h2>
-        <Button
-          type="button"
-          variant="secondary"
-          tone="quiet"
-          size="sm"
-          className="w-7 p-0"
-          onClick={() => void refresh()}
-          aria-label={t('settings.ghosts.backgroundTasks.refresh')}
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-        </Button>
+        <Tip text={t('settings.ghosts.backgroundTasks.refresh')}>
+          <Button
+            type="button"
+            variant="secondary"
+            tone="quiet"
+            size="sm"
+            className="w-7 p-0"
+            onClick={() => void refresh()}
+            aria-label={t('settings.ghosts.backgroundTasks.refresh')}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </Button>
+        </Tip>
       </div>
       <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
         {t('settings.ghosts.backgroundTasks.description')}

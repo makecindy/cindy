@@ -238,6 +238,11 @@ describe('detail content defaults', () => {
     fireEvent.click(storage.querySelector('summary')!);
     expect(await within(storage).findByText('settings.ghosts.library.locationDefault')).toBeTruthy();
     expect(libraryOverview).toHaveBeenCalledExactlyOnceWith(local.id);
+    // Unit / DESIGN.md §14.6: opening storage exposes a keyboard-discoverable refresh action.
+    const refresh = within(storage).getByRole('button', { name: 'settings.ghosts.library.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.library.refresh');
     fireEvent.click(storage.querySelector('summary')!);
     expect(storage.open).toBe(false);
     rerender(view(true));

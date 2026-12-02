@@ -13,7 +13,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HardDrive, Loader2, RefreshCw } from 'lucide-react';
 
+import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import type { GhostLibraryOverview } from '../../../shared/ghost';
 import { PluginDetailRecordRow } from './PluginDetailRecord';
@@ -230,16 +232,20 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
                 <span className="text-[var(--text-secondary)]">{t('settings.ghosts.library.usageLabel')}</span>
                 <span className="inline-flex items-center gap-2 text-[var(--text-primary)]">
                   {formatBytes(overview.usedBytes)} · {overview.fileCount} {t('settings.ghosts.library.filesUnit')}
-                  <button
-                    type="button"
-                    className="grid size-6 place-items-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
-                    disabled={busy !== null}
-                    onClick={() => void refresh()}
-                    aria-label={t('settings.ghosts.library.refresh')}
-                    title={t('settings.ghosts.library.refresh')}
-                  >
-                    <RefreshCw size={14} aria-hidden="true" />
-                  </button>
+                  <Tip text={t('settings.ghosts.library.refresh')}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      className="w-7 p-0"
+                      disabled={busy !== null}
+                      onClick={() => void refresh()}
+                      aria-label={t('settings.ghosts.library.refresh')}
+                    >
+                      <RefreshCw size={14} aria-hidden="true" />
+                    </Button>
+                  </Tip>
                 </span>
               </div>
               {overview.diskFreeBytes !== null ? (
