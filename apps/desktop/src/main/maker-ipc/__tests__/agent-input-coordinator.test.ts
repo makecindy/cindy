@@ -3011,6 +3011,50 @@ describe('AgentInputCoordinator persisted error identity', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'another failure');
     expect(h.coordinator.getProjection(sid).errorPersistId).toBeUndefined();
   });
+
+  // 测试价值：验证延迟/压住补落（abandonAutoResume、persistTerminalSendError、provider-group 延后绑定）
+  // 都会把落库行 id 写进投影 errorPersistId，且脱敏前后文案能对上，避免关闭实时横幅后弹出第二层尾部错误横幅；
+  // 此前仅实时 sessionEventDelivery 调 bindErrorPersistId，其余三路均遗漏；生产入口 AgentInputCoordinator；
+  // 最小失败输入为 abandonAutoResume / persistTerminalSendError / bindErrorPersistId({ emit: true })；tier: unit。
+  it('binds errorPersistId across abandonAutoResume, persistTerminalSendError, and deferred emit bindings', async () => {
+    const h = createHarness();
+    h.persistTerminalSendError.mockReturnValue('send-err-row');
+    const sid = 'deferred-error-identity';
+
+    // 1. bindErrorPersistId({ emit: true }) matches redacted text and emits updated projection
+    h.coordinator.onTurnEvent(sid, 'error', 'failed api_key=private-test-value');
+    const projectionsBeforeBind = h.projections.length;
+    h.coordinator.bindErrorPersistId(sid, 'held-row', 'failed api_key=[REDACTED]', { emit: true });
+    expect(h.coordinator.getProjection(sid).errorPersistId).toBe('held-row');
+    expect(h.projections.length).toBeGreaterThan(projectionsBeforeBind);
+    expect(latestProjection(h.projections).errorPersistId).toBe('held-row');
+    h.coordinator.clearError(sid);
+
+    // 2. abandonAutoResume carries persisted error row id into the surfaced projection
+    const sidAuto = 'deferred-auto-resume-identity';
+    const takeoverInfo = { attempt: 1, maxAttempts: 5, sessionTotal: 1, reason: 'upstream-overload' };
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover(takeoverInfo);
+    h.coordinator.enqueue(sidAuto, makeItem('u1', 'work'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sidAuto, 'error', 'Selected model is at capacity.', { reason: 'upstream-overload' });
+    expect(h.coordinator.getProjection(sidAuto).error).toBeNull();
+    h.coordinator.abandonAutoResume(sidAuto, 'Selected model is at capacity.', takeoverInfo.sessionTotal, 'suppressed-row');
+    expect(h.coordinator.getProjection(sidAuto).errorPersistId).toBe('suppressed-row');
+    h.coordinator.clearError(sidAuto);
+
+    // 3. persistTerminalSendError binds the returned persistId into the projection
+    const sid2 = 'send-error-identity';
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      return sessionDispatchFailure('SEND/send-error-identity/send');
+    });
+    h.coordinator.enqueue(sid2, makeItem('u2', 'send failure'));
+    await flush();
+    expect(h.persistTerminalSendError).toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid2).errorPersistId).toBe('send-err-row');
+  });
 });
 
 describe('AgentInputCoordinator trusted session reference snapshots', () => {
@@ -14493,7 +14537,7 @@ describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => 
 });
 
 describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', () => {
-  const schedOrigin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: '任务 1' } as const;
+  const schedOrigin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: '任务 1', runId: 'run-1' } as const;
 
   it('scheduler 入队不 bump userSendAt(普通输入照常 bump)', async () => {
     // userSendAt 是 B1 活跃礼让判据,自动化入队 bump 会让同会话后续心跳被误当
@@ -14972,26 +15016,34 @@ describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', ()
     ).toBe(true);
   });
 
-  it('崩溃快照恢复时丢弃 scheduler 项(不进暂停队列,普通项照常恢复)', async () => {
-    // 静默会话的恢复队列是 queuePausedByRestore 暂停态,自动化项等不来"用户显式
-    // 输入"的放行,会永远滞留并让同任务去重把后续 fire 全判 duplicate —— 无人值守
-    // 自动化停摆(review P1)。scheduler 项直接丢弃,下一轮 cron fire 重新入队。
+  it('persists and restores script deliveries, without restoring runner or Hook inputs', async () => {
     const h = createHarness();
     const sid = 'sched-restore-drop';
-    h.setLoadQueueSnapshot(async () => [
-      makeItem('c-sched', 'hb', { origin: schedOrigin }),
-      makeItem('c-user', 'user draft'),
-    ]);
+    const runner = makeItem('c-sched', 'hb', { origin: schedOrigin });
+    const hook = makeItem('c-hook', 'channel input', {
+      origin: { kind: 'scheduler', scheduleId: 'hook:channel', scheduleName: 'Hook' },
+    });
+    const script = makeItem('c-script', 'one-off scripted delivery', {
+      origin: { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' },
+    });
     await h.coordinator.ensureQueueRestored(sid);
-    const projection = latestProjection(h.projections);
-    expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['c-user']);
+    h.setRunning(true);
+    for (const item of [runner, hook, script, makeItem('c-user', 'user draft')]) h.coordinator.enqueue(sid, item);
+    await flush();
+    const saved = h.persistQueueSnapshot.mock.lastCall?.[1] ?? [];
+    expect(saved.map(item => item.clientId)).toEqual(['c-script', 'c-user']);
+
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => [
+      runner, hook, ...JSON.parse(JSON.stringify(saved)),
+    ]);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    const projection = restarted.coordinator.getProjection(sid);
+    expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['c-script', 'c-user']);
     expect(projection.queuePaused).toBe(true);
-    // 去重视角也看不到被丢弃的 scheduler 项 —— 后续 fire 不会被僵尸挡住。
-    expect(
-      h.coordinator.hasQueuedItemWhere(sid, (item) => item.origin?.kind === 'scheduler', {
-        includeRecovery: true,
-      }),
-    ).toBe(false);
+    expect(restarted.coordinator.hasQueuedItemWhere(sid, (item) =>
+      item.clientId === script.clientId && item.origin?.kind === 'scheduler' && item.origin.scheduleId === 'script',
+    )).toBe(true);
   });
 
   it('isQueuePaused:用户 Stop 暂停队列时为 true(scheduler 桥据此顺延不入队)', async () => {
@@ -19273,14 +19325,18 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // #13900, unit: one terminal from a directly dispatched session input used to have no
   // recovery. Restore the wait into a fresh coordinator and observe the actual retry's
   // authority, its wire options, and cancellation. Queued input keeps its existing scope.
-  it.each(['direct', 'cancelled', 'queued'] as const)('recovers a %s session input within its original scope', async mode => {
+  it.each(['direct', 'script', 'originless', 'cancelled', 'queued'] as const)('recovers %s session input within its original scope', async mode => {
     const sid = 'limited-task';
     const runtime = { instanceId: 'live' };
     const h = createHarness();
     h.setTurnSessionIdentity(runtime);
     h.setTurnGeneration(1);
     const item = makeItem('mail', 'inspect fixtures', {
-      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      ...(mode === 'originless' ? {} : {
+        origin: mode === 'script'
+          ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+          : { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      }),
       autoReviewUserText: { kind: 'agent-request' },
     });
     if (mode === 'queued') {
@@ -19313,7 +19369,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(restored.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
     expect(restored.coordinator.isActiveInputAccountScoped(sid)).toBe(mode === 'queued');
     expect(restored.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
-    if (mode === 'direct') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
+    if (mode !== 'queued') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
       directSessionRecovery: { permissionMode: 'auto', planMode: false }, [AUTO_REVIEW_USER_INTENT]: '',
     });
   });
@@ -19322,36 +19378,42 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // 其余终态错误也打开 errorCanContinue 避免横幅无按钮；依据 usage-limit-auto-continue.md 与真实 #14052 过载截图事故；
   // 此前仅测试了 LIMIT_SIGNALS，直投过载和非限额失败均会落空；生产入口 AgentInputCoordinator.onTurnEvent；
   // 最小失败输入为 rememberDirectSessionInput + upstream-overload / invalid_request 终态；tier: unit。
-  it.each(['overload-resumable', 'provider-group-switch', 'non-resumable'] as const)(
+  it.each(['overload-resumable', 'script-overload', 'originless-overload', 'provider-group-switch', 'non-resumable', 'originless-non-resumable'] as const)(
     'handles direct send_to_session terminal errors for %s without losing retry or authority fences',
     async scenario => {
       const sid = `direct-send-${scenario}`;
       const runtime = { instanceId: 'live-direct' };
       const providerGroupSwitchCandidate = vi.fn(() => scenario === 'provider-group-switch' ? 'overload' as const : null);
+      const nonResumable = scenario.endsWith('non-resumable');
+      const resumable = !nonResumable && scenario !== 'provider-group-switch';
       const h = createHarness({ providerGroupSwitchCandidate });
       h.setTurnSessionIdentity(runtime);
       h.setTurnGeneration(2);
       h.setResumableTurnErrorCandidate(signals =>
-        scenario === 'overload-resumable' && signals.reason === 'upstream-overload');
-      if (scenario === 'overload-resumable') h.setResumableTurnErrorTakeover(INFO);
+        resumable && signals.reason === 'upstream-overload');
+      if (resumable) h.setResumableTurnErrorTakeover(INFO);
       const item = makeItem('mail-direct', 'follow up PR #14052', {
-        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+        ...(scenario.startsWith('originless-') ? {} : {
+          origin: scenario === 'script-overload'
+            ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+            : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+        }),
         autoReviewUserText: { kind: 'agent-request' },
       });
       h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
         { permissionMode: 'auto', planMode: false });
       h.setRunning(false);
-      const signals = scenario === 'non-resumable'
+      const signals = nonResumable
         ? { sdkError: 'invalid_request', errorStatus: 400 }
         : { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
-      const message = scenario === 'non-resumable'
+      const message = nonResumable
         ? 'Prompt invalid'
         : 'Selected model is at capacity. Please try a different model.';
       h.coordinator.onTurnEvent(sid, 'error', message, signals,
         { sessionInstanceId: 'live-direct', sessionTurnGeneration: 2 });
 
       const projection = latestProjection(h.projections);
-      if (scenario === 'overload-resumable') {
+      if (resumable) {
         expect(h.onResumableTurnError).toHaveBeenCalledTimes(1);
         expect(projection.autoResumePending).toEqual(INFO);
         expect(projection.recovery?.kind).toBe('active-turn');
@@ -19359,6 +19421,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
         await expect(h.coordinator.autoRetryLastError(sid, INFO.sessionTotal)).resolves.toBe('resumed');
         await flush();
         expect(h.coordinator.isActiveInputAccountScoped(sid)).toBe(false);
+        expect(h.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
         expect(h.sendToAgent.mock.lastCall?.[3]).toMatchObject({
           directSessionRecovery: { permissionMode: 'auto', planMode: false },
           [AUTO_REVIEW_USER_INTENT]: '',
@@ -21205,5 +21268,60 @@ describe('teammate relay review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
+  });
+});
+
+// Unit: ephemeral remote-exec-bg wakeups reference an in-memory ShellSession job
+// and are hidden in queue UIs; they must never persist across restarts or leave
+// a stopped session stuck in queuePaused with zero visible bubbles.
+describe('remote-exec background wakeup lifecycle in coordinator', () => {
+  it('excludes remote-exec-bg items from persisted snapshots and drops legacy restored ones', async () => {
+    const h = createHarness();
+    const sid = 'remote-exec-bg-snapshot';
+    const bgItem = makeItem('remote-exec-bg:job-1', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`);
+    const userItem = makeItem('user-after-bg', 'continue normally');
+
+    h.setLoadQueueSnapshot(async () => [bgItem]);
+    await h.coordinator.ensureQueueRestored(sid);
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
+
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, bgItem);
+    h.coordinator.enqueue(sid, userItem);
+    await flush();
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['user-after-bg']);
+  });
+
+  it('discards remote-exec-bg on stop(keepQueue, pauseQueue) without pausing an otherwise empty queue', async () => {
+    const h = createHarness();
+    const sid = 'remote-exec-bg-stop';
+    const bgItem = makeItem('remote-exec-bg:job-2', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_2 exited.`);
+    const userItem = makeItem('user-keep', 'keep me paused');
+
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, bgItem);
+    await flush();
+    expect(latestProjection(h.projections).pendingQueue.map((item) => item.clientId)).toEqual(['remote-exec-bg:job-2']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const afterStopOnlyBg = latestProjection(h.projections);
+    expect(afterStopOnlyBg.pendingQueue).toEqual([]);
+    expect(afterStopOnlyBg.queuePaused).toBe(false);
+
+    // When a user message is also queued, stop discards the wakeup and keeps the user message paused.
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, bgItem);
+    h.coordinator.enqueue(sid, userItem);
+    await flush();
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const afterStopMixed = latestProjection(h.projections);
+    expect(afterStopMixed.pendingQueue.map((item) => item.clientId)).toEqual(['user-keep']);
+    expect(afterStopMixed.queuePaused).toBe(true);
   });
 });

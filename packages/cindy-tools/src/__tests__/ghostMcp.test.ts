@@ -2367,6 +2367,51 @@ describe("portable legacy plugin media", () => {
       expect(payload.hint).not.toContain("媒体已由聊天气泡自动渲染");
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleGhostCall；验证顶层提升的 xdt_card_id / xdt_card_turn_end 排在大体积
+  //   result 之前（head-first），且仅当结果携带宿主呈现令牌时同步回调 deps.onGhostToolResult 并透传 toolUseId。
+  // - Bug／规则依据：旧序列化顺序把 xdt_card_id 放在 28KB result 之后，且进程内 Claude Code 缺少回执观察口。
+  // - 现有覆盖缺口：此前仅断言 JSON 解析后的键值，未锁住字段序列化顺序与 onGhostToolResult 回调契约。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id + 大 result 的 ghost_call 与无令牌普通 ghost_call。
+  it("places hoisted presentation tokens before result and notifies onGhostToolResult only when tokens exist", async () => {
+    const onGhostToolResult = vi.fn();
+    const res = await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({
+          ok: true,
+          result: { bodyHtml: "x".repeat(5000), xdt_card_id: "card-head", xdt_card_turn_end: true },
+        }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_run", args: { command: ["drafts", "reply"] } },
+      "toolu_cc_1",
+    );
+    const rawText = (res.content[0] as { type: "text"; text: string }).text;
+    expect(rawText.indexOf('"xdt_card_id"')).toBeGreaterThan(-1);
+    expect(rawText.indexOf('"xdt_card_id"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(rawText.indexOf('"xdt_card_turn_end"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(onGhostToolResult).toHaveBeenCalledTimes(1);
+    expect(onGhostToolResult).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: "google-gmail",
+      tool: "gmail_run",
+      toolUseId: "toolu_cc_1",
+      fullText: rawText,
+      isError: false,
+    }));
+
+    // Plain result with no presentation tokens does not trigger onGhostToolResult.
+    onGhostToolResult.mockClear();
+    await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({ ok: true, result: { ok: 1 } }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_schema", args: {} },
+      "toolu_cc_2",
+    );
+    expect(onGhostToolResult).not.toHaveBeenCalled();
+  });
 });
 
 describe('personal community author MCP transport', () => {

@@ -193,7 +193,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
   }
-  if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'acp-agent-exited', 'pi-gateway-drop',
+  if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
     status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
@@ -225,6 +225,12 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
   providerGroupExhausted?: true;
+  /**
+   * Zero-output channel replay clientId: when a cross-engine switch builds a handoff for a turn whose
+   * user message is already persisted and will be replayed verbatim on the new engine, pass its clientId
+   * so `buildUserReplayHandoff` excludes that message from the handoff transcript.
+   */
+  retryClientId?: string;
 }
 
 /** The activity line's cause, the same words as a provider group's computer switch (agentInputQueue.ts AutoResumeAgentSwitchCause). */

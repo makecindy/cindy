@@ -488,6 +488,7 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings } from '../deepLink.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
+import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
 import type { PreRunHookMissingPlugin } from '@cindy/maker-scheduler';
 import {
   assertGhostSkillProjectionStableOwner,
@@ -629,6 +630,7 @@ import {
 } from './forgeOidcInstallConfirmBridge.js';
 import {
   abortAllGhostInstallConsentPrompts,
+  assertGhostEngineInterruptionConsent,
   obtainGhostInstallConsent,
   verifyGhostPackageApproval,
   type GhostInstallConsentDecision,
@@ -4277,6 +4279,31 @@ function nameWithin(lookup: Promise<string | undefined>, ms: number): Promise<st
       resolve(name);
     });
   });
+}
+
+/**
+ * 返回当前已登录账号的插件技能投影目标（投影目录 + 注册表已确认逻辑身份查找）；
+ * 账号切换中或插件管理器尚未就绪时返回 undefined。
+ */
+export function getActiveOwnerPluginSkillProjection(): PluginSkillProjectionRemapTarget | undefined {
+  if (isAppSessionBoundaryPending()) return undefined;
+  try {
+    const ownerScope = activeOwnerScopeKey();
+    const manager = getGhostManager();
+    return {
+      skillsRoot: path.join(ghostSkillPluginRoot(manager.approvalStateRoot()), 'skills'),
+      resolveStoragePart: (identity) => {
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) return null;
+        try {
+          return manager.resolveConfirmedSkillProjectionStoragePart(identity);
+        } catch {
+          return null;
+        }
+      },
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -8759,11 +8786,17 @@ async function updateLocalGhostPackageLocked(
     const recheckOwner = beginGhostMutation(mutationOwner);
     recheckOwner();
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
+    assertGhostEngineInterruptionConsent(consent, previousGhost);
     runtime.stop(instanceId);
     // 等待失败表示旧进程仍可能存活；此时不能立即恢复 resident，否则会产生
     // 两份后台进程。待全部旧进程真实 exit 且本插件未再被停用/变更时自动解除启动闸。
-    await stopPluginAppInstance(instanceId);
     await stopGhostNodeRuntimeForUpdate(previousGhost);
+    try {
+      await stopPluginAppInstance(instanceId);
+    } catch (error) {
+      spawnIfResident(previousGhost);
+      throw error;
+    }
     // 用户已明确选择了这份本地真实包：同 id 可以原位替换，市场来源不是永久所有权。
     // 替换前先切断旧市场更新路由；用户状态由安装事务隔离归档，落位失败再恢复。
     const previousPageSourceKey = getPluginSessionCleanupKey(previousGhost);
@@ -9399,6 +9432,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     // No await between this last activity check and stopping the engine. A turn
     // accepted while prepareUpdate waited must defer an automatic update.
     expected.beforeRuntimeStopInLock?.();
+    assertGhostEngineInterruptionConsent(expected.consent, installed);
     runtime.stop(installedGhostStoragePart(installed));
     await stopGhostNodeRuntimeForUpdate(installed);
     // 无法确认旧进程已退出时保持停止态，不能启动第二份 resident。只有旧进程
@@ -13133,6 +13167,11 @@ function broadcastGhostRecentUsageChanged(ids: string[]): void {
 function broadcastGhostRuntimeStates(): void {
   const states = runtimeSingleton?.listStates() ?? {};
   broadcastGhostWindowPush('ghosts:runtime-changed', { states });
+}
+
+/** 只读快照当前账号插件页面运行态(供宿主诊断读取)。 */
+export function getGhostRuntimeStates(): ReturnType<GhostRuntime['listStates']> {
+  return runtimeSingleton?.listStates() ?? {};
 }
 
 export function refreshInstalledPluginApps(): void {

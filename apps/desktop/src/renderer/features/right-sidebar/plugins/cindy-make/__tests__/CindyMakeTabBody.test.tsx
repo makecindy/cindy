@@ -19,6 +19,7 @@ vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     subscribe: () => () => {},
     getSnapshot: () => chat,
+    enterView: () => () => {},
     ensureInitialMessages: () => {},
     loadOlderMessages: () => {},
   },
