@@ -78,7 +78,9 @@ type Tool = {
   handled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
-const MAX_TOOL_CHAIN_DEPTH = 3;
+// Up to 2 tool-enabled continuations = 3 chained tool steps per user turn
+// (e.g. list_tasks -> open_task -> get_chat_state), then tool_choice="none".
+const MAX_TOOL_CHAIN_DEPTH = 2;
 const MAX_RETAINED_SYNC_ITEMS = 2;
 const MAX_BUFFER = 8 * 1024 * 1024;
 /**
@@ -173,11 +175,12 @@ export class RealtimeVoiceSession {
   private readonly responseKinds = new Map<string, 'progress' | 'result' | 'tool' | 'tool-read' | 'user'>();
   private explicitResponse = false;
   private awaitingResponse = false;
-  private awaitingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | null = null;
+  private awaitingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | 'user' | null = null;
   private pendingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | null = null;
   private pendingToolChainInputId: string | null = null;
   private awaitingToolChainInputId: string | null = null;
   private toolChainDepth = 0;
+  private readonly runningTools = new Set<Tool>();
   private pendingChatSync: {
     messages: VoiceChatMessageSnapshot[];
     state: VoiceCallLiveSessionState | null;
@@ -725,6 +728,12 @@ export class RealtimeVoiceSession {
           errorCode: safeDiagToken(e.response?.status_details?.error?.code),
           errorType: safeDiagToken(e.response?.status_details?.error?.type),
         });
+      if (e.response?.status === 'incomplete') {
+        (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime response incomplete', {
+          responseId: safeDiagToken(responseId),
+          reason: safeDiagToken(e.response?.status_details?.reason),
+        });
+      }
       this.flushPendingChatSync();
       this.continueResponse();
     }
@@ -960,6 +969,7 @@ export class RealtimeVoiceSession {
     clearTimeout(tool.timer);
     const id = tool.inputId;
     tool.handled = true;
+    this.runningTools.add(tool);
     const responseKind = this.responseKinds.get(tool.responseId);
     const isBackgroundNarration = responseKind === 'result' || responseKind === 'progress';
     const alreadySpoke = this.spokenResponses.has(tool.responseId);
@@ -1049,6 +1059,8 @@ export class RealtimeVoiceSession {
                   totalMatching: res.totalMatching,
                   counts: res.counts,
                   tasks: res.tasks,
+                  ...(res.queryMatched === false ? { queryMatched: false } : {}),
+                  ...(res.recentInView?.length ? { recentInView: res.recentInView } : {}),
                 }
               : { status: 'not_accepted', reason: res?.reason ?? 'UNAVAILABLE' },
             {
@@ -1088,7 +1100,13 @@ export class RealtimeVoiceSession {
               ...(res.title ? { title: res.title } : {}),
               ...(res.reason ? { reason: res.reason } : {}),
             },
-            { triggerResponse: !res.ok || !alreadySpoke },
+            {
+              triggerResponse: !res.ok || !alreadySpoke,
+              allowToolsOnContinue: Boolean(
+                res.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
+              ),
+              chainInputId: res.ok ? id : null,
+            },
           );
         }
         return;
@@ -1212,6 +1230,11 @@ export class RealtimeVoiceSession {
         });
     } catch (error) {
       if (!this.stopped) this.failFromError('handoff_error', error);
+    } finally {
+      this.runningTools.delete(tool);
+      if (!this.stopped) {
+        this.continueResponse();
+      }
     }
   }
   private canAnswerTool(tool: Tool): boolean {
@@ -1236,10 +1259,13 @@ export class RealtimeVoiceSession {
     // that called a mutating tool, do not trigger a second reply on success.
     if (options.triggerResponse) {
       this.pendingContinuation = true;
-      this.pendingExplicitKind = options.allowToolsOnContinue ? 'tool-read' : 'tool';
-      this.pendingToolChainInputId = options.allowToolsOnContinue
-        ? (options.chainInputId ?? null)
-        : null;
+      if (options.allowToolsOnContinue) {
+        this.pendingExplicitKind = 'tool-read';
+        this.pendingToolChainInputId = options.chainInputId ?? null;
+      } else if (this.pendingExplicitKind !== 'tool-read') {
+        this.pendingExplicitKind = 'tool';
+        this.pendingToolChainInputId = null;
+      }
       this.continueResponse();
     }
   }
@@ -1270,6 +1296,7 @@ export class RealtimeVoiceSession {
       this.stopped ||
       !this.ready ||
       this.socket?.readyState !== WebSocket.OPEN ||
+      this.runningTools.size > 0 ||
       (this.pendingUntaggedTool && this.canAnswerTool(this.pendingUntaggedTool)) ||
       this.response ||
       this.awaitingResponse ||
@@ -1392,6 +1419,7 @@ export class RealtimeVoiceSession {
       this.pendingContinuation ||
       this.pendingResults.length > 0 ||
       this.queuedReply ||
+      this.runningTools.size > 0 ||
       (this.pendingUntaggedTool && this.canAnswerTool(this.pendingUntaggedTool))
     ) {
       return false;
@@ -1438,6 +1466,7 @@ export class RealtimeVoiceSession {
     if (queuedInput && this.inputs.get(queuedInput)?.suppressed) this.queuedReply = undefined;
     if (
       (!this.pendingContinuation && !this.queuedReply && !this.pendingResults.length) ||
+      this.runningTools.size > 0 ||
       // A background reply would supersede the GLM call awaiting its transcript or handoff receipt.
       (this.pendingUntaggedTool && this.canAnswerTool(this.pendingUntaggedTool)) ||
       this.response ||
@@ -1497,7 +1526,7 @@ export class RealtimeVoiceSession {
       this.pendingExplicitKind = null;
       this.queuedReply = undefined;
       this.explicitResponse = true;
-      this.awaitingExplicitKind = isUserReply ? null : explicitKind;
+      this.awaitingExplicitKind = isUserReply ? 'user' : explicitKind;
       this.awaitingResponse = true;
       this.send(this.adapter.createResponse({ disableTools: !isUserReply && !isToolReadChain }));
     } catch (error) {
@@ -1563,6 +1592,7 @@ export class RealtimeVoiceSession {
     this.pendingToolChainInputId = null;
     this.awaitingToolChainInputId = null;
     this.toolChainDepth = 0;
+    this.runningTools.clear();
     this.pendingChatSync = null;
     this.syncItemIds.length = 0;
     this.supersedePendingProgress = false;

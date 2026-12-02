@@ -1490,3 +1490,205 @@ it('supports Leader orchestration tools: get_chat_state read-then-act chaining, 
     reason: 'NOT_ALLOWED',
   });
 });
+
+it('waits for all parallel tool calls to settle before response.create and allows sequential open_task -> get_chat_state chaining', async () => {
+  const received: Record<string, unknown>[] = [];
+  let peer!: WebSocket;
+  const server = new WebSocketServer({ port: 0 });
+  server.on('connection', (socket) => {
+    peer = socket;
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+      received.push(event);
+      if (event.type === 'session.update') {
+        socket.send(JSON.stringify({ type: 'session.updated', session: event.session }));
+      }
+    });
+  });
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+
+  let resolveSecondTool!: () => void;
+  const secondToolGate = new Promise<void>((resolve) => {
+    resolveSecondTool = resolve;
+  });
+
+  const listTasks = vi.fn(async () => ({
+    ok: true,
+    view: 'inbox' as const,
+    totalMatching: 0,
+    counts: { inbox: 1, working: 0, needsAttention: 1 },
+    tasks: [],
+    queryMatched: false,
+    recentInView: [
+      {
+        id: 'sess-billing',
+        title: '生产环境账单服务告警排查',
+        kind: 'task' as const,
+        section: 'inbox' as const,
+        phase: 'waiting_interaction',
+        attention: true,
+      },
+    ],
+  }));
+  const openTask = vi.fn(async (sessionId: string) => ({
+    ok: true,
+    sessionId,
+    title: '生产环境账单服务告警排查',
+  }));
+  const getChatState = vi.fn(async (_limit?: number, sessionId?: string) => {
+    if (sessionId === 'sess-parallel') {
+      await secondToolGate;
+    }
+    return {
+      ok: true,
+      sessionId: sessionId ?? 'sess-current',
+      title: '生产环境账单服务告警排查',
+      session: {
+        phase: 'waiting_interaction',
+        activeTurnRunning: false,
+        canSteer: false,
+        canStop: false,
+        queue: [],
+      },
+      recentMessages: [{ role: 'assistant' as const, text: '连接池 92%' }],
+    };
+  });
+
+  const session = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'cedar',
+    },
+    connection: () => ({
+      url: `ws://127.0.0.1:${port}/v1/realtime?model=cindy%2Frealtime`,
+      headers: { authorization: 'Bearer test' },
+      protocol: 'openai-realtime',
+    }),
+    assertCurrent: () => undefined,
+    reference: { companionName: 'Cindy', identity: '助手' },
+    emit: () => undefined,
+    beginTurn: () => undefined,
+    turn: () => true,
+    handoff: vi.fn(async () => true),
+    listTasks,
+    openTask,
+    getChatState,
+    interrupted: vi.fn(),
+  });
+  cleanups.push(async () => {
+    session.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await session.start();
+
+  const drain = async () => {
+    const pong = new Promise<void>((resolve) => peer.once('pong', () => resolve()));
+    peer.ping();
+    await pong;
+  };
+
+  // Part 1: Sequential 3-hop chain (list_tasks -> open_task -> get_chat_state)
+  peer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u-seq' }));
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'r-seq-1' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      call_id: 'c-list',
+      response_id: 'r-seq-1',
+      name: 'list_tasks',
+      arguments: JSON.stringify({ view: 'inbox', query: '账单' }),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'r-seq-1', status: 'completed' } }));
+  await vi.waitFor(() => expect(received.filter((e) => e.type === 'response.create')).toHaveLength(1));
+  const listOut = received.find((e) => (e.item as { call_id?: string } | undefined)?.call_id === 'c-list');
+  expect(JSON.parse((listOut?.item as { output: string }).output)).toMatchObject({
+    status: 'ok',
+    queryMatched: false,
+    recentInView: [{ id: 'sess-billing' }],
+  });
+
+  // Hop 2: open_task keeps tools enabled so Hop 3 can call get_chat_state!
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'r-seq-2' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      call_id: 'c-open',
+      response_id: 'r-seq-2',
+      name: 'open_task',
+      arguments: JSON.stringify({ session_id: 'sess-billing' }),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'r-seq-2', status: 'completed' } }));
+  await vi.waitFor(() => expect(received.filter((e) => e.type === 'response.create')).toHaveLength(2));
+  expect(received.filter((e) => e.type === 'response.create')[1]).toEqual({ type: 'response.create' });
+
+  // Hop 3: get_chat_state(sess-billing) runs cleanly under u-seq, then disables tools for final spoken reply.
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'r-seq-3' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      call_id: 'c-read',
+      response_id: 'r-seq-3',
+      name: 'get_chat_state',
+      arguments: JSON.stringify({ session_id: 'sess-billing', limit: 6 }),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'r-seq-3', status: 'completed' } }));
+  await vi.waitFor(() => expect(received.filter((e) => e.type === 'response.create')).toHaveLength(3));
+  expect(getChatState).toHaveBeenCalledWith(6, 'sess-billing');
+  expect(received.filter((e) => e.type === 'response.create')[2]).toEqual({
+    type: 'response.create',
+    response: { tool_choice: 'none' },
+  });
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'r-seq-4' } }));
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'r-seq-4', status: 'completed' } }));
+  await drain();
+
+  // Part 2: Parallel tool calls in a single response (open_task fast + get_chat_state slower)
+  const beforeParallelCreates = received.filter((e) => e.type === 'response.create').length;
+  peer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u-par' }));
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'r-par-1' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      call_id: 'c-par-open',
+      response_id: 'r-par-1',
+      name: 'open_task',
+      arguments: JSON.stringify({ session_id: 'sess-parallel' }),
+    }),
+  );
+  peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      call_id: 'c-par-read',
+      response_id: 'r-par-1',
+      name: 'get_chat_state',
+      arguments: JSON.stringify({ session_id: 'sess-parallel', limit: 6 }),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'r-par-1', status: 'completed' } }));
+  await vi.waitFor(() =>
+    expect(received.some((e) => (e.item as { call_id?: string } | undefined)?.call_id === 'c-par-open')).toBe(true),
+  );
+  await drain();
+  // MUST NOT emit response.create while c-par-read is still in flight!
+  expect(received.filter((e) => e.type === 'response.create')).toHaveLength(beforeParallelCreates);
+
+  // Release c-par-read -> sends c-par-read output THEN emits a single response.create.
+  resolveSecondTool();
+  await vi.waitFor(() =>
+    expect(received.filter((e) => e.type === 'response.create')).toHaveLength(beforeParallelCreates + 1),
+  );
+  const openIdx = received.findIndex((e) => (e.item as { call_id?: string } | undefined)?.call_id === 'c-par-open');
+  const readIdx = received.findIndex((e) => (e.item as { call_id?: string } | undefined)?.call_id === 'c-par-read');
+  const createIdx = received.map((e) => e.type).lastIndexOf('response.create');
+  expect(openIdx).toBeGreaterThan(-1);
+  expect(readIdx).toBeGreaterThan(openIdx);
+  expect(createIdx).toBeGreaterThan(readIdx);
+});

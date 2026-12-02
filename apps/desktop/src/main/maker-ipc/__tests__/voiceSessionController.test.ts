@@ -5,6 +5,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import {
   authorizeVoiceQueueItem,
   createVoiceSessionController,
+  matchesVoiceTaskQuery,
   type VoiceSessionControllerDeps,
 } from '../voiceSessionController.js';
 import {
@@ -458,5 +459,64 @@ describe('createVoiceSessionController', () => {
         'cancel',
       ).ok,
     ).toBe(true);
+  });
+
+  it('matches natural-language CJK compound queries and returns recentInView fallback on zero match', async () => {
+    expect(matchesVoiceTaskQuery('生产环境账单服务告警排查 billing-api', '账单告警')).toBe(true);
+    expect(matchesVoiceTaskQuery('移动端语音通话卡片适配 cindy-mobile', '移动端卡片')).toBe(true);
+    expect(matchesVoiceTaskQuery('通用语音模式优化 PR #14723', 'pr 14723 语音')).toBe(true);
+    expect(matchesVoiceTaskQuery('生产环境账单服务告警排查 billing-api', '发布说明')).toBe(false);
+    expect(matchesVoiceTaskQuery('生产环境账单服务告警排查 billing-api', '账单xyz')).toBe(false);
+
+    const now = 1_700_000_000_000;
+    const h = createHarness({
+      now: () => now,
+      queryVisibleSessions: vi.fn(async () => [
+        {
+          id: 'sess-billing',
+          title: '生产环境账单服务告警排查',
+          status: 'active',
+          source: 'user',
+          workspaceKind: 'code',
+          workingDir: '/code/billing-api',
+          projectDir: '/code/billing-api',
+          summary: 'PostgreSQL 连接池使用率 92%',
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 10_000,
+          lastActivityAt: now - 5_000,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 5_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+      ]),
+      getSessionActivity: vi.fn(async (sid) =>
+        makeActivity({
+          sessionId: sid,
+          phase: 'waiting_interaction',
+          attention: true,
+        }),
+      ),
+    });
+
+    const hit = await h.controller.listTasks!({ view: 'inbox', query: '账单告警', limit: 5 });
+    expect(hit.ok).toBe(true);
+    expect(hit.totalMatching).toBe(1);
+    expect(hit.tasks[0]?.id).toBe('sess-billing');
+    expect(hit.queryMatched).toBeUndefined();
+    expect(hit.recentInView).toBeUndefined();
+
+    const miss = await h.controller.listTasks!({ view: 'inbox', query: '完全不相关关键词', limit: 5 });
+    expect(miss.ok).toBe(true);
+    expect(miss.totalMatching).toBe(0);
+    expect(miss.tasks).toEqual([]);
+    expect(miss.queryMatched).toBe(false);
+    expect(miss.recentInView).toHaveLength(1);
+    expect(miss.recentInView?.[0]?.id).toBe('sess-billing');
   });
 });

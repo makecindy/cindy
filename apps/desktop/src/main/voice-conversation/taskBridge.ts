@@ -83,6 +83,10 @@ export type VoiceTaskListResult = {
     needsAttention: number;
   };
   tasks: VoiceTaskListItem[];
+  /** Present and `false` only when `query` matched nothing but the view is non-empty. */
+  queryMatched?: boolean;
+  /** Compact fallback sample of tasks in `view` when `queryMatched` is `false`. */
+  recentInView?: VoiceTaskListItem[];
   reason?: string;
 };
 
