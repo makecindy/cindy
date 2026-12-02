@@ -292,6 +292,7 @@ import { getModelById, getModelsForVendor } from '@/lib/modelDefinitions';
 import {
   addPluginSkillSetupCommands,
   beginSlashCommandRosterLoad,
+  buddySkillLabel,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
   filterSlashCommands,
@@ -308,6 +309,7 @@ import {
   leadingSlashInvocation,
   rebaseInlineRangesAfterSlashCommandRewrite,
   type PluginSkillSetupPaletteEntry,
+  type SlashCommandBuddy,
   type SlashCommandRosterState,
   type UnifiedCommand,
 } from '@/lib/slashCommands';
@@ -934,7 +936,7 @@ interface ChatInputProps {
    */
   hideRuntimeControls?: boolean;
   showBuddyNewHint?: boolean;
-  buddy?: { id: string; name: string };
+  buddy?: SlashCommandBuddy;
   /**
    * 工具行采用更紧凑的视觉密度 (字号 -1px)。
    * 用于 doc rail 这种宽度受限的容器,与 compactToolbar (wrap 兜底) 正交:
@@ -4961,14 +4963,18 @@ export function ChatInput({
   );
   // 面板显示与键盘导航共用同一份命令源:$ 只列意识,/ 只列技能/命令。
   const paletteCommands = isGhostSigil ? ghostCommandItems : slashPaletteCommands;
+  const slashPaletteBuddy = isGhostSigil ? undefined : buddy;
   const pluginSlashChoices = useMemo(() => trigger.kind === 'slash' && trigger.sigil === '/' && pluginCompletionItems
     ? pluginCompletionItems.map(item => ({ item, command: { kind: 'desktop' as const,
       name: `plugin-completion:${item.instanceId}:${item.providerId}:${item.id}`, label: item.label,
       description: item.description ?? '', meta: item.source } })) : [], [pluginCompletionItems, trigger.kind, isGhostSigil]);
   const pluginSlashCommands = useMemo(() => pluginSlashChoices.map(choice => choice.command), [pluginSlashChoices]);
   const filteredCommands = useMemo(
-    () => (trigger.kind === 'slash' ? [...filterSlashCommands(paletteCommands, trigger.query), ...pluginSlashCommands] : []),
-    [paletteCommands, trigger, pluginSlashCommands],
+    () => (trigger.kind === 'slash' ? [
+      ...filterSlashCommands(paletteCommands, trigger.query, undefined, slashPaletteBuddy),
+      ...pluginSlashCommands,
+    ] : []),
+    [paletteCommands, trigger, pluginSlashCommands, slashPaletteBuddy],
   );
 
   // At-panel scan state
@@ -5493,11 +5499,14 @@ export function ChatInput({
       }
       // Preserve any draft after the caret. Only consume a suffix when it
       // completes this exact command (e.g. `/compa|ct`) at a real boundary.
+      const replacementNames = commandPaletteReplacementNames(cmd);
+      const buddyLabel = buddySkillLabel(cmd, slashPaletteBuddy);
+      if (buddyLabel) replacementNames.push(buddyLabel);
       const runEnd = resolveSlashCommandRunEnd(
         editor.state.doc,
         from,
         trigger.query,
-        commandPaletteReplacementNames(cmd),
+        replacementNames,
       );
       const setupSkillName = pluginSkillSetupName(cmd);
       if (setupSkillName) {
@@ -5540,7 +5549,7 @@ export function ChatInput({
         planModeEntry?.onToggle(!planModeEntry.enabled);
       }
     },
-    [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey],
+    [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey, slashPaletteBuddy],
   );
 
   const resolveEffectiveAtRange = useCallback((): { from: number; to: number } | null => {
@@ -10762,7 +10771,7 @@ export function ChatInput({
               commands={paletteCommands}
               additionalCommands={pluginSlashCommands}
               showBuddyNewHint={showBuddyNewHint && trigger.sigil === '/' && trigger.query === 'new'}
-              buddy={trigger.sigil === '/' ? buddy : undefined}
+              buddy={slashPaletteBuddy}
               focusedIndex={slashFocus}
               onFocusedIndexChange={setSlashFocus}
               onSelect={(cmd) => insertSlashCommand(cmd)}

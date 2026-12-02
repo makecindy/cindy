@@ -1173,7 +1173,8 @@ it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending
 });
 
 // #14907 / unit: feed the real composer roster through its IPC boundary and
-// submit both rows. Existing palette tests exercised selection in isolation.
+// submit both rows. The displayed buddy alias must also work as a query, even
+// when the caret splits it and selection is handled by the composer keyboard.
 it('shows the buddy Skill name and submits the selected invocation for each same-named Skill', async () => {
   supplyRangeGeometry();
   h.realSlashPalette = true;
@@ -1190,16 +1191,25 @@ it('shows the buddy Skill name and submits the selected invocation for each same
     initialProviderId: 'buddy-provider', initialModel: 'buddy-model', buddy, onSend });
   await waitFor(() => expect(h.editor).not.toBeNull());
 
-  for (const [label, invocation] of [['Jiavis:demo', buddyCommand], ['demo', 'demo']]) {
+  for (const [query, caret, label, invocation, key] of [
+    ['/demo', 6, 'Jiavis:demo', buddyCommand, null],
+    ['/demo', 6, 'demo', 'demo', null],
+    ['/jiavis:demo', 8, 'Jiavis:demo', buddyCommand, 'Enter'],
+    ['/Jiavis:demo', 13, 'Jiavis:demo', buddyCommand, 'Tab'],
+  ] as const) {
     await act(async () => {
-      h.editor!.commands.setContent('<p>/demo</p>');
-      h.editor!.commands.setTextSelection(6);
+      h.editor!.commands.setContent(`<p>${query}</p>`);
+      h.editor!.commands.setTextSelection(caret);
     });
     const row = await screen.findByRole('button', { name: label });
     expect(row.textContent).toContain(label);
     expect(screen.queryByText(buddyCommand)).toBeNull();
-    expect(screen.getByRole('button', { name: pluginCommand })).toBeTruthy();
-    await act(async () => { fireEvent.mouseDown(row); });
+    if (query === '/demo') expect(screen.getByRole('button', { name: pluginCommand })).toBeTruthy();
+    else expect(screen.queryByRole('button', { name: pluginCommand })).toBeNull();
+    await act(async () => {
+      if (key) fireEvent.keyDown(h.editor!.view.dom, { key, code: key });
+      else fireEvent.mouseDown(row);
+    });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
     const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
     await waitFor(() => expect(send.disabled).toBe(false));

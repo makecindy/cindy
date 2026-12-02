@@ -18,6 +18,7 @@
 
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PiPackageCommandRuntimeStatus } from '@/../shared/piPackages';
 import { isCindyBuiltInSkillMetadata } from '@/../shared/cindyBuiltInSkills';
@@ -376,6 +377,22 @@ export function pluginSkillSetupName(command: UnifiedCommand): string | undefine
   return pluginSkillSetupCommands.get(command);
 }
 
+export interface SlashCommandBuddy {
+  id: string;
+  name: string;
+}
+
+/** The host uses the sanitized folder name for the native buddy Skill namespace. */
+export function buddySkillLabel(command: UnifiedCommand, buddy?: SlashCommandBuddy): string | undefined {
+  if (!buddy || command.kind !== 'agent-skill' || command.source !== 'skill') return undefined;
+  const folder = teammateFolderName(buddy.id);
+  const prefix = `cindy-bot-${folder}:`;
+  if (!folder || !command.name.startsWith(prefix) || command.name.length === prefix.length) return undefined;
+  const skillName = command.name.slice(prefix.length);
+  const buddyName = buddy.name.trim();
+  return buddyName ? `${buddyName}:${skillName}` : skillName;
+}
+
 /**
  * 包含过滤(case-insensitive); 精确匹配优先,其次是前缀匹配,最后是普通包含匹配。
  *
@@ -386,6 +403,7 @@ export function filterSlashCommands(
   commands: UnifiedCommand[],
   query: string,
   limit = 25,
+  buddy?: SlashCommandBuddy,
 ): UnifiedCommand[] {
   const q = query.trim().toLowerCase();
   const rankOf = (text: string): number => {
@@ -401,6 +419,8 @@ export function filterSlashCommands(
         ranks.push(rankOf(command.runtimeCommandName));
       }
       if (command.kind === 'desktop' && command.label) ranks.push(rankOf(command.label));
+      const buddyLabel = buddySkillLabel(command, buddy);
+      if (buddyLabel) ranks.push(rankOf(buddyLabel));
       const matched = ranks.filter((r) => r >= 0);
       const rank = q ? (matched.length > 0 ? Math.min(...matched) : -1) : 0;
       const officialPriority = isCindyOfficialSlashCommand(command) ? 0 : 1;
