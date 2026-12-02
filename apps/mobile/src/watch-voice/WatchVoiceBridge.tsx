@@ -500,15 +500,8 @@ export function WatchVoiceBridge({
       startRequestId: string | undefined,
     ) => {
       if (!ownerCurrent() || !reachable) return;
-      negotiatedCodec = preferredCodec;
-
-      if (!api.enabled) {
-        reason = 'signIn';
-        publishSnapshot(true);
-        return;
-      }
-
-      if (audioMode === 'phone_audio' && !isMobileVoiceCallAudioSupported()) {
+      const reportStartFailure = (error: WatchVoiceErrorCode, nextReason?: WatchUnavailableReason) => {
+        if (nextReason) reason = nextReason;
         void sendEvent({
           type: 'call_state',
           call: {
@@ -525,26 +518,47 @@ export function WatchVoiceBridge({
             reconnecting: null,
             exitCountdownSeconds: null,
             speakerFiltered: false,
-            error: 'unsupported_native',
+            error,
           },
         });
+      };
+
+      if (!api.enabled) {
+        reportStartFailure('phone_sign_in_required', 'signIn');
+        return;
+      }
+
+      if (audioMode === 'phone_audio' && !isMobileVoiceCallAudioSupported()) {
+        reportStartFailure('unsupported_native', 'unsupportedNative');
         return;
       }
 
       const existing = mobileVoiceCallStore.getState();
       if (existing.target && isLivePhase(existing.snapshot.phase)) {
-        // Already in an active call: project current call state to Watch immediately.
-        publishCallAndTranscript(true);
+        if (activeWatchStartRequestId && activeWatchStartRequestId !== startRequestId) {
+          reportStartFailure('busy');
+        } else {
+          publishCallAndTranscript(true);
+        }
         return;
       }
-      if (resolving) return;
+      if (resolving) {
+        if (activeWatchStartRequestId !== startRequestId) reportStartFailure('busy');
+        return;
+      }
 
       const run = ++generation;
       const valid = () => ownerCurrent() && reachable && generation === run;
       const check = () => {
         if (!valid()) throw new Error('WATCH_CANCELLED');
       };
+      const failPending = (error: WatchVoiceErrorCode, nextReason: WatchUnavailableReason) => {
+        if (!valid()) return;
+        abortPending();
+        reportStartFailure(error, nextReason);
+      };
 
+      negotiatedCodec = preferredCodec;
       resolving = true;
       activeWatchStartRequestId = startRequestId;
       releaseResolveHold = latestLink.current.holdBackgroundConnection?.();
@@ -556,13 +570,7 @@ export function WatchVoiceBridge({
           return;
         }
         endResolveWork = grant.end;
-        resolveTimer = setTimeout(() => {
-          if (valid()) {
-            abortPending();
-            reason = 'connectionFailed';
-            publishSnapshot(true);
-          }
-        }, grant.budgetMs);
+        resolveTimer = setTimeout(() => failPending('connection', 'connectionFailed'), grant.budgetMs);
 
         const freshActors = await api.client.actors();
         check();
@@ -580,9 +588,7 @@ export function WatchVoiceBridge({
         }
         check();
         if (!targetActor) {
-          reason = 'noCompanions';
-          abortPending();
-          publishSnapshot(true);
+          failPending('invalid_companion', 'noCompanions');
           return;
         }
         selected = targetActor;
@@ -631,29 +637,8 @@ export function WatchVoiceBridge({
         }
         publishCallAndTranscript(true);
       } catch (error) {
-        if (!valid()) return;
-        abortPending();
         const classified = classifyWatchResolveError(error);
-        reason = classified.reason;
-        void sendEvent({
-          type: 'call_state',
-          call: {
-            callId: null,
-            ...(startRequestId ? { startRequestId } : {}),
-            phase: 'error',
-            audioMode,
-            companionId: selected?.id ?? '',
-            companionName: selected?.name ?? 'Cindy',
-            muted: false,
-            level: 0,
-            playbackGeneration: watchVoiceAudioBridge.getPlaybackGeneration(),
-            inputGeneration: 0,
-            reconnecting: null,
-            exitCountdownSeconds: null,
-            speakerFiltered: false,
-            error: classified.error,
-          },
-        });
+        failPending(classified.error, classified.reason);
       }
     };
 

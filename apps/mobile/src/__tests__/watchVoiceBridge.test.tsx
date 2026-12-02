@@ -245,7 +245,7 @@ afterEach(() => {
 });
 
 describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () => {
-  it('cancels a Watch dial while its profile lookup is in flight and ignores stale cancels on the next call', async () => {
+  it.each(['hangup', 'timeout'] as const)('settles a pending Watch dial on %s and ignores late work', async (outcome) => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
     const profile = { id: 'cindy', status: 'active', canonicalSessionId: 'sess-cindy' };
     const lookup = Promise.withResolvers<typeof profile>();
@@ -272,10 +272,19 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await vi.waitFor(() => expect(stalled).toBe(true));
     expect(watch.getState().callId).toBeNull();
     await act(async () => {
-      watch.endCall();
-      lookup.resolve(profile);
+      if (outcome === 'hangup') {
+        watch.endCall();
+      } else {
+        await vi.advanceTimersByTimeAsync(25_000);
+      }
     });
-    expect(watch.getState().phase).toBe('idle');
+    const expectedPhase = outcome === 'timeout' ? 'error' : 'idle';
+    expect(watch.getState().phase).toBe(expectedPhase);
+    expect(watch.getState().error).toBe(outcome === 'timeout' ? 'connection' : null);
+    expect(h.endWork).toHaveBeenCalledTimes(1);
+
+    await act(async () => { lookup.resolve(profile); });
+    expect(watch.getState().phase).toBe(expectedPhase);
     expect(mobileVoiceCallStore.getState().target).toBeNull();
     expect(lastStartedCallId()).toBe('');
 
