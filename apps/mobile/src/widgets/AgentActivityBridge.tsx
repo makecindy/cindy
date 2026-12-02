@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
+import { startForegroundTaskActivity } from "./foregroundTaskActivity";
 import { projectAgentActivity } from "./agentActivity";
 import { createAgentActivitySync } from "./agentActivitySync";
 import {
@@ -23,13 +24,16 @@ export function AgentActivityBridge() {
     accountGeneration,
     getAccessToken,
   } = useAuth();
+  const link = useDeviceLink();
+  const linkRef = useRef(link);
+  linkRef.current = link;
   const {
     status,
     getConnectionState,
     getPresenceAvailability,
     getSubscriptionIdentity,
     presenceVersion,
-  } = useDeviceLink();
+  } = link;
   const { t } = useTranslation();
   const accountId = user?.id;
   const scope =
@@ -100,6 +104,45 @@ export function AgentActivityBridge() {
     t,
     status,
   ]);
+  const refreshRoster = useRef<() => void>(() => {});
+  useEffect(() => {
+    const write = native?.updateForeground?.bind(native);
+    if (!write || !scope || !isAuthenticated || registered?.key !== registrationKey ||
+        !registered.hasActivity || status !== "online") return;
+    let current: ReturnType<typeof startForegroundTaskActivity> | undefined;
+    const resume = () => {
+      current?.dispose();
+      current = undefined;
+      if (AppState.currentState !== "active") return;
+      current = startForegroundTaskActivity(linkRef.current, {
+        active: () => AppState.currentState === "active" && linkRef.current.status === "online",
+        labels: {
+          attention: t("devices.companions.avatarStatus.awaiting"),
+          running: t("devices.companions.avatarStatus.running"),
+          completed: t("devices.companions.avatarStatus.done"),
+          error: t("devices.companions.avatarStatus.error"),
+        },
+        staleDetail: t("devices.liveActivity.waitingForUpdate"),
+        url: (deviceId, session) => Linking.createURL(`/sessions/${encodeURIComponent(session)}`, { queryParams: { deviceId } }),
+        write: (state, observedAt) => write(scope, state ? JSON.stringify(state) : null, observedAt),
+      });
+    };
+    resume();
+    refreshRoster.current = () => {
+      const snapshot = linkRef.current.lastPresenceSnapshot;
+      if (snapshot && current?.rosterChanged(snapshot)) resume();
+    };
+    const conflict = native?.addListener?.("foregroundActivityConflict", () => { void current?.recheck(); });
+    const listener = AppState.addEventListener("change", resume);
+    return () => {
+      conflict?.remove();
+      listener.remove();
+      current?.dispose();
+      refreshRoster.current = () => {};
+    };
+  }, [registered, scope, registrationKey, status, link.connectionEpoch, link.rosterVersion, isAuthenticated, t]);
+  useEffect(() => refreshRoster.current(), [link.lastPresenceSnapshot]);
+  const refreshLocal = useRef<() => void>(() => {});
   useEffect(() => {
     if (
       !native ||
@@ -115,6 +158,7 @@ export function AgentActivityBridge() {
       // DeviceLinkProvider clears this store and its subscription ACKs on account
       // changes. Desktop rows carry userId: '' because their database is scoped
       // to the account already; that compatibility field is not an owner ID.
+      const { status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity } = linkRef.current;
       const sessions = remoteSessionStore.getHomeSessions();
       const online = sessions.filter(
         (session) =>
@@ -177,6 +221,7 @@ export function AgentActivityBridge() {
       controller.sync(true);
       heartbeat = setInterval(() => controller.sync(), 60_000);
     };
+    refreshLocal.current = () => controller.sync();
     resume();
     const listener = AppState.addEventListener("change", (state) => {
       if (state === "active") resume();
@@ -186,6 +231,7 @@ export function AgentActivityBridge() {
       }
     });
     return () => {
+      refreshLocal.current = () => {};
       controller.dispose();
       clearInterval(heartbeat);
       unsubscribe();
@@ -199,12 +245,10 @@ export function AgentActivityBridge() {
     scope,
     registered,
     registrationKey,
-    status,
-    getConnectionState,
-    getPresenceAvailability,
-    getSubscriptionIdentity,
-    presenceVersion,
     t,
+  ]);
+  useEffect(() => refreshLocal.current(), [
+    status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity, presenceVersion,
   ]);
   return null;
 }

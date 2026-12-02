@@ -12,7 +12,7 @@
  * already recorded in the visible user round, which turn cost recording adds to the final message.
  */
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
-import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
+import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
 import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
 import type { DbClient } from '../client/DbClient';
@@ -29,10 +29,12 @@ import {
   asValueEstimateMoney,
   legacyUsdMoney,
   normalizeRegionalMoney,
+  sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
+import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
@@ -71,6 +73,7 @@ function notAutoResumeAgentMetaSql() {
  * scoped; callers use this value only to produce a user-facing round total.
  */
 export interface PriorUserRoundCost {
+  amounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   money: RegionalMoney | null;
   costUsd: number;
@@ -182,6 +185,26 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   };
 }
 
+/**
+ * "This task's history may have changed" for the outline revision and settled-page cache.
+ * Writes through other connections increment data_version. Own writes to this task's messages
+ * or session row bump its temp counter (historySessionWrites.ts); without those triggers, fall
+ * back to total_changes, which moves with every write on the connection. Both run on the
+ * existing database worker.
+ */
+export async function readHistorySessionRevision(sessionId: string): Promise<string> {
+  const current = getCurrentDbClientSnapshot();
+  if (!current) throw new Error('DbClient not ready');
+  const [version] = await current.client.query<{ changes: number; version: number; counted: number }>(
+    `SELECT total_changes() AS changes, data_version AS version,
+      (SELECT count(*) FROM temp.sqlite_master WHERE type = 'table' AND name = ?) AS counted
+    FROM pragma_data_version`, [HISTORY_SESSION_WRITES_TABLE]);
+  if (!version.counted) return `${current.clientEpoch}:${version.version}:${version.changes}`;
+  const [session] = await current.client.query<{ version: number }>(
+    `SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
+  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
+}
+
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
@@ -190,15 +213,8 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
     list: readMessagesList,
     // readMessagesList skips paged imports only for device-link callers (#318).
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
-    revision: async () => {
-      const current = getCurrentDbClientSnapshot();
-      if (!current) throw new Error('DbClient not ready');
-      // Own writes increment total_changes; writes through other connections
-      // increment data_version. Both run on the existing database worker.
-      const [version] = await current.client.query<{ changes: number; version: number }>(
-        'SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version');
-      return `${current.clientEpoch}:${version.version}:${version.changes}`;
-    },
+    isVolatileItemId: (id: string) => id.startsWith('history-live:'),
+    revision: readHistorySessionRevision,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();
@@ -407,8 +423,10 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
     .orderBy(asc(messages.createdAt), asc(messageRowid));
 
   const totalsByClientId = new Map<string, PriorUserRoundCost>();
+  const mixedRoundByClientId = new Map<string, RegionalMoney[]>();
   const additionalByClientId = new Map<string, RegionalMoney[]>();
   const roundMoneyByClientId = new Map<string, { money: RegionalMoney; isEstimate: boolean }>();
+  let roundAmounts: RegionalMoney[] = [];
   let roundValues: RegionalMoney[] = [];
   let additionalCosts: RegionalMoney[] = [];
   let hasRealUserBoundary = false;
@@ -421,6 +439,7 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
       additionalCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
       roundValues = [...additionalCosts];
+      roundAmounts = sumUsageAmounts(additionalCosts);
       costUsd = additionalCosts.filter(value => value.currency === 'USD').reduce((sum, value) => sum + value.amount, 0);
       hasEstimatedValue = false;
       continue;
@@ -432,14 +451,22 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
       (typeof meta?.turnCostUsd === 'number' && Number.isFinite(meta.turnCostUsd) && meta.turnCostUsd > 0
         ? legacyUsdMoney(meta.turnCostUsd) : null);
     const segmentMoney = rawMoney && meta?.turnCostIsEstimate === true ? asValueEstimateMoney(rawMoney) : rawMoney;
-    if (segmentMoney) roundValues.push(segmentMoney);
-    roundValues.push(...supplementalConversationEstimates(meta));
+    const segment = supplementalConversationAmounts(meta);
+    if (segmentMoney) segment.unshift(segmentMoney);
+    if (segment.length) {
+      roundValues = sumMoneyByCurrency([...roundValues, ...segment]);
+      roundAmounts = sumUsageAmounts([...roundAmounts, ...segment]);
+    }
+    if (hasRealUserBoundary && roundAmounts.length > 1 && pageAssistantClientIds.has(row.clientId)) {
+      mixedRoundByClientId.set(row.clientId, roundAmounts);
+    }
     // Only calculate recovery totals for messages on this history page, not every older segment.
-    const roundMoney = additionalCosts.length && pageAssistantClientIds.has(row.clientId)
+    const needsProjection = additionalCosts.length > 0 || (roundAmounts.length > 1 && !meta?.userTurnCost);
+    const roundMoney = needsProjection && pageAssistantClientIds.has(row.clientId)
       ? addCompatibleRegionalMoney(roundValues, segmentMoney?.currency) : null;
     if (hasRealUserBoundary && roundMoney) roundMoneyByClientId.set(row.clientId, {
       money: roundMoney,
-      isEstimate: roundValues.some(value => value.currency === roundMoney.currency && value.kind === 'value-estimate'),
+      isEstimate: roundAmounts.some(value => value.currency === roundMoney.currency && value.kind === 'value-estimate'),
     });
     const segmentCost = meta?.turnCostUsd;
     if (
@@ -466,7 +493,8 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
     const message = history[index];
     const agentMeta = message.agentMeta;
     const additional = additionalByClientId.get(message.clientId);
-    if (additional) {
+    const userTurnAmounts = mixedRoundByClientId.get(message.clientId);
+    if (additional || userTurnAmounts) {
       const round = roundMoneyByClientId.get(message.clientId);
       hydrated ??= history.slice();
       hydrated[index] = { ...message, agentMeta: { ...agentMeta,
@@ -475,7 +503,7 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts }) ?? undefined,
       } };
       // The ledger projection already includes legacy USD segments and estimates.
       // Do not overwrite it with the older USD-only compatibility subtotal.
@@ -592,7 +620,8 @@ export async function readPriorUserRoundCost(
         beforeTarget,
         ...visibleAfterClear,
       ),
-    );
+    )
+    .orderBy(asc(messages.createdAt), asc(messageRowid));
 
   const values: RegionalMoney[] = [];
   const additionalCosts: RegionalMoney[] = [];
@@ -619,17 +648,20 @@ export async function readPriorUserRoundCost(
     const rawSegment = structured ?? legacy;
     const isEstimate = rawSegment?.kind === 'value-estimate' || meta?.turnCostIsEstimate === true;
     const segment = rawSegment && isEstimate ? asValueEstimateMoney(rawSegment) : rawSegment;
-    for (const estimate of supplementalConversationEstimates(meta)) {
-      values.push(estimate);
-      estimatedCurrencies.add(estimate.currency);
+    if (segment && segment.amount > 0) {
+      values.push(segment);
+      if (isEstimate) estimatedCurrencies.add(segment.currency);
     }
-    if (!segment || segment.amount <= 0) continue;
-    values.push(segment);
-    if (isEstimate) estimatedCurrencies.add(segment.currency);
+    for (const value of supplementalConversationAmounts(meta)) {
+      values.push(value);
+      if (value.kind === 'value-estimate') estimatedCurrencies.add(value.currency);
+    }
   }
+  const amounts = sumUsageAmounts(values);
   const money = addCompatibleRegionalMoney(values);
   const hasEstimatedValue = money !== null && estimatedCurrencies.has(money.currency);
   return {
+    ...(amounts.length > 1 && { amounts }),
     money,
     costUsd: money?.currency === 'USD' ? money.amount : 0,
     hasEstimatedValue,

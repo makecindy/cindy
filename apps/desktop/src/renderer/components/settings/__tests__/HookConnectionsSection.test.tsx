@@ -97,7 +97,7 @@ vi.mock('../HookWorkspacePrefsEditor', () => ({
     imDefaults: null,
     applyPatch: vi.fn(),
   }),
-  WorkspacePrefsEditor: (props: { alias: string; maxVisibleModelRows?: number }) => {
+  WorkspacePrefsEditor: (props: { alias: string }) => {
     workspacePrefsEditor.render(props);
     return null;
   },
@@ -131,6 +131,7 @@ const SLACK_CARD = /settings\.tina\.prefs\.providerSlack/;
 const TELEGRAM_CARD = /settings\.tina\.prefs\.providerTelegram/;
 const X_CARD = /settings\.tina\.prefs\.providerX/;
 const FEISHU_CARD = /settings\.tina\.prefs\.providerFeishu/;
+const DISCORD_CARD = /settings\.tina\.prefs\.providerDiscord/;
 
 const BASE_HOOK: SlackHookView = {
   enabled: false,
@@ -164,6 +165,16 @@ const BASE_HOOK: SlackHookView = {
     binding: null,
   },
   feishu: {
+    enabled: false,
+    url: '',
+    status: 'disabled',
+    lastError: null,
+    available: false,
+    capabilityPending: false,
+    defaultWorkspace: null,
+    binding: null,
+  },
+  discord: {
     enabled: false,
     url: '',
     status: 'disabled',
@@ -231,10 +242,11 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
   // Unit regression (#8481): resolve each rendered provider switch through the
   // production catalog to its own card, rather than accepting the parent group.
-  it.each(['telegram', 'x', 'feishu'])('binds the %s switch to its provider search target', async (provider) => {
+  it.each(['telegram', 'x', 'feishu', 'discord'])('binds the %s switch to its provider search target', async (provider) => {
     ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK,
       x: { ...BASE_HOOK.x, url: 'wss://x.example.test' },
       feishu: { ...BASE_HOOK.feishu, url: 'wss://feishu.example.test' },
+      discord: { ...BASE_HOOK.discord, url: 'wss://telegram-hook.example.test/discord' },
     } });
     render(<HookConnectionsSection />);
     const toggle = await screen.findByRole('switch', { name: `settings.remoteControl.hook.${provider}.toggleAria` });
@@ -648,12 +660,12 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   it('shows the working computer per account and hides selection on this computer', async () => {
     const first: NonNullable<SlackHookView['feishu']['binding']> = {
       provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'first', principalId: 'alice', principalName: 'Alice',
-      scopeId: 'cli_app', scopeName: 'Cindy', connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
+      scopeId: 'cli_a000000000000001', scopeName: 'Cindy', connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
       actions: ['select_device', 'revoke'], workingDevice: { name: 'My Mac', isCurrent: true },
     };
     const second = { ...first, bindingId: 'second', principalId: 'bob', principalName: 'Bob', workingDevice: { name: 'Office PC', isCurrent: false } };
     const hook: SlackHookView = { ...BASE_HOOK, feishu: { ...BASE_HOOK.feishu, enabled: true, available: true, status: 'connected', multiBindAvailable: true,
-      applications: [{ appId: 'cli_app', brand: 'feishu', appType: 'store', botName: 'Cindy', organization: null }], binding: first, bindings: [first, second] } };
+      applications: [{ appId: 'cli_a000000000000001', brand: 'feishu', appType: 'store', botName: 'Cindy', organization: null }], binding: first, bindings: [first, second] } };
     ipc.get.mockResolvedValue({ hook }); ipc.providerBindSelect.mockResolvedValue({ hook });
     const entry = resolveSettingsSearchEntry('im-bot', 'imBot.cindy.feishu.workingDevice');
     render(<SettingsSearchNavigationContext.Provider value={{ entry, activation: 1 }}><HookConnectionsSection /></SettingsSearchNavigationContext.Provider>);
@@ -767,7 +779,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const hook: SlackHookView = { ...BASE_HOOK, feishu: { ...BASE_HOOK.feishu,
       enabled: true, available: true, status: 'connected', url: 'wss://feishu.example.test',
       binding: { provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'local-feishu',
-        principalId: 'ou_user', principalName: 'Alice', scopeId: 'cli_app', scopeName: 'Cindy',
+        principalId: 'ou_user', principalName: 'Alice', scopeId: 'cli_a000000000000001', scopeName: 'Cindy',
         connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
         actions: outcome === 'old-server' ? ['revoke'] : ['revoke', 'select_device'] },
     } };
@@ -825,10 +837,10 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
           bindingId: null,
           principalId: null,
           principalName: null,
-          scopeId: 'cli_app',
+          scopeId: 'cli_a000000000000001',
           scopeName: 'Cindy',
           connectUrl:
-            'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_app&redirect_uri=https%3A%2F%2Fexample.test%2Fcb&state=st',
+            'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_a000000000000001&redirect_uri=https%3A%2F%2Fexample.test%2Fcb&state=st',
           bindCode: '7KQ4-M2XD',
           expiresAt: Date.now() + 60_000,
           reason: null,
@@ -858,6 +870,77 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
     fireEvent.click(openButton);
     await waitFor(() => expect(ipc.openProviderAction).toHaveBeenCalledWith('feishu', 'connect'));
+  });
+
+  // 官方 Discord 只能靠关联码关联(私信给机器人或 /bind), 「添加到 Discord」只是添加应用。
+  // 生产入口: 真实 HookConnectionsSection + 状态推送; 可观察结果: 关联码与复制按钮排在动作行之前,
+  // 复制给出 Discord 自己的提示; 关联后收起行显示 Discord 账号, 动作按 binding.actions 渲染。
+  // 端点未下发时整张卡不出现(灰度开关)。tier: unit(jsdom)。
+  it('Discord: 端点下发前不显示; 关联中醒目显示关联码, 关联后显示账号与动作', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    let pushStatus!: (view: SlackHookView) => void;
+    ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    ipc.get.mockResolvedValue({ hook: BASE_HOOK });
+    render(<HookConnectionsSection />);
+    await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+    expect(document.getElementById('cindy-im-discord')).toBeNull();
+
+    const appId = '100000000000000001';
+    const pendingBinding = {
+      provider: 'discord' as const,
+      state: 'pending' as const,
+      attemptId: 'attempt-d1',
+      bindingId: null,
+      principalId: null,
+      principalName: null,
+      scopeId: appId,
+      scopeName: null,
+      connectUrl: `https://discord.com/oauth2/authorize?client_id=${appId}`,
+      bindCode: 'K7Q4-M2XD',
+      expiresAt: Date.now() + 60_000,
+      reason: null,
+      remediationUrl: null,
+      actions: ['copy_bind_code', 'open_connect_url', 'copy_connect_url', 'cancel'],
+    };
+    const discordView = {
+      enabled: true,
+      url: 'wss://telegram-hook.example.test/discord',
+      status: 'connected' as const,
+      lastError: null,
+      available: true,
+      capabilityPending: false,
+      defaultWorkspace: null,
+      binding: pendingBinding,
+    };
+    await act(async () => pushStatus({ ...BASE_HOOK, discord: discordView }));
+    await expandChannelCard(DISCORD_CARD);
+    const card = within(document.getElementById('cindy-im-discord')!);
+    const addApp = await card.findByRole('button', { name: 'settings.remoteControl.hook.discord.openApp' });
+    const code = card.getByText('K7Q4-M2XD');
+    // 关联码是主路径: 排在「添加到 Discord」等动作之前。
+    expect(code.compareDocumentPosition(addApp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card.getByText('settings.remoteControl.hook.discord.bindCode.hint')).toBeTruthy();
+    // 收起行摘要与展开区都给出「把关联码发给机器人」的引导。
+    expect(card.getAllByText('settings.remoteControl.hook.discord.status.pending')).toHaveLength(2);
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.bindCode.copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('K7Q4-M2XD'));
+    expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.discord.bindCode.copied');
+    fireEvent.click(addApp);
+    await waitFor(() => expect(ipc.openProviderAction).toHaveBeenCalledWith('discord', 'connect'));
+
+    await act(async () => pushStatus({ ...BASE_HOOK, discord: { ...discordView, binding: {
+      ...pendingBinding, state: 'confirmed', attemptId: null, bindingId: 'binding-d1',
+      principalId: '200000000000000002', principalName: 'cindy_user', connectUrl: null, bindCode: null,
+      expiresAt: null, actions: ['revoke', 'open_provider', 'add_to_group'],
+    } } }));
+    expect(card.queryByText('K7Q4-M2XD')).toBeNull();
+    expect(tCalls).toContainEqual({ key: 'settings.remoteControl.hook.discord.status.confirmed', vars: { user: 'cindy_user', bot: '' } });
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.addToGroup' }));
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.openBot' }));
+    await waitFor(() => expect(ipc.openProviderAction).toHaveBeenCalledWith('discord', 'add-to-group'));
+    expect(ipc.openProviderAction).toHaveBeenCalledWith('discord', 'provider');
+    expect(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.unlink' })).toBeTruthy();
   });
 
   it.each([
@@ -1966,7 +2049,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.providerBindRevoke).not.toHaveBeenCalled();
   });
 
-  it('官方 Telegram 卡不再有「新对话配置」, 行为与群设置在绑定后出现', async () => {
+  it('官方 Telegram 卡不再有「新对话配置」, 绑定后回应与引用设置收在「更多设置」里，隐藏群参与模式', async () => {
     ipc.get.mockResolvedValue({
       hook: {
         ...BASE_HOOK,
@@ -1995,15 +2078,16 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
     render(<HookConnectionsSection />);
     await expandChannelCard(TELEGRAM_CARD);
+    // 不常改的设置默认收起(2026-11-30 主人: 官方那堆展开的设置收起来), 点「更多设置」才出现。
+    expect(screen.queryByTestId('telegram-behavior')).toBeNull();
+    fireEvent.click(screen.getByText('settings.imBot.sections.more').closest('button')!);
     expect(screen.getByTestId('telegram-behavior').getAttribute('data-binding-id')).toBe(
       'binding-settings',
     );
     // 它与目录行的 agent/model/effort 是同一份配置的两个入口, 画成平级两套只会
     // 让人以为可以分别设 —— global scope 仍是目录行的兜底, 只是不再有 UI 入口。
     expect(screen.queryByTestId('im-defaults-global')).toBeNull();
-    expect(screen.getByTestId('telegram-groups').getAttribute('data-binding-id')).toBe(
-      'binding-settings',
-    );
+    expect(screen.queryByTestId('telegram-groups')).toBeNull();
   });
 
   it('老服务端(无 behavior 能力)时不渲染行为/群设置, 也不回退出「新对话配置」', async () => {

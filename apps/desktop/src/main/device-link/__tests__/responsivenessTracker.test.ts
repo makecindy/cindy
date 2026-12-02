@@ -4,6 +4,15 @@
  * 状态机本体(阈值 / 退避 / 代数作废)在 maker-shared 的 deviceResponsiveness.test.ts;
  * 这里锁 main 接线层的语义:门禁快速失败、探测 tick 的单飞与前置条件、恢复回调、
  * 成功 / 失败分类(超时计失败、控制帧成功不定论、探测通道回包关熔断)。
+ *
+ * 测试价值
+ * - 生产入口与可观察结果：createResponsivenessTracker 的 guardInvoke / probeTick；对端正在持续送达业务分片时不误开
+ *   DEVICE_UNRESPONSIVE 熔断，超过 90 秒单向推送无业务回包仍照常熔断，其它静默对端互不影响。
+ * - Bug／规则依据：2026-11-24 远程任务断链回归（对端正在持续回传 272 KB 大包时并发请求超时误开熔断）。
+ * - 现有覆盖缺口：原测试仅覆盖整条共享 relay 静默（confirmRelayForTimeout），未覆盖单对端持续送达业务帧与耐心上限。
+ * - 最小失败输入：目标对端持续送达业务数据期间连续 3 批 INVOKE_TIMEOUT，以及超过 PEER_ACTIVE_DELIVERY_PATIENCE_MS 后继续超时。
+ * - tier：unit（纯内存时钟注入，无 Electron 或网络 I/O）。
+ * - 实测耗时：1.02s（pnpm --dir apps/desktop exec vitest run src/main/device-link/__tests__/responsivenessTracker.test.ts）
  */
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -14,10 +23,12 @@ import {
 import {
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
   OPEN_LINK_OBSERVATION_CHANNEL,
+  PEER_ACTIVE_DELIVERY_PATIENCE_MS,
   classifyDeviceSendFailure,
   classifyDeviceSendSuccess,
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
+  isProviderShareHostProbeEligible,
 } from '../responsivenessTracker';
 
 const DEV = 'device-under-test';
@@ -30,7 +41,9 @@ function timeoutError(): DeviceLinkError {
 function harness(overrides?: {
   probeInvoke?: ReturnType<typeof vi.fn>;
   isProbeEligible?: () => boolean;
-  confirmRelayForTimeout?: () => boolean;
+  confirmRelayForTimeout?: (deviceId: string) => boolean;
+  isPeerDeliveringTraffic?: (deviceId: string, elapsedMs: number) => boolean;
+  canUpgradeLink?: (deviceId: string) => boolean;
   recoverLink?: ReturnType<typeof vi.fn>;
 }) {
   let at = 1_000_000;
@@ -42,6 +55,8 @@ function harness(overrides?: {
     isProbeEligible: overrides?.isProbeEligible ?? (() => true),
     recoverLink: overrides?.recoverLink,
     confirmRelayForTimeout: overrides?.confirmRelayForTimeout,
+    isPeerDeliveringTraffic: overrides?.isPeerDeliveringTraffic,
+    canUpgradeLink: overrides?.canUpgradeLink,
     now: () => at,
   });
   return {
@@ -258,6 +273,8 @@ describe('responsivenessTracker', () => {
       'maker:get-capabilities',
       'maker:provider:list',
       'maker:git-safety:get',
+      'maker:list-agent-skills',
+      'maker:scan-at-resources',
     ];
     const timeoutBatch = async (): Promise<void> => {
       const results = await Promise.allSettled(
@@ -507,6 +524,77 @@ describe('responsivenessTracker', () => {
     expect(h.tracker.getUnresponsiveDeviceIds()).toEqual([]);
     expect(h.onUnresponsiveChanged).toHaveBeenLastCalledWith(DEV, false, false);
   });
+
+  // Unit regression (2026-11-30): delegated executors share the ps:h:<shareId>:<deviceId> prefix with the
+  // share owner O, but have no standalone lease. Probing an unleased executor caused 30-minute link-open storms.
+  it.each([
+    { label: 'active share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: false, expected: true },
+    { label: 'paused share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: { status: 'paused', hostDeviceId: 'owner-o' }, activeDirect: true, expected: false },
+    { label: 'removed share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: null, activeDirect: true, expected: false },
+    { label: 'delegated executor M without active direct task', peer: providerShareHostPeer('s1', 'exec-m'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: false, expected: false },
+    { label: 'delegated executor M with active direct task', peer: providerShareHostPeer('s1', 'exec-m'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: true, expected: true },
+    { label: 'ordinary peer', peer: 'ordinary-device', share: { status: 'active', hostDeviceId: 'ordinary-device' }, activeDirect: true, expected: false },
+  ])('isProviderShareHostProbeEligible gates $label -> $expected', ({ peer, share, activeDirect, expected }) => {
+    expect(isProviderShareHostProbeEligible(peer, {
+      findActiveShare: () => share,
+      hasActiveDirectTarget: () => activeDirect,
+    })).toBe(expected);
+  });
+
+  // Unit regression (2026-11-30): idle delegated executors skip background probeTick,
+  // so an explicit new-task link open must be able to complete one single-flight,
+  // backoff-bounded probeDevice() before guardInvoke runs.
+  it('probeDevice recovers a circuit-open delegated executor on demand while honoring single-flight and backoff', async () => {
+    const target = providerShareHostPeer('s1', 'exec-m');
+    let activeDirect = false;
+    let resolveProbe!: () => void;
+    let rejectProbe!: (err: Error) => void;
+    const probeInvoke = vi.fn(
+      () => new Promise<unknown>((resolve, reject) => {
+        resolveProbe = () => resolve({ ok: true });
+        rejectProbe = reject;
+      }),
+    );
+    const h = harness({
+      probeInvoke,
+      isProbeEligible: () => isProviderShareHostProbeEligible(target, {
+        findActiveShare: () => ({ status: 'active', hostDeviceId: 'owner-o' }),
+        hasActiveDirectTarget: () => activeDirect,
+      }),
+    });
+    await openBreaker(h, target);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+
+    // Idle executor is skipped by background probeTick.
+    h.tracker.probeTick();
+    expect(probeInvoke).not.toHaveBeenCalled();
+
+    // New task activates direct-target tracking; two concurrent on-demand probes share one flight.
+    activeDirect = true;
+    const p1 = h.tracker.probeDevice(target);
+    const p2 = h.tracker.probeDevice(target);
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    rejectProbe(timeoutError());
+    await Promise.all([p1, p2]);
+    expect(h.tracker.isUnresponsive(target)).toBe(true);
+
+    // Inside doubled backoff cooldown (20s), another on-demand probe does nothing and guardInvoke stays rejected.
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    await h.tracker.probeDevice(target);
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    await expect(h.tracker.guardInvoke(target, REMOTE_AGENT_CHANNEL, async () => 'ok'))
+      .rejects.toMatchObject({ code: 'DEVICE_UNRESPONSIVE' });
+
+    // Once backoff elapses, on-demand probe completes and closes the circuit before guardInvoke.
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    const recover = h.tracker.probeDevice(target);
+    expect(probeInvoke).toHaveBeenCalledTimes(2);
+    resolveProbe();
+    await recover;
+    expect(h.tracker.isUnresponsive(target)).toBe(false);
+    await expect(h.tracker.guardInvoke(target, REMOTE_AGENT_CHANNEL, async () => 'ok'))
+      .resolves.toBe('ok');
+  });
 });
 
 describe('classifyDeviceSendFailure / classifyDeviceSendSuccess', () => {
@@ -600,5 +688,53 @@ describe('classifyDeviceSendFailure / classifyDeviceSendSuccess', () => {
   it('持有探测席位时只有探测通道的回包算恢复', () => {
     expect(classifyDeviceSendSuccess('maker:list-agent-commands', true)).toBe('inconclusive');
     expect(classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true)).toBe('responded');
+  });
+
+  it('对端持续回传业务数据期间不误开熔断,超耐心上限仍照常熔断且不影响静默对端', async () => {
+    let canUpgrade = false;
+    const recoverLink = vi.fn(async () => undefined);
+    const h = harness({
+      recoverLink,
+      isPeerDeliveringTraffic: (id, elapsedMs) => id === DEV && elapsedMs > 0,
+      canUpgradeLink: (id) => id === DEV && canUpgrade,
+    });
+    for (let i = 0; i < BREAKER_FAILURE_THRESHOLD + 1; i++) {
+      await expect(
+        h.tracker.guardInvoke(DEV, 'local-db:sessions:list', async () => {
+          h.advance(12_000);
+          throw timeoutError();
+        }),
+      ).rejects.toThrow('no invoke-result');
+      h.advance(1_100);
+    }
+    expect(h.tracker.isUnresponsive(DEV)).toBe(false);
+    // Pure V1 busy delivery avoids duplicate link-open spam; an available session upgrade still triggers recovery once.
+    expect(recoverLink).not.toHaveBeenCalled();
+    canUpgrade = true;
+    await expect(
+      h.tracker.guardInvoke(DEV, 'local-db:sessions:list', async () => {
+        h.advance(12_000);
+        throw timeoutError();
+      }),
+    ).rejects.toThrow('no invoke-result');
+    expect(recoverLink).toHaveBeenCalledWith(DEV);
+
+    // Silent neighbor still opens its own breaker normally.
+    await openBreaker(h, OTHER_DEV);
+    expect(h.tracker.isUnresponsive(OTHER_DEV)).toBe(true);
+    expect(h.tracker.isUnresponsive(DEV)).toBe(false);
+
+    // Exceeding PEER_ACTIVE_DELIVERY_PATIENCE_MS without any completed response stops excusing timeouts.
+    h.advance(PEER_ACTIVE_DELIVERY_PATIENCE_MS);
+    for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) {
+      await expect(
+        h.tracker.guardInvoke(DEV, 'local-db:sessions:list', async () => {
+          h.advance(1_000);
+          throw timeoutError();
+        }),
+      ).rejects.toThrow('no invoke-result');
+      h.advance(1_100);
+    }
+    expect(h.tracker.isUnresponsive(DEV)).toBe(true);
   });
 });

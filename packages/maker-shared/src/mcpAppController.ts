@@ -8,6 +8,13 @@ export type AppRpc = {
   [key: string]: unknown;
 };
 export type AppInvoker = (sessionId: string | null, input: Record<string, unknown>) => Promise<unknown>;
+export type McpAppResourceSource = {
+  instanceId: string;
+  viewId: string;
+  composerAction?: { id: string; contributionId: string };
+};
+export { McpAppViewSlots, McpAppWindowLimitError, confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation } from './mcpAppViewSlots.js';
+
 let nextOpenId = 0;
 const closeSafeMethods = new Set(['cindy/view-state/set', 'ui/set-view-state']);
 
@@ -15,6 +22,7 @@ const closeSafeMethods = new Set(['cindy/view-state/set', 'ui/set-view-state']);
 export class McpAppController {
   document?: McpAppOpenResult;
   private after = 0;
+  private pendingOpenContext?: Record<string, unknown>;
   private stopped = false;
   private closing = false;
   private teardownId?: string;
@@ -24,6 +32,7 @@ export class McpAppController {
   private ready = false;
   private generation = 0;
   private initialized = false;
+  private sessionReady = false;
   private handshakeDelivery?: Promise<void>;
   private outbound: AppRpc[] = [];
   private initializeId?: string | number;
@@ -36,19 +45,35 @@ export class McpAppController {
     private readonly post: (message: AppRpc) => void,
     private readonly onState: (message: AppRpc) => void,
     private readonly onError: (error: unknown) => void,
-    private readonly openLink?: (url: string) => Promise<void>,
-    private readonly resourceSource?: { instanceId: string; viewId: string },
+    private readonly openLink?: (url: string, isCurrent?: () => boolean) => Promise<void>,
+    private readonly resourceSource?: McpAppResourceSource | 'session',
+    private readonly onSessionReady?: (ready: boolean) => void,
   ) {}
 
-  async open(context: Record<string, unknown>): Promise<McpAppOpenResult | undefined> {
-    const document = (await this.invoke(this.sessionId, {
-      op: this.resourceSource ? 'open-resource' : 'open',
-      ...(this.resourceSource ? { source: this.resourceSource } : {}),
-      openId: this.openId,
-      clientId: this.clientId,
-      context,
-    })) as McpAppOpenResult;
+  async open(context: Record<string, unknown>, onViewLimit?: (waiting: boolean) => boolean | Promise<boolean>): Promise<McpAppOpenResult | undefined> {
+    const request = this.resourceSource === 'session'
+      ? { op: 'open-session', openId: this.openId }
+      : { op: this.resourceSource ? 'open-resource' : 'open', openId: this.openId,
+          clientId: this.clientId, ...(this.resourceSource ? { source: this.resourceSource } : {}) };
+    let document: McpAppOpenResult;
+    while (true) {
+      try {
+        document = await this.invoke(this.sessionId, {
+          ...request, context: this.pendingOpenContext ?? context,
+        }) as McpAppOpenResult;
+        break;
+      } catch (error) {
+        if (this.closing || !onViewLimit || !/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) throw error;
+        if (!await onViewLimit(true) || this.closing) { await this.close(); return; }
+        // Handled by the local viewer. Never forward this wait to the executing computer.
+        const granted = await this.invoke(this.sessionId, { op: 'wait-for-view-slot', openId: this.openId });
+        if (this.closing) return;
+        if (granted !== true) throw new Error('MCP_APP_LINK_CLOSED');
+        if (!await onViewLimit(false) || this.closing) { await this.close(); return; }
+      }
+    }
     this.document = document;
+    this.pendingOpenContext = undefined;
     if (this.closing) {
       await this.invoke(this.sessionId, { op: 'teardown', viewId: document.viewId });
       return;
@@ -84,16 +109,22 @@ export class McpAppController {
 
   receive(message: AppRpc): void {
     if (this.stopped || !this.document || !message || message.jsonrpc !== '2.0') return;
+    if (message.method === 'ui/notifications/sandbox-resource-loaded') {
+      if (!this.closing && this.waitsForDocumentLoad) this.completeStartup();
+      return;
+    }
     if (this.document.transport === 'sandbox') {
-      if (message.method === 'ui/notifications/sandbox-failed')
-        this.fail(new Error('MCP_APP_SANDBOX_FAILED'));
+      if (message.method === 'ui/notifications/sandbox-failed') {
+        const code = message.params?.code;
+        this.fail(new Error(code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED' ? code : 'MCP_APP_SANDBOX_FAILED'));
+      }
       if (this.closing) return;
       if (message.method === 'ui/notifications/sandbox-escape')
         void this.displayMode('inline').catch((error) => this.fail(error));
-      if (message.method === 'ui/notifications/initialized') {
-        clearTimeout(this.startupTimer);
-        this.startupTimer = undefined;
-      }
+      if (message.method === 'ui/notifications/sandbox-handshake-started' && !this.waitsForDocumentLoad)
+        this.setSessionReady(false);
+      if (message.method === 'ui/notifications/initialized' && !this.waitsForDocumentLoad)
+        this.completeStartup();
       if (['ui/notifications/initialized', 'ui/notifications/size-changed', 'ui/notifications/host-context-changed',
         'ui/notifications/sandbox-handshake-started', 'ui/notifications/sandbox-result-delivered',
         'ui/notifications/sandbox-escape'].includes(message.method ?? ''))
@@ -113,18 +144,18 @@ export class McpAppController {
     if (message.method?.startsWith('ui/notifications/sandbox-')) return;
     if (this.closing && message.method && !closeSafeMethods.has(message.method)) return;
     if (message.method === 'ui/initialize') {
+      if (!this.waitsForDocumentLoad) this.setSessionReady(false);
       if (this.initialized) {
         this.generation++;
         this.initialized = false;
         this.outbound = [];
-        this.armInitializationTimeout();
+        if (!this.waitsForDocumentLoad) this.armInitializationTimeout();
       }
       this.initializeId = message.id;
     }
     if (message.method === 'ui/notifications/initialized') {
       this.initialized = true;
-      clearTimeout(this.startupTimer);
-      this.startupTimer = undefined;
+      if (!this.waitsForDocumentLoad) this.completeStartup();
     }
     this.onState(message);
     const viewId = this.document.viewId;
@@ -147,7 +178,24 @@ export class McpAppController {
     void delivery.catch((error) => this.fail(error));
   }
 
+  private get waitsForDocumentLoad(): boolean {
+    return this.resourceSource === 'session' && this.document?.readyWhen === 'document-load';
+  }
+
+  private completeStartup(): void {
+    clearTimeout(this.startupTimer);
+    this.startupTimer = undefined;
+    this.setSessionReady(true);
+  }
+
+  private setSessionReady(ready: boolean): void {
+    if (this.resourceSource !== 'session' || this.sessionReady === ready) return;
+    this.sessionReady = ready;
+    this.onSessionReady?.(ready);
+  }
+
   async context(context: Record<string, unknown>): Promise<void> {
+    if (!this.document && !this.closing) this.pendingOpenContext = context;
     if (this.document && !this.closing && !this.suspended)
       await this.invoke(this.sessionId, { op: 'context', viewId: this.document.viewId, context });
   }
@@ -230,8 +278,12 @@ export class McpAppController {
                   )
                     throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
                   // Closing can win while the execution Host checks the current card.
-                  if (!this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument()) {
-                    await this.openLink(event.openLink.url);
+                  const isCurrent = () => !this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument();
+                  if (isCurrent()) {
+                    const { url } = event.openLink;
+                    if (url.startsWith('cindy://')) await this.openLink(url, () =>
+                      isCurrent() && isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt));
+                    else await this.openLink(url);
                     success = true;
                   }
                 }
@@ -289,6 +341,7 @@ export class McpAppController {
 
   private async closeView(): Promise<void> {
     this.closing = true;
+    this.setSessionReady(false);
     clearTimeout(this.startupTimer);
     this.startupTimer = undefined;
     if (!this.document) {
@@ -312,7 +365,11 @@ export class McpAppController {
     }
   }
 }
-export function mcpAppFailureKey(error: unknown): 'mcpApps.updateRequired' | 'mcpApps.loadFailed' {
+export function mcpAppFailureKey(error: unknown):
+  'mcpApps.updateRequired' | 'mcpApps.loadFailed' | 'mcpApps.viewLimit' | 'mcpApps.sessionDisabled' | 'mcpApps.sessionUninstalled' {
+  if (/MCP_APP_PLUGIN_DISABLED/.test(String(error))) return 'mcpApps.sessionDisabled';
+  if (/MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) return 'mcpApps.sessionUninstalled';
+  if (/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) return 'mcpApps.viewLimit';
   return /CHANNEL_NOT_ALLOWED|UNKNOWN_CHANNEL|CHANNEL_NOT_FOUND/.test(String(error))
     ? 'mcpApps.updateRequired'
     : 'mcpApps.loadFailed';
@@ -330,6 +387,9 @@ export class McpAppHeightGuard {
   resize(width: number): void {
     if (this.width === width) return;
     this.width = width;
+    this.reset();
+  }
+  reset(): void {
     this.samples = [];
     this.locked = undefined;
   }
@@ -352,3 +412,5 @@ export class McpAppHeightGuard {
     return height;
   }
 }
+
+export { McpAppMeasuredHeights, parseMcpAppMeasurements } from './mcpAppMeasuredHeights.js';

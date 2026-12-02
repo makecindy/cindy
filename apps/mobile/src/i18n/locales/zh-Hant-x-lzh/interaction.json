@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "納",
+    "installSourceUnverified": "此機未示此自訂之坊之庫，不能自手機納之。可先於彼機更新 Cindy 並刷新此坊，再令 Agent 試之；此處唯可卻之，欲納請於電腦定之。",
     "mcpComplete": "已畢",
     "mcpCancel": "罷",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "所填須足 {{count}} 字。",
       "tooLong": "所填勿逾 {{count}} 字。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略",
+    "answeredByCollaborator": "他員已答",
+    "answeredByCollaboratorNamed": "{{name}} 已答",
+    "partiallyAnswered": "已答其半（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "補答",
+    "cancelFollowUp": "罷",
+    "sendFollowUp": "遣補答",
+    "followUpDisclaimer": "原問已逾時，呈後將附原題作新訊遣出，由 Agent 核察其尚合宜否。",
+    "answeredByOwner": "主人已答",
+    "closeAllAsync": "盡閉",
+    "jumpToSourceImages": "觀對應之圖",
+    "jumpToSourceContext": "尋原處",
+    "followedUpBelow": "下方已補答",
+    "followUpSending": "方遣補答…",
+    "addFollowUp": "續補"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "於機上填一項設定"
   },
   "inputHandoff": {
+    "refreshVerification": "更新驗證碼",
     "originWarning": {
       "insecure": "此頁未用安全連線，所書之內容或為他人所窺。",
       "ip-address": "此頁用 IP 位址而非網域名稱，請確其為君所期之站。",
@@ -296,7 +313,7 @@
       "expired": "候之過久，代書已終。"
     },
     "failure": {
-      "permission": "Cindy 無讀此機介面之權柄。請於系統設定之輔助使用中許 Cindy。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標之窗已闔。",
       "unreadable": "此介面不可讀。可於主機之上徑自竟之，再交還 Agent。",
       "action_failed": "方才之舉未生效，請察介面後再試。",

@@ -54,7 +54,10 @@ export interface SessionMenuAction {
   testID: string;
 }
 
-export function buildSessionMenuHeader(session: RemoteSession): SessionMenuHeaderModel {
+export function buildSessionMenuHeader(
+  session: RemoteSession,
+  pluginEngineName?: string | null,
+): SessionMenuHeaderModel {
   const chips: SessionMenuChip[] = [];
   if (session.pinnedAt) chips.push({ id: 'pinned', label: i18n.t('session.menu.chipPinned') });
   if (session.status === 'archived') chips.push({ id: 'archived', label: i18n.t('session.menu.chipArchived') });
@@ -69,7 +72,7 @@ export function buildSessionMenuHeader(session: RemoteSession): SessionMenuHeade
       ? i18n.t('session.menu.unnamedTitle')
       : session.title || workspaceName(session) || i18n.t('session.menu.titleFallback'),
     chips,
-    metaLine: buildSessionMenuMetaLine(session),
+    metaLine: buildSessionMenuMetaLine(session, pluginEngineName),
     usageSummary: buildSessionMenuUsageSummary(session),
   };
 }
@@ -136,11 +139,13 @@ export function buildSessionInfoWorkspace(
   return { label: i18n.t('session.menu.workingDir'), name: lastPathPart(workingDir), path: workingDir };
 }
 
-/** 附加引用目录入口条件(与旧设置面板一致):cc + project 会话且有工作目录。 */
+/** 附加引用目录入口条件:cc / acp + project 会话且有工作目录(与桌面 CCAgentSessionView 一致)。 */
 export function sessionInfoShowsExtraDirs(
   session: Pick<RemoteSession, 'agentKind' | 'workspaceKind' | 'workingDir'>,
 ): boolean {
-  return session.agentKind === 'cc' && session.workspaceKind === 'project' && !!session.workingDir;
+  return (session.agentKind === 'cc' || session.agentKind === 'acp')
+    && session.workspaceKind === 'project'
+    && !!session.workingDir;
 }
 
 /** 追加附加目录(normalize 去重);changed=false 表示目录已在列表里。 */
@@ -198,21 +203,25 @@ const AI_RENAME_BUSINESS_ERROR_KEYS = {
  * 无素材 / 供应商不支持 → 给出对应操作;老被控端没有该 channel / 版本不匹配 →
  * 提示升级;链路不通 → 提示离线;其余通用失败。
  */
-export function aiRenameFailureText(error: unknown): string {
+export function aiRenameFailureKey(error: unknown): string {
   const directCode = error instanceof Error ? readErrorCode(error) : '';
   const text = error instanceof Error ? `${directCode} ${error.message}` : String(error);
   for (const [code, key] of Object.entries(AI_RENAME_BUSINESS_ERROR_KEYS)) {
     if (text.includes(`[${code}]`) || directCode === code) {
-      return i18n.t(key);
+      return key;
     }
   }
   if (text.includes('CHANNEL_NOT_ALLOWED') || text.includes('VERSION_MISMATCH')) {
-    return i18n.t('session.menu.aiRenameUnsupported');
+    return 'session.menu.aiRenameUnsupported';
   }
   if (AI_RENAME_OFFLINE_ERROR_CODES.some((code) => text.includes(code))) {
-    return i18n.t('session.menu.aiRenameOffline');
+    return 'session.menu.aiRenameOffline';
   }
-  return i18n.t('session.menu.aiRenameFailed');
+  return 'session.menu.aiRenameFailed';
+}
+
+export function aiRenameFailureText(error: unknown): string {
+  return i18n.t(aiRenameFailureKey(error));
 }
 
 function readErrorCode(error: Error): string {
@@ -220,8 +229,17 @@ function readErrorCode(error: Error): string {
   return typeof code === 'string' ? code : '';
 }
 
-function buildSessionMenuMetaLine(session: RemoteSession): string {
-  const agentLabel = session.agentKind === 'codex' ? 'Codex' : session.agentKind === 'pi' ? 'Pi' : 'Claude';
+function buildSessionMenuMetaLine(
+  session: RemoteSession,
+  pluginEngineName?: string | null,
+): string {
+  const agentLabel = session.agentKind === 'codex'
+    ? 'Codex'
+    : session.agentKind === 'pi'
+      ? 'Pi'
+      : session.agentKind === 'acp'
+        ? (pluginEngineName?.trim() || i18n.t('models.pluginEngines.genericName'))
+        : 'Claude';
   const parts = [agentLabel];
   const worktree = sessionWorktreeInfo(session);
   const workspace = workspaceName(session);

@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 
 import { computeQuotaPace, type QuotaPace } from '@/lib/quotaPace';
 import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import {
@@ -19,6 +20,7 @@ import {
   type UsageCardAccount,
   type UsageCardWindow,
 } from './usageCardModel';
+import { QuotaCardDivider as CardDivider, QuotaExpiringBlock } from './MixedBalanceCard';
 import { QuotaBar, quotaSeverity, type QuotaSeverity } from './QuotaBar';
 import { quotaLevelFromSeverity, strongerQuotaLevel } from '@cindy/maker-shared/quota-level';
 
@@ -53,6 +55,10 @@ export interface QuotaHoverCardProps {
   windowAction?: React.ReactNode;
   /** Provider-specific manual actions, inside the existing scrollable card. */
   children?: React.ReactNode;
+  /** A line above the account: what the whole route has left, when the account below is only the one in use. */
+  header?: React.ReactNode;
+  /** Further blocks after the account (the route's other sources, quota about to expire), each under its own divider. */
+  sections?: React.ReactNode[];
   /** Embedded settings surface shares content without a second card frame. */
   variant?: 'popover' | 'embedded';
   /** The settings identity row already names this subscription and plan. */
@@ -95,10 +101,6 @@ function effectiveQuotaSeverity(window: UsageCardWindow['window']): QuotaSeverit
     quotaSeverity(window.utilization),
     quotaLevelFromSeverity(typeof window.severity === 'string' ? window.severity : null),
   );
-}
-
-function CardDivider() {
-  return <div aria-hidden="true" className="mx-4 my-1.5 h-px bg-[var(--border-default)]" />;
 }
 
 /** 将 pace 偏差映射成不承诺精确耗尽时间的粗略趋势。 */
@@ -211,7 +213,7 @@ function WindowBlock({
     return (
       <section
         data-testid="quota-window"
-        className="col-span-full grid grid-cols-subgrid items-center py-[7px] tabular-nums"
+        className="col-span-full grid grid-cols-subgrid items-center py-1.5 tabular-nums"
       >
         {titleNode}
         {bar}
@@ -240,7 +242,7 @@ function WindowBlock({
       <div>
         {titleNode}
         {bar}
-        <div className="mt-[7px] flex items-baseline justify-between gap-3 tabular-nums">
+        <div className="mt-1.5 flex items-baseline justify-between gap-3 tabular-nums">
           <span className="font-medium text-[var(--text-primary)]">{percentText}</span>
           <div className="flex min-w-0 items-center gap-2">
             {resetCountdown !== null ? (
@@ -337,7 +339,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {turnUsage.totalTokensText != null ? (
-        <div className="mt-[5px] flex items-baseline justify-between gap-3 tabular-nums">
+        <div className="mt-1 flex items-baseline justify-between gap-3 tabular-nums">
           <span className="text-[var(--text-secondary)]">{t('quotaCard.tokenLabel')}</span>
           <span className="min-w-0 break-words text-right font-medium text-[var(--text-primary)]">
             {turnUsage.totalTokensText}
@@ -354,7 +356,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {turnUsage.cacheLineText != null ? (
-        <div className="mt-[5px] flex items-baseline justify-between gap-3 tabular-nums">
+        <div className="mt-1 flex items-baseline justify-between gap-3 tabular-nums">
           <span className="text-[var(--text-secondary)]">{t('quotaCard.cacheLabel')}</span>
           <span className="min-w-0 break-words text-right font-medium text-[var(--text-primary)]">
             {turnUsage.cacheLineText}
@@ -363,7 +365,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {turnUsage.turnDurationText != null || turnUsage.outputRateText != null ? (
-        <dl data-testid="quota-performance" className="mt-[5px] space-y-[5px] tabular-nums">
+        <dl data-testid="quota-performance" className="mt-1 space-y-1 tabular-nums">
           {turnUsage.turnDurationText != null ? (
             <div className="flex items-baseline justify-between gap-3">
               <dt className="text-[var(--text-secondary)]">{t('quotaCard.timeLabel')}</dt>
@@ -384,7 +386,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {!showModelCostBreakdown && turnUsage.model != null ? (
-        <div className="mt-[5px] flex items-baseline justify-between gap-3">
+        <div className="mt-1 flex items-baseline justify-between gap-3">
           <span className="text-[var(--text-secondary)]">{t('quotaCard.modelLabel')}</span>
           <span className="min-w-0 break-words text-right font-medium text-[var(--text-primary)]">
             {turnUsage.model}
@@ -395,7 +397,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       {turnUsage.suggestionText != null ? (
         <div
           data-testid="quota-suggestion"
-          className="mt-2.5 flex items-start gap-[7px] rounded-lg bg-[var(--warning-bg-soft)] px-2.5 py-[7px] text-12 text-[var(--text-primary)]"
+          className="mt-2.5 flex items-start gap-1.5 rounded-lg bg-[var(--warning-bg-soft)] px-2.5 py-1.5 text-12 text-[var(--text-primary)]"
         >
           <span aria-hidden="true" className="shrink-0 text-[var(--quota-bar-warn)]">
             ●
@@ -458,6 +460,8 @@ function SessionUsageSection({
 export function QuotaHoverCard({
   windowAction,
   children,
+  header,
+  sections,
   variant = 'popover',
   hideIdentity = false,
   account,
@@ -480,6 +484,7 @@ export function QuotaHoverCard({
     windows,
     details = [],
     notices = [],
+    expiring = [],
     emptyText,
     updatedAt,
   } = account;
@@ -523,13 +528,15 @@ export function QuotaHoverCard({
         tabIndex={embedded ? undefined : 0}
         className={cn(
           'min-h-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
-          !embedded && 'overflow-y-auto pt-[6px]',
+          !embedded && 'overflow-y-auto pt-1.5',
           subgrid && SUBGRID_LAYER,
         )}
       >
+        {header}
+        {header && (title || windows.length > 0 || emptyText) ? <CardDivider /> : null}
         {title && (!embedded || !hideIdentity) ? (
           <>
-            <div className="flex items-center gap-2 px-4 pb-2 pt-3 text-12 text-[var(--text-secondary)]">
+            <div className={cn('flex items-center gap-2 px-4 pb-2 text-12 text-[var(--text-secondary)]', header ? 'pt-1' : 'pt-3')}>
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0 font-medium">{title}</span>
                 {identity ? (
@@ -539,12 +546,13 @@ export function QuotaHoverCard({
                 ) : null}
               </div>
               {planLabel ? (
-                <span
+                <Badge
                   data-testid="quota-plan-badge"
-                  className="ml-auto max-w-[65%] shrink-0 break-words rounded-full border border-[var(--border-default)] px-[7px] py-px text-11 font-medium"
+                  tone="outline"
+                  className="ml-auto max-w-[65%] whitespace-normal break-words"
                 >
                   {planLabel}
-                </span>
+                </Badge>
               ) : null}
             </div>
           </>
@@ -601,6 +609,12 @@ export function QuotaHoverCard({
             </div>
           </React.Fragment>
         ))}
+        {expiring.length ? (
+          <>
+            {!embedded && <CardDivider />}
+            <QuotaExpiringBlock items={expiring} nowMs={nowMs} t={t} />
+          </>
+        ) : null}
         {details.length ? (
           <>
             {!embedded && <CardDivider />}
@@ -616,6 +630,13 @@ export function QuotaHoverCard({
             </section>
           </>
         ) : null}
+
+        {sections?.map((section, index) => (
+          <React.Fragment key={index}>
+            <CardDivider />
+            {section}
+          </React.Fragment>
+        ))}
 
         {/* 附加内容（如费用明细的长说明）不参与 w-max 卡片的宽度计算，只填满已有宽度并换行。 */}
         {children ? <div className="w-0 min-w-full">{children}</div> : null}
@@ -642,7 +663,7 @@ export function QuotaHoverCard({
             ref={dashboardButtonRef}
             type="button"
             onClick={onOpenDashboard}
-            className="mx-2 mt-0.5 flex w-[calc(100%_-_16px)] items-center gap-[9px] rounded-full px-2 py-[7px] text-left font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-elevated)] active:scale-[0.98]"
+            className="mx-2 mt-0.5 flex w-[calc(100%_-_16px)] items-center gap-2 rounded-full px-2 py-1.5 text-left font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-elevated)] active:scale-[0.98]"
           >
             <svg
               aria-hidden="true"

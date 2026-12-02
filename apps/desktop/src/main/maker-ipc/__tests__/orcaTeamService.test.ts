@@ -1,3 +1,4 @@
+import { createOrcaTeamEnd } from '../orcaTeamEnd.js';
 import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorization.js';
 import { describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
@@ -131,10 +132,51 @@ describe('model Orca cleanup authority', () => {
   });
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const callbacks = source.slice(source.indexOf('    switchFocus: async ('), source.indexOf('    listAvailableModels: async ('));
-  const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  ipcMain.handle(MAKER_INVOKE.SESSION_DISABLE_ORCA'));
+  const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  setSideChatArchiveCleanup('));
   function compile(bindings: Record<string, unknown>, text = `return ({${callbacks}});`) {
-    return new Function(...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(bindings));
+    return new Function('createOrcaTeamEnd', ...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(createOrcaTeamEnd, ...Object.values(bindings));
   }
+
+  it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
+    const events: string[] = [];
+    let releaseDelivery!: () => void;
+    const delivery = new Promise<void>(resolve => { releaseDelivery = resolve; });
+    const closeSession = vi.fn(async () => { events.push('close'); }).mockRejectedValueOnce(new Error('close failed'));
+    const archiveWorkersByTeam = vi.fn(async (_team, beforeWrite: () => Promise<void>) => {
+      await delivery;
+      events.push('worker locks held');
+      await beforeWrite();
+      events.push('workers archived');
+      return [];
+    });
+    const revokeLeadBriefing = vi.fn();
+    const run = compile({
+      acpLeadBriefings: { revoke: revokeLeadBriefing },
+      getActiveTeamByLead: async () => ({ id: 'team-1' }),
+      getSessionOrcaRole: async () => 'lead',
+      listWorkersByLead: async () => [createWorker()],
+      maker: { getSession: () => ({ isTurnRunning: () => false, setVendorOptions: vi.fn() }), closeSession },
+      orcaTeamService: { clearAutoBridgeState: vi.fn() },
+      orcaWorkerResumeScheduler: { cancel: vi.fn() },
+      cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
+      captureSessionRecycleScope: vi.fn(), archiveWorkersByTeam,
+      reconcileInactiveTeamWorkersForLead: vi.fn(), recycleSessionWorktreeForStatusChange: vi.fn(),
+      markTeamEnded: async () => { events.push('team ended'); },
+      markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: { releaseEnded: vi.fn() },
+      setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
+      log: { warn: vi.fn(), info: vi.fn() },
+    }, `${disable}\nreturn disableOrcaInternal;`);
+    const first = run('lead-1', undefined, true);
+    await vi.waitFor(() => expect(archiveWorkersByTeam).toHaveBeenCalledTimes(1));
+    expect(closeSession).not.toHaveBeenCalled();
+    releaseDelivery();
+    await expect(first).rejects.toThrow('close failed');
+    expect(events).toEqual(['worker locks held']);
+    expect(revokeLeadBriefing).not.toHaveBeenCalled();
+    await expect(run('lead-1', undefined, true)).resolves.toEqual({ ok: true });
+    expect(events).toEqual(['worker locks held', 'worker locks held', 'close', 'team ended', 'workers archived']);
+    expect(revokeLeadBriefing).toHaveBeenCalledExactlyOnceWith('lead-1');
+  });
   it.each(['idleWorker', 'archiveWorker'].flatMap(action => ['revoked', 'close-error', 'healthy'].map(outcome => ({ action, outcome }))))(
     'preserves $action close semantics after abort: $outcome', async ({ action, outcome }) => {
       let allowed = true;
@@ -248,7 +290,8 @@ describe('model Orca cleanup authority', () => {
         listWorkersByLead: async () => { if (phase === 'lookup') allowed = false; return [createWorker()]; },
         maker: { getSession: () => ({ isTurnRunning: () => false, setVendorOptions: vi.fn() }), closeSession: close },
         orcaTeamService: { clearAutoBridgeState: vi.fn(() => { if (phase === 'before-close') allowed = false; }) },
-                setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
+        setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
+        acpLeadBriefings: { revoke: vi.fn() },
         reconcileInactiveTeamWorkersForLead: vi.fn(async () => { if (phase === 'before-close') allowed = false; return ['worker-session-1']; }),
         recycleSessionWorktreeForStatusChange: vi.fn(), captureSessionRecycleScope: vi.fn(),
         cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
@@ -1655,13 +1698,16 @@ describe('OrcaTeamService', () => {
     expect(h.getWorker().status).toBe('running');
   });
 
-  it('cancels a queued dispatch when delivery authority is revoked', async () => {
+  it('cancels an accepted queue item when its linked Lead is archived before the team ends', async () => {
     let delayed: (() => void | Promise<void>) | undefined;
-    let deliverable = true;
+    const row = { status: 'active', sideChatClosePending: false,
+      clearedAt: null, permissionMode: 'auto', planModeEnabled: false };
+    const baselines = captureOrcaDeliveryBaselines({ row, live: null });
     const h = createDeps({
       captureControlAuthority: async () => async () => {},
       captureDeliveryAuthority: async () => async () => {
-        if (!deliverable) throw new Error('Orca task is no longer deliverable');
+        if (evaluateOrcaDeliveryScope({ ...baselines, row, live: null }) !== 'ok')
+          throw new Error('Orca task is no longer deliverable');
       },
       dispatchWorkerMessage: vi.fn(async (params) => {
         delayed = () =>
@@ -1687,7 +1733,8 @@ describe('OrcaTeamService', () => {
       targetSessionId: 'worker-session-1',
       message: 'queued before the team ended',
     });
-    deliverable = false;
+    row.status = 'archived';
+    row.sideChatClosePending = true;
 
     await expect(delayed!()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
     expect(h.getWorker().status).toBe('idle');
@@ -2724,6 +2771,42 @@ describe('OrcaTeamService', () => {
     expect(leadMessages).toEqual([
       '[Auto-bridged: worker 已完成，系统自动回传结果]\n\nfollow-up output',
     ]);
+  });
+
+  // Regression: unexpected stream EOF closes the crashing runtime immediately before
+  // handleWorkerTerminalTurn finishes its async lookups; with no replacement runtime,
+  // the closed runtime still owns this terminal and must settle worker status to error.
+  it('settles worker status to error when the captured runtime closes without replacement', async () => {
+    const leadMessages: string[] = [];
+    let live: { isTurnRunning(): boolean; getTurnGeneration(): number } | null = {
+      isTurnRunning: () => true,
+      getTurnGeneration: () => 1,
+    };
+    const { getWorker, service } = createDeps({
+      getLiveSession: vi.fn(() => live),
+      sendAutoBridgeToLead: vi.fn(async (_leadSessionId, message) => {
+        leadMessages.push(message);
+        return { accepted: true };
+      }),
+    });
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: 'run task before stream eof',
+    });
+    const capture = service.captureWorkerTerminalTurn('worker-session-1');
+    // Simulate runtime closing immediately after emitting session_event_loop_crashed.
+    live = null;
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'error',
+      finalText: '',
+      diagnostic: 'Session event loop stopped unexpectedly without a terminal event',
+      capture,
+    });
+    expect(getWorker().status).toBe('error');
+    expect(leadMessages).toHaveLength(1);
+    expect(leadMessages[0]).toContain('异常终止');
   });
 
   it.each(['done', 'error'] as const)(
@@ -4376,9 +4459,7 @@ it('release closes under its own send fence and fails closed on close error',asy
 
 describe('Orca delivery scope', () => {
   const permission = (mode: string, planEnabled = false) => ({ mode, planEnabled });
-  const row = (overrides: Partial<{
-    status: string; clearedAt: number | null; permissionMode: string; planModeEnabled: boolean;
-  }> = {}) => ({
+  const row = (overrides: Partial<NonNullable<Parameters<typeof evaluateOrcaDeliveryScope>[0]['row']>> = {}) => ({
     status: 'active',
     clearedAt: 100,
     permissionMode: 'bypassPermissions',
@@ -4446,6 +4527,11 @@ describe('Orca delivery scope', () => {
   it('keeps delivering for an archived task', () => {
     // Archived is reversible sidebar storage: it neither ends the team nor revokes the dispatch.
     expect(evaluate({ row: row({ status: 'archived' }) })).toBe('ok');
+  });
+
+  it('revokes queued delivery at the durable linked follow-up archive', () => {
+    expect(evaluate({ row: row({ status: 'archived', sideChatClosePending: false }) })).toBe('ok');
+    expect(evaluate({ row: row({ status: 'archived', sideChatClosePending: true }) })).toBe('task-gone');
   });
 
   it('rejects a task that was cleared, deleted or removed', () => {

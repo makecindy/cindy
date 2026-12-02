@@ -1,3 +1,4 @@
+import { releaseFailure } from './agent/profile-hold.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -116,21 +117,27 @@ test('Host status carries the legacy plugin census without exposing it to paired
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const report = { count: 1, installIds: ['legacy-fixture'] };
+  const chromium = { available: false, code: 'CHROMIUM_SYSTEM_LIBRARIES_MISSING',
+    message: 'Chromium is missing system libraries: libgbm.so.1.', missingLibraries: ['libgbm.so.1'] };
   const instanceId = 'status-fixture';
   const server = createHostServer({ token: TOKEN, instanceId, webAuth,
     probe: () => ({ status: 'ok', clientProtocol: 1, pid: process.pid, instanceId }),
-    legacyPluginApprovals: () => report });
+    legacyPluginApprovals: () => report, pluginChromium: () => chromium });
   let removeEndpoint;
   t.after(() => { removeEndpoint?.(); server.close(); fs.rmSync(profile, { recursive: true, force: true }); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   fs.writeFileSync(path.join(profile, 'host-api-token'), TOKEN);
   removeEndpoint = publishHostEndpoint(profile, baseUrl, instanceId);
-  assert.deepEqual((await readHostProcessStatus(profile)).legacyPluginApprovals, report);
+  const status = await readHostProcessStatus(profile);
+  assert.deepEqual(status.legacyPluginApprovals, report);
+  assert.deepEqual(status.pluginChromium, chromium);
   for (const headers of [{}, { cookie }, { authorization: `Bearer ${TOKEN}`, origin: baseUrl }]) {
     const response = await fetch(`${baseUrl}/health`, { headers });
     assert.equal(response.status, 200);
-    assert.equal(Object.hasOwn(await response.json(), 'legacyPluginApprovals'), false);
+    const health = await response.json();
+    assert.equal(Object.hasOwn(health, 'legacyPluginApprovals'), false);
+    assert.equal(Object.hasOwn(health, 'pluginChromium'), false);
   }
 });
 
@@ -456,11 +463,21 @@ test('typed errors from /api entries answer with their table status; anything el
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's', patch: { model: 'small' } }) });
   for (const [code, status] of [['MODEL_WINDOW_PROTECTION_UNAVAILABLE', 409], ['PRECONDITION_FAILED', 409],
-    ['INVALID_PARAMS', 400], ['UNSUPPORTED_CAPABILITY', 501]]) {
+    ['INVALID_PARAMS', 400], ['HOOK_ENDPOINT_UNAVAILABLE', 503], ['UNSUPPORTED_CAPABILITY', 501]]) {
     failure = typed(code);
     const answer = await call();
     assert.equal(answer.status, status, code);
     assert.deepEqual(answer.body, { error: code, message: `[${code}] refused` });
+  }
+  for (const reason of ['HOST_PROFILE_RELEASE_FAILED', 'FUTURE_REASON']) {
+    failure = Object.assign(typed('PRECONDITION_FAILED', '[PRECONDITION_FAILED] ' +
+      (reason === 'FUTURE_REASON' ? 'unrelated refusal' : '/private/fixture.db')), { reason });
+    const answer = await call();
+    const release = releaseFailure();
+    assert.equal(answer.status, 409);
+    assert.deepEqual(answer.body, reason === release.reason
+      ? { error: release.code, reason, message: `[${release.code}] ${release.message}` }
+      : { error: release.code, message: '[PRECONDITION_FAILED] unrelated refusal' });
   }
   for (const untyped of [typed('NOT_IN_TABLE'), typed('INVALID_PARAMS', '[NOT_FOUND] mismatch'),
     new Error('[INVALID_PARAMS] no code property')]) {

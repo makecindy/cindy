@@ -1,13 +1,15 @@
-import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { groupAutomationListItems, isAutomationSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
   activeContentFilterCount,
   DAY_MS,
   HOME_DIALOGUE_FILTER_KEY,
+  isTaskCreatedSession,
   LAST_ACTIVITY_DAYS,
+  matchesVendorFilter,
   projectFilterIncludes,
   type HomeContentFilters,
-  type HomeVendorFilter,
 } from './homeDisplaySettings';
 import { activityMsFromIso } from './homeListPriority';
 import type { MobileHomePresentation } from './mobileHome';
@@ -29,17 +31,26 @@ export function createHomeContentFilter(
   filters: HomeContentFilters,
   nowMs: number,
 ): ((item: RemoteSessionListItem) => RemoteSessionListItem | null) | null {
-  if (!filters.hideAutomations && filters.vendor === 'all' && filters.lastActivity === 'all' && (!filters.teammates || filters.teammates === 'all')) return null;
+  if (
+    !filters.hideAutomations
+    && !filters.hideTaskCreated
+    && (filters.vendor === 'all' || filters.vendor.length === 0)
+    && filters.lastActivity === 'all'
+    && (!filters.teammates || filters.teammates === 'all')
+    && (!filters.plugins || filters.plugins === 'all')
+  ) return null;
   const cutoff = filters.lastActivity === 'all'
     ? null
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
   const keep = (item: RemoteSessionListItem): boolean => {
-    if (filters.hideAutomations && item.session.source === 'scheduler') return false;
+    if (filters.hideAutomations && isAutomationSidebarSession(item.session)) return false;
+    if (filters.hideTaskCreated && isTaskCreatedSession(item.session)) return false;
     if (filters.teammates === 'none') {
       if (filters.teammateKey?.(item)) return false;
     } else if (filters.teammates && filters.teammates !== 'all'
       && !filters.teammates.includes(filters.teammateKey?.(item) ?? '')) return false;
-    if (filters.vendor !== 'all' && sessionVendor(item) !== filters.vendor) return false;
+    if (!matchesPluginSessionSource(item.session, filters.plugins)) return false;
+    if (!matchesVendorFilter(item.session, filters.vendor)) return false;
     if (cutoff !== null && activityMsFromIso(item.lastActivityAt) < cutoff) return false;
     return true;
   };
@@ -126,9 +137,4 @@ export function filterSharedHomeRows<Row extends { item?: RemoteSessionListItem 
     if (!item) return [];
     return [item === row.item ? row : { ...row, item }];
   });
-}
-
-function sessionVendor(item: RemoteSessionListItem): HomeVendorFilter {
-  const kind = (item.session as { agentKind?: unknown }).agentKind;
-  return kind === 'codex' || kind === 'pi' ? kind : 'cc';
 }

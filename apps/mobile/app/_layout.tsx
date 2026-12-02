@@ -1,3 +1,6 @@
+import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
+import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
+import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreatedWorktreeRecovery';
@@ -13,6 +16,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
+import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
@@ -27,10 +31,11 @@ import {
   useSegments,
 } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useMemo, useRef, type ReactElement } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
+import { CenteredScreen } from '@/components/CenteredScreen';
 import { ConnectionNoticeProvider } from '@/components/ConnectionNoticeOverlay';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
@@ -59,6 +64,8 @@ import { OutsideTapProvider } from '@/platform/OutsideTap';
 // import 即同步完成 i18next init;必须先于任何 t() 消费方挂载。
 import '@/i18n';
 import { LocaleProvider } from '@/i18n/useLocale';
+import { WallpaperProvider } from '@/theme/WallpaperProvider';
+import { supportsAppWallpaper } from '@/theme/wallpaper';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
@@ -94,6 +101,8 @@ import {
   isPrecreatedWorktreeRegistrationInFlight,
   recoverPendingPrecreatedWorktrees,
 } from '@/session/precreatedWorktreeRecovery';
+import '@/session/mobileColdStartLifecycle';
+import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
@@ -103,6 +112,7 @@ import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
 import { TaskArchiveUndoHost } from '@/session/TaskArchiveUndoNotice';
+import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
 
 const holdSplash = () => undefined;
 
@@ -189,6 +199,10 @@ function NavigationGate() {
   // 显示模式偏好读回前不释放，避免已选浅色 / 深色的用户先看到系统外观再切换。
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
 
+  useEffect(() => {
+    if (auth.recoveringSession && preferenceReady) releaseSplash();
+  }, [auth.recoveringSession, preferenceReady, releaseSplash]);
+
   // 启动链走完 = 本次热更 reload(如果有)确实落地:清掉 reload 闸门记录。
   // 只在目标 update 已成为当前运行版本时才清,判定在 markStartupOtaLaunchSuccess 内。
   useEffect(() => {
@@ -197,14 +211,17 @@ function NavigationGate() {
 
   useEffect(() => {
     if (!auth.initialized) return;
+    if (segments.length && segments.join('/') !== 'index') finishColdStartNavigation();
     const inAuthGroup = segments[0] === '(auth)';
     // 供应商分享链接的提示页只说明「请在电脑上打开」,不读账号数据,未登录也直接显示。
     // 加入中转页未登录时只提示先登录(不发任何请求),同样直接显示。
+    // 扫码页是登录流程的一步(未登录时扫已登录电脑的二维码),同样放行。
     if (
       !auth.isAuthenticated &&
       !inAuthGroup &&
       segments[0] !== 'provider-share' &&
-      segments[0] !== 'relay-join'
+      segments[0] !== 'relay-join' &&
+      segments[0] !== 'qr-scan'
     ) {
       router.replace('/login');
       return;
@@ -231,6 +248,9 @@ function NavigationGate() {
     auth.isAuthenticated,
   ]);
 
+  if (auth.recoveringSession) return <CenteredScreen title={loginText('restoringSession')} />;
+  if (!auth.initialized) return null;
+
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
@@ -254,6 +274,7 @@ function NavigationGate() {
         </McpAppViewsProvider>
       </RemoteDesktopHost>
       <TaskArchiveUndoHost />
+      <MobileVoiceCallHost />
       <ChatInviteHost ready={auth.initialized && auth.isAuthenticated
         && segments[0] !== '(auth)' && segments[0] !== 'add-account'} />
       <GiftCardHost ready={auth.initialized && auth.isAuthenticated
@@ -405,6 +426,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   // 通知按钮会在锁屏时把 App 拉到后台启动:此时钥匙串读不出凭证,先不挂载业务树,
   // 等用户打开 App 再启动(见 useLockedLaunchGate)。手机已解锁时只多一次钥匙串读取。
   const credentialsReadable = useLockedLaunchGate();
+  const carPlayCredentialsReadable = useCarPlayLaunchGate();
   // handoff reporter:OTA 门就绪在本层上报(reload 期间保持 pending,readiness 不推进)
   const handoff = useLoginHandoff();
   const dispatchHandoff = handoff.dispatch;
@@ -423,7 +445,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
     return null;
   }
   // 与上面的门一样只返回 null，不另画启动画面:此时 App 在后台，没有人在看。
-  if (!credentialsReadable) return null;
+  if (!(carPlayCredentialsReadable ?? credentialsReadable)) return null;
   return (
     <AuthProvider>
       <AuthHandoffBridge />
@@ -432,6 +454,8 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
       <DeviceLinkProvider>
         {/* 通知按钮(允许一次 / 拒绝 / 回复)在后台经这里取得设备连接(不渲染 UI) */}
         <NotificationActionBridge />
+        <CarPlayCompanionBridge />
+        <WatchVoiceBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
         <PrecreatedWorktreeRecoveryBridge />
@@ -466,8 +490,12 @@ function RootAfterEndpoints() {
   return <RootAfterUpdateChannel channel={channelGate.channel} />;
 }
 
+const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperProvider : Fragment;
+
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
+  // 离开任务时只暂存历史快照，切到后台时再写盘（见 parkHistoryDiskWrite）。
+  useEffect(() => startHistoryDiskBackgroundFlush(), []);
   // JS 报错兜底的启动窗口从根布局首次提交起算(见 jsErrorGuard):窗口内报错照旧致命,
   // 留给热更新的错误恢复回滚;窗口之后才显示错误页 / 继续运行。
   useEffect(() => {
@@ -544,6 +572,7 @@ function RootLayout() {
       <SafeAreaProvider>
         <AdaptiveWindowProvider>
         <ThemeProvider>
+        <PlatformWallpaperProvider>
           {/* 语言 Provider 常驻 root:恢复持久化 override,覆盖含 (auth) 在内的全部屏幕 */}
           <LocaleProvider>
             {/* handoff Provider 常驻 root(PR4b):闸门屏切换不重置衔接状态机 */}
@@ -559,6 +588,7 @@ function RootLayout() {
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>
+        </PlatformWallpaperProvider>
         </ThemeProvider>
         </AdaptiveWindowProvider>
       </SafeAreaProvider>

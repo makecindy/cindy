@@ -1,3 +1,4 @@
+import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { companionChatTarget, isCompanionChatTarget } from '../bots/companionChatTarget';
 /**
  * SplitGroup — `chat-main` 内部的同窗多任务递归分栏。
@@ -35,6 +36,7 @@ import {
 import { readSessionBatchFor } from '@/lib/sessionBatchRead';
 import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { getSessionDisplayTitle } from './lib/sessionDisplayTitle';
 import { CCAgentSessionView } from './CCAgentSessionView';
 import { mergeSessionSources } from './lib/mergeSessionSources';
@@ -328,6 +330,20 @@ function SplitGroupActive({
     },
     [activeSessionId, navigate, sessionsById],
   );
+
+  useEffect(() => {
+    if (panes.length < 2) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'switch-split-pane') return false;
+      const currentIndex = panes.findIndex(
+        (pane) => pane.key === ownerPaneKey || pane.sessionId === activeSessionId,
+      );
+      const nextPane = panes[(currentIndex + 1 + panes.length) % panes.length];
+      if (!nextPane || nextPane.sessionId === activeSessionId) return false;
+      focusSession(nextPane.sessionId);
+      return true;
+    });
+  }, [activeSessionId, focusSession, ownerPaneKey, panes]);
 
   useLayoutEffect(() => {
     if (
@@ -1038,7 +1054,7 @@ function SplitDropTarget({
   const [dropSide, setDropSide] = useState<DropSide | null>(null);
 
   const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!hasSplitGroupSessionType(event.dataTransfer.types)) return;
+    if (isComposerAttachmentDrag(event.dataTransfer) || !hasSplitGroupSessionType(event.dataTransfer.types)) return;
     if (isSplitGroupComposerDropTarget(event.target)) {
       setDropSide(null);
       return;
@@ -1061,7 +1077,7 @@ function SplitDropTarget({
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
-      if (!hasSplitGroupSessionType(event.dataTransfer.types)) return;
+      if (isComposerAttachmentDrag(event.dataTransfer) || !hasSplitGroupSessionType(event.dataTransfer.types)) return;
       if (isSplitGroupComposerDropTarget(event.target)) {
         setDropSide(null);
         return;
@@ -1110,7 +1126,7 @@ function DropHighlight({ side, label }: { side: DropSide; label: string }) {
     <div
       data-split-drop-side={side}
       className={cn(
-        'pointer-events-none absolute z-40 flex items-center justify-center',
+        'pointer-events-none absolute z-page-top flex items-center justify-center',
         'border border-foreground/30 bg-foreground/5',
         positionClass,
       )}

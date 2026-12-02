@@ -1,11 +1,15 @@
-import { renderHistoryView, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
-import type { RemoteMessage } from './types';
+import type { RemoteMessage, RemoteSession } from './types';
 import { buildMobileStreamingRenderWindow, committedMobileStreamingPrefixItemCount,
   type MobileStreamingRenderPrefixCache } from './messageRenderStreamingCache';
 import { reconcileMobileMessageRenderItems } from './messageRenderReconcile';
 import { countMobileRenderItemDiffs } from './messagePresentation';
+
+export function mobileSessionHistoryBoundary(session: Pick<RemoteSession, 'source' | 'sideChatPromoted' | 'createdAt'> | null): number | undefined {
+  return session?.source === 'side-chat' || session?.sideChatPromoted ? Date.parse(session.createdAt) : undefined;
+}
 
 // One derived prefix per history owner; it cannot outlive the controller. The raw
 // fallback has a separate cache because its sequence is not the history sequence.
@@ -24,6 +28,7 @@ export function buildMobileHistoryRenderItems(options: {
   sessionSource?: string | null;
   pendingQuestionIds?: ReadonlySet<string>;
   pendingHandoff?: ReadonlySet<string>;
+  onOrderedOverlayTail?(row: RemoteMessage): void;
   staleTail?: ReadonlySet<string>;
   localUserClientIds?: ReadonlySet<string>;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
@@ -40,6 +45,7 @@ export function buildMobileHistoryRenderItems(options: {
     view: options.view, snapshot: options.snapshot, liveMessages: options.messages,
     isLive: (row) => row.agentMeta?.isStreaming === true,
     pendingHandoff: options.pendingHandoff,
+    onOrderedOverlayTail: options.onOrderedOverlayTail,
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
@@ -102,7 +108,14 @@ export function buildMobileSessionRenderWindow({
   // before a later fallback, and never normalize a transcript we will not show.
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
-  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({ ...history, cacheKey: raw.cacheKey });
+  let orderedOverlayTail: RemoteMessage | undefined;
+  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
+    ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+  });
+  const readingTail = resolveHistoryReadingTail(
+    history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,
+    row => row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-'),
+  );
   let items = insertMobileForkOriginItem(
     historyItems,
     forkOrigin,
@@ -136,6 +149,7 @@ export function buildMobileSessionRenderWindow({
       ? countMobileRenderItemDiffs(reconciled)
       : builtWindow.diffCount,
     items: reconciled,
+    readingTail,
     prefix: committedPrefix,
     stablePrefixItemCount,
   };

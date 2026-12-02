@@ -17,7 +17,6 @@
  * Key: `<file>#<what it reads>`, or `<file>#<enclosing function>:realm-fallback`; one sorted entry per line.
  */
 export const DESKTOP_REGION_READERS: Readonly<Record<string, { host: string }>> = {
-  'apps/desktop/src/main/claude-orphan-reaper.ts#CURRENT_CINDY_REGION': { host: 'Module-level Claude process markers (XDT_CLAUDE_PATH_MARKERS); the Host imports only killProcessTree (codex-tool-tree-reaper.ts), so they are unused' },
   'apps/desktop/src/main/maker-host/active-catalog.ts#CURRENT_CINDY_REGION': { host: 'Before /models first succeeds, cn hides the unverified XD image, embedding and non-Seedance video models (provider-access-policy.ts); every catalog reader follows, including the engines\' model lists (3c)' },
   'apps/desktop/src/main/maker-host/codexLocalSessionsCore.ts#CURRENT_CINDY_REGION': { host: 'cn also looks for old Codex threads in the legacy xdt-maker codex-home when resuming; the fallback codex-home is unreachable (codex-thread-storage.ts binds assertCurrent)' },
   'apps/desktop/src/main/maker-ipc/piUsageReceiptsCore.ts#CURRENT_CINDY_REGION': { host: 'The Pi receipt pricing context (TurnPricingContext.region) of the turn usage records (release table row 13, 3d): the Host\'s edition, as the desktop\'s' },
@@ -29,5 +28,5 @@ export const DESKTOP_REGION_READERS: Readonly<Record<string, { host: string }>> 
   'apps/desktop/src/shared/voiceInputData.ts#CURRENT_CINDY_REGION': { host: 'Voice input default language without a saved choice, zh-CN for cn (profile-settings.mjs, the web client\'s boot values)' },
   'apps/host/src/main.ts#disableShareAvailability:realm-fallback': { host: 'account.realm === \'cn\' ? \'cn\' : \'global\' picks the Device Link endpoint; a missing realm would fall to global, not the release region. Unreachable with the current startup order: it is the share availability policy\'s callback (created with the owner runtime, handed to the agent graph and Device Link), and it calls the server with the session token, which exists only once sign-in set the realm' },
   'apps/host/src/main.ts#hostAgentNetPorts:realm-fallback': { host: 'Selects the Agent-Net service and Device Link directory by the signed-in realm. The global fallback for a missing realm is unreachable because startDeviceLink calls this only after authentication sets the realm.' },
-  'apps/host/src/main.ts#startDeviceLink:realm-fallback': { host: 'account.realm === \'cn\' ? \'cn\' : \'global\' picks the Device Link relay; a missing realm would fall to global, not the release region. Unreachable with the current startup order: the startup task calls it after sign-in set the realm (main.ts ensureRuntime, then startDeviceLink)' },
+  'apps/host/src/main.ts#readDeviceLinkDeviceIds:realm-fallback': { host: 'The shared device-directory reader serves Agent-Net and SSH access only after authentication sets the account realm; its global fallback is unreachable during the signed-in Device Link startup.' },
 };

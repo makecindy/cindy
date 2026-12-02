@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import '../orcaTeamStore.desktop.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -646,12 +647,14 @@ describe('orcaTeamStore', () => {
         workspace_kind TEXT NOT NULL DEFAULT 'project',
         model TEXT NOT NULL DEFAULT 'gpt-5.4',
         scheduled_model_baseline TEXT,
+        pending_model_choice TEXT,
         effort TEXT NOT NULL DEFAULT 'high',
         permission_mode TEXT NOT NULL DEFAULT 'ask',
         status TEXT NOT NULL DEFAULT 'active',
         sdk_session_id TEXT,
         total_token_usage INTEGER NOT NULL DEFAULT 0,
         total_cost_usd REAL NOT NULL DEFAULT 0,
+        total_cost_usd_is_approximate INTEGER DEFAULT 0,
         total_cost_amount REAL NOT NULL DEFAULT 0,
         total_cost_currency TEXT,
         total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
@@ -661,7 +664,7 @@ describe('orcaTeamStore', () => {
         fast_mode INTEGER NOT NULL DEFAULT 0,
         plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
         cleared_at INTEGER,
-        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
         hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
         summary TEXT,
@@ -673,6 +676,8 @@ describe('orcaTeamStore', () => {
         forked_at_message_id TEXT,
         worktree_path TEXT,
         source TEXT NOT NULL DEFAULT 'desktop',
+        side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+        side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
         feishu_open_id TEXT,
         feishu_bot_app_id TEXT,
         im_bot_context_id TEXT,
@@ -686,6 +691,7 @@ describe('orcaTeamStore', () => {
         remote_host_id TEXT,
         agent_device_id TEXT,
         orca_remote_lead TEXT,
+        created_by_session TEXT,
         provider_id TEXT,
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,

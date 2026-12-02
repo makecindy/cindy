@@ -1,7 +1,7 @@
 /**
  * 受邀者(供应商分享)在本机运行的 Agent 用量：优先读取请求级累计回执，旧运行时从 `done` 事件取每轮 token。
  *  - Claude 的 modelUsage 是同一个 SDK 进程内的累计值，按任务实例保存基线后求增量；
- *  - Codex、Pi 的 usage 已是本轮增量，模型取当前会话模型。
+ *  - Codex、Pi 与插件引擎(ACP)的 usage 已是本轮增量，模型取当前会话模型；插件引擎没报 token 的轮次只记轮数。
  * 纯函数，不落盘；落盘与按分享汇总在 device-link/providerShareUsageStore。
  */
 import type { AgentEvent } from '@cindy/maker-core';
@@ -108,18 +108,27 @@ export function createGuestUsageMeter(kind: string) {
         }));
         // Native Claude streams can precede the process-cumulative SDK receipt.
         // Settle only the unreported remainder, including child models absent from the stream.
+        const settledModels = new Set(settlement.map(row => row.model));
         for (const settled of settlement) {
-          const pending = claudePending.get(settled.model);
-          if (!pending) continue;
+          // The SDK may add or omit the context-window suffix. Keep raw ledger
+          // keys, and reserve a sibling's pending tokens for its own SDK row.
+          const alternate = settled.model.endsWith('[1m]')
+            ? settled.model.slice(0, -4) : settled.model + '[1m]';
+          const keys = settledModels.has(alternate) ? [settled.model] : [settled.model, alternate];
           const sample = samples.find(item => item.model === settled.model);
           const coverage = { inputTokens: settled.inputTokensDelta, outputTokens: settled.outputTokensDelta,
             cacheReadTokens: settled.cacheReadTokensDelta, cacheCreateTokens: settled.cacheCreateTokensDelta };
-          for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const) {
-            const covered = Math.min(coverage[key], pending[key]);
-            if (sample) sample[key] = Math.max(0, sample[key] - covered);
-            pending[key] -= covered;
+          for (const model of keys) {
+            const pending = claudePending.get(model);
+            if (!pending) continue;
+            for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const) {
+              const covered = Math.min(coverage[key], pending[key]);
+              if (sample) sample[key] = Math.max(0, sample[key] - covered);
+              coverage[key] -= covered;
+              pending[key] -= covered;
+            }
+            if (!(pending.inputTokens || pending.outputTokens || pending.cacheReadTokens || pending.cacheCreateTokens)) claudePending.delete(model);
           }
-          if (!(pending.inputTokens || pending.outputTokens || pending.cacheReadTokens || pending.cacheCreateTokens)) claudePending.delete(settled.model);
         }
         // 一轮只算一次，记在输出最多的模型上(子 Agent 用的小模型不重复计轮次)。
         const primary = samples.reduce<GuestUsageSample | null>(
@@ -133,7 +142,8 @@ export function createGuestUsageMeter(kind: string) {
       const usage = record(data?.usage);
       const sample = { ...empty(fallbackModel), turns: 1 };
       if (usage) {
-        // Codex: promptTokens / completionTokens / cachedTokens；Pi: inputTokens / outputTokens / cacheReadTokens。
+        // Codex: promptTokens / completionTokens / cachedTokens；Pi: inputTokens / outputTokens / cacheReadTokens；
+        // 插件引擎(ACP): inputTokens / outputTokens / cacheReadTokens / cacheCreationTokens(maker-core acp/protocol)。
         sample.inputTokens = count(usage.promptTokens) || count(usage.inputTokens);
         sample.outputTokens = count(usage.completionTokens) || count(usage.outputTokens);
         sample.cacheReadTokens = count(usage.cachedTokens) || count(usage.cacheReadTokens);

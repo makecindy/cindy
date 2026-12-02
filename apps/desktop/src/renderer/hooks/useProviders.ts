@@ -32,6 +32,7 @@ export interface UseProvidersReturn {
   providers: ProviderView[];
   providerOrder: string[];
   disabledProviders?: Record<string, boolean>;
+  hiddenProviders?: Record<string, boolean>;
   ownerGeneration: number | null;
   loading: boolean;
   error: LocalCatalogFailure | null;
@@ -71,7 +72,8 @@ export function useProviders(): UseProvidersReturn {
   }, []);
 
   useEffect(() => {
-    setSnapshotState({ snapshot: getCachedProvidersSnapshot() });
+    const latest = getCachedProvidersSnapshot();
+    setSnapshotState((prev) => (prev.snapshot === latest ? prev : { snapshot: latest }));
     // Status-only notifications must render even when the snapshot is still null.
     const onRefresh = (next: ProvidersSnapshot | null): void => setSnapshotState({ snapshot: next });
     return subscribeProvidersSnapshot(onRefresh);
@@ -81,6 +83,7 @@ export function useProviders(): UseProvidersReturn {
     providers: currentSnapshot?.providers ?? [],
     providerOrder: currentSnapshot?.providerOrder ?? [],
     disabledProviders: currentSnapshot?.disabledProviders,
+    hiddenProviders: currentSnapshot?.hiddenProviders,
     ownerGeneration: currentSnapshot?.ownerGeneration ?? null,
     loading: currentSnapshot == null,
     error,

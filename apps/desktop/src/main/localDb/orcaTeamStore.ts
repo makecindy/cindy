@@ -1,22 +1,30 @@
-import { BrowserWindow } from 'electron';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import type { OrcaRemotePendingReport } from '../../shared/orcaRemoteWorker.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
 import { orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
-import { notifyAgentIslandSessionPatch } from './agentIslandSessionPatch.js';
 import { withSessionRouteLock, withSessionRouteLocks } from './sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from './sessionRuntimeCleanup.js';
-import { compactSessionToolResultsBestEffort } from './toolResultCompaction.js';
 
 const log = createLogger('orca-team-store');
+
+interface OrcaTeamStoreOutput {
+  broadcastSessionPatch(sessionId: string, patch: Record<string, unknown>): void;
+  compactSessionToolResults(input: { client: DbClient; sessionId: string }): Promise<void>;
+}
+
+let output: OrcaTeamStoreOutput | undefined;
+export function bindOrcaTeamStoreOutput(ports: OrcaTeamStoreOutput): void {
+  output = ports;
+}
+
 
 export type OrcaRole = 'lead' | 'worker';
 export type OrcaTeamStatus = 'active' | 'completed' | 'cancelled' | 'failed';
@@ -288,13 +296,20 @@ export async function createActiveTeam(input: {
   const db = getDbClient().drizzle;
   const now = Date.now();
   const id = input.id ?? createId();
-  await db.insert(orcaTeams).values({
-    id,
-    leadSessionId: input.leadSessionId,
-    status: 'active',
-    completedAt: null,
-    createdAt: now,
-    updatedAt: now,
+  await withSessionRouteLock(input.leadSessionId, async () => {
+    if (getDbClient().drizzle !== db) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    const [closed] = await db.select({ id: sessions.id }).from(sessions).where(and(
+      eq(sessions.id, input.leadSessionId), eq(sessions.source, 'side-chat'), ne(sessions.status, 'active'),
+    )).limit(1);
+    if (closed) throwIpcError('PRECONDITION_FAILED', 'Follow-up is no longer active');
+    await db.insert(orcaTeams).values({
+      id,
+      leadSessionId: input.leadSessionId,
+      status: 'active',
+      completedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
   });
   const created = await getTeamById(id);
   if (!created) throwIpcError('INTERNAL', `Orca team ${id} not found after create`);
@@ -336,8 +351,8 @@ export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () =
     return ids;
   });
   for (const id of updatedIds) {
-    broadcastSessionPatch(id, { status: 'archived' });
-    void compactSessionToolResultsBestEffort({ client, sessionId: id });
+    output?.broadcastSessionPatch(id, { status: 'archived' });
+    void output?.compactSessionToolResults({ client, sessionId: id });
   }
   return updatedIds;
 }
@@ -385,8 +400,8 @@ export async function reconcileInactiveTeamWorkersForLead(
     return ids;
   });
   for (const id of updatedIds) {
-    broadcastSessionPatch(id, { status: 'archived' });
-    void compactSessionToolResultsBestEffort({ client, sessionId: id });
+    output?.broadcastSessionPatch(id, { status: 'archived' });
+    void output?.compactSessionToolResults({ client, sessionId: id });
   }
   return updatedIds;
 }
@@ -515,7 +530,7 @@ export async function updateWorkerIdentity(input: {
       .set({ title: nextTitle, updatedAt: now })
       .where(and(eq(sessions.id, existing.sessionId), eq(sessions.title, previousTitle)))
       .returning({ id: sessions.id });
-    if (updated.length > 0) broadcastSessionPatch(existing.sessionId, { title: nextTitle });
+    if (updated.length > 0) output?.broadcastSessionPatch(existing.sessionId, { title: nextTitle });
   }
   return { ok: true };
 }
@@ -671,8 +686,8 @@ export async function removeWorker(workerId: string): Promise<void> {
     now: Date.now(),
   });
   if (removedSessionId) {
-    broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
-    void compactSessionToolResultsBestEffort({ client, sessionId: removedSessionId });
+    output?.broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
+    void output?.compactSessionToolResults({ client, sessionId: removedSessionId });
   }
 }
 
@@ -704,8 +719,8 @@ export async function archiveSingleWorkerSession(sessionId: string, beforeMutati
     return true;
   });
   if (changed) {
-    broadcastSessionPatch(sessionId, { status: 'archived' });
-    void compactSessionToolResultsBestEffort({ client, sessionId });
+    output?.broadcastSessionPatch(sessionId, { status: 'archived' });
+    void output?.compactSessionToolResults({ client, sessionId });
   }
 }
 
@@ -750,11 +765,15 @@ export async function setSessionOrcaRole(
   };
   assertCurrent();
   const db = owner!.client.drizzle;
-  await db.update(sessions).set({ orcaRole: role }).where(eq(sessions.id, sessionId));
+  const changed = await db.update(sessions).set({ orcaRole: role }).where(and(
+    eq(sessions.id, sessionId),
+    role === 'lead' ? sql`NOT (${sessions.source} = 'side-chat' AND ${sessions.status} <> 'active')` : undefined,
+  )).returning({ id: sessions.id });
   // The issued write belongs to the captured DB. Never broadcast its result
   // into another account, or after the owning creation has been cancelled.
   assertCurrent();
-  broadcastSessionPatch(sessionId, { orcaRole: role });
+  if (changed.length) output?.broadcastSessionPatch(sessionId, { orcaRole: role });
+  else if (role === 'lead') throwIpcError('PRECONDITION_FAILED', 'Lead is no longer active');
 }
 
 async function getTeamById(id: string): Promise<OrcaTeamRecord | null> {
@@ -1000,17 +1019,4 @@ function fromDbAgentKind(agentKind: string): MakerAgentKind {
 
 function msToIso(ms: number | null | undefined): string | null {
   return ms === null || ms === undefined ? null : new Date(ms).toISOString();
-}
-
-function broadcastSessionPatch(sessionId: string, patch: Record<string, unknown>): void {
-  notifyAgentIslandSessionPatch(sessionId, patch);
-  tapWindowBroadcast('local-db:sessions:patched', { sessionId, patch });
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
-    try {
-      win.webContents.send('local-db:sessions:patched', { sessionId, patch });
-    } catch {
-      // best effort only
-    }
-  }
 }

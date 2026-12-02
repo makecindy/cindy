@@ -40,15 +40,20 @@ its error code and partial-input progress alongside the new observation. A faile
 observation does not replace the original action error. Cancelled actions and
 unresolved window identities do not trigger this follow-up read.
 
-Cindy MCP supplies the task's stable driver session and is the only desktop
+Cindy MCP supplies the task's stable driver session and is Cindy's desktop
 input entry. The native `cua-driver` CLI/MCP, `osascript` keystrokes, `cliclick`,
 CGEvent scripts and clipboard paste are not alternatives: they skip the session,
 the secure-field refusal, remote-input and user-activity yield and result
-verification. Cindy keeps them out of reach: the user's own `cua-driver` / `cua`
-MCP registrations are always denied for Claude Code (`maker-host/capability-routing.ts`;
+verification. Cindy always denies the user's own `cua-driver` / `cua`
+MCP registrations for Claude Code (`maker-host/capability-routing.ts`;
 Cindy's Computer Use setting is the one switch for driving this desktop, and a
-raw driver server would bypass it exactly when it is off), shell-synthesized
-input is denied by a Claude PreToolUse guard (local runtimes only; full-access
+raw driver server would bypass it exactly when it is off). Cindy-managed driver
+installation skips the upstream automatic Skill/MCP setup and self-test via
+`CUA_DRIVER_NO_CONNECT=1` / `CUA_DRIVER_NO_TEST=1`. Cindy filters the upstream
+Skill from Claude Code and Codex for local tasks and from the ACP briefing and
+`/` list it supplies, including copies discovered in the project. Pi retains
+native Skill activation, and external ACP engines control their own discovery.
+Shell-synthesized input is denied by a Claude PreToolUse guard (local runtimes only; full-access
 included) and, under Ask / Auto, by the shared reviewer policy for the computer
 running Cindy (`maker-core/agents/shared/desktop-input-shell.ts`,
 `continuation-policy.ts`). Codex full access has no host interception point and
@@ -67,8 +72,16 @@ is usually redundant.
   waiting or asking only when none works.
 - `HOTKEY_BLOCKED`: lock-screen, log-out and sleep chords never reach the driver.
 - `CUA_UNAVAILABLE` carries `reason`: `screen_locked` (host power monitor),
-  `window_gone` / `window_not_on_screen` (from recovery discovery) or
-  `driver_error`. Recovery discovery is compacted to window identity fields.
+  `app_control_not_allowed`, `window_gone` / `window_not_on_screen` (from
+  recovery discovery) or `driver_error`. Recovery discovery is compacted to
+  window identity fields.
+- `app_control_not_allowed` (2026-11-24): the driver reported AXError -25211
+  (`kAXErrorAPIDisabled`) for the target. On macOS 27.3 and later a person can
+  allow CuaDriver to control only chosen apps, and every other app answers this
+  way while its window stays visible to discovery, so the window checks must not
+  run first. A thrown action error with the same evidence carries the same
+  `reason` and `next_step: "check_permissions"`. The driver only reports it in
+  prose, so [recovery.ts](recovery.ts) matches the code and its name.
 - `list_windows` identities add `ios-simulator` (Simulator.app, Device Hub) with a
   hint that synthetic input is not delivered there, and a `set_value` hint for
   Electron / browser targets. `set_value` was verified on Cindy's own composer:

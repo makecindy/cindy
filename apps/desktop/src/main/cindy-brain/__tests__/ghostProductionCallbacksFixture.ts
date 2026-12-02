@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import ts from 'typescript';
-import { confirmedAutoTools, confirmedCindyModelActions, confirmedHarnesses } from '../ghostInstallConsent.js';
+import { verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
@@ -8,6 +8,7 @@ import { ghostInstallTargetContext, resolveForgeInstallTarget } from '../ghostIn
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
 import { isReusableSavedSecret } from '../../../shared/pluginAccountReuse.js';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
+import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstallationKey.js';
 import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
@@ -40,9 +41,7 @@ const productionIdentityDeps = {
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
-  confirmedAutoTools,
-  confirmedCindyModelActions,
-  confirmedHarnesses,
+  verifyGhostPackageApproval,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,
   installedGhostPhysicalRelId,
@@ -56,6 +55,10 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   libraryRestartRequiredReason: (): string | null => null,
+  clearStalePluginPageActivityOnKeyChange,
+  getPluginSessionCleanupKey: (): string | undefined => undefined,
+  getPluginSessionInstallationKey: (): string | undefined => undefined,
+  pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
 };
 
 /**

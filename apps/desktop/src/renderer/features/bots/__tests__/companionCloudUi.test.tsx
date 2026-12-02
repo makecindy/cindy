@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
   owner: { dataOwnerId: 'test-owner', generation: 0 },
@@ -79,6 +79,21 @@ it('renders the saved cloud transcript before the remote read and preserves it o
 });
 
 describe('presentation helpers', () => {
+  // #8585, unit: same-home installation demotion has no profileFailure. Keep a
+  // cloud recovery row without exposing a runnable local copy or auto-taking it.
+  it('retains same-home installation shadows as read-only recovery rows until restored', () => {
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    expect(withoutShadowedBots([{ id: 'mia' }], cloud)).toEqual([]);
+    const rows = cloudRemoteBots(cloud, []);
+    expect(rows).toMatchObject([{ id: 'mia', deviceId: 'desk', online: false, sessionId: null }]);
+    expect(isCloudCompanionRemote(cloud, rows[0]!)).toBe(true);
+    expect(cloudOnlyRemoteBots(cloud, rows)).toEqual([]);
+    expect(cloudRemoteBots({ ...cloud, enabled: false }, [])).toEqual([]);
+    cloud.demotedBotIds = [];
+    expect(cloudRemoteBots(cloud, [])).toEqual([]);
+    expect(withoutShadowedBots([{ id: 'mia' }], cloud)).toEqual([{ id: 'mia' }]);
+  });
   // #10112, unit tier: a rejected shadow must have a recovery entry, never a runnable copy.
   it('retains a read-only entry for a rejected local restore, then removes it on recovery', () => {
     const cloud = snapshot('desk');
@@ -138,6 +153,30 @@ describe('presentation helpers', () => {
 });
 
 describe('CloudCompanionOfflineView', () => {
+  // #8585, unit: the real cloud view exposes the existing shadow recovery action
+  // for a same-home install conflict, without calling takeOver on mount. Existing
+  // tests cover remote/offline homes and profile rejection, not this input.
+  it('shows local shadow recovery without announcing an offline computer or taking over on mount', async () => {
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [{ id: 'old', role: 'user', text: 'Saved history', createdAt: 1 }] });
+    maker.takeOverCompanion.mockResolvedValueOnce({ ok: false, code: 'FAILED' }).mockResolvedValueOnce({ ok: true });
+    resetCompanionCloudStoreForTests(cloud);
+    render(<CloudCompanionOfflineView botId="mia" deviceId="desk" name="Mia" deviceName="Desk" />);
+    expect(await screen.findByText('Saved history')).toBeTruthy();
+    expect(screen.getByTestId('companion-shadow-banner')).toBeTruthy();
+    expect(screen.queryByText(/^bots.cloud.homeOffline/)).toBeNull();
+    expect(maker.takeOverCompanion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+    expect(await screen.findByText(/^bots.cloud.takeOverFailed/)).toBeTruthy();
+    expect(screen.getByText('Saved history')).toBeTruthy();
+    expect(h.ensureLoaded).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+    await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
+    expect(maker.takeOverCompanion).toHaveBeenCalledTimes(2);
+    expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia');
+  });
   // #10112, integration tier: enter through the failed companion, edit the complete
   // 12001-character source, retain edits on a failed save, then return to the recovered buddy.
   it('corrects the rejected profile through its real form and preserves edits when saving fails', async () => {
@@ -373,7 +412,8 @@ describe('BotHomeComputerSetting', () => {
   const bot = { id: 'mia', name: 'Mia' };
   const openMenu = () => fireEvent.keyDown(screen.getByTestId('bot-home-computer-row'), { key: 'ArrowDown' });
   const laptop = { deviceId: 'laptop', name: 'Laptop', online: true };
-  const local = (targets = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
+  const cloud = { deviceId: 'cloud-device-0123456789abcdef01234567', name: 'Cloud Cindy', online: true };
+  const local = (targets: CompanionTransferTarget[] = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
   const show = (cloud: CompanionCloudSnapshot, props: Partial<typeof bot & { status: string }> = {}) => {
     resetCompanionCloudStoreForTests(cloud);
     maker.getCompanionCloudState.mockResolvedValue(cloud);
@@ -436,6 +476,42 @@ describe('BotHomeComputerSetting', () => {
     expect(await screen.findByText('bots.cloud.homeOutdated:{"name":"Mia","device":"Laptop"}')).toBeTruthy();
   });
 
+  // #13976 follow-up, unit: the same outdated flag needs a different next step
+  // for a cloud target and for a desktop that can be upgraded.
+  it.each([
+    { target: cloud, item: 'projectUnavailableItem', note: 'projectUnavailableNote' },
+    { target: laptop, item: 'targetOutdatedItem', note: 'olderTargetNote' },
+  ])('explains project support in the menu and confirmation for $target.name', async ({ target, item, note }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([{ ...target, outdated: true }]));
+    maker.switchCompanionHome.mockResolvedValue({ ok: true });
+    show(snapshot('desk'));
+    openMenu();
+    const params = JSON.stringify({ device: target.name });
+    fireEvent.click(await screen.findByText(`bots.cloud.${item}:${params}`));
+    expect(await screen.findByText(`bots.cloud.${note}:${params}`)).toBeTruthy();
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: `bots.cloud.switchAction:${params}` }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
+  });
+
+  // #14006 follow-up (unit): a cloud destination alone does not imply that its
+  // notification limit applies. The old confirmation always showed the caveat.
+  it.each([
+    { target: cloud, hasProjectAutomations: true, showNotice: true },
+    { target: cloud, hasProjectAutomations: false, showNotice: false },
+    { target: laptop, hasProjectAutomations: true, showNotice: false },
+  ])('shows the project notification caveat when applicable ($target.name, $hasProjectAutomations)', async ({ target, hasProjectAutomations, showNotice }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([
+      { ...target, ...(hasProjectAutomations ? { projectAutomationNotice: true } : {}) },
+    ]));
+    show(snapshot('desk'));
+    openMenu();
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${JSON.stringify({ device: target.name })}`));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent?.includes('bots.cloud.projectDesktopNotificationUnavailable')).toBe(showNotice);
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+  });
+
   it('explains a local Cindy conflict when changing the main computer', async () => {
     h.ensureLoaded.mockResolvedValue([{ id: 'local-orphan', status: 'active' }]);
     maker.getCompanionHomeChoices.mockResolvedValue(local());
@@ -468,14 +544,27 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
-  it('shows why a move did not happen', async () => {
-    maker.getCompanionHomeChoices.mockResolvedValue(local());
-    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'OFFLINE' });
+  // #12112 and #13976 follow-up, unit: preserve the refusal and skill detail,
+  // and offer an update only for a desktop destination.
+  const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
+  it.each([
+    { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
+    { target: cloud, code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
+    { target: laptop, code: 'TARGET_OUTDATED', key: 'targetOutdated' },
+    { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
+    { target: laptop, code: 'SKILL_TARGET_OUTDATED', key: 'desktopSkillTargetOutdated' },
+    { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated', oversizedSkill: skill },
+    { target: laptop, code: 'SKILL_TARGET_OUTDATED', key: 'desktopSkillTargetOutdated', oversizedSkill: skill },
+  ])('shows why a move to $target.name did not happen ($code)', async ({ target, code, key, oversizedSkill }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([target]));
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code, oversizedSkill });
     show(snapshot('desk'));
     openMenu();
-    fireEvent.click(await screen.findByText('bots.cloud.switchTo:{"device":"Laptop"}'));
-    fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"Laptop"}' }));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'bots.cloud.switchOffline:{"name":"Mia","device":"Laptop"}');
+    const deviceParams = JSON.stringify({ device: target.name });
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${deviceParams}`));
+    fireEvent.click(await screen.findByRole('button', { name: `bots.cloud.switchAction:${deviceParams}` }));
+    const params = { name: 'Mia', device: target.name, ...(oversizedSkill && { context: 'skill', ...oversizedSkill }) };
+    expect((await screen.findByRole('alert')).textContent).toBe(`bots.cloud.${key}:${JSON.stringify(params)}`);
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
@@ -542,6 +631,23 @@ describe('companionCloudStore', () => {
 });
 
 describe('CompanionShadowBanner', () => {
+  // #13642, unit: a background model diagnosis arrives after an unsuccessful manual take-over.
+  it('replaces the previous take-over error when the local home needs a model', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'OFFLINE' });
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.takeOverOffline:{"name":"Mia"}')).toBeTruthy();
+    act(() => resetCompanionCloudStoreForTests({ ...cloud, actors: cloud.actors.map(actor => ({ ...actor, needsModelSetup: true })) }));
+    expect(screen.getByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    act(() => resetCompanionCloudStoreForTests(cloud));
+    expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+  });
+
   it('explains the local Cindy conflict on the shadowed copy', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));
@@ -567,5 +673,35 @@ describe('CompanionShadowBanner', () => {
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenCalledWith('mia'));
     await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
+  });
+
+  // 2026-11-25 missing profile snapshot confirmation: another computer asks once before continuing with default profile.
+  it('asks for confirmation on PROFILE_SNAPSHOT_MISSING and retries with allowMissingProfile', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.takeOverCompanion
+      .mockResolvedValueOnce({ ok: false, code: 'PROFILE_SNAPSHOT_MISSING' })
+      .mockResolvedValueOnce({ ok: true });
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.missingProfileTitle:{"name":"Mia"}')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
+    await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
+    await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
+  });
+
+  it('asks for confirmation on PROFILE_SNAPSHOT_MISSING in CloudCompanionOfflineView and continues with allowMissingProfile', async () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.takeOverCompanion
+      .mockResolvedValueOnce({ ok: false, code: 'PROFILE_SNAPSHOT_MISSING' })
+      .mockResolvedValueOnce({ ok: true });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.missingProfileTitle:{"name":"Mia"}')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
+    await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
   });
 });

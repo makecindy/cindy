@@ -5,7 +5,12 @@
     "hint": "Geräte kommunizieren Ende-zu-Ende-verschlüsselt. Für ausschließlich verschlüsselte Verbindungen muss Agent-Net auf beiden Geräten aktiviert sein.",
     "updateRequired": "Installiere die neueste App, um Agent-Net zu nutzen.",
     "notConfigured": "Dieses Relay bietet noch kein Agent-Net. Aktualisiere es oder tritt einem V2-Relay bei.",
-    "failed": "Die Agent-Net-Einstellungen konnten nicht geändert werden. Prüfe die Relay-Verbindung und versuche es erneut."
+    "failed": "Die Agent-Net-Einstellungen konnten nicht geändert werden. Prüfe die Relay-Verbindung und versuche es erneut.",
+    "removedOff": "Dieses Handy wurde aus deinem Konto entfernt, daher wurde Agent-Net ausgeschaltet. Schalte es wieder ein, um erneut beizutreten.",
+    "refused": "Agent-Net hat dieses Handy abgelehnt, daher verbindet es sich vorerst ohne Agent-Net. Tritt wieder bei, um dich erneut über Agent-Net zu verbinden.",
+    "rejoin": "Agent-Net wieder beitreten",
+    "rejoining": "Tritt Agent-Net wieder bei…",
+    "rejoinFailed": "Das Handy konnte Agent-Net nicht wieder beitreten. Prüfe dein Netzwerk und versuche es erneut."
   },
   "settings": {
     "sectionTitle": "Relay-Dienst",

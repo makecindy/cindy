@@ -1,11 +1,19 @@
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { playHaptic } from '@/platform/haptics';
+import { getActiveNativeModalCount, hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
 import { useTaskDrawerPresentation } from './TaskDrawerPresentation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useIsFocused } from 'expo-router/react-navigation';
 import { BackHandler, Platform } from 'react-native';
 import { useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from './SessionListDrawer';
 
 /** One lifecycle for every conversation: gesture ownership, exit fencing and deferred navigation. */
-export function useConversationTaskDrawer({ enabled, persistent, width }: { enabled: boolean; persistent: boolean; width: number }) {
+export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeBack }: {
+  enabled: boolean; persistent: boolean; width: number; onSwipeBack?: () => void;
+}) {
+  const focused = useIsFocused();
+  const presentation = useTaskDrawerPresentation();
+  const nativeModalActive = useHasActiveNativeModal();
   const [sessionListDrawerOpen, setSessionListDrawerOpen] = useState(false);
   const [sessionListDrawerOverlayMounted, setSessionListDrawerOverlayMounted] = useState(false);
   const sessionListDrawerWidthRef = useRef(width);
@@ -18,18 +26,34 @@ export function useConversationTaskDrawer({ enabled, persistent, width }: { enab
   const sessionListDrawerClosingRef = useRef(false);
   // overlayMounted for gesture callbacks that can arrive before it renders.
   const sessionListDrawerShownRef = useRef(false);
-  const showSessionListDrawer = useCallback((feedback: boolean) => {
-    if (!enabled || persistent || sessionListDrawerClosingRef.current || sessionListDrawerShownRef.current) return;
+  const showSessionListDrawer = useCallback((feedback: boolean): boolean => {
+    if (!focused || !enabled || persistent || presentation?.isExiting() || sessionListDrawerClosingRef.current || sessionListDrawerShownRef.current) return false;
+    // Never present the floating task drawer <Modal> over an active or dismissing
+    // native sheet/modal (UIKit rejects overlapping presentations on the same VC).
+    if (hasActiveNativeModal()) {
+      mobileDebugLog('info', 'lifecycle', 'task drawer open blocked', {
+        reason: 'native-modal-active',
+        source: feedback ? 'button' : 'pull',
+        activeNativeModals: getActiveNativeModalCount(),
+      });
+      return false;
+    }
     if (feedback) playHaptic('commit');
     sessionListDrawerShownRef.current = true;
     setSessionListDrawerOverlayMounted(true);
     setSessionListDrawerOpen(true);
-  }, [persistent, enabled]);
-  const openSessionListDrawer = useCallback(() => showSessionListDrawer(true), [showSessionListDrawer]);
-  // Floating mode: a rightward swipe on the task pulls the list out instead of
-  // going back; let go too early and it slides back.
+    mobileDebugLog('info', 'lifecycle', 'task drawer state', {
+      phase: 'open',
+      source: feedback ? 'button' : 'pull',
+    });
+    return true;
+  }, [focused, persistent, enabled, presentation]);
+  const openSessionListDrawer = useCallback(() => { showSessionListDrawer(true); }, [showSessionListDrawer]);
   const sessionListDrawerFloating = enabled && !persistent;
-  const presentation = useTaskDrawerPresentation();
+  // iOS provides an interactive stack pop. Other platforms handle linked-task
+  // swipes in the pan recognizer. The overlay owns input until its exit finishes.
+  const nativeSwipeBack = Platform.OS === 'ios' && !!onSwipeBack;
+  const stackGestureEnabled = !sessionListDrawerOverlayMounted && (!sessionListDrawerFloating || nativeSwipeBack);
   const localMotion = useSessionListDrawerMotion();
   const sessionListDrawerMotion = presentation?.motion ?? localMotion;
   // Whether the drawer has rendered open since it was last released. A pull
@@ -46,16 +70,18 @@ export function useConversationTaskDrawer({ enabled, persistent, width }: { enab
       sessionListDrawerShownRef.current = false;
       setSessionListDrawerOpen(false);
       setSessionListDrawerOverlayMounted(false);
+      mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'pull-cancel-early' });
       return;
     }
     sessionListDrawerClosingRef.current = true;
     setSessionListDrawerOpen(false);
+    mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'pull-cancel' });
   }, []);
   // Stays enabled while the finger that opened the list is still down.
   const [sessionListDrawerPulling, setSessionListDrawerPulling] = useState(false);
   const pullSessionListDrawer = useCallback(() => {
+    if (!showSessionListDrawer(false)) return;
     setSessionListDrawerPulling(true);
-    showSessionListDrawer(false);
   }, [showSessionListDrawer]);
   const endSessionListDrawerPull = useCallback((opened: boolean) => {
     setSessionListDrawerPulling(false);
@@ -63,7 +89,8 @@ export function useConversationTaskDrawer({ enabled, persistent, width }: { enab
   }, []);
   const sessionListDrawerPullGesture = useSessionListDrawerOpenGesture({
     motion: sessionListDrawerMotion,
-    enabled: sessionListDrawerFloating && (!sessionListDrawerOverlayMounted || sessionListDrawerPulling),
+    enabled: sessionListDrawerFloating && !nativeSwipeBack && !nativeModalActive && (!sessionListDrawerOverlayMounted || sessionListDrawerPulling) && focused,
+    onSwipeBack: nativeSwipeBack ? undefined : onSwipeBack,
     width: sessionListDrawerWidthRef.current,
     onOpen: pullSessionListDrawer,
     onCancel: settleSessionListDrawerPull,
@@ -74,6 +101,7 @@ export function useConversationTaskDrawer({ enabled, persistent, width }: { enab
     if (sessionListDrawerClosingRef.current) return;
     sessionListDrawerClosingRef.current = true;
     setSessionListDrawerOpen(false);
+    mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'close' });
   }, [sessionListDrawerOverlayMounted]);
   // 旋转 / 分屏收窄回到窄屏形态时,抽屉没有入口也没有意义,直接关掉。
   useEffect(() => {
@@ -106,14 +134,22 @@ export function useConversationTaskDrawer({ enabled, persistent, width }: { enab
     setSessionListDrawerPulling(false);
     setSessionListDrawerOverlayMounted(false);
     sessionListDrawerShownRef.current = false;
+    mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'closed', hasPendingNavigation: !!action });
     if (!action) return;
     pendingDrawerNavigationRef.current = null;
     action();
   }, []);
+  useLayoutEffect(() => {
+    if (focused || !sessionListDrawerOverlayMounted) return;
+    // A covered route can outlive its drawer surface. Its close callback may
+    // never arrive, and an external navigation supersedes any queued target.
+    pendingDrawerNavigationRef.current = null;
+    handleSessionListDrawerClosed();
+  }, [focused, sessionListDrawerOverlayMounted, handleSessionListDrawerClosed]);
   useEffect(() => {
     if (!persistent || !sessionListDrawerOverlayMounted) return;
     setSessionListDrawerOpen(false);
     closeSessionListDrawer();
   }, [persistent, sessionListDrawerOverlayMounted, closeSessionListDrawer]);
-  return { sessionListDrawerOpen, sessionListDrawerOverlayMounted, sessionListDrawerWidthRef, sessionListDrawerClosingRef, pendingDrawerNavigationRef, openSessionListDrawer, closeSessionListDrawer, sessionListDrawerFloating, sessionListDrawerMotion, sessionListDrawerPullGesture, queueDrawerNavigation, handleSessionListDrawerClosed };
+  return { stackGestureEnabled, sessionListDrawerOpen, sessionListDrawerOverlayMounted, sessionListDrawerWidthRef, sessionListDrawerClosingRef, pendingDrawerNavigationRef, openSessionListDrawer, closeSessionListDrawer, sessionListDrawerFloating, sessionListDrawerMotion, sessionListDrawerPullGesture, queueDrawerNavigation, handleSessionListDrawerClosed };
 }

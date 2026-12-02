@@ -65,6 +65,34 @@ vi.mock('electron', () => ({
   },
 }));
 
+// Captures the remote Skills provider that registerSkillhubIpc publishes when relay is online.
+const registeredRemoteProviders = vi.hoisted(
+  () => [] as Array<{ list?: (context: { controllerDeviceId: string }) => Promise<unknown> }>,
+);
+vi.mock('../../device-link/remoteResourceRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/remoteResourceRegistry')>()),
+  remoteResourceRegistry: {
+    register: (provider: (typeof registeredRemoteProviders)[number]) => {
+      registeredRemoteProviders.push(provider);
+      return () => undefined;
+    },
+  },
+}));
+// Remote access for that provider: control enabled, owner scope current, peer still authorized.
+vi.mock('../../device-link/settings-store.desktop', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/settings-store.desktop')>()),
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+}));
+vi.mock('../../device-link/broadcast-tap', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/broadcast-tap')>()),
+  captureDataOwnerBroadcastScope: () => ({}),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+}));
+vi.mock('../../plugin-oauth/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../plugin-oauth/runtime')>()),
+  capturePluginOauthPeer: () => () => undefined,
+}));
+
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
@@ -335,6 +363,78 @@ describe('registerSkillhubIpc usage handlers', () => {
     })).resolves.toMatchObject({ success: false, message: expect.stringContaining('cannot be published') });
     expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  // PR #12070 review: startup only warms the shared Skill preparation in the background, and
+  // that pass is rejected while a saved owner is restored. A scan must join the preparation
+  // before reading the built-in bundle, and a failed preparation must not hide the list.
+  it.each([
+    ['joins preparation before reading built-in Skills', false],
+    ['still lists when preparation fails', true],
+  ] as const)('skillhub:scan %s', async (_name, fails) => {
+    let prepared = false;
+    const descriptor = {
+      name: 'cindy-skill-creator',
+      absolutePath: path.join(fixtureRoot, 'prepared', 'cindy-skill-creator'),
+      nativeClaudePath: path.join(fixtureRoot, 'prepared-native', 'cindy-skill-creator'),
+    };
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => (prepared ? [descriptor] : []),
+      prepareSharedSkills: async () => {
+        await Promise.resolve();
+        if (fails) throw new Error('owner is not stable');
+        prepared = true;
+      },
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockResolvedValueOnce({ skills: [], sources: [] });
+
+    const result = await handlers.get('skillhub:scan')!({ sender: { id: 31, on: vi.fn(), once: vi.fn() } }, { projects: [] });
+
+    expect(result).toMatchObject({ success: true });
+    expect(scanAllSkills).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.anything(), fails ? [] : [descriptor],
+    );
+  });
+
+  // PR #12070 review: the remote Skills list served to a phone or another computer reads the
+  // same built-in bundle, so it must join the same preparation before scanning.
+  it('remote Skills list joins shared preparation before reading built-in Skills', async () => {
+    const order: string[] = [];
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      remoteIsRelayOnline: () => true,
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => {
+        order.push('read-built-ins');
+        return [];
+      },
+      prepareSharedSkills: async () => {
+        order.push('prepare');
+      },
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockImplementationOnce(async () => {
+      order.push('scan');
+      return { skills: [], sources: [] };
+    });
+
+    try {
+      await expect(registeredRemoteProviders.at(-1)!.list!({ controllerDeviceId: 'phone' }))
+        .resolves.toMatchObject({ collectionId: 'skills' });
+      expect(order).toEqual(['prepare', 'read-built-ins', 'scan']);
+    } finally {
+      // Never let an unconsumed scan result leak into later cases.
+      scanAllSkills.mockReset();
+    }
   });
 
   it('rejects publishing a path absent from the sender latest scan', async () => {
@@ -1310,6 +1410,38 @@ describe('registerSkillhubIpc usage handlers', () => {
     approve({ response: 0 });
     await rejected;
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: the real Windows dialog test can miss Number collisions.
+  // Keep that filesystem test; inject two distinct IDs that round to one Number
+  // through the production scan-to-IPC grant and native approval boundary.
+  it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
+    const original = fs.statSync;
+    let inode = 9007199259163327n;
+    const replacementInode = 9007199259163328n;
+    expect(Number(inode)).toBe(Number(replacementInode));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof original>) => {
+      const result = Reflect.apply(original, fs, args) as fs.Stats | fs.BigIntStats | undefined;
+      if (!result || typeof args[0] !== 'string' || !args[0].endsWith(path.join('.agents', 'skills', 'local'))) return result;
+      return Object.assign(result, { ino: typeof result.ino === 'bigint' ? inode : Number(inode) });
+    }) as typeof original);
+    try {
+      const { event, absolutePath } = await scanLocalFixture();
+      if (operation === 'uninstall') {
+        showMessageBox.mockImplementationOnce(async () => {
+          inode = replacementInode;
+          return { response: 0 };
+        });
+      } else {
+        inode = replacementInode;
+      }
+      await expect(handlers.get(`skillhub:${operation}`)!(event, { absolutePath, enabled: false }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+      expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+      expect(setCindySkillEnabled).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it('does not queue repeated native uninstall dialogs from one renderer', async () => {

@@ -16,7 +16,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 const OWNER = 'owner-a';
+const identities = ['harness', 'project', 'teammate'];
 const defaultPrefs = {
+  groupDevice: true, pinnedView: 'list', pinnedSort: 'manual', pinnedOrder: [],
   groupByProject: true,
   groupDialogue: false,
   groupAutomation: false,
@@ -33,7 +35,7 @@ const defaultPrefs = {
   lastActivityFilter: 'all',
   taskListMode: 'tasks',
   viewMode: 'list',
-  taskInfoFields: ['time'],
+  taskInfoFields: ['time', ...identities],
 } as const;
 
 describe('homeViewPreferenceStore', () => {
@@ -44,27 +46,63 @@ describe('homeViewPreferenceStore', () => {
     expect((await readHomeViewPreferences(OWNER)).inboxFilters).toBeUndefined();
     const reset = {
       projectFilter: { owner: OWNER, value: 'all' }, teammateFilter: { owner: OWNER, value: 'all' },
-      vendorFilter: 'all', lastActivityFilter: 'all', hideAutomations: false,
+      vendorFilter: 'all', lastActivityFilter: 'all', hideAutomations: false, hideTaskCreated: false,
     } as const;
     const inbox = {
       projectFilter: { owner: OWNER, value: ['inbox-project'] }, teammateFilter: { owner: OWNER, value: 'none' },
-      vendorFilter: 'codex', lastActivityFilter: '1d', hideAutomations: true,
+      vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true,
     } as const;
     await Promise.all([
       saveHomeViewPreferences(inbox, 'inbox'),
       saveHomeViewPreferences({ lastActivityFilter: '30d' }, 'tasks'),
     ]);
     const loaded = await readHomeViewPreferences(OWNER);
-    expect(loaded).toMatchObject({ vendorFilter: 'pi', lastActivityFilter: '30d', inboxFilters: {
-      vendorFilter: 'codex', lastActivityFilter: '1d', hideAutomations: true,
+    expect(loaded).toMatchObject({ vendorFilter: ['pi'], lastActivityFilter: '30d', inboxFilters: {
+      vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true,
       projectFilter: ['inbox-project'], teammateFilter: 'none',
     } });
     expect((await readHomeViewPreferences('owner-b')).inboxFilters).toMatchObject({ projectFilter: 'all', teammateFilter: 'all' });
     await saveHomeViewPreferences(reset, 'tasks');
     expect((await readHomeViewPreferences(OWNER)).inboxFilters).toEqual(loaded.inboxFilters);
-    await saveHomeViewPreferences({ vendorFilter: 'cc', hideAutomations: true });
+    await saveHomeViewPreferences({ vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true });
     await saveHomeViewPreferences(reset, 'inbox');
-    expect(await readHomeViewPreferences(OWNER)).toEqual({ ...defaultPrefs, vendorFilter: 'cc', hideAutomations: true });
+    expect(await readHomeViewPreferences(OWNER)).toEqual({ ...defaultPrefs, vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true });
+  });
+
+  // Unit: multi-select and plugin harness arrays persist cleanly while single built-in writes legacy string format.
+  it('persists multi-select and plugin harnesses as arrays and single built-in as legacy string', async () => {
+    const { __testing, saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    await saveHomeViewPreferences({ vendorFilter: ['cc', 'acp-plugin:demo:e1'], hideTaskCreated: true });
+    expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
+      vendorFilter: ['cc', 'acp-plugin:demo:e1'],
+      hideTaskCreated: true,
+    });
+    expect(await readHomeViewPreferences(OWNER)).toMatchObject({
+      vendorFilter: ['cc', 'acp-plugin:demo:e1'],
+      hideTaskCreated: true,
+    });
+    await saveHomeViewPreferences({ vendorFilter: ['codex'], hideTaskCreated: false });
+    expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({ vendorFilter: 'codex' });
+    expect(await readHomeViewPreferences(OWNER)).toMatchObject({ vendorFilter: ['codex'] });
+  });
+
+  it('keeps legacy row settings in the ordinary list and restores each mode after interleaved edits', async () => {
+    const { __testing, saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    store.set(__testing.storageKey, JSON.stringify({
+      viewMode: 'text', taskInfoFields: ['cost', 'pr'], inboxFilters: { hideAutomations: true },
+    }));
+    expect(await readHomeViewPreferences(OWNER)).toMatchObject({
+      viewMode: 'text', taskInfoFields: ['cost', 'pr', ...identities],
+      inboxFilters: { viewMode: 'list', taskInfoFields: ['time', ...identities], hideAutomations: true },
+    });
+    await Promise.all([
+      saveHomeViewPreferences({ viewMode: 'text', taskInfoFields: [] }, 'inbox'),
+      saveHomeViewPreferences({ viewMode: 'list', taskInfoFields: ['pr', 'time'] }, 'tasks'),
+      saveHomeViewPreferences({ hideAutomations: false }, 'inbox'),
+    ]);
+    expect(await readHomeViewPreferences(OWNER)).toMatchObject({
+      viewMode: 'list', taskInfoFields: ['pr', 'time'], inboxFilters: { viewMode: 'text', taskInfoFields: [] },
+    });
   });
 
   it('persists teammate multi-selection for its owner and resets without changing project choices', async () => {
@@ -141,7 +179,7 @@ describe('homeViewPreferenceStore', () => {
     await saveHomeViewPreferences({
       sortBy: 'created',
       projectFilter: { owner: OWNER, value: ['proj-a', 'dialogue'] },
-      vendorFilter: 'codex',
+      vendorFilter: ['codex'],
       lastActivityFilter: '7d',
       viewMode: 'text',
       taskInfoFields: ['cost', 'pr'],
@@ -157,12 +195,13 @@ describe('homeViewPreferenceStore', () => {
       manualProjectOrder: ['proj-b', 'proj-a'],
       projectFilter: ['proj-a', 'dialogue'],
       projectFilterOwner: OWNER,
-      vendorFilter: 'codex',
+      vendorFilter: ['codex'],
       lastActivityFilter: '7d',
       viewMode: 'text',
       taskInfoFields: ['cost', 'pr'],
     };
     await expect(readHomeViewPreferences(OWNER)).resolves.toEqual({
+      ...defaultPrefs,
       ...expected,
       taskListMode: 'tasks',
       teammateFilter: 'all',
@@ -171,6 +210,8 @@ describe('homeViewPreferenceStore', () => {
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       ...expected,
+      vendorFilter: 'codex',
+      taskInfoVersion: 2,
       deviceId: 'devA',
       deviceName: 'Mac A',
     });
@@ -186,7 +227,7 @@ describe('homeViewPreferenceStore', () => {
     await saveHomeViewPreferences({
       lastActivityFilter: '7d',
       projectFilter: { owner: OWNER, value: ['proj-a'] },
-      vendorFilter: 'codex',
+      vendorFilter: ['codex'],
     });
     // 「重置筛选」写回 all = 删除 override,恢复跟随默认。
     await saveHomeViewPreferences({
@@ -199,16 +240,17 @@ describe('homeViewPreferenceStore', () => {
 
   it('only restores a project filter for the account identity that saved it', async () => {
     const { readHomeViewPreferences, saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
-    await saveHomeViewPreferences({ projectFilter: { owner: OWNER, value: ['proj-a'] }, vendorFilter: 'pi' });
-    await expect(readHomeViewPreferences(OWNER)).resolves.toMatchObject({ projectFilter: ['proj-a'], vendorFilter: 'pi' });
+    await saveHomeViewPreferences({ projectFilter: { owner: OWNER, value: ['proj-a'] }, vendorFilter: ['pi'] });
+    await expect(readHomeViewPreferences(OWNER)).resolves.toMatchObject({ projectFilter: ['proj-a'], vendorFilter: ['pi'] });
     // 另一个账号:项目 key 匹配不上它的任何项目,回到不筛选;非项目类偏好照常沿用。
-    await expect(readHomeViewPreferences('owner-b')).resolves.toMatchObject({ projectFilter: 'all', vendorFilter: 'pi' });
+    await expect(readHomeViewPreferences('owner-b')).resolves.toMatchObject({ projectFilter: 'all', vendorFilter: ['pi'] });
     await expect(readHomeViewPreferences('')).resolves.toMatchObject({ projectFilter: 'all' });
   });
 
   it('keeps an explicit empty task-info selection and drops unknown values', async () => {
     const { __testing, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
     store.set(__testing.storageKey, JSON.stringify({
+      taskInfoVersion: 2,
       taskInfoFields: [],
       projectFilter: [],
       vendorFilter: 'gemini',
@@ -219,7 +261,18 @@ describe('homeViewPreferenceStore', () => {
     await expect(readHomeViewPreferences(OWNER)).resolves.toEqual({ ...defaultPrefs, taskInfoFields: [] });
 
     store.set(__testing.storageKey, JSON.stringify({ taskInfoFields: ['tokens', 'bogus', 'tokens', 'time'] }));
-    await expect(readHomeViewPreferences(OWNER)).resolves.toEqual({ ...defaultPrefs, taskInfoFields: ['tokens', 'time'] });
+    await expect(readHomeViewPreferences(OWNER)).resolves.toEqual({ ...defaultPrefs, taskInfoFields: ['tokens', 'time', ...identities] });
+  });
+
+  it('remembers the pin layout and scopes its manual order to the signed-in account', async () => {
+    const { readHomeViewPreferences, saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    await saveHomeViewPreferences({ groupDevice: false, pinnedView: 'card', pinnedSort: 'manual',
+      pinnedOrder: { owner: OWNER, keys: ['b', 'a'] } });
+    await saveHomeViewPreferences({ pinnedSort: 'activity' });
+    expect(await readHomeViewPreferences(OWNER)).toMatchObject({
+      groupDevice: false, pinnedView: 'card', pinnedSort: 'activity', pinnedOrder: ['b', 'a'],
+    });
+    expect((await readHomeViewPreferences('another-owner')).pinnedOrder).toEqual([]);
   });
 
   it('treats explicit null selectedDevice as switching back to all sessions', async () => {
