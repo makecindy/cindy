@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import ts from 'typescript';
-import { verifyGhostPackageApproval } from '../ghostInstallConsent.js';
+import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
@@ -45,6 +45,7 @@ const productionIdentityDeps = {
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
+  assertGhostEngineInterruptionConsent,
   verifyGhostPackageApproval,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,

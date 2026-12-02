@@ -19,6 +19,7 @@ import { PanelLeft, PanelRight, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 
 interface RightSidebarToggleProps {
@@ -51,8 +52,10 @@ export function RightSidebarToggle({
         : 'contentHeader.collapsePanel',
   );
 
+  const panelToggleShortcut = useAppShortcutDisplay('toggle-right-sidebar');
+
   return (
-    <Tip text={label} side="bottom">
+    <Tip text={label} shortcut={panelToggleShortcut} side="bottom">
       <button
         type="button"
         className={cn(
