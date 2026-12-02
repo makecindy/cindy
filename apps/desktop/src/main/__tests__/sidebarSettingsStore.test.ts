@@ -480,43 +480,68 @@ describe('sidebarSettingsStore', () => {
       pinnedLegacyConsumed: true,
     });
 
-    // real-wait: let real NTFS/APFS marker mtime/ctime age past the 50ms racy-mtime guard without skewing Date ahead of OS stat timestamps.
-    await new Promise((resolve) => setTimeout(resolve, 65));
-
-    const readFileSpy = vi.spyOn(fs, 'readFileSync');
-    // First aged steady-state read populates the stat cache and checks exclusivity exactly once.
-    harness.sharedLegacyExclusiveChecks = 0;
-    expect(claimLegacyRendererOwner()).toMatchObject({
-      claimed: true,
-      canInitialize: true,
-      pinnedLegacyConsumed: true,
-    });
-    expect(harness.sharedLegacyExclusiveChecks).toBe(1);
-
-    // Second aged steady-state read hits the marker stat cache (0 marker reads) and checks exclusivity once.
-    readFileSpy.mockClear();
-    harness.sharedLegacyExclusiveChecks = 0;
-    expect(claimLegacyRendererOwner()).toMatchObject({
-      claimed: true,
-      canInitialize: true,
-      pinnedLegacyConsumed: true,
-    });
-    expect(harness.sharedLegacyExclusiveChecks).toBe(1);
-    expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(false);
-
-    // Replacing the marker on disk immediately invalidates the stat cache.
-    const replacementPath = `${markerPath}.replacement`;
-    fs.writeFileSync(
-      replacementPath,
-      JSON.stringify({ version: 1, ownerKey: 'key-owner-a', pinnedLegacyConsumed: false }),
-      'utf-8',
+    const markerStat = fs.lstatSync(markerPath, { bigint: true });
+    const markerStampMs = Math.max(
+      Number(markerStat.mtimeNs / 1_000_000n),
+      Number(markerStat.ctimeNs / 1_000_000n),
     );
-    fs.renameSync(replacementPath, markerPath);
-    expect(claimLegacyRendererOwner()).toMatchObject({
-      claimed: true,
-      canInitialize: true,
-      pinnedLegacyConsumed: true,
-    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+
+      // Inside the 50ms racy-mtime window, reads must not populate the marker cache.
+      vi.setSystemTime(markerStampMs + 10);
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: true,
+        canInitialize: true,
+        pinnedLegacyConsumed: true,
+      });
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
+
+      // First read past the 50ms racy window must re-read disk (proving racy read wasn't cached),
+      // checks exclusivity exactly once, and populates the marker stat cache.
+      vi.setSystemTime(markerStampMs + 200);
+      readFileSpy.mockClear();
+      harness.sharedLegacyExclusiveChecks = 0;
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: true,
+        canInitialize: true,
+        pinnedLegacyConsumed: true,
+      });
+      expect(harness.sharedLegacyExclusiveChecks).toBe(1);
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
+
+      // Second aged steady-state read hits the marker stat cache (0 marker reads) and checks exclusivity once.
+      readFileSpy.mockClear();
+      harness.sharedLegacyExclusiveChecks = 0;
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: true,
+        canInitialize: true,
+        pinnedLegacyConsumed: true,
+      });
+      expect(harness.sharedLegacyExclusiveChecks).toBe(1);
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(false);
+
+      // Replacing the marker with another owner's claim must invalidate the stat cache immediately
+      // and return an observably different outcome (claimed: false) while re-reading markerPath.
+      const replacementPath = `${markerPath}.replacement`;
+      fs.writeFileSync(
+        replacementPath,
+        JSON.stringify({ version: 1, ownerKey: 'key-owner-b', pinnedLegacyConsumed: true }),
+        'utf-8',
+      );
+      fs.renameSync(replacementPath, markerPath);
+      readFileSpy.mockClear();
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: false,
+        canInitialize: false,
+        pinnedLegacyConsumed: false,
+      });
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not claim the Renderer legacy namespace during an owner boundary', () => {
