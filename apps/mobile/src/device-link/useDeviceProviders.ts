@@ -8,6 +8,7 @@
  * React 接线。优雅回退:被控端为旧版(allowlist 无 `maker:provider:list`)→ listProviders
  * reject → 暴露 unsupported,调用方才回退到基于 capabilities 的扁平模型列表。
  */
+import { subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
@@ -134,6 +135,11 @@ export function useDeviceProviders(
       return;
     }
     let cancelled = false;
+    const stopDisk = subscribeColdStart(() => {
+      if (!cancelled && !getCachedDeviceProviders(deviceId)) {
+        setPayload(getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD);
+      }
+    });
     const unsubscribeError = subscribeDeviceProvidersError(deviceId, (error) => {
       if (cancelled) return;
       // 瞬时故障可继续显示有界快照；明确撤权、移除、旧端不支持或无效目录
@@ -228,6 +234,7 @@ export function useDeviceProviders(
         unsubscribe();
         unsubscribeGen();
         unsubscribeError();
+        stopDisk();
       };
     }
     if (cached && reconnected) {
@@ -248,6 +255,7 @@ export function useDeviceProviders(
         unsubscribe();
         unsubscribeGen();
         unsubscribeError();
+        stopDisk();
       };
     }
     const retained = getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true });
@@ -268,6 +276,7 @@ export function useDeviceProviders(
       unsubscribe();
       unsubscribeGen();
       unsubscribeError();
+      stopDisk();
     };
   }, [connectionEpoch, deviceId, maker]);
 

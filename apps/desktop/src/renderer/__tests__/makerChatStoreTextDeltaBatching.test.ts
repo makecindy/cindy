@@ -3366,7 +3366,30 @@ describe('makerChatStore text delta batching', () => {
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);
   });
 
-  it('does not flip product isRunning for background compact status', () => {
+  it('projects an active Codex manual compaction until its foreground status ends', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'status',
+        source: 'codex',
+        data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true,
+          tokenUsage: 0, contextTokens: 415010, contextWindow: 500000,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBe(true);
+
+    emitStatus({ status: 'Done', isRunning: false });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBeUndefined();
+  });
+
+  // ACP sends the manual marker on a background status. The picker wait
+  // behavior in model-selector-unified.md only uses the foreground Codex status.
+  it.each([
+    { source: 'pi', compactFields: { tokenUsage: 0 } },
+    { source: 'acp', compactFields: { manualCompact: true } },
+  ])('keeps $source background compaction out of the foreground turn state', ({ source, compactFields }) => {
     emitStatus({ status: 'Done', isRunning: false });
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
 
@@ -3374,12 +3397,12 @@ describe('makerChatStore text delta batching', () => {
       sessionId: SESSION_ID,
       event: {
         type: 'status',
-        source: 'pi',
+        source,
         turnScope: 'background',
         data: {
           status: 'Compacting context…',
           isRunning: true,
-          tokenUsage: 0,
+          ...compactFields,
           contextTokens: 415010,
           contextWindow: 500000,
         },
@@ -3388,6 +3411,7 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.agentStatus.isRunning).toBe(false);
+    expect(snap.agentStatus.manualCompact).toBeUndefined();
     expect(snap.agentStatus.status).toBe('Compacting context…');
     expect(snap.agentStatus.contextTokens).toBe(415010);
     expect(snap.agentStatus.contextWindow).toBe(500000);

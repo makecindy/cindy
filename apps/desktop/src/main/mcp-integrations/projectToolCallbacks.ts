@@ -23,6 +23,7 @@ import { resolveAutomaticProjectIcon as inspectLocalIcon } from '../projectAutom
 import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
+  taskActionCallerKey,
 } from '../maker-ipc/taskActionAuthorization.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 
@@ -39,14 +40,14 @@ const defaultLocal = {
 export interface ProjectToolPorts {
   deviceId(): string;
   withAccountDataAccess<T>(
-    sessionId: string,
-    operation: (assertCurrent: () => Promise<void>) => Promise<T>,
+    sessionId: string | undefined,
+    operation: (assertCurrent: () => Promise<void>, assertCurrentSync: () => void) => Promise<T>,
   ): Promise<T>;
   invokeRemote(
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void | Promise<void> },
+    options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
   /** Desktop broadcasts and Node Host events wrap the same local operations. */
   local?: Partial<typeof defaultLocal>;
@@ -66,24 +67,29 @@ export function createProjectToolCallbacks(
     resolveAutomaticProjectIcon,
   } = { ...defaultLocal, ...deps.local };
   const getDeviceId = () => deps.deviceId();
-  const withAccountDataAccess = <T>(
-    id: string,
-    operation: (assertCurrent: () => Promise<void>) => Promise<T>,
-  ) => deps.withAccountDataAccess(id, operation);
+  const guardedRemote = (assertCurrent: () => Promise<void>, preSend: () => void) =>
+    async (device: string, channel: string, args: unknown[]) => {
+      await assertCurrent();
+      return deps.invokeRemote(device, channel, args, { preSend });
+    };
   const withProjectWriteAccess = <T>(
-    sessionId: string,
-    operation: (assertCurrent: () => Promise<void>) => Promise<T>,
+    sessionId: string | undefined,
+    operation: (assertCurrent: () => Promise<void>, preSend: () => void) => Promise<T>,
   ) =>
-    withAccountDataAccess(sessionId, (assertAccess) =>
-      operation(async () => {
+    deps.withAccountDataAccess(sessionId, (assertAccess, assertAccessSync) => {
+      const assertActionSync = captureTaskActionSyncGuard();
+      return operation(async () => {
         await assertTaskActionCurrent();
         await assertAccess();
-      }),
-    );
+      }, () => {
+        assertAccessSync();
+        assertActionSync?.();
+      });
+    });
   return {
     createProject: async ({ device, ...params }) => {
       await assertTaskActionCurrent();
-      if (isSessionSharedTaskActive(params.callerSessionId))
+      if (params.callerSessionId && isSessionSharedTaskActive(params.callerSessionId))
         return {
           ok: false,
           errorCode: 'PERMISSION_DENIED',
@@ -96,10 +102,8 @@ export function createProjectToolCallbacks(
           await assertCurrent();
           return result;
         });
-      return withProjectWriteAccess(params.callerSessionId, async (assertCurrent) => {
-        const read = await deps.invokeRemote(device, 'sidebar-settings:get-project-aliases', [], {
-          preSend: assertCurrent,
-        });
+      return withProjectWriteAccess(params.callerSessionId, async (assertCurrent, assertCurrentSync) => {
+        const read = await guardedRemote(assertCurrent, assertCurrentSync)(device, 'sidebar-settings:get-project-aliases', []);
         if (!read.ok)
           return { ok: false as const, errorCode: read.error.code, message: read.error.message };
         const snapshot = parseHostProjectAliasesSnapshot(read.result);
@@ -112,7 +116,7 @@ export function createProjectToolCallbacks(
             errorCode: 'UNSUPPORTED_CAPABILITY',
             message: 'Update the selected computer to create this project.',
           };
-        const result = await deps.invokeRemote(
+        const result = await guardedRemote(assertCurrent, assertCurrentSync)(
           device,
           PROJECT_SETTINGS_SET_CHANNEL,
           [
@@ -129,7 +133,6 @@ export function createProjectToolCallbacks(
               },
             },
           ],
-          { preSend: assertCurrent },
         );
         await assertCurrent();
         if (!result.ok)
@@ -151,20 +154,17 @@ export function createProjectToolCallbacks(
     },
     projectManagement: {
       readInfo: async ({ callerSessionId, device, projectKey }) => {
-        if (isSessionSharedTaskActive(callerSessionId))
+        if (callerSessionId && isSessionSharedTaskActive(callerSessionId))
           return {
             ok: false,
             errorCode: 'PERMISSION_DENIED',
             message: 'Not available in a shared task',
           };
-        return withAccountDataAccess(callerSessionId, async (assertCurrent) => {
+        return deps.withAccountDataAccess(callerSessionId, async (assertCurrent, assertCurrentSync) => {
           const response =
             !device || device === 'local' || device === getDeviceId()
               ? await readProjectInfo()
-              : await deps
-                  .invokeRemote(device, 'sidebar-settings:get-project-aliases', [], {
-                    preSend: assertCurrent,
-                  })
+              : await guardedRemote(assertCurrent, assertCurrentSync)(device, 'sidebar-settings:get-project-aliases', [])
                   .then((result) => {
                     if (!result.ok) throw new Error(result.error.message);
                     return result.result;
@@ -202,23 +202,24 @@ export function createProjectToolCallbacks(
         });
       },
       inspectIcon: async ({ callerSessionId, device, projectKey }) => {
-        if (isSessionSharedTaskActive(callerSessionId))
+        if (callerSessionId && isSessionSharedTaskActive(callerSessionId))
           return {
             ok: false,
             errorCode: 'PERMISSION_DENIED',
             message: 'Not available in a shared task',
           };
-        return withAccountDataAccess(callerSessionId, async (assertCurrent) => {
+        return deps.withAccountDataAccess(callerSessionId, async (assertCurrent, assertCurrentSync) => {
           if (!device || device === 'local' || device === getDeviceId()) {
-            const icon = await resolveAutomaticProjectIcon({ projectKey });
+            const icon = taskActionCallerKey()?.startsWith('plugin:')
+              ? await resolveAutomaticProjectIcon({ projectKey }, assertCurrentSync)
+              : await resolveAutomaticProjectIcon({ projectKey });
             await assertCurrent();
             return { ok: true as const, icon };
           }
-          const response = await deps.invokeRemote(
+          const response = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
             'sidebar-settings:get-project-auto-icon',
             [{ projectKey }],
-            { preSend: assertCurrent },
           );
           await assertCurrent();
           return response.ok
@@ -232,26 +233,29 @@ export function createProjectToolCallbacks(
       },
       updateInfo: async ({ callerSessionId, device, ...request }) => {
         await assertTaskActionCurrent();
-        if (isSessionSharedTaskActive(callerSessionId))
+        if (callerSessionId && isSessionSharedTaskActive(callerSessionId))
           return {
             ok: false,
             errorCode: 'PERMISSION_DENIED',
             message: 'Not available in a shared task',
           };
-        return withProjectWriteAccess(callerSessionId, async (assertCurrent) => {
+        return withProjectWriteAccess(callerSessionId, async (assertCurrent, assertCurrentSync) => {
           if (!device || device === 'local' || device === getDeviceId()) {
             const snapshot = await readProjectInfo();
             await assertCurrent();
             await updateProjectInfo(
               { ...request, ...snapshot.ownerStamp },
-              { kind: 'host', assertCurrent: captureTaskActionSyncGuard() },
+              {
+                kind: 'host',
+                assertCurrent: captureTaskActionSyncGuard(),
+                ...(taskActionCallerKey()?.startsWith('plugin:') && { preSend: assertCurrentSync }),
+              },
             );
           } else {
-            const response = await deps.invokeRemote(
+            const response = await guardedRemote(assertCurrent, assertCurrentSync)(
               device,
               'sidebar-settings:get-project-aliases',
               [],
-              { preSend: assertCurrent },
             );
             await assertCurrent();
             if (!response.ok)
@@ -309,11 +313,10 @@ export function createProjectToolCallbacks(
                 errorCode: 'UNSUPPORTED_CAPABILITY',
                 message: 'Update the target computer to set a letter color.',
               };
-            const saved = await deps.invokeRemote(
+            const saved = await guardedRemote(assertCurrent, assertCurrentSync)(
               device,
               'sidebar-settings:set-project-info',
               [{ ...request, ...(snapshot.ownerStamp as object) }],
-              { preSend: assertCurrent },
             );
             await assertCurrent();
             if (!saved.ok)
@@ -324,19 +327,18 @@ export function createProjectToolCallbacks(
       },
       list: async ({ device, ...options }) => {
         if (!device || device === 'local' || device === getDeviceId())
-          return withAccountDataAccess(options.callerSessionId, () => listProjects(options));
-        if (isSessionSharedTaskActive(options.callerSessionId))
+          return deps.withAccountDataAccess(options.callerSessionId, () => listProjects(options));
+        if (options.callerSessionId && isSessionSharedTaskActive(options.callerSessionId))
           return {
             ok: false,
             errorCode: 'PERMISSION_DENIED',
             message: 'Not available in a shared task',
           };
-        return withAccountDataAccess(options.callerSessionId, async (assertCurrent) => {
-          const support = await deps.invokeRemote(
+        return deps.withAccountDataAccess(options.callerSessionId, async (assertCurrent, assertCurrentSync) => {
+          const support = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
             'maker:session:handoff',
             [{ action: 'task-action-capability' }],
-            { preSend: assertCurrent },
           );
           await assertCurrent();
           if (
@@ -351,11 +353,10 @@ export function createProjectToolCallbacks(
                 'The destination must support the remote project catalog. Update it and retry.',
             };
           const { callerSessionId: _caller, ...remoteOptions } = options;
-          const response = await deps.invokeRemote(
+          const response = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
             'maker:session:handoff',
             [{ action: 'list-projects', options: remoteOptions }],
-            { preSend: assertCurrent },
           );
           await assertCurrent();
           if (!response.ok)
@@ -364,9 +365,9 @@ export function createProjectToolCallbacks(
         });
       },
       rename: (params) =>
-        withAccountDataAccess(params.callerSessionId, () => renameProject(params)),
+        deps.withAccountDataAccess(params.callerSessionId, () => renameProject(params)),
       remove: (params) =>
-        withAccountDataAccess(params.callerSessionId, () => removeProject(params)),
+        deps.withAccountDataAccess(params.callerSessionId, () => removeProject(params)),
     },
   };
 }

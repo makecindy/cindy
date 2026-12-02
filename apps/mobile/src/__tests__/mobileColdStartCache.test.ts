@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { accountVaultKey } from '@cindy/auth-client';
+import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
+import { clearAllDeviceProviders, fetchDeviceProviders, fetchDeviceProvidersFresh, getCachedDeviceProviders } from '@/device-link/deviceProvidersCache';
+import { buildAgentCapabilitiesCacheKey, commitAgentCapabilities, getAgentCapabilitiesGeneration, getCachedAgentCapabilities, resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
+import { cacheNewSessionHostDefaults, clearNewSessionHostDefaults, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
+import { activateColdStartScope, clearColdStartAccount, coldStartRelayKey, flushColdStartCache, getColdStartValue, installColdStartStorage, putColdStartValue } from '@/session/mobileColdStartCache';
+
+// 生产入口：取主机目录、能力和默认模型后重新挂载存储，检查冷启动可选项及真实落盘数据。
+// 依据 P1-4 与 engineering-conventions §8。原有缓存测试只驱逐内存，没有覆盖持久化、迟到读与跨域。
+// 最小输入为同名设备、两个认证域及一个含敏感字段的目录。tier: unit，无网络或原生设备。
+const entries = new Map<string, string>();
+const store = {
+  getItem: vi.fn(async (key: string) => entries.get(key) ?? null),
+  setItem: vi.fn(async (key: string, value: string) => { entries.set(key, value); }),
+  removeItem: vi.fn(async (key: string) => { entries.delete(key); }),
+  getAllKeys: async () => [...entries.keys()],
+};
+const owner = accountVaultKey('global', 'member');
+const other = accountVaultKey('cn', 'member');
+const device = 'studio';
+const agent = 'codex';
+const capabilitiesKey = buildAgentCapabilitiesCacheKey(device, agent);
+const hidden = 'sensitive-fixture-value';
+const secretUrl = 'https://private.fixture.invalid';
+const model = { id: 'model-a', label: 'Model A', name: 'Model A', efforts: ['high'] as ['high'],
+  defaultEffort: 'high' as const, supportsFastMode: true, effortDisplayNames: {}, contextWindow: 1024 };
+const payload = { providers: [{ id: 'source', name: 'Studio', source: 'user', agents: [agent], connected: true,
+  auth: { method: 'apiKey', apiKey: hidden }, subscriptionAccountKeys: [hidden], customIcon: secretUrl,
+  routing: { codex: { url: secretUrl } }, models: { codex: [{ ...model, description: hidden, route: { url: secretUrl } }] } }],
+  modelVisibilityOverrides: { 'codex:source:model-a': false, [secretUrl]: true }, providerContinuity: { stale: true, remainingMs: 1200 },
+} as unknown as DeviceProvidersPayload;
+
+async function start(account = owner, relay = 'official') {
+  await activateColdStartScope('', '');
+  clearAllDeviceProviders(); resetAgentCapabilitiesCache(); clearNewSessionHostDefaults();
+  await activateColdStartScope(account, relay);
+}
+beforeEach(async () => {
+  entries.clear(); vi.clearAllMocks(); vi.useFakeTimers();
+  installColdStartStorage(store);
+  await start();
+});
+afterEach(async () => {
+  await activateColdStartScope('', '');
+  clearAllDeviceProviders(); resetAgentCapabilitiesCache(); clearNewSessionHostDefaults(); vi.useRealTimers();
+});
+
+it('opens the picker from scrubbed disk rows, still requires fresh submit, and inherits the host deadline', async () => {
+  await fetchDeviceProviders(device, async () => payload);
+  commitAgentCapabilities(device, agent, getAgentCapabilitiesGeneration(device), {
+    availableModels: [{ ...model, description: hidden }], effortLevels: [], permissionModes: [], hasFastMode: true, planModeSupported: true,
+  }, payload);
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex: { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } } }, null);
+  putColdStartValue('directories', device, [
+    { workingDir: '/work/mobile', title: 'mobile', lastActivityAt: '2026-01-02', sessionCount: 2, apiKey: hidden },
+    { workingDir: secretUrl, title: 'private', lastActivityAt: '2026-01-02', sessionCount: 1 },
+  ]);
+  expect(store.setItem).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(400);
+  expect(store.setItem).toHaveBeenCalledTimes(1);
+  const raw = [...entries.values()][0];
+  for (const forbidden of [hidden, secretUrl, '"auth"', '"routing"', '"apiKey"', '"description"']) expect(raw).not.toContain(forbidden);
+  await start();
+  expect(getCachedDeviceProviders(device)).toBeUndefined();
+  expect(getCachedDeviceProviders(device, { allowRetainedDisplay: true })?.providers[0].models.codex?.[0].id).toBe(model.id);
+  expect(getCachedAgentCapabilities(capabilitiesKey)?.availableModels[0].label).toBe('Model A');
+  expect(getNewSessionHostDefaults(device)?.byAgent.codex?.model).toBe(model.id);
+  expect(getColdStartValue('directories', device)?.map(d => d.workingDir)).toEqual(['/work/mobile']);
+  await vi.advanceTimersByTimeAsync(801);
+  expect(getCachedDeviceProviders(device, { allowRetainedDisplay: true })).toBeUndefined();
+  expect(getCachedAgentCapabilities(capabilitiesKey)).toBeNull();
+  const refresh = vi.fn(async () => ({ providers: [] }));
+  await fetchDeviceProvidersFresh(device, refresh);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(getCachedDeviceProviders(device)?.providers).toEqual([]);
+});
+
+it('recovers the latest snapshot at the next flush after a temporary storage failure', async () => {
+  const route = { accountKey: owner, deviceId: device, sessionId: 'last-task', viewedAt: Date.now() };
+  store.setItem.mockRejectedValueOnce(new Error('temporary disk failure'));
+  putColdStartValue('route', 'last', route, route.viewedAt + 2 * 60 * 60_000);
+  await flushColdStartCache();
+  expect(entries.size).toBe(0);
+  await flushColdStartCache();
+  await start();
+  expect(getColdStartValue('route', 'last')).toEqual(route);
+
+  store.removeItem.mockRejectedValueOnce(new Error('temporary disk failure'));
+  putColdStartValue('route', 'last', null);
+  await flushColdStartCache();
+  expect(entries.size).toBe(1);
+  await flushColdStartCache();
+  await start();
+  expect(getColdStartValue('route', 'last')).toBeNull();
+  expect(entries.size).toBe(0);
+});
+
+it('persists host directory paths with UNC separators or URL-like filename characters', async () => {
+  const paths = ['/work/customer#1?', 'C:\\repos\\a#b', '\\\\Server\\Share\\project', '//server/share/project'];
+  const option = { title: 'Project', sessionCount: 1, lastActivityAt: new Date().toISOString() };
+  putColdStartValue('directories', device, [...paths, secretUrl, '//member:secret@host/share'].map(workingDir => ({ ...option, workingDir })));
+  await flushColdStartCache();
+  await start();
+  expect(getColdStartValue('directories', device)?.map(item => item.workingDir)).toEqual(paths);
+});
+
+it('isolates realm and relay, physically purges all previous-account scopes and fences a late read', async () => {
+  const relay = coldStartRelayKey({ relayId: 'private', baseUrl: secretUrl });
+  await start(owner, relay);
+  await fetchDeviceProviders(device, async () => payload);
+  await flushColdStartCache();
+  expect([...entries.keys()].join()).not.toContain(secretUrl);
+  await start(other, relay);
+  expect(getCachedDeviceProviders(device, { allowRetainedDisplay: true })).toBeUndefined();
+  await start();
+  expect(getCachedDeviceProviders(device, { allowRetainedDisplay: true })).toBeUndefined();
+  const raw = [...entries.values()][0];
+  let resolve!: (value: string) => void;
+  store.getItem.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const oldRead = activateColdStartScope(owner, relay);
+  await Promise.resolve();
+  const cleanup = clearColdStartAccount(owner);
+  const newRead = activateColdStartScope(other, relay);
+  resolve(raw);
+  await Promise.all([oldRead, cleanup, newRead]);
+  expect(getColdStartValue('providers', device)).toBeNull();
+  expect(entries.size).toBe(0);
+});
+
+it('discards corrupt, oversized or wrong-owner data, and keeps the live answer when disk arrives last', async () => {
+  await fetchDeviceProviders(device, async () => payload);
+  await flushColdStartCache();
+  const [key, raw] = [...entries][0];
+  for (const bad of ['{', JSON.stringify({ ...JSON.parse(raw), owner: 'other' }), '中'.repeat(180_000)]) {
+    entries.set(key, bad);
+    await start();
+    expect(getColdStartValue('providers', device)).toBeNull();
+    await flushColdStartCache();
+    expect(entries.has(key)).toBe(false);
+  }
+  await activateColdStartScope('', '');
+  entries.set(key, raw);
+  const loading = activateColdStartScope(owner, 'official');
+  putColdStartValue('providers', device, { providers: [] });
+  await loading;
+  expect(getColdStartValue('providers', device)?.providers).toEqual([]);
+  const huge = { ...payload.providers[0], models: { codex: Array.from({ length: 4000 }, (_, i) => ({ ...model, id: 'm' + i })) } };
+  putColdStartValue('providers', device, { providers: [huge] });
+  for (let i = 0; i < 55; i++) putColdStartValue('defaults', 'device-' + i, { codex: null });
+  await flushColdStartCache();
+  expect(getColdStartValue('providers', device)).toBeNull();
+  expect(JSON.parse(entries.get(key)!).rows).toHaveLength(48);
+});

@@ -70,12 +70,13 @@ function fixture(legacy = false) {
   const interrupt = () => handlers.get('input')!({ source: 'rpc', streamingBehavior: 'steer' }, { isIdle: () => false });
   const sent: any[] = [];
   let invocation = 0;
-  const request = async (events: any[] = [failure(), success], options: any = {}, prepare?: (n: number) => void, selectedModel = model) => {
+  const request = async (events: any[] = [failure(), success], options: any = {}, prepare?: (n: number) => void, selectedModel: any = model, selectedPayload: any = body) => {
     const invoke = async function* (opts: any) {
       const n = invocation++;
       prepare?.(n);
       try {
-        const payload = await opts.onPayload(structuredClone(body), selectedModel);
+        const input = structuredClone(selectedPayload);
+        const payload = opts.onPayload ? await opts.onPayload(input, selectedModel) : input;
         sent.push(payload);
       } catch (error) {
         yield failure(String(error));
@@ -93,6 +94,138 @@ function fixture(legacy = false) {
 }
 
 describe('Pi native cache recovery', () => {
+  // #14305, unit: the generated production wrapper must recover only a confirmed
+  // pre-model mixed-strict rejection. Cache-only fixtures never exercised tools.
+  // Minimal input: one strict function and one dynamic non-strict function.
+  const strictModel = { ...model, compat: { supportsStrictMode: true } };
+  const strictBody: typeof body & { tools: Array<{ type: string; function: {
+    name: string; strict: boolean; parameters: { type: string; additionalProperties?: boolean };
+  } }> } = { ...body, tools: [
+    { type: 'function', function: { name: 'read', strict: true, parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'dynamic', strict: false,
+      parameters: { type: 'object', additionalProperties: true } } },
+  ] };
+  const strictFailure = failure('400: ' + JSON.stringify({ object: 'error',
+    message: 'Cannot use strict tool with non-strict tool in the same request',
+    type: 'BadRequest', param: null, code: 400 }));
+
+  it('recovers mixed strict tools once and retains all schemas, cache fields and subsequent tool rounds', async () => {
+    const h = fixture(); h.fresh();
+    expect(await h.request([strictFailure, success], {}, undefined, strictModel, strictBody)).toEqual([success]);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[0]).toEqual(strictBody);
+    const normalized = { ...strictBody, tools: strictBody.tools.map(tool => {
+      const { strict: _strict, ...definition } = tool.function;
+      return { ...tool, function: definition };
+    }) };
+    expect(h.sent[1]).toEqual(normalized);
+    // A tool continuation and the next input use only this process's confirmed
+    // route; neither needs a second rejection or a persistent capability edit.
+    await h.request([success], {}, undefined, strictModel, strictBody);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent.slice(1)).toEqual([normalized, normalized, normalized]);
+    expect(h.record()).toBeUndefined();
+    h.fresh(); await h.request([success], { apiKey: 'different-fixture-key' }, undefined, strictModel, strictBody);
+    expect(h.sent.at(-1)).toEqual(strictBody);
+  });
+
+  it.each(['absent', 'disabled', 'uniform', 'other-error', 'other-status', 'output', 'content', 'started'])(
+    'does not infer strict incompatibility from %s', async variant => {
+      const h = fixture(); h.fresh();
+      const selected = variant === 'absent' ? model : variant === 'disabled'
+        ? { ...model, compat: { supportsStrictMode: false } } : strictModel;
+      const payload = { ...strictBody };
+      // No optional cache fields: unrelated 400s cannot start a cache contrast.
+      delete (payload as any).prompt_cache_key; delete (payload as any).prompt_cache_retention;
+      if (variant === 'uniform') payload.tools = strictBody.tools.map(tool => ({ ...tool,
+        function: { ...tool.function, strict: true } }));
+      const error = variant === 'other-error' ? failure('400: {"message":"tools rejected"}')
+        : variant === 'other-status' ? failure(strictFailure.error.errorMessage.replace('400:', '500:'))
+        : variant === 'output' ? { ...strictFailure, error: { ...strictFailure.error, usage: { output: 1 } } }
+        : variant === 'content' ? { ...strictFailure, error: { ...strictFailure.error, content: [{ type: 'text', text: 'partial' }] } }
+        : strictFailure;
+      await h.request([variant === 'started' ? [{ type: 'start' }, error] : error, success], {}, undefined, selected, payload);
+      expect(h.sent).toEqual([payload]);
+    });
+
+  it('keeps a failed strict contrast visible without learning or a third attempt', async () => {
+    const h = fixture(); h.fresh();
+    const output = await h.request([strictFailure, strictFailure, success], {}, undefined, strictModel, strictBody);
+    expect(output).toMatchObject([{ type: 'error', error: { errorMessage: strictFailure.error.errorMessage } }]);
+    expect(h.sent).toHaveLength(2);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent.at(-1)).toEqual(strictBody);
+  });
+
+  // #14305: cache trials already survive native retries; strict trials must
+  // retain only the proven request projection after 400 -> 502, not learn early.
+  it('retains strict omission through a native retry and learns only its successful completion', async () => {
+    const h = fixture(); h.fresh();
+    const transient = failure('502: temporary gateway failure');
+    expect(await h.request([strictFailure, transient], {}, undefined, strictModel, strictBody))
+      .toMatchObject([{ type: 'error', error: { errorMessage: transient.error.errorMessage } }]);
+    expect(h.sent).toHaveLength(2);
+    await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent[2]).toEqual(h.sent[1]);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent[3]).toEqual(h.sent[1]);
+    expect(h.record()).toBeUndefined();
+  });
+
+  it.each(['fresh', 'credentials', 'payload', 'started'])(
+    'does not reuse a pending strict projection after %s changes', async mode => {
+      const h = fixture(); h.fresh();
+      await h.request([strictFailure, failure('502: temporary gateway failure')], {}, undefined, strictModel, strictBody);
+      if (mode === 'fresh') h.fresh();
+      if (mode === 'started') await h.request([[{ type: 'start' }, failure('502: stream interrupted')]], {}, undefined, strictModel, strictBody);
+      const payload = mode === 'payload' ? { ...strictBody, messages: [] } : strictBody;
+      await h.request([success], mode === 'credentials' ? { apiKey: 'different-fixture-key' } : {}, undefined, strictModel, payload);
+      expect(h.sent.at(-1)).toEqual(payload);
+    });
+
+  it.each(['cancel', 'steer', 'payload', 'cache-field', 'credentials', 'model-select'])(
+    'does not replay strict rejection after %s changes', async mode => {
+      const h = fixture(); h.fresh();
+      const controller = new AbortController();
+      const options: any = { signal: controller.signal };
+      let hookCalls = 0;
+      options.onPayload = (payload: any) => {
+        if (hookCalls++ && mode === 'payload') return { ...payload, messages: [] };
+        if (hookCalls > 1 && mode === 'cache-field') return { ...payload, prompt_cache_key: 'changed' };
+        return payload;
+      };
+      const prepare = (n: number) => {
+        if (n !== 1) return;
+        if (mode === 'cancel') controller.abort();
+        if (mode === 'steer') h.interrupt();
+        if (mode === 'credentials') options.apiKey = 'different-fixture-key';
+        if (mode === 'model-select') h.handlers.get('model_select')!({});
+      };
+      const output = await h.request([strictFailure, success], options, prepare, strictModel, strictBody);
+      expect(h.sent).toEqual([strictBody]);
+      expect(output).toMatchObject([{ type: 'error' }]);
+    });
+
+  it('composes learned cache and strict contrasts without restoring rejected fields', async () => {
+    const h = fixture(); h.fresh();
+    await h.request(); // Learn the existing cache contrast first.
+    h.fresh();
+    await h.request([strictFailure, strictFailure, strictFailure, success], {}, undefined, strictModel, strictBody);
+    expect(h.sent).toHaveLength(4);
+    expect(h.sent[2]).not.toHaveProperty('prompt_cache_key');
+    expect(h.sent[3]).not.toHaveProperty('prompt_cache_key');
+    expect(h.sent[3].tools.every((tool: any) => !('strict' in tool.function))).toBe(true);
+
+    const other = fixture(); other.fresh();
+    await other.request([strictFailure, success], {}, undefined, strictModel, strictBody);
+    other.fresh();
+    await other.request([failure(), failure(), failure(), success], {}, undefined, strictModel, strictBody);
+    expect(other.sent).toHaveLength(4);
+    expect(other.sent[2]).toHaveProperty('prompt_cache_key');
+    expect(other.sent[3]).not.toHaveProperty('prompt_cache_key');
+    expect(other.sent.slice(2).every(payload => payload.tools.every((tool: any) => !('strict' in tool.function)))).toBe(true);
+  });
+
   it.each(['EPERM', 'EBUSY', 'EACCES'])('releases a live-owner lock after transient %s without replaying generation', async code => {
     vi.useFakeTimers();
     try {

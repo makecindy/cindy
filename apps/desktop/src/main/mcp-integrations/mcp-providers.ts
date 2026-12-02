@@ -23,7 +23,7 @@ import { createDiscordMcpServer } from './discordMcpServer';
 import { DiscordOperationError } from '@cindy/im';
 import { createTerminalToolExecutor } from '../terminal/terminalToolAccess.js';
 import { createFileToolExecutor } from '../cindy-brain/fileToolAccess.js';
-import { getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
+import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js';
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
@@ -61,6 +61,9 @@ import { resolveHelperSurface } from './helperSurface.js';
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
+import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { sessionImportCallbacks } from '../session-import/agentTools.js';
 import { createDesktopSessionShareCallbacks } from '../session-share/sessionShareTools.desktop.js';
@@ -691,6 +694,41 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     scheduler: {
       getSessionProject: readCurrentSessionProject,
+      provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+        captureOwner: () => {
+          const owner = getCurrentDbClientSnapshot();
+          const ownerScope = activeOwnerScopeKey();
+          return () => {
+            if (
+              !owner ||
+              getCurrentDbClientSnapshot() !== owner ||
+              activeOwnerScopeKey() !== ownerScope ||
+              isAppSessionBoundaryPending()
+            ) {
+              throw new Error('Active account changed');
+            }
+          };
+        },
+        assertActionCurrent: () => assertTaskActionCurrent(),
+        worktree: {
+          getForSession: WorktreeManager.getForSession,
+          listAll: WorktreeManager.listAll,
+          detectCwd: WorktreeManager.detectCwd,
+          suggestName: WorktreeManager.suggestName,
+          listBranches: WorktreeManager.listBranches,
+          resolveCommit: WorktreeManager.revParseCommit,
+          createWorktree: (req, opts) => WorktreeManager.createWorktree(req, {
+            ...opts,
+            awaitFullCheckout: true,
+          }),
+          resolveFreshSource: resolveFreshSourceBranch,
+          resolveExplicitSource: resolveExplicitSourceRef,
+        },
+        discardWorktree: async (sessionId) => {
+          await WorktreeManager.removeWorktreeForSession(sessionId);
+        },
+        broadcastCreated: broadcastSessionCreated,
+      }),
       withAccountDataAccess,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
@@ -746,7 +784,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         resolveSessionWorkDir: resolveHookSessionWorkDir,
         stabilizeCommand: async ({ command, workingDir }) => {
           await assertPreRunHookCommandSyntax(command);
-          return stabilizeHookCommand(command, workingDir);
+          return stabilizeHookCommand(
+            command,
+            workingDir,
+            undefined,
+            undefined,
+            getActiveOwnerPluginSkillProjection(),
+          );
         },
         install: async (input) => {
           const [{ installHookScript }, { getMaker }, { app }] = await Promise.all([
@@ -1053,12 +1097,22 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       },
       sessionTags: async (callerSessionId, request) => {
-        const result = await executeTaskTags(request, callerSessionId);
+        const plugin = getPluginHostToolCaller();
+        const result = await executeTaskTags(request, { sessionId: callerSessionId }, plugin?.assertCurrent);
         return ['update', 'delete'].includes(request.action) ? { ...result, sessions: [] } : result;
       },
       ...createProjectToolCallbacks({
         deviceId: () => getDeviceId(),
-        withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
+        withAccountDataAccess: (sessionId, operation) => {
+          // Capture the caller before the async account gate so Device Link can
+          // recheck the same access synchronously when it posts the request.
+          const dbClient = tryGetDbClient();
+          const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
+          return withAccountDataAccess(sessionId, assertCurrent => operation(assertCurrent, () => {
+            plugin?.assertCurrent();
+            if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+          }));
+        },
         invokeRemote: (...args) => deps.invokeRemote(...args),
         local: {
           createProject: (...args) => createProject(...args),
@@ -1332,7 +1386,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
         }
         try {
-          const renamed = await renameSessionTitlesInDb(changes, dryRun, assertTaskActionCurrent);
+          const preSend = getPluginHostToolCaller()?.assertCurrent;
+          const renamed = await renameSessionTitlesInDb(changes, dryRun, assertTaskActionCurrent, preSend);
           return { ok: true, changes: renamed };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -1961,8 +2016,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       appModels: {
         models: ({ callerSessionId }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
-          const surface = await resolveHelperSurface(tryGetDbClient()!, callerSessionId);
-          if (surface === 'bot' || surface === 'bot-main') {
+          const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
+          if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
             if (!deps.botCapabilities.models) throw new Error('HOST_NOT_READY');
             return deps.botCapabilities.models({ callerSessionId });
           }
@@ -1970,8 +2025,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: true as const, ...await inspectAppDefaultModel() };
         }),
         setDefaultModel: ({ callerSessionId, id, effort, fastMode }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
-          const surface = await resolveHelperSurface(tryGetDbClient()!, callerSessionId);
-          if (surface === 'bot' || surface === 'bot-main') {
+          const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
+          if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
             if (!deps.botCapabilities.setDefaultModel) throw new Error('HOST_NOT_READY');
             return deps.botCapabilities.setDefaultModel({ callerSessionId, id, effort, fastMode });
           }

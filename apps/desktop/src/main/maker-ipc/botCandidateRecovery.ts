@@ -225,6 +225,12 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
   providerGroupExhausted?: true;
+  /**
+   * Zero-output channel replay clientId: when a cross-engine switch builds a handoff for a turn whose
+   * user message is already persisted and will be replayed verbatim on the new engine, pass its clientId
+   * so `buildUserReplayHandoff` excludes that message from the handoff transcript.
+   */
+  retryClientId?: string;
 }
 
 /** The activity line's cause, the same words as a provider group's computer switch (agentInputQueue.ts AutoResumeAgentSwitchCause). */
