@@ -627,6 +627,47 @@ describe('Codex archive synchronization', () => {
       expect(createdTransports[0].closed).toBe(true);
     } finally { await agent.dispose(); }
   });
+
+  // 运行日志回归：createHost 在鉴权或前置准备失败时未构造/登记 AppServerHost，
+  // 此前提前递增 createHostSeqByKey 导致后续每次重试都误报 ERROR（seq=2..51, hadHost=false）。
+  it('does not poison createHost seq or log ERROR when host creation fails before registration', async () => {
+    MockCodexTransport.onCreate = transport => transport.setMockResponse('thread/read', { result: {
+      thread: { id: 'archived-thread', path: '/history/archived_sessions/rollout.jsonl' },
+    } });
+    let authenticated = false;
+    const deps = createDeps({}, {
+      resolveCodexThreadStorage: async () => ({ historyHome: '/history', sqliteHome: '/state' }),
+    });
+    deps.auth.getState = vi.fn(async () => (
+      authenticated
+        ? { authenticated: true, authSource: 'api-key' as const }
+        : { authenticated: false, errorReason: 'no_credentials' }
+    ));
+    const infoSpy = vi.spyOn(deps.logger, 'info');
+    const errorSpy = vi.spyOn(deps.logger, 'error');
+    const agent = new CodexAgent(deps);
+    try {
+      await expect(
+        agent.syncThreadArchiveState({ threadId: 'archived-1', archived: true, assertCurrent: () => {} }),
+      ).rejects.toThrow(/codex not authenticated/);
+      await expect(
+        agent.syncThreadArchiveState({ threadId: 'archived-2', archived: true, assertCurrent: () => {} }),
+      ).rejects.toThrow(/codex not authenticated/);
+      expect(createdTransports).toHaveLength(0);
+      expect(errorSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+      expect(infoSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+
+      authenticated = true;
+      await agent.syncThreadArchiveState({ threadId: 'archived-thread', archived: true, assertCurrent: () => {} });
+      expect(createdTransports).toHaveLength(1);
+      expect(infoSpy).toHaveBeenCalledWith(
+        'codex createHost: spawning app-server',
+        expect.objectContaining({ seq: 1, hadHost: false }),
+      );
+      expect(errorSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+      await agent.releaseArchiveHosts();
+    } finally { await agent.dispose(); }
+  });
 });
 
 describe('Codex official OAuth host isolation', () => {
@@ -9574,6 +9615,69 @@ describe('CodexAgent MCP thread context hooks', () => {
     } finally { await agent.dispose(); }
   });
 
+  // Regression (2026-12-01, PR follow-up heartbeat): a fresh session created via thread/start runs on
+  // the un-suffixed host key, then records its rollout location; once resolveCodexThreadStorage
+  // returns that storage, requiresCodexThreadHostTransfer mistook the session's own live host for
+  // another writer and closed/relinked an unchanged route (provider-thread-relink, same provider).
+  it.each(['openai-old', 'openai'] as const)(
+    'does not treat a fresh live %s session host as another writer once its storage is indexed',
+    async (providerId) => {
+      const profile: NativeSubscriptionAccount = {
+        id: 'pooled', configDir: '/fixture/.codex-pooled',
+        assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      };
+      const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
+      const deps = createDeps({}, {
+        isCodexAccountProvider: (id) => id === 'openai-old',
+        resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+      });
+      deps.auth.getAuthEnv = async (options) => ({
+        CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? '/fixture/legacy',
+      });
+      const agent = new CodexAgent(deps);
+      try {
+        const handle = await agent.startSession({
+          sessionId: 'fresh-lane', providerId, model: 'gpt-5.4', workingDir: '/repo',
+          [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        });
+        createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [handle.id], nextCursor: null } });
+        // Simulate recordCodexThreadLocation after thread/start materialized the rollout.
+        indexed.set(handle.id, { historyHome: profile.configDir, sqliteHome: profile.configDir });
+        const query = { sessionId: 'fresh-lane', threadId: handle.id, model: 'gpt-5.4', providerId };
+        // Same live route must stay on its host without closing or relinking.
+        expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(false);
+        // Switching provider or subscription account still requires writer transfer.
+        expect(await agent.requiresCodexThreadHostTransfer({
+          ...query, providerId: providerId === 'openai' ? 'openai-old' : 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        })).toBe(true);
+        const otherProfile = { ...profile, id: 'other-account', configDir: '/fixture/.codex-other' };
+        expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: otherProfile })).toBe(true);
+        await handle.close();
+      } finally { await agent.dispose(); }
+    },
+  );
+
+  it('still requires writer transfer after a fresh shared-host session closes with its thread retained', async () => {
+    const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+    }));
+    try {
+      const source = await agent.startSession({ sessionId: 'source', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo' });
+      const sibling = await agent.startSession({ sessionId: 'unrelated', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo' });
+      createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [source.id, sibling.id], nextCursor: null } });
+      indexed.set(source.id, { historyHome: '/fixture/.codex', sqliteHome: '/fixture/.codex' });
+      const query = { sessionId: 'source', threadId: source.id, model: 'gpt-5.4', providerId: 'openai' };
+      // While source is live on the shared host, unchanged route stays in place.
+      expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(false);
+      // Once source closes, its next resume will open a storage-keyed host, so the retained
+      // thread on the un-suffixed shared host must be transferred.
+      await source.close();
+      expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(true);
+      await sibling.close();
+    } finally { await agent.dispose(); }
+  });
+
   it('propagates account host shutdown failure before another account can resume its rollout', async () => {
     const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
     const handle = await agent.startSession({ sessionId: 'account-close-failure', providerId: 'account-a', model: 'gpt-5.4', workingDir: '/repo' });
@@ -11678,11 +11782,18 @@ describe('CodexAgent MCP thread context hooks', () => {
   it.each([{ resume: false, remote: false }, { resume: true, remote: false }, { resume: false, remote: true }, { resume: true, remote: true }])('registers discovery identity around native startup ($resume, $remote)', async ({ resume, remote }) => {
     const order: string[] = [];
     const deps = createDeps();
+    // #14411: a mounted server can initialize immediately after native startup.
+    // The previous RPC-order check missed the interval with neither binding.
+    let boundInstance: string | undefined;
+    deps.registerCodexMcpThreadContext = (ctx) => { boundInstance = ctx.sessionInstanceId; };
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       expect(ctx.remoteHostId).toBe(remote ? 'remote-bot-host' : undefined);
       order.push('discovery');
-      try { return await run(); } finally { order.push('released'); }
+      const result = await run();
+      order.push('released');
+      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      return result;
     };
     const agent = new CodexAgent(deps);
     const host = installFakeHost(agent);

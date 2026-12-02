@@ -17,7 +17,16 @@ export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh
 /** Native IM default channels. `imessage` is newer than the frozen v2 wire and stays native-only. */
 export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
 export const SETTINGS_READ_SHORTCUT_IDS = [
-  'copy-session-link', 'session-history-back', 'session-history-forward', 'region-screenshot',
+  'command-palette', 'command-palette-commands', 'search-tasks', 'toggle-inbox',
+  'session-prev', 'session-next', 'session-next-attention', 'shortcut-cheatsheet',
+  'archive-or-complete-task', 'snooze-task', 'edit-task-tags', 'delete-task',
+  'toggle-task-pin', 'rename-task', 'toggle-task-mute', 'copy-session-link',
+  'fork-task', 'copy-conversation-markdown', 'open-task-new-window',
+  'focus-composer', 'open-model-picker', 'toggle-plan-mode', 'toggle-fast-mode',
+  'increase-reasoning-effort', 'decrease-reasoning-effort',
+  'toggle-right-sidebar', 'toggle-review-tab', 'open-file-browser',
+  'switch-split-pane', 'open-browser-tab',
+  'session-history-back', 'session-history-forward', 'region-screenshot',
   'toggle-sidebar', 'open-settings', 'new-maker', 'close-tab-or-window', 'right-tab-prev', 'right-tab-next',
   'find-in-page', 'search-in-project', 'save-file', 'open-terminal', 'zoom-in', 'zoom-out', 'zoom-reset',
   'browser-focus-url', 'browser-back', 'browser-forward', 'browser-reload', 'cycle-permission-mode',
@@ -202,7 +211,7 @@ const core = {
  * lists the newer ones in its `desktopGeneral` locale choices before a cloud page offers them.
  */
 export const SETTINGS_DISPLAY_LOCALES = [
-  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
+  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
 ] as const;
 const desktop = {
   ...group('desktop', {

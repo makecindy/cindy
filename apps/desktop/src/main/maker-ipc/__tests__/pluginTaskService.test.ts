@@ -1,6 +1,9 @@
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as modelRoute from '@cindy/maker-shared/model-route';
 import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import { createOrcaTeamService, type OrcaTeamServiceDeps } from '../orcaTeamService.js';
@@ -27,7 +30,7 @@ import { controlOwnedSessionExecution, isSameSessionExecution, withdrawOwnedSess
 import { PLUGIN_TEAM_PLAN_MAX_JSON_CHARS, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
 import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
 import type { ProviderView } from '@cindy/model-providers';
-import { getTableColumns, getTableName } from 'drizzle-orm';
+import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import * as schema from '../../localDb/schema.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -290,6 +293,56 @@ it('creates with conversation settings, needs a grant to loosen and replays with
     undefined, undefined, expect.objectContaining({ workingDir: '/project' }), 'auto');
   expect(JSON.parse(f.rows.get(task.taskId)!.payload)).toMatchObject({ imProject: '/project', imPermissionGrant: grant });
   expect(await f.service.create('p', request)).toEqual(task);
+});
+
+// Bug 2026-12-01 (WeChat plugin): a conversation's own smart route ran on the source picked for the
+// first message but the task never joined the route, and each later message picked again (or
+// switched back). Existing conversation cases use concrete routes. Minimal inputs: a route whose
+// pick differs from the stored fallback; one bound task; then a concrete choice. Tier: unit.
+it("binds a conversation's smart route on creation and keeps the route's source on later messages", async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  const smart = { ...f.route, model: 'fallback', modelGroup: 'src:opus' };
+  const picked = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'opus', effort: 'max', fastMode: false, agentDeviceId: 'share:team' };
+  // Like the Host: creation gets the pick (its start token is kept aside), a switch gets the pick with the route.
+  const resolveRoute = vi.fn(async (_plugin: string, r?: PluginTaskRoute, _call?: string, purpose?: 'switch') =>
+    (r?.modelGroup ? (purpose === 'switch' ? { ...picked, modelGroup: r.modelGroup } : picked) : r ?? f.route));
+  f.deps.resolveRoute = resolveRoute;
+  f.deps.resolveImProject = async (_plugin, _project, route) => ({ route: route ?? f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  const task = await f.service.create('p', { requestKey: 'im-smart', title: 'Group', imProject: 'chat', imOverride: { route: smart } });
+  // Runs on the route's pick; the requested route carries the route so creation joins it.
+  expect(f.deps.createSession).toHaveBeenLastCalledWith('p', task.taskId, 'Group', picked, undefined,
+    { ...picked, modelGroup: 'src:opus' }, expect.any(Function), undefined, undefined, expect.anything(), 'auto');
+  expect(JSON.parse(f.rows.get(task.taskId)!.payload).route).toEqual(picked);
+
+  let bound: string | undefined = 'src:opus';
+  f.deps.readModelGroupId = () => bound;
+  // The route later moved the task to another source after a failure.
+  const failover = { ...picked, providerId: 'anthropic-2', agentDeviceId: undefined };
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: failover, permissionMode: 'auto' });
+  const setModel = vi.fn(async (id: string, selected: PluginTaskRoute) => {
+    Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: f.tasks.get(id)!.revision + 1 });
+    bound = selected.modelGroup;
+    return { status: 'applied' };
+  });
+  f.deps.setModel = setModel as PluginTaskServiceDeps['setModel'];
+  const follow = (imOverride?: object) => f.service.followImProject('p',
+    { taskId: task.taskId, expectedRevision: f.tasks.get(task.taskId)!.revision, imProject: 'chat', ...(imOverride ? { imOverride } : {}) });
+  resolveRoute.mockClear();
+  await expect(follow({ route: smart })).resolves.toMatchObject({ status: 'unchanged', task: { resolvedConfig: failover } });
+  expect(resolveRoute).not.toHaveBeenCalled();
+  expect(setModel).not.toHaveBeenCalled();
+
+  // Choosing the same model directly leaves the route even though the model does not change.
+  const concrete = { ...failover };
+  delete (concrete as { agentDeviceId?: string }).agentDeviceId;
+  await follow({ route: concrete });
+  expect(setModel).toHaveBeenLastCalledWith(task.taskId, concrete, expect.any(Function), undefined, { detachModelGroup: true });
+  // An unbound task joins the route through the switch resolver.
+  await follow({ route: smart });
+  expect(resolveRoute).toHaveBeenLastCalledWith('p', smart, undefined, 'switch');
+  expect(setModel).toHaveBeenLastCalledWith(task.taskId, { ...picked, modelGroup: 'src:opus' }, expect.any(Function), undefined, undefined);
+  expect(bound).toBe('src:opus');
 });
 
 // PR #9155 P1: a cold/offline remote read held the shared receipt queue, so
@@ -2541,4 +2594,122 @@ describe('background tasks', () => {
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(remove).not.toHaveBeenCalled();
   });
+});
+
+// #14225, unit: execute the actual existing-task picker callback, host route
+// binding and plugin send/accept with an isolated session row and provider ports.
+// Prior tests cover the plugin API's own model writer, not a user's route pick.
+// Replacing an earlier deferred route with an immediate same-ACP model choice
+// must make B visible to plugin admission even if A is no longer selectable.
+it.each([
+  { name: 'same ACP engine and location', target: {}, immediate: true },
+  { name: 'other ACP engine', target: { providerId: 'acp-plugin:other:engine' }, immediate: false },
+  { name: 'other ACP location', target: { agentDeviceId: 'other-computer' }, immediate: false },
+  { name: 'builtin target', target: { agentKind: 'codex' as const, providerId: 'openai' }, immediate: false },
+])('lands the same ACP smart route before plugin send or stages another route: $name', async ({ target, immediate }) => {
+  const f = fixture();
+  const task = await f.create();
+  const a: PluginTaskRoute = { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'old-model', effort: 'high', fastMode: false, agentDeviceId: 'test-computer' };
+  const b = { ...a, model: 'next-model', ...target };
+  const db = await createDbClient({ useInlineWorker: true });
+  const directory = mkdtempSync(join(tmpdir(), 'acp-task-route-'));
+  const ownerContext = await import('../../ownerContext.js');
+  const owner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockReturnValue('test-owner');
+  const scoped = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation(name => join(directory, name));
+  try {
+    const columns = Object.values(getTableColumns(schema.sessions)).map(column =>
+      column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
+    await db.exec('CREATE TABLE sessions (' + columns.join(', ') + ')');
+    await db.exec('INSERT INTO sessions (id, source, status, agent_kind, provider_id, model, effort, fast_mode, agent_device_id, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [task.taskId, 'plugin', 'active', a.agentKind, a.providerId, a.model, a.effort, 0, a.agentDeviceId!, 'plan']);
+    const { createSessionModelChoiceStore } = await import('../../localDb/sessionModelChoice.js');
+    const { createModelGroupHandlers } = await import('../../model-groups/handlersCore.js');
+    const { readModelGroupSessionBinding } = await import('../../model-groups/sessionBindings.js');
+    const { resolvePluginTaskReadRoute } = await import('../pluginTaskModelRoute.js');
+    const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
+    const store = createSessionModelChoiceStore(() => db);
+    const readRow = async () => (await db.drizzle.select().from(schema.sessions).where(eq(schema.sessions.id, task.taskId)).limit(1))[0]!;
+    const route = { type: 'route' as const, id: 'new-route' };
+    await store.write(task.taskId, { kind: 'route', selection: { type: 'route', id: 'old-route' }, options: {} });
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('No route runtime needed for binding'); },
+      routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
+      readSessionTarget: readRow,
+      readSessionModelChoice: store.read,
+      cancelDeferredRouteChoice: async id => { const saved = await store.read(id); return !!saved && saved.choice.kind !== 'manual' && await store.clear(id, saved.raw); },
+      saveDeferredRouteChoice: async (id, selection, options) => { await store.write(id, { kind: 'route', selection, options }); },
+    });
+    const configStore = await import('../../model-groups/store.js');
+    const config = vi.spyOn(configStore, 'readModelGroupsConfigForSelected').mockReturnValue({
+      routes: [{ id: route.id, name: 'New route', strategy: 'order', candidates: [b] }],
+    });
+    try {
+      // Execute the production callback with the existing model writer represented
+      // by its successful commit port. The real handler writes the binding/choice.
+      const source = readFileSync(new URL('../../../renderer/features/cc-agent/CCAgentSessionView.tsx', import.meta.url), 'utf8');
+      const start = source.indexOf('  const switchTaskByModelGroup = useCallback(');
+      const callback = source.slice(start, source.indexOf('  const taskModelGroups =', start));
+      const compile = (text: string, deps: Record<string, unknown>) => new Function(...Object.keys(deps),
+        ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));
+      const result = { outcome: 'routed', supportsDeferredSessionSelection: true, route: b, groupName: 'New route', modelName: b.model, sourceName: b.providerId };
+      const writeModel = vi.fn(async () => { await db.exec('UPDATE sessions SET model=? WHERE id=?', [b.model, task.taskId]); return true; });
+      const pick = compile(callback + '\nreturn switchTaskByModelGroup;', {
+        ...modelRoute, useCallback: (fn: unknown) => fn, sessionId: task.taskId, session: a,
+        pluginEngineTask: true, pluginEngineAgentDeviceId: a.agentDeviceId,
+        t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
+        beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
+        resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
+        toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
+        isPluginEngineEffort: () => true,
+        stageSessionModelGroup: async (id: string, selection: unknown, deferSelection: unknown) =>
+          (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true,
+        bindModelGroupSession: async (id: string, selection: unknown, picked: typeof result, opts: object) =>
+          handlers.bindSession({ sessionId: id, selection, route: picked.route, ...opts }),
+      });
+      expect(await pick(route)).toBe(true);
+      if (!immediate) {
+        expect((await readRow()).model).toBe(a.model);
+        expect((await store.read(task.taskId))?.choice).toMatchObject({ kind: 'route', selection: route });
+        expect(readModelGroupSessionBinding(task.taskId)).toBeNull();
+        return;
+      }
+      expect(await readRow()).toMatchObject({ model: b.model, pendingModelChoice: null });
+      expect(await store.read(task.taskId)).toBeNull();
+      expect(readModelGroupSessionBinding(task.taskId)).toMatchObject({ selection: route, pickedKey: modelGroupCandidateKey(b) });
+      const host = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+      const readStart = host.indexOf('      readSession: async taskId =>');
+      const readProperty = host.slice(readStart, host.indexOf('      scheduleAutoTitle:', readStart)).trim().replace(/,$/, '');
+      f.deps.readSession = compile('return ({' + readProperty + '}).readSession;', {
+        assertCurrent: () => {}, snapshot: { client: db }, sessions: schema.sessions, eq,
+        pluginTaskConfigHash: createHash, resolvePluginTaskReadRoute, readProviderGroupBinding: () => null,
+        providerGroupService: null, agentSwitchPending: { get: () => undefined }, readSessionRuntimeProfiles: async () => null,
+      });
+      f.deps.resolveRoute = async (_plugin, requested) => resolveRemotePluginTaskRoute(requested!, {
+        assertCurrent: () => {}, readProviders: async () => [], readPluginEngines: async () => [{
+          key: 'test:engine', providerId: b.providerId, ghostId: 'test', harnessId: 'engine', name: 'Test',
+          availability: { state: 'available' }, models: [{ id: b.model, displayName: 'B', efforts: ['high'] }],
+          permissionModes: [], defaultPermissionMode: 'ask',
+        }],
+      });
+      const view = await f.service.get('p', task.taskId);
+      expect(view.resolvedConfig).toEqual(b);
+      const vendorSend = vi.fn();
+      f.deps.dispatch = vi.fn(async (_plugin, taskId, clientId) => {
+        // The real queue awaits this hook before vendor dispatch.
+        await f.service.accept(taskId, { clientId }, f.execution);
+        vendorSend((await readRow()).model);
+        return { ok: true };
+      });
+      const run = await f.service.send('p', { taskId: task.taskId, expectedRevision: view.revision, requestKey: 'route-send', text: 'hello' });
+      expect(run.acceptedConfig).toEqual(b);
+      expect(run.status).toBe('running');
+      expect(vendorSend).toHaveBeenCalledExactlyOnceWith(b.model);
+    } finally { config.mockRestore(); }
+  } finally {
+    owner.mockRestore();
+    scoped.mockRestore();
+    await db.dispose();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

@@ -8,11 +8,18 @@ export default {
   cases: {
     default: { about: 'Signed in: the dialog QR doubles as a login code for the Cindy phone app', data: { claimed: false } },
     claimed: { about: 'A phone scanned the code: Allow or Deny on this computer', data: { claimed: true } },
+    linked: {
+      about: 'A phone is already linked: the compact dialog still offers scan-to-login for another device',
+      data: { linked: true },
+    },
   },
   async check(page, ui) {
     const card = page.getByTestId('mobile-download-qr-card');
     await card.locator('img').waitFor();
     await page.getByText(await ui.t('sidebar.mobileDownload.scanToLogin'), { exact: true }).waitFor();
+    if (ui.case === 'linked') {
+      await page.getByText(await ui.t('sidebar.mobileDownload.scanAnotherToLogin'), { exact: true }).waitFor();
+    }
     if (ui.case === 'claimed') {
       // 第一次轮询在 2 秒后，认领后出现允许 / 拒绝。
       await page.getByTestId('mobile-download-qr-approval').waitFor({ timeout: 8_000 });

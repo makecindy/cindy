@@ -37,14 +37,17 @@ function createHarness() {
   const abandons: Array<{ sessionId: string; message?: string }> = [];
   const surfaced: Array<{ sessionId: string; detail: SuppressedTurnError }> = [];
   const orcaFinalized: Array<{ sessionId: string; payload: OrcaSuppressedTerminal }> = [];
+  const orcaFinalizedRestored: boolean[] = [];
   const autoResumeFailed: Array<{ sessionId: string; attemptToken?: number }> = [];
   const groupFinalized: BotGroupLaneTerminal[] = [];
   const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
   const deps: AutoResumeBookkeepingDeps = {
     persistSuppressedError: (sessionId, detail) => persisted.push({ sessionId, detail }),
     surfaceSuppressedError: (sessionId, detail) => surfaced.push({ sessionId, detail }),
-    finalizeOrcaSuppressedTerminal: (sessionId, payload) =>
-      orcaFinalized.push({ sessionId, payload }),
+    finalizeOrcaSuppressedTerminal: (sessionId, payload, restoredRecovery) => {
+      orcaFinalized.push({ sessionId, payload });
+      orcaFinalizedRestored.push(restoredRecovery === true);
+    },
     finalizeBotGroupSuppressedTerminal: terminal => groupFinalized.push(terminal),
     markOutcome: (sessionId, clientId, outcome) => outcomes.push({ sessionId, clientId, outcome }),
     rollbackGuardPendingResume: (sessionId) => guardRollbacks.push(sessionId),
@@ -58,6 +61,7 @@ function createHarness() {
     persisted,
     surfaced,
     orcaFinalized,
+    orcaFinalizedRestored,
     groupFinalized,
     outcomes,
     guardRollbacks,
@@ -798,6 +802,29 @@ describe('Orca L2 terminal 与 suppressed error 共用 owner', () => {
     stopped.book.claimSuppressedErrorForRetry('s1', 'retry-1');
     expect(stopped.book.flushSuppressedErrorForRetry('s1', 'retry-1')).toBe(true);
     expect(stopped.orcaFinalized).toEqual([]);
+  });
+  it('finalize 与 claimed retry 回滚透传 restoredRecovery，便于替身运行时重绑状态边界', () => {
+    const plain = createHarness();
+    const payload = createOrcaTerminal({ diagnostic: 'eof' });
+    plain.book.beginAttempt('s1', 1);
+    plain.book.stashSuppressedError('s1', { message: 'eof' }, 1);
+    plain.book.stashOrcaSuppressedTerminal('s1', payload);
+    plain.book.finalizeSuppressedError('s1', 1, { surfaceBanner: true });
+    expect(plain.orcaFinalizedRestored).toEqual([false]);
+
+    const restored = createHarness();
+    restored.book.beginAttempt('s1', 2);
+    restored.book.stashSuppressedError('s1', { message: 'eof' }, 2);
+    restored.book.stashOrcaSuppressedTerminal('s1', payload);
+    restored.book.finalizeSuppressedError('s1', 2, { surfaceBanner: true, restoredRecovery: true });
+    expect(restored.orcaFinalizedRestored).toEqual([true]);
+
+    const claimed = createHarness();
+    claimed.book.stashSuppressedError('s1', { message: 'eof' });
+    claimed.book.stashOrcaSuppressedTerminal('s1', payload);
+    claimed.book.claimSuppressedErrorForRetry('s1', 'retry-1', 'manual');
+    expect(claimed.book.surfaceSuppressedErrorForRetry('s1', 'retry-1')).toBe(true);
+    expect(claimed.orcaFinalizedRestored).toEqual([true]);
   });
 });
 

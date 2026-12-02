@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { createOverrideSettingsFile } from './override-settings-file.js';
+import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 
 interface Settings {
   providers: Record<string, boolean> | null;
@@ -59,6 +59,9 @@ export function createProviderFastPolicyStore(options: { filePath(): string; sco
       });
       assertCurrent();
     },
+    portableSettings: portableOverrideSettings(store, {
+      filter: (values) => (values.providers && typeof values.providers === 'object' ? values : {}),
+    }),
   };
 }
 
@@ -66,3 +69,6 @@ export const providerFastPolicy = createProviderFastPolicyStore({
   filePath: () => ownerScopedUserDataPath('provider-fast-policy.json'),
   scopeKey: activeOwnerScopeKey,
 });
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const providerFastPolicyPortableSettings = providerFastPolicy.portableSettings;

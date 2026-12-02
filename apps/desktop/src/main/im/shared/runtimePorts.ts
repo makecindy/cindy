@@ -13,6 +13,7 @@ import type { getModelVisibilityOverride } from '../../maker-host/model-visibili
 import type { agentHandoffPending } from '../../maker-ipc/agentHandoffPendingSingleton.js';
 import type { ImDefaultSettings, ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import type { parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
+import type { AutoReviewHistory } from '../../maker-ipc/autoReviewUserIntent.js';
 import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 
 /** Task, presentation and storage ports of the process hosting the IM runtime. */
@@ -35,8 +36,12 @@ export interface ImRuntimePorts {
     | 'getPendingCredentialSwitchTarget' | 'registerPendingCredentialSwitchForSession'
     | 'isSessionInTurn' | 'wakeSessionInputAfterCredentialSwitch'> & {
       acquirePendingAgentSwitchForDirectSend(sessionId: string): Promise<() => void>;
+      startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
+      canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
+      tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
   persistUserMessage: typeof persistence.persistUserMessage;
+  readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;
   resolveImageUrl(url: string): string;

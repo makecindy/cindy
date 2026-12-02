@@ -2,7 +2,7 @@ import { botGroupInputElement, type BotGroupTextInput } from './botGroupTextInpu
 /**
  * 群聊 @ 点名候选：主群输入框与 Thread 回复框共用的一套状态与候选列表。
  *
- * 输入 `@` 弹出候选，第一项固定是「所有人」，上下键移动、Enter / Tab 选中、Esc 收起；
+ * 输入 `@` 弹出分组候选，完整名称唯一匹配时默认高亮该项。上下键移动、Enter / Tab 选中、Esc 收起。
  * 收起只对当次的 `@` 生效。选中候选时记下 botId（绑定到正文里那一个点名，随编辑移动、
  * 删改即忘记），发送时与正文一起交给 resolveBotGroupMentions，同名伙伴靠它区分。
  * 解析规则本身在 botGroupMentions.ts（Desktop 与手机同一套）。
@@ -11,6 +11,7 @@ import { botGroupInputElement, type BotGroupTextInput } from './botGroupTextInpu
  * `onKeyDown`，返回 true 表示候选已经处理了这个键（例如候选打开时的 Enter 是选中而不是发送）。
  */
 import {
+  Fragment,
   useId,
   useLayoutEffect,
   useMemo,
@@ -36,7 +37,6 @@ import type { BotGroupMemberView } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
 import {
   ambiguousBotGroupMentionLabels,
-  filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
   botGroupReplyMention,
@@ -44,16 +44,40 @@ import {
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
 } from './botGroupMentions';
-import { chatGroupMentionRoster, isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  botGroupMentionOptions,
+  type BotGroupMentionOption as MentionOption,
+  chatGroupMentionRoster,
+  isActiveBotGroupMember,
+  sortBotGroupMentionCandidates,
+} from '@cindy/maker-shared/botGroupPresentation';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 
-type MentionOption =
-  | { kind: 'all' | 'allBots'; label: string }
-  | { kind: 'member'; label: string; member: BotGroupMemberView };
+const mentionHintKeys = {
+  all: 'bots.groupChat.mention.allHint',
+  allBots: 'bots.groupChat.mention.allBotsHint',
+  assistant: 'bots.groupChat.mention.groupBuddyTag',
+  buddy: 'bots.groupChat.server.settings.teammateTag',
+  owner: 'bots.groupChat.server.settings.owner',
+  admin: 'bots.groupChat.server.settings.admin',
+} as const;
+
+function optionKey(option: MentionOption): string {
+  return option.kind === 'member' ? `member:${option.member.botId}` : option.kind;
+}
+
+function defaultMentionIndex(options: readonly MentionOption[], query = ''): number {
+  if (!query) return 0;
+  const normalize = (label: string) => label.normalize('NFKC').trim().toLowerCase();
+  const needle = normalize(query);
+  const exact = options.filter(option => normalize(option.label) === needle);
+  return exact.length === 1 ? options.indexOf(exact[0]!) : 0;
+}
 
 export function useBotGroupMentionPicker({
   text,
   onTextChange,
+  assistantEnabled = false,
   initialTracked,
   members,
   conversationKind,
@@ -69,6 +93,7 @@ export function useBotGroupMentionPicker({
   disabled?: boolean;
   /** Every text change from typing or picking goes through here. */
   onTextChange: (value: string) => void;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   members: readonly BotGroupMemberView[];
   textareaRef: RefObject<BotGroupTextInput | null>;
@@ -83,7 +108,7 @@ export function useBotGroupMentionPicker({
   disabledRef.current = disabled;
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
-  const [highlight, setHighlight] = useState(0);
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [dismissedStart, setDismissedStart] = useState<number | null>(null);
   const [tracked, setTracked] = useState<BotGroupTrackedMention[]>(initialTracked ?? []);
   const selectionRef = useRef({ start: 0, end: 0 });
@@ -105,26 +130,26 @@ export function useBotGroupMentionPicker({
   const allBotsLabel = t('bots.groupChat.mention.allBots');
   const allBotLabels = useMemo(() => [allBotsLabel, 'bots'], [allBotsLabel]);
   const resolveLabels = useMemo(() => allLabels ?? [allLabel], [allLabels, allLabel]);
-  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind), [members, conversationKind]);
+  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
   const activeMembers = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(activeMembers), [activeMembers]);
-  const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, activeMembers) : null;
+  const sortedActiveMembers = useMemo(
+    () => sortBotGroupMentionCandidates(activeMembers),
+    [activeMembers],
+  );
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(sortedActiveMembers), [sortedActiveMembers]);
+  const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, sortedActiveMembers) : null;
   const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
     if (queryText === undefined || activeMembers.length === 0) return [];
-    const everyone: MentionOption[] =
-      allowMentionAll && filterBotGroupMentionCandidates(queryText, [{ name: allLabel }]).length > 0
-        ? [{ kind: 'all', label: allLabel }]
-        : [];
-    const people = searchMembers(queryText).map(
-      (member): MentionOption => ({ kind: 'member', label: member.name, member }),
-    );
-    const allBots: MentionOption[] = allowMentionAllBots && filterBotGroupMentionCandidates(queryText, [{ name: allBotsLabel }]).length
-      ? [{ kind: 'allBots', label: allBotsLabel }] : [];
-    return [...everyone, ...allBots, ...people];
+    return botGroupMentionOptions(searchMembers(queryText), queryText, {
+      allBots: allowMentionAllBots ? allBotsLabel : undefined,
+      all: allowMentionAll ? allLabel : undefined,
+    });
   }, [activeMembers.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
   const open = query !== null && options.length > 0 && dismissedStart !== query.start;
-  const activeIndex = Math.min(highlight, Math.max(0, options.length - 1));
+  const defaultIndex = useMemo(() => defaultMentionIndex(options, queryText), [options, queryText]);
+  const selectedIndex = highlightKey === null ? -1 : options.findIndex(option => optionKey(option) === highlightKey);
+  const activeIndex = selectedIndex < 0 ? defaultIndex : selectedIndex;
 
   // Put the caret after a picked name once React has written the new value.
   useLayoutEffect(() => {
@@ -163,7 +188,7 @@ export function useBotGroupMentionPicker({
     onTextChange(next.text);
     selectionRef.current = { start: next.caret, end: next.caret };
     setCaret(next.caret);
-    setHighlight(0);
+    setHighlightKey(null);
     return true;
   };
 
@@ -227,7 +252,7 @@ export function useBotGroupMentionPicker({
     );
     selectionRef.current = { start: nextCaret, end: nextCaret };
     setCaret(nextCaret);
-    setHighlight(0);
+    setHighlightKey(null);
     // A dismissed picker stays closed only for the `@` it was closed on.
     if (findBotGroupMentionQuery(value, nextCaret, activeMembers)?.start !== dismissedStart) setDismissedStart(null);
   };
@@ -238,7 +263,8 @@ export function useBotGroupMentionPicker({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      setHighlight((activeIndex + step + options.length) % options.length);
+      const next = (activeIndex + step + options.length) % options.length;
+      setHighlightKey(optionKey(options[next]!));
       return true;
     }
     if ((event.key === 'Enter' || event.key === 'Tab') &&
@@ -278,6 +304,7 @@ export function useBotGroupMentionPicker({
     selectionRef.current = { start: 0, end: 0 };
     setCaret(0);
     setTracked([]);
+    setHighlightKey(null);
     setDismissedStart(null);
   };
 
@@ -291,40 +318,46 @@ export function useBotGroupMentionPicker({
       // Shared menu panel (DESIGN §4): Board border and menu surface; no shadow, per the
       // zero-shadow Bot surfaces (botDesignContract.test.ts). Capped and scrolling so a big
       // roster stays inside a short window or the narrow thread panel.
-      className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-64 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
+      className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-80 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
     >
       <MenuHighlightLayer />
-      {options.map((option, index) => (
-        <div
-          key={option.kind !== 'member' ? option.kind : option.member.botId}
-          id={`${listboxId}-${index}`}
-          role="option"
-          aria-selected={index === activeIndex}
-          // Keep focus (and the caret) in the textarea while picking.
-          onMouseDown={(event) => event.preventDefault()}
-          onMouseEnter={() => setHighlight(index)}
-          onClick={() => choose(option)}
-          {...menuRowAttrs()}
-          className={cn(COMPOSER_MENU_ROW, 'flex shrink-0 cursor-pointer items-center gap-2.5 px-2.5 py-1.5')}
-        >
-          {option.kind !== 'member' ? (
-            <span
-              aria-hidden
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]"
-            >
-              <Users size={13} />
-            </span>
-          ) : (
-            <BotAvatar bot={option.member} size="xs" className="h-6 w-6 text-12" />
+      {options.map((option, index) => {
+        const hint = option.kind === 'member' ? option.badge : option.kind;
+        const key = optionKey(option);
+        return <Fragment key={key}>
+          {option.dividerBefore && (
+            <hr aria-hidden="true" className="mx-1 my-1.5 shrink-0 border-0 border-t border-[var(--cmd-palette-border)]" />
           )}
-          {withMenuLabels(<span className="min-w-0 flex-1 truncate">{option.label}</span>)}
-          {option.kind !== 'member' ? (
-            <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
-              {t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')}
-            </span>
-          ) : null}
-        </div>
-      ))}
+          <div
+            id={`${listboxId}-${index}`}
+            role="option"
+            aria-selected={index === activeIndex}
+            // Keep focus (and the caret) in the textarea while picking.
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseEnter={() => setHighlightKey(key)}
+            onClick={() => choose(option)}
+            {...menuRowAttrs()}
+            className={cn(COMPOSER_MENU_ROW, 'flex shrink-0 cursor-pointer items-center gap-2.5 px-2.5 py-1.5')}
+          >
+            {option.kind !== 'member' ? (
+              <span
+                aria-hidden
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]"
+              >
+                <Users size={13} />
+              </span>
+            ) : (
+              <BotAvatar bot={option.member} size="xs" className="h-6 w-6 text-12" />
+            )}
+            {withMenuLabels(<span className="min-w-0 flex-1 truncate">{option.label}</span>)}
+            {hint && (
+              <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
+                {t(mentionHintKeys[hint])}
+              </span>
+            )}
+          </div>
+        </Fragment>;
+      })}
     </div>
   ) : null;
 
@@ -345,9 +378,9 @@ export function useBotGroupMentionPicker({
     reset,
     /** Resolve who the text addresses, using the picks; `roster` defaults to the current members. */
     resolve: (value: string, roster: readonly BotGroupMemberView[] = members) =>
-      resolveBotGroupMentions(value, { members: chatGroupMentionRoster(roster, conversationKind), allLabels: resolveLabels, allBotLabels, tracked }),
+      resolveBotGroupMentions(value, { members: chatGroupMentionRoster(roster, conversationKind, assistantEnabled), allLabels: resolveLabels, allBotLabels, tracked }),
     /** Typed names several members share: they name nobody, so sending asks to pick from the list. */
     ambiguous: (value: string, roster: readonly BotGroupMemberView[] = members) =>
-      ambiguousBotGroupMentionLabels(value, { members: chatGroupMentionRoster(roster, conversationKind), allLabels: resolveLabels, allBotLabels, tracked }),
+      ambiguousBotGroupMentionLabels(value, { members: chatGroupMentionRoster(roster, conversationKind, assistantEnabled), allLabels: resolveLabels, allBotLabels, tracked }),
   };
 }
