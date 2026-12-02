@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "Bicara kapan saja",
-      "muted": "Dibisukan — ketuk mikrofon untuk berbicara"
+      "muted": "Dibisukan — ketuk mikrofon untuk berbicara",
+      "tapForMore": "Bicara kapan saja · Ketuk untuk transkrip & pengaturan"
     },
     "actions": {
       "mute": "Bisukan",
@@ -52,7 +53,8 @@
       "openConversation": "Buka percakapan",
       "collapse": "Ciutkan bilah panggilan",
       "expand": "Perluas bilah panggilan",
-      "sendUtterance": "Kirim ucapan sekarang"
+      "sendUtterance": "Kirim ucapan sekarang",
+      "more": "Lainnya"
     },
     "notice": {
       "reconnecting": "Koneksi suara terputus — menghubungkan ulang ({{attempt}}/{{max}})…",

@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "바로 말씀하세요",
-      "muted": "음소거됨 — 마이크를 눌러 말하기"
+      "muted": "음소거됨 — 마이크를 눌러 말하기",
+      "tapForMore": "바로 말씀하세요 · 탭하여 기록 및 설정 보기"
     },
     "actions": {
       "mute": "음소거",
@@ -52,7 +53,8 @@
       "openConversation": "대화로 이동",
       "collapse": "통화 바 접기",
       "expand": "통화 바 펼치기",
-      "sendUtterance": "지금 전송"
+      "sendUtterance": "지금 전송",
+      "more": "더보기"
     },
     "notice": {
       "reconnecting": "음성 연결이 끊어졌습니다. 자동 재연결 중({{attempt}}/{{max}})…",

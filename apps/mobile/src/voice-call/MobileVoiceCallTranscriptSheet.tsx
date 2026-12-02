@@ -150,17 +150,11 @@ function MobileVoiceCallTranscriptSheetContent({
                 <Text style={styles.metaText}>{formatVoiceRecordingTime(elapsedSeconds)}</Text>
               ) : null}
               {modelLabel ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('message.voiceCall.settings.open')}
-                  onPress={openVoiceSettings}
-                  style={({ pressed }) => [styles.modelPill, pressed && styles.pressed]}
-                  testID="voiceCall.modelPill"
-                >
+                <View style={styles.modelPill} testID="voiceCall.modelPill">
                   <Text style={styles.modelPillText} numberOfLines={1}>
                     {modelLabel}
                   </Text>
-                </Pressable>
+                </View>
               ) : null}
             </View>
           </View>
@@ -169,14 +163,17 @@ function MobileVoiceCallTranscriptSheetContent({
             accessibilityLabel={t('message.voiceCall.settings.open')}
             hitSlop={spacing.sm}
             onPress={openVoiceSettings}
-            style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
             testID="voiceCall.openSettings"
           >
             <SlidersHorizontal
               size={iconSize.sm}
               strokeWidth={iconStroke.regular}
-              color={colors.textSecondary}
+              color={colors.textPrimary}
             />
+            <Text style={styles.settingsButtonLabel} numberOfLines={1}>
+              {t('settings.title')}
+            </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -414,6 +411,20 @@ const makeStyles = (colors: ThemeColors) =>
     modelPillText: {
       ...textStyles.caption,
       color: colors.textSecondary,
+    },
+    settingsButton: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      flexDirection: 'row',
+      gap: spacing.xs,
+      height: 36,
+      paddingHorizontal: spacing.md,
+    },
+    settingsButtonLabel: {
+      ...textStyles.footnote,
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
     },
     closeButton: {
       alignItems: 'center',

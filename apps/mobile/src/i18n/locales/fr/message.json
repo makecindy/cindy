@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "Parlez à tout moment",
-      "muted": "Micro coupé — appuyez sur le micro pour parler"
+      "muted": "Micro coupé — appuyez sur le micro pour parler",
+      "tapForMore": "Parlez librement · Touchez pour l'historique et les réglages"
     },
     "actions": {
       "mute": "Couper le micro",
@@ -52,7 +53,8 @@
       "openConversation": "Ouvrir la conversation",
       "collapse": "Réduire la barre d’appel",
       "expand": "Développer la barre d’appel",
-      "sendUtterance": "Envoyer maintenant"
+      "sendUtterance": "Envoyer maintenant",
+      "more": "Plus"
     },
     "notice": {
       "reconnecting": "Connexion vocale perdue — reconnexion ({{attempt}}/{{max}})…",

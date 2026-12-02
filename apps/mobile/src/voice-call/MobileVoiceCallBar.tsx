@@ -10,8 +10,9 @@ import {
 } from 'react-native';
 import {
   ArrowUp,
+  ArrowUpRight,
+  ChevronUp,
   CircleAlert,
-  FileText,
   Hand,
   Maximize2,
   Mic,
@@ -45,6 +46,7 @@ import {
   mobileVoiceCallStore,
   useMobileVoiceCallState,
 } from './mobileVoiceCallStore';
+import { resolveMobileVoicePreviewLine } from './mobileVoicePreview';
 
 const BAR_WEIGHTS = [0.45, 0.78, 1.0, 0.72, 0.42] as const;
 const BAR_MIN_HEIGHT = 4;
@@ -148,22 +150,6 @@ function resolvePhaseLabelKey(snapshot: MobileVoiceCallSnapshot): string {
   }
 }
 
-function resolvePreviewLine(
-  snapshot: MobileVoiceCallSnapshot,
-  fallbackHint: string,
-): string {
-  const live = snapshot.transcript.trim();
-  if (live) return live;
-  const turns = snapshot.callRecord?.turns;
-  if (turns && turns.length > 0) {
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      const text = turns[i]?.text?.trim();
-      if (text) return text;
-    }
-  }
-  return fallbackHint;
-}
-
 function VoiceLevelBars({
   phase,
   level,
@@ -263,7 +249,7 @@ export function MobileVoiceCallPill({
   onExpand: () => void;
   panHandlers?: GestureResponderHandlers;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { target, snapshot, startedAtMs } = useMobileVoiceCallState();
@@ -321,7 +307,7 @@ export function MobileVoiceCallBar({
   showGrabber = true,
   dragPanHandlers,
 }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { target, snapshot, startedAtMs } = useMobileVoiceCallState();
@@ -361,12 +347,18 @@ export function MobileVoiceCallBar({
     snapshot.speakerFiltered && !showErrorBanner && !showPausedBanner && !showReconnectBanner && !showFarewellBanner;
 
   const statusLabel = t(resolvePhaseLabelKey(snapshot));
-  const previewText = resolvePreviewLine(
-    snapshot,
-    snapshot.muted
+  const isOrdinarySession = target.kind === 'session' || !target.botId;
+  const assistantLabel = isOrdinarySession ? 'Cindy' : target.botName;
+  const preview = resolveMobileVoicePreviewLine({
+    transcript: snapshot.transcript,
+    callRecord: snapshot.callRecord,
+    youLabel: t('message.voiceCall.you'),
+    assistantLabel,
+    fallbackHint: snapshot.muted
       ? t('message.voiceCall.hint.muted')
-      : t('message.voiceCall.hint.speakNow'),
-  );
+      : t('message.voiceCall.hint.tapForMore'),
+    locale: i18n.resolvedLanguage ?? i18n.language,
+  });
   const durationLabel = startedAtMs ? formatVoiceRecordingTime(durationSeconds) : '';
 
   const handlePrimaryPress = () => {
@@ -376,10 +368,6 @@ export function MobileVoiceCallBar({
       mobileVoiceCallStore.toggleTranscript();
     }
   };
-
-  // In floating mode, keep right actions to max 3 circular buttons (+ ghost collapse) so narrow
-  // 375pt phones never clip the title: swap Transcript for Interrupt while speaking/preparing.
-  const showTranscriptAction = !isFloating || !canInterrupt;
 
   return (
     <View
@@ -537,9 +525,29 @@ export function MobileVoiceCallBar({
                 {durationLabel ? (
                   <Text style={styles.durationLabel}>{durationLabel}</Text>
                 ) : null}
+                <View style={styles.cueContainer} accessible={false}>
+                  {isFloating ? (
+                    <ArrowUpRight
+                      size={iconSize.xs}
+                      strokeWidth={iconStroke.regular}
+                      color={colors.textTertiary}
+                    />
+                  ) : (
+                    <>
+                      <Text style={styles.cueLabel} numberOfLines={1}>
+                        {t('message.voiceCall.actions.more')}
+                      </Text>
+                      <ChevronUp
+                        size={iconSize.xs}
+                        strokeWidth={iconStroke.regular}
+                        color={colors.textTertiary}
+                      />
+                    </>
+                  )}
+                </View>
               </View>
               <Text style={styles.previewLabel} numberOfLines={1} ellipsizeMode="tail">
-                {isFloating ? statusLabel : previewText}
+                {isFloating ? (preview.hasSpeech ? preview.text : statusLabel) : preview.text}
               </Text>
             </View>
           </Pressable>
@@ -564,9 +572,7 @@ export function MobileVoiceCallBar({
                   color={colors.ctaText}
                 />
               </Pressable>
-            ) : null}
-
-            {canInterrupt ? (
+            ) : canInterrupt ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('message.voiceCall.actions.interrupt')}
@@ -614,23 +620,6 @@ export function MobileVoiceCallBar({
                     color={colors.textPrimary}
                   />
                 )}
-              </Pressable>
-            ) : null}
-
-            {showTranscriptAction ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('message.voiceCall.actions.showTranscript')}
-                hitSlop={spacing.xs}
-                onPress={() => mobileVoiceCallStore.toggleTranscript()}
-                style={({ pressed }) => [buttonStyle, pressed && styles.iconButtonPressed]}
-                testID="voiceCall.transcriptButton"
-              >
-                <FileText
-                  size={actionIconSize}
-                  strokeWidth={iconStroke.regular}
-                  color={colors.textSecondary}
-                />
               </Pressable>
             ) : null}
 
@@ -834,9 +823,9 @@ const makeStyles = (colors: ThemeColors) =>
       minWidth: 0,
     },
     titleLine: {
-      alignItems: 'baseline',
+      alignItems: 'center',
       flexDirection: 'row',
-      gap: spacing.sm,
+      gap: spacing.xs,
     },
     primaryLabel: {
       ...textStyles.bodySmall,
@@ -848,6 +837,16 @@ const makeStyles = (colors: ThemeColors) =>
       ...textStyles.caption,
       color: colors.textTertiary,
       fontVariant: ['tabular-nums'],
+    },
+    cueContainer: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: 2,
+      marginLeft: 'auto',
+    },
+    cueLabel: {
+      ...textStyles.caption,
+      color: colors.textTertiary,
     },
     previewLabel: {
       ...textStyles.footnote,

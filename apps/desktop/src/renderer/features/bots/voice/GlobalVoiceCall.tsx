@@ -9,6 +9,7 @@ import type {
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import {
   sectionCollapseDurationMs,
@@ -39,7 +40,7 @@ const LEVEL_PUBLISH_INTERVAL_MS = 100;
 const isOrdinarySessionCall = (bot: VoiceCallBot) => bot.kind === 'session' || !bot.id;
 const conversationPath = (bot: VoiceCallBot, sessionId: string) =>
   isOrdinarySessionCall(bot)
-    ? `/session/${encodeURIComponent(sessionId)}`
+    ? standardSessionRoute(sessionId)
     : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`;
 const settingsPath = (bot: VoiceCallBot, sessionId: string) =>
   isOrdinarySessionCall(bot)

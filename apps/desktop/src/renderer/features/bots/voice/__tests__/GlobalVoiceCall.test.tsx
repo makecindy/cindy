@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -181,7 +181,11 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(
     document.querySelector('.companion-voice-floating-slot .companion-voice-toolbar'),
   ).toBeTruthy();
+  // Open-conversation and settings stay tucked inside the expanded disclosure so the collapsed bar stays minimal.
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   expect(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.hideDetails' }));
 
   fireEvent.click(screen.getByText('go-a'));
   await act(async () => {});
@@ -466,4 +470,36 @@ it('highlights reconnecting and disconnected error states with distinct status, 
     type: 'resume',
     sessionId: 'a',
   });
+});
+
+it('navigates ordinary floating calls back to /cc-agent/:sessionId and system voice settings', async () => {
+  function LocationEcho() {
+    const location = useLocation();
+    return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <LocationEcho />
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+    </MemoryRouter>,
+  );
+  await act(async () => {
+    await sendVoiceCallCommand({
+      type: 'start',
+      sessionId: 'task-42',
+      bot: { id: '', name: 'Fix voice bar', kind: 'session' },
+    });
+  });
+  await act(async () => {});
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' }));
+  expect(screen.getByTestId('location').textContent).toBe('/cc-agent/task-42');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
+  expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

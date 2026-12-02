@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "直接开口说话即可",
-      "muted": "已静音，点击麦克风恢复发言"
+      "muted": "已静音，点击麦克风恢复发言",
+      "tapForMore": "直接开口说话 · 点此查看记录与设置"
     },
     "actions": {
       "mute": "静音",
@@ -52,7 +53,8 @@
       "openConversation": "回到对话",
       "collapse": "收起为悬浮球",
       "expand": "展开通话条",
-      "sendUtterance": "立即发送这句话"
+      "sendUtterance": "立即发送这句话",
+      "more": "更多"
     },
     "notice": {
       "reconnecting": "语音连接已断开，正在自动重连（{{attempt}}/{{max}}）…",

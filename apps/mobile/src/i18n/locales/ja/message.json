@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "そのまま話しかけてください",
-      "muted": "ミュート中 — マイクをタップして解除"
+      "muted": "ミュート中 — マイクをタップして解除",
+      "tapForMore": "話しかけて開始 · タップで記録と設定"
     },
     "actions": {
       "mute": "ミュート",
@@ -52,7 +53,8 @@
       "openConversation": "会話を開く",
       "collapse": "通話バーを折りたたむ",
       "expand": "通話バーを展開",
-      "sendUtterance": "今すぐ送信"
+      "sendUtterance": "今すぐ送信",
+      "more": "詳細"
     },
     "notice": {
       "reconnecting": "音声接続が切断されました。自動再接続中（{{attempt}}/{{max}}）…",

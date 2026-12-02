@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "直接開口說話即可",
-      "muted": "已靜音，點按麥克風恢復發言"
+      "muted": "已靜音，點按麥克風恢復發言",
+      "tapForMore": "直接開口說話 · 點此查看記錄與設定"
     },
     "actions": {
       "mute": "靜音",
@@ -52,7 +53,8 @@
       "openConversation": "回到對話",
       "collapse": "收合為懸浮膠囊",
       "expand": "展開通話列",
-      "sendUtterance": "立即傳送這句話"
+      "sendUtterance": "立即傳送這句話",
+      "more": "更多"
     },
     "notice": {
       "reconnecting": "語音連線已中斷，正在自動重連（{{attempt}}/{{max}}）…",

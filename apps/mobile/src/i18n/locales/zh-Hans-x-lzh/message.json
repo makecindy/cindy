@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "直言即可",
-      "muted": "已静音，复击麦标以言"
+      "muted": "已静音，复击麦标以言",
+      "tapForMore": "径启口言 · 点此览录并调设"
     },
     "actions": {
       "mute": "静音",
@@ -52,7 +53,8 @@
       "openConversation": "归对谈",
       "collapse": "收为浮丸",
       "expand": "展通话条",
-      "sendUtterance": "即遣此言"
+      "sendUtterance": "即遣此言",
+      "more": "详"
     },
     "notice": {
       "reconnecting": "声路忽绝，方自动重连（{{attempt}}/{{max}}）…",

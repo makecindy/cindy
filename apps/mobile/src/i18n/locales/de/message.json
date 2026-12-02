@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "Einfach lossprechen",
-      "muted": "Stumm – zum Sprechen Mikrofon antippen"
+      "muted": "Stumm – zum Sprechen Mikrofon antippen",
+      "tapForMore": "Einfach sprechen · Tippen für Verlauf & Einstellungen"
     },
     "actions": {
       "mute": "Stumm",
@@ -52,7 +53,8 @@
       "openConversation": "Unterhaltung öffnen",
       "collapse": "Anrufleiste einklappen",
       "expand": "Anrufleiste ausklappen",
-      "sendUtterance": "Aussage jetzt senden"
+      "sendUtterance": "Aussage jetzt senden",
+      "more": "Mehr"
     },
     "notice": {
       "reconnecting": "Sprachverbindung unterbrochen – automatische Wiederverbindung ({{attempt}}/{{max}})…",

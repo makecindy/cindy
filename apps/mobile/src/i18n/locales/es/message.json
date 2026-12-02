@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "Habla cuando quieras",
-      "muted": "Silenciado: toca el micrófono para hablar"
+      "muted": "Silenciado: toca el micrófono para hablar",
+      "tapForMore": "Habla cuando quieras · Toca para ver registro y ajustes"
     },
     "actions": {
       "mute": "Silenciar",
@@ -52,7 +53,8 @@
       "openConversation": "Abrir conversación",
       "collapse": "Contraer barra de llamada",
       "expand": "Expandir barra de llamada",
-      "sendUtterance": "Enviar frase ahora"
+      "sendUtterance": "Enviar frase ahora",
+      "more": "Más"
     },
     "notice": {
       "reconnecting": "Se perdió la conexión de voz. Reconectando ({{attempt}}/{{max}})…",

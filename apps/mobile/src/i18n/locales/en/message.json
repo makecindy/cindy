@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "Speak anytime",
-      "muted": "Muted — tap mic to speak"
+      "muted": "Muted — tap mic to speak",
+      "tapForMore": "Speak anytime · Tap for transcript & settings"
     },
     "actions": {
       "mute": "Mute",
@@ -52,7 +53,8 @@
       "openConversation": "Open conversation",
       "collapse": "Collapse call bar",
       "expand": "Expand call bar",
-      "sendUtterance": "Send utterance now"
+      "sendUtterance": "Send utterance now",
+      "more": "More"
     },
     "notice": {
       "reconnecting": "Voice connection dropped — reconnecting ({{attempt}}/{{max}})…",
