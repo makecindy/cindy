@@ -1,10 +1,13 @@
 import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
 import type { HostToolCaller, HostToolRuntime } from '@cindy/mcps';
 import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghost.js';
-import { ghostInstallApprovalToken } from '../../shared/ghost.js';
+import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
+import { getToolResultRetention, type RetainedPayloadPoint, type ToolResultRetention } from './toolResultRetention.js';
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
+import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
 
 export interface PluginHostToolPorts {
   getGhost(id: string): InstalledGhost | null;
@@ -13,21 +16,114 @@ export interface PluginHostToolPorts {
   /** A headless host may lack the service entirely rather than be starting it. */
   unavailableRuntimeError?: { errorCode: string; message: string };
   recordCall?(pluginId: string, server: string, tool: string): void;
+  /** Oversized payloads in Host custody; defaults to the process-local store. */
+  retainedToolResults?(): ToolResultRetention;
+  /** Check whether `pluginId` is still selected for `point` on `sessionId`; defaults to task runtime settings. */
+  isControlPointSelected?(sessionId: string, point: RetainedPayloadPoint, pluginId: string): boolean;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
 const SERVICE_GROUPS: Readonly<Record<string, GhostHostToolGroup>> = {
   cindy_browser: 'browser', cindy_computer: 'computer', cindy_ssh: 'ssh', cindy_docs: 'docs',
 };
+const LIFECYCLE_SERVER = 'lifecycle';
+const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
+
+/**
+ * Paged readback of an oversized control-point payload (`did-tool-result` or
+ * `will-model-request`) held in Host custody.
+ *
+ * Authorization requires all three:
+ * 1. The plugin holds an active install approval for the producing control point;
+ * 2. The retained entry belongs to the current account owner scope;
+ * 3. The task currently has this plugin selected for that control point.
+ *
+ * Unknown, evicted, cross-owner, or out-of-range handles return an empty page with
+ * `nextOffset: null` without leaking handle existence across accounts.
+ */
+function readRetainedOriginal(
+  pluginId: string,
+  ghost: InstalledGhost,
+  tool: string,
+  args: Record<string, unknown>,
+  ports: PluginHostToolPorts,
+) {
+  if (tool !== 'original') return fail('UNKNOWN_TOOL');
+  const canReadToolResult = ghostControlPointActive(ghost, 'did-tool-result');
+  const canReadModelRequest = ghostControlPointActive(ghost, 'will-model-request');
+  if (!canReadToolResult && !canReadModelRequest) return fail('PERMISSION_DENIED');
+  const { token, offset, limit } = args;
+  if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
+  const store = ports.retainedToolResults?.() ?? getToolResultRetention();
+  const meta = store.meta(token);
+  const currentOwnerId = activeOwnerScopeKey();
+  if (meta) {
+    if (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId) {
+      return { isError: false, content: [{ type: 'text' as const,
+        text: JSON.stringify({ ok: true, text: '', nextOffset: null, chars: 0 }) }] };
+    }
+    const point: RetainedPayloadPoint = meta.point ?? 'did-tool-result';
+    if (!ghostControlPointActive(ghost, point)) return fail('PERMISSION_DENIED');
+    const isSelected = ports.isControlPointSelected
+      ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
+        (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
+    if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
+  }
+  const page = store.read(
+    token,
+    typeof offset === 'number' ? offset : undefined,
+    typeof limit === 'number' ? limit : undefined,
+    meta?.ownerId !== undefined ? currentOwnerId : undefined,
+  );
+  return { isError: false, content: [{ type: 'text' as const,
+    text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
+}
+
+const MAX_HOST_TOOL_CALL_ID_LEN = 128;
+
+/**
+ * Resolve the host-verified session ID(s) that may be exempted from abort when a
+ * plugin invokes `cindy_scheduler:schedule_delete` / `schedule_pause`.
+ *
+ * - When `callId` is present on the request, bind strictly to that single live
+ *   in-flight tool call for `pluginId` (no fallback if unknown/settled/foreign).
+ * - When `callId` is omitted (existing installed plugins such as `xd-feishu` and
+ *   `cindy-github`), refuse exemption during a fresh host-observed panel gesture
+ *   and exclude any session currently executing a manual `card-action`.
+ */
+export function resolvePendingGhostCallSessionIds(
+  pluginId: string,
+  callId: string | undefined,
+  ports: {
+    pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
+    pendingCallSessionIdsFor(ghostId: string): readonly string[];
+    hasActiveUserGesture?(ghostId: string): boolean;
+    isSessionCardActionBusy?(sessionId: string): boolean;
+  },
+): string[] {
+  if (callId !== undefined) {
+    const sessionId = ports.pendingCallSessionIdFor(pluginId, callId);
+    return sessionId ? [sessionId] : [];
+  }
+  if (ports.hasActiveUserGesture?.(pluginId)) return [];
+  return ports.pendingCallSessionIdsFor(pluginId).filter(
+    (sessionId) => !ports.isSessionCardActionBusy?.(sessionId),
+  );
+}
 
 /** Both logic pages and Node workers enter here with a Host-verified installation identity. */
 export async function handlePluginHostToolRequest(id: string, payload: unknown, pageCurrent: () => boolean, ports: PluginHostToolPorts) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('INVALID_PARAMS');
   const raw = payload as Partial<GhostPipeHostToolRequest>;
-  if (raw.type !== 'host-tool-request' || typeof raw.server !== 'string' || typeof raw.tool !== 'string' || !/^[a-z][a-z0-9_:-]{0,127}$/.test(raw.tool) ||
-    !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)) return fail('INVALID_PARAMS');
+  // One shape only: host.call('lifecycle', 'original', { token, offset, limit }).
+  const lifecycleCall = raw.server === LIFECYCLE_SERVER;
+  if (raw.type !== 'host-tool-request' || typeof raw.server !== 'string' || typeof raw.tool !== 'string'
+    || (!lifecycleCall && !TOOL_NAME_PATTERN.test(raw.tool))
+    || !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)
+    || (raw.callId !== undefined && (typeof raw.callId !== 'string' || raw.callId.length === 0 || raw.callId.length > MAX_HOST_TOOL_CALL_ID_LEN))) return fail('INVALID_PARAMS');
+  const callId = raw.callId;
   // Plugin management, owner input, app updates and feedback are outside this entry.
-  if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
+  if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
   const server = raw.server, tool = raw.tool;
   let args: Record<string, unknown>;
   try { args = JSON.parse(JSON.stringify(raw.args)); } catch { return fail('INVALID_PARAMS'); }
@@ -44,6 +140,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   };
   const current = () => pageCurrent() && installationCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
+  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports);
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };
@@ -61,7 +158,11 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       if (!installationCurrent() || !hasPluginHostToolGroupApproval(ports.getGhost(id), group))
         throw new Error('PERMISSION_DENIED');
     };
-    const result = await runPluginHostToolCall({ caller, server, tool: definition.name, argsJson, assertCurrent, assertDeliveryCurrent }, () => runtime.call(definition.name, args));
+    const result = await runPluginHostToolCall({
+      caller, server, tool: definition.name, argsJson,
+      ...(callId !== undefined ? { callId } : {}),
+      assertCurrent, assertDeliveryCurrent,
+    }, () => runtime.call(definition.name, args));
     closeStarted = true;
     await runtime.close();
     // Cleanup is an async boundary too; old-owner data must not escape it.

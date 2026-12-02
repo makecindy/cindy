@@ -339,10 +339,19 @@ export interface AutoReviewRequest {
   precedingBlockedActions?: readonly ReviewableAction[];
   /** The agent's own public words (no thinking, no tool output); untrusted, never consent. */
   agentContext?: AutoReviewAgentContext;
+  /** The parent runtime is reviewing a child's operation, outside its own lookup scope. */
+  subagentCall?: true;
   /** Host-verified requester authority, separate from model-visible/quoted text. */
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
+  };
+  /** Facts from the current input's exact Orca catalog lookups, never consent. */
+  verifiedOrcaWorkerRoute?: {
+    executionDeviceConfirmed: true;
+    modelSourceConfirmed: true;
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
+    revision: string;
   };
   /** Host-resolved plugin delegation, distinct from user-authored intent. */
   delegatedTask?: {
@@ -814,6 +823,22 @@ export function createAutoReviewAgentTextTracker() {
       return Object.keys(context).length ? context : undefined;
     },
   };
+}
+
+/**
+ * Two auto-review authority snapshots share the same principal when both are the
+ * owner (desktop default `undefined` or explicit `requesterAuthority: 'owner'`),
+ * or when their serialized authority matches verbatim. Guests and unknown senders
+ * stay strictly isolated from owner intent.
+ */
+export function sameAutoReviewAuthority(
+  previous: AutoReviewRequest['authorizationContext'] | null | undefined,
+  next: AutoReviewRequest['authorizationContext'] | null | undefined,
+): boolean {
+  const prevRole = previous?.requesterAuthority ?? 'owner';
+  const nextRole = next?.requesterAuthority ?? 'owner';
+  if (prevRole === 'owner' && nextRole === 'owner') return true;
+  return JSON.stringify(previous ?? null) === JSON.stringify(next ?? null);
 }
 
 /** Keep actual denied actions across one user follow-up, without assistant explanations or grants. */

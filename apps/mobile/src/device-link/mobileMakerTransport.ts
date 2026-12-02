@@ -46,6 +46,7 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
   isSharedTaskPeer,
   readDeviceFile,
   FILE_PEER_MAX_BYTES,
@@ -523,16 +524,20 @@ export interface MobileMakerTransport {
   listModelGroups(): Promise<unknown | null>;
   /** 请被控电脑按它的模式选来源；返回那台的选路结果(按不可信数据解析)。 */
   resolveModelGroup(request: {
+    existingSession?: true;
     selection: { type: 'route'; id: string };
-    context?: { hasImages?: boolean; effort?: string; fastMode?: boolean | 'ultrafast' };
+    context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' };
     location?: { agentDeviceId: string | null; sshHostId?: string };
   }): Promise<unknown>;
   commitModelGroupDecision(decisionId: string): Promise<void>;
   bindModelGroupSession(request: {
     sessionId: string;
     selection: { type: 'route'; id: string };
-    route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
-  }): Promise<void>;
+    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    deferSelection?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+  }): Promise<unknown>;
   /** 解除该任务的智能路由持续托管绑定(保留当前模型)；旧电脑没有该 channel 时返回 { unbound: false }。 */
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
   /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
@@ -630,7 +635,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     model: string,
     providerId?: string,
-    selection?: { effort: string | null; fastMode: boolean | 'ultrafast' },
+    selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
   ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
   /**
    * 登记跨 Agent 切换意图；真正切换在下一条消息发送时由 desktop main 执行。
@@ -651,7 +656,7 @@ export interface MobileMakerTransport {
   getSessionAgentSwitchIntent(
     sessionId: string,
   ): Promise<MobileSessionAgentSwitchIntent | null>;
-  setEffort(sessionId: string, effort: string): Promise<void>;
+  setEffort(sessionId: string, effort: string, options?: { taskChoice?: true }): Promise<void>;
   setPermissionMode(sessionId: string, mode: string): Promise<void>;
   /** 计划模式一级开关(#494 新协议,capabilities.planMode.supported 时可用);
    *  被控端武装 live 会话并持久化 planModeEnabled,一次性消耗后经 sessions:patched 回流。 */
@@ -797,6 +802,8 @@ export interface MobileMakerTransport {
     sourceSessionId: string,
     messageClientId: string,
   ): Promise<RemoteSession>;
+  getForkCapabilities(): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }>;
+  requestFork(request: import('@cindy/maker-shared/fork-request').ForkRequest): Promise<import('@cindy/maker-shared/fork-request').ForkReceipt<RemoteSession>>;
   forkStripEncrypted(sourceSessionId: string): Promise<RemoteSession>;
   rewindPreview(
     sessionId: string,
@@ -837,6 +844,7 @@ export interface MobileMakerTransport {
      */
     getWorkerRoles(): Promise<unknown>;
     applyWorkerRoles(mutation: OrcaWorkerRolesMutation): Promise<unknown>;
+    workerPermissionPreference(request?: { kind: 'reset'; confirmedFullAccess: boolean }): Promise<unknown>;
   };
   /**
    * 会话未读已读回执:手机端真实展示会话内容后,清掉被控端该会话的未读态
@@ -867,7 +875,10 @@ export interface MobileMakerTransport {
   };
   schedule: {
     listSidebarIndexRuns?(): Promise<{ runs?: unknown[] }>;
-    list(filter?: ScheduleListFilter): Promise<RemoteSchedule[]>;
+    list(
+      filter?: ScheduleListFilter,
+      options?: { sessionBindings?: boolean; summaryOnly?: boolean },
+    ): Promise<RemoteSchedule[]>;
     get(id: string): Promise<RemoteSchedule>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
@@ -925,6 +936,7 @@ export interface MobileMakerTransport {
     /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
     remove(sessionId: string, clientId: string): Promise<InputProjection>;
+    mutateUnsent(sessionId: string, mutation: UnsentInputMutation): Promise<InputProjection>;
     updateText(
       sessionId: string,
       clientId: string,
@@ -1028,7 +1040,7 @@ export interface MobileOrcaEnableOptions {
   delegateTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
   /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
@@ -1051,7 +1063,7 @@ export interface MobileOrcaCreateWorkerInput {
   effort?: string;
   fast?: boolean | 'ultrafast';
   providerId?: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
@@ -1300,7 +1312,7 @@ export function createMobileMakerTransport({
         }),
     resolveModelGroup: (request) => call<unknown>("model-groups:resolve", [request]),
     commitModelGroupDecision: async (decisionId) => { await call("model-groups:commit", [decisionId]); },
-    bindModelGroupSession: async (request) => { await call("model-groups:bind-session", [request]); },
+    bindModelGroupSession: (request) => call<unknown>("model-groups:bind-session", [request]),
     unbindModelGroupSession: (sessionId) =>
       call<{ unbound: boolean }>("model-groups:unbind-session", [{ sessionId }])
         .catch((error: unknown) => {
@@ -1431,8 +1443,8 @@ export function createMobileMakerTransport({
       ),
     getSessionAgentSwitchIntent: (sessionId) =>
       call("maker:get-session-agent-switch-intent", [sessionId]),
-    setEffort: (sessionId, effort) =>
-      call("maker:set-effort", [sessionId, effort]),
+    setEffort: (sessionId, effort, options) =>
+      call("maker:set-effort", options?.taskChoice ? [sessionId, effort, { taskChoice: true }] : [sessionId, effort]),
     setPermissionMode: (sessionId, mode) =>
       call("maker:set-permission-mode", [sessionId, mode]),
     setPlanMode: (sessionId, enabled) =>
@@ -1560,6 +1572,8 @@ export function createMobileMakerTransport({
       call("maker:get-context-usage", [sessionId, createOpts]),
     fork: (sourceSessionId, messageClientId) =>
       call("maker:fork", [sourceSessionId, messageClientId]),
+    getForkCapabilities: () => call('maker:fork', [{ action: 'capabilities' }]),
+    requestFork: (request) => call('maker:fork', [request]),
     forkStripEncrypted: (sourceSessionId) =>
       call("maker:fork-strip-encrypted", [sourceSessionId]),
     rewindPreview: (sessionId, clientId) =>
@@ -1593,6 +1607,7 @@ export function createMobileMakerTransport({
       getCollaborationSettings: () => call("maker:collaboration-settings:get"),
       getWorkerRoles: () => call(ORCA_WORKER_ROLES_GET),
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
+      workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),
     },
     clearSessionAttention: (sessionId, intent) =>
       call("notification:clear-session-attention", [sessionId, intent]),
@@ -1608,7 +1623,11 @@ export function createMobileMakerTransport({
     schedule: {
       listSidebarIndexRuns: () =>
         call("maker:schedule:list-sidebar-index-runs"),
-      list: (filter) => call("maker:schedule:list", filter ? [filter] : []),
+      list: (filter, options) =>
+        call(
+          "maker:schedule:list",
+          options ? [filter ?? null, options] : filter ? [filter] : [],
+        ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) =>
@@ -1663,6 +1682,8 @@ export function createMobileMakerTransport({
         call("maker:input:cancel-usage-limit-wait", [sessionId]),
       remove: (sessionId, clientId) =>
         call("maker:input:remove", [sessionId, clientId]),
+      mutateUnsent: (sessionId, unsentInput) =>
+        call("maker:input:remove", [sessionId, null, { unsentInput }]),
       updateText: async (
         sessionId,
         clientId,
@@ -1784,3 +1805,4 @@ export function createMobileMakerTransport({
     },
   };
 }
+import type { UnsentInputMutation } from '@cindy/device-link';

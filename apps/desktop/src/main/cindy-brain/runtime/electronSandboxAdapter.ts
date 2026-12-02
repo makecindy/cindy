@@ -464,12 +464,16 @@ function loopbackEmbedRequestAllowed(details: LoopbackEmbedRequestDetails, selfP
   const target = ghostLoopbackOrigin(details.url);
   if (!target) return false;
   if (details.resourceType === 'mainFrame') return false;
-  if (details.resourceType === 'subFrame') {
-    const parent = details.frame?.parent?.url ?? details.referrer ?? '';
-    return parent.startsWith(selfPrefix) || ghostLoopbackOrigin(parent) === target;
+  const isSubFrame = details.resourceType === 'subFrame';
+  let frameUrl: string | undefined;
+  try {
+    frameUrl = isSubFrame ? details.frame?.parent?.url : details.frame?.url;
+  } catch {
+    // Electron can dispose the frame before its native getters are read.
+    return false;
   }
-  const from = details.frame?.url ?? details.referrer;
-  return ghostLoopbackOrigin(from) === target;
+  const source = frameUrl ?? details.referrer ?? '';
+  return (isSubFrame && source.startsWith(selfPrefix)) || ghostLoopbackOrigin(source) === target;
 }
 
 function createGhostProtocolTargetGuard(

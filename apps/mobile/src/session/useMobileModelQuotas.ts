@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { GhostHarnessUsage } from "@cindy/plugin-protocol";
 import type { ProviderView } from "@cindy/model-providers/registry";
@@ -31,6 +31,8 @@ import {
   useDeviceLink,
   subscribeRemoteSubscriptionAccountsChanged,
 } from "@/device-link/DeviceLinkContext";
+import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
+import type { BalancePool } from "./mobileMixedBalance";
 import {
   mobileQuotaSource,
   mobileWeeklyQuota,
@@ -43,6 +45,8 @@ type QuotaValue = {
   raw: unknown;
   accountIdentity?: string | null;
   members?: QuotaValue[];
+  /** The whole account pool of this provider as read (paused accounts included): mixed balances average over it. */
+  pool?: BalancePool;
 };
 type QuotaValues = Record<string, QuotaValue>;
 type PickerPool = {
@@ -58,9 +62,35 @@ type PickerPool = {
     limit: number;
     identity?: string;
     plan?: string;
+    /** Host-verified login digest; the same login listed twice counts once. Older hosts omit it. */
+    accountKey?: string;
     usage?: { claude?: unknown; codex?: { buckets: Record<string, unknown> } };
   }[];
 };
+
+/**
+ * What mixed balances need of one provider's accounts (mobileMixedBalance.ts): a pool read keeps every
+ * account; a single-account read (no pool on that computer) counts as a pool of one.
+ */
+function balancePoolOfValue(value: QuotaValue | undefined, now: number): BalancePool | undefined {
+  if (!value) return undefined;
+  if (value.pool) return value.pool;
+  if (value.raw === null || value.raw === undefined) return undefined;
+  const identity = value.accountIdentity?.trim() || undefined;
+  if (value.source === "claude")
+    return { accounts: [{ identity, usage: { claude: value.raw as NonNullable<BalanceAccountUsage["claude"]> } }] };
+  if (value.source === "codex") {
+    const data = value.raw as MobileCodexRateLimitsResult;
+    if (!data.rateLimits) return undefined;
+    const buckets = (data.rateLimitsByLimitId ?? {
+      [data.rateLimits.limitId ?? "codex"]: data.rateLimits,
+    }) as NonNullable<BalanceAccountUsage["codex"]>["buckets"];
+    return { accounts: [{ identity, usage: { codex: { buckets } } }] };
+  }
+  // xAI reports one weekly figure and no per-window usage.
+  const weekly = mobileWeeklyQuota(value.source, value.raw, now);
+  return weekly ? { accounts: [{ identity, left: weekly.remaining }] } : undefined;
+}
 
 /** Compare time-dependent presentation per account/bucket, never per model row. */
 function quotaTimeKey(values: QuotaValues, now: number): string {
@@ -329,15 +359,28 @@ export function useMobileModelQuotas(
                   };
                 };
                 const members = subscriptionQuotaAccounts(pool);
-                values[key] =
-                  account && (pool.boundAccountId || members.length <= 1)
+                const balancePool: BalancePool = {
+                  accounts: pool.accounts.map((member) => ({
+                    ...(typeof member.id === "string" ? { id: member.id } : {}),
+                    paused: member.paused === true,
+                    status: member.status,
+                    running: member.running,
+                    ...(member.identity?.trim() ? { identity: member.identity.trim() } : {}),
+                    ...(typeof member.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
+                    ...(member.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
+                  })),
+                };
+                values[key] = {
+                  ...(account && (pool.boundAccountId || members.length <= 1)
                     ? accountValue(account)
                     : {
                         source,
                         raw: null,
                         accountIdentity: null,
                         members: members.map(accountValue),
-                      };
+                      }),
+                  pool: balancePool,
+                };
                 return;
               }
             }
@@ -441,12 +484,19 @@ export function useMobileModelQuotas(
       },
     ]),
   );
+  const stored = state?.binding === binding ? state.values : undefined;
+  /** Accounts of one provider for mixed balances; null device means the task's own computer. */
+  const balancePoolOf = useCallback((targetDeviceId: string | null, providerId: string) =>
+    balancePoolOfValue(stored?.[quotaKey(targetDeviceId ?? deviceId, providerId)], now), [stored, deviceId, now]);
   return {
     quotas,
     pluginEngineQuotas,
     now,
     quotaOf: (targetDeviceId: string, providerId: string) =>
       quotas[quotaKey(targetDeviceId, providerId)],
+    /** The first read of this set of accounts has returned (or there is nothing to read). */
+    poolsReady: sources === "[]" || stored !== undefined,
+    balancePoolOf,
   };
 }
 

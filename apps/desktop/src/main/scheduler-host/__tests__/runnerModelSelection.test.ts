@@ -147,6 +147,9 @@ function createSessionHarness(): FakeSessionHarness {
     send,
     setModel,
     setEffort,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return () => {

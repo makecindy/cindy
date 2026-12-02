@@ -52,7 +52,7 @@ vi.mock('../git-context/githubSetup', () => ({
   },
 }));
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop';
-import { openGithubSignIn, readGithubConnection, registerGithubSetupIpc } from '../git-context/githubSetupIpc';
+import { openGithubSignIn, readGithubConnection, readLocalGithubToken, registerGithubSetupIpc } from '../git-context/githubSetupIpc';
 import { readGhostSecret } from '../secrets/providerSecretStore';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus';
@@ -222,4 +222,16 @@ it('reads the installation scope with the App grant only when explicitly request
   }] });
   expect(outboundFetch).toHaveBeenLastCalledWith('https://api.github.com/user/installations/7/repositories?per_page=1',
     expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer synthetic-grant' }) }));
+});
+
+// Unit regression: readLocalGithubToken aligns with unified precedence (gh-cli -> GitHub App -> backup PAT).
+// Gap: previously missed GitHub App fallback, breaking release installs for App-only users.
+it('readLocalGithubToken falls back to GitHub App before backup PAT when gh CLI is unavailable', async () => {
+  vi.mocked(readGithubAppToken).mockResolvedValueOnce('synthetic-app-token');
+  vi.mocked(readGhostSecret).mockReturnValue('synthetic-backup-pat');
+  await expect(readLocalGithubToken()).resolves.toBe('synthetic-app-token');
+  expect(readGhostSecret).not.toHaveBeenCalled();
+
+  vi.mocked(readGithubAppToken).mockResolvedValueOnce(null);
+  await expect(readLocalGithubToken()).resolves.toBe('synthetic-backup-pat');
 });

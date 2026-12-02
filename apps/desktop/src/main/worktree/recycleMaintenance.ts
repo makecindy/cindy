@@ -13,6 +13,9 @@ import {
   type WorktreeRecycleRecord,
 } from './recycleJournal';
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
+import { gitExec } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { runWithLowPriorityGit } from './gitPriority';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
@@ -26,9 +29,11 @@ const log = createLogger('worktreeRecycleMaintenance');
 let maintenance: WorktreeRecycleMaintenance | null = null;
 const MAX_ATTEMPTS = 8;
 const EVENT_COALESCE_MS = 100;
-const STARTUP_DELAY_MS = 30_000;
+export const WORKTREE_RECYCLE_STARTUP_DELAY_MS = 60_000;
+const STARTUP_DELAY_MS = WORKTREE_RECYCLE_STARTUP_DELAY_MS;
 const SNAPSHOT_CLEANUP_BUDGET_MS = 5_000;
 const SNAPSHOT_GIT_TIMEOUT_MS = 1_000;
+const MIGRATION_PROBE_GIT_TIMEOUT_MS = 5_000;
 // Amortize the full evidence reads without holding all archive paths at once.
 const ARCHIVE_CLEANUP_BATCH_SIZE = 16;
 const retryDelay = (attempt: number): number => Math.min(30 * 60_000, 5_000 * 2 ** Math.min(attempt, 9));
@@ -40,10 +45,10 @@ export interface WorktreeMaintenanceOptions {
   onAttemptComplete?(): Promise<void>;
 }
 
-/** Paused for the directory's identity, location, or merge conflict, not for the old archive flow: never retried. */
+/** Paused for the directory's identity, location, submodule, or merge conflict, not for the old archive flow: never retried. */
 const unsafeResourceReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
-  'unmerged-conflict',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
+  'unmerged-conflict', 'submodule-unsupported',
 ]);
 
 function candidateForDeviceIdDriftRetry(record: WorktreeRecycleRecord): boolean {
@@ -52,6 +57,65 @@ function candidateForDeviceIdDriftRetry(record: WorktreeRecycleRecord): boolean 
     && recyclePolicy(record).state === 'paused'
     && record.reason === 'directory-replaced'
     && typeof record.directoryIdentity === 'string';
+}
+
+function candidateForSparseOrSubmoduleRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.sparseOrSubmoduleRetry
+    && record.phase === 'pending'
+    && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'recycle-failed';
+}
+
+/**
+ * Older clients ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`,
+ * leaving `.asar` residue (such as `default_app.asar`) paused in `removing` with `ENOTEMPTY`.
+ * Grant one fresh failure budget now that removal uses physical `original-fs`.
+ */
+function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.asarRmRetry
+    && record.phase === 'removing'
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'ENOTEMPTY';
+}
+
+function candidateForConflictSnapshotRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.conflictSnapshotRetry
+    && record.phase === 'pending'
+    && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'unmerged-conflict';
+}
+
+async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(worktreePath);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    await fs.lstat(path.join(worktreePath, '.git'));
+  } catch {
+    return false;
+  }
+  const gitOpts = { timeoutMs: MIGRATION_PROBE_GIT_TIMEOUT_MS };
+  try {
+    const { stdout } = await gitExec(['config', '--bool', '--get', 'core.sparseCheckout'], worktreePath, gitOpts);
+    if (stdout.trim() === 'true') return true;
+  } catch { /* sparse-checkout unset or unreadable */ }
+  try {
+    const { stdout } = await gitExec(['ls-files', '--stage', '-z'], worktreePath, {
+      ...gitOpts,
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    });
+    if (stdout.split('\0').some((entry) => entry.startsWith('160000 '))) return true;
+  } catch { /* ignore probe failure */ }
+  try {
+    const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath, gitOpts);
+    const gitDir = stdout.trim();
+    if (gitDir) {
+      await fs.lstat(path.join(gitDir, 'modules'));
+      return true;
+    }
+  } catch { /* no modules metadata */ }
+  return false;
 }
 
 /**
@@ -149,7 +213,7 @@ export class WorktreeRecycleMaintenance {
     if (this.running) { this.dirty = true; return this.running; }
     this.clearTimer();
     this.dirty = false;
-    this.running = this.runPass().catch((error) => {
+    this.running = runWithLowPriorityGit(() => this.runPass()).catch((error) => {
       log.warn('worktree retry postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
       if (++this.scanFailures <= MAX_ATTEMPTS) this.schedule(Date.now() + retryDelay(this.scanFailures));
     }).finally(() => {
@@ -253,7 +317,7 @@ export class WorktreeRecycleMaintenance {
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
             || !candidateForDeviceIdDriftRetry(record)) return;
           let stat;
-          try { stat = await fs.lstat(record.meta.path); } catch { return; }
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
           if (!stat.isDirectory() || stat.isSymbolicLink()) return;
           const currentIdentity = formatDirectoryIdentity(stat);
           if (!(await isSameDirectoryIdentity(record.directoryIdentity!, currentIdentity, record.meta.baseRepo))) {
@@ -270,6 +334,99 @@ export class WorktreeRecycleMaintenance {
         });
       } catch (error) {
         log.warn('worktree device-id drift recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  /**
+   * Unpause historical pre-snapshot `recycle-failed` pauses in sparse-checkout repositories or
+   * repositories with Git submodules once on startup. Sparse-checkout and uninitialized-submodule
+   * worktrees now recycle cleanly; initialized submodules immediately reclassify as
+   * `submodule-unsupported` instead of staying stuck on a generic failure.
+   */
+  private async unpauseSparseOrSubmoduleRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForSparseOrSubmoduleRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForSparseOrSubmoduleRetry(record)) return;
+          if (!(await isSparseOrSubmoduleWorktree(record.meta.path))) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.sparseOrSubmoduleRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree sparse/submodule recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  private async unpauseAsarRemovalRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!grantsAsarRemovalRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !grantsAsarRemovalRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.asarRmRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree physical removal retry postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  /**
+   * Unpause historical `unmerged-conflict` pauses once on startup now that recovery snapshots
+   * capture and restore unresolved merge/rebase/cherry-pick state losslessly. A conflict that
+   * still cannot be captured safely pauses again with `conflictSnapshotRetry` spent.
+   */
+  private async unpauseConflictSnapshotRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForConflictSnapshotRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForConflictSnapshotRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.conflictSnapshotRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree conflict-snapshot recovery postponed', {
           resourceId: candidate.id,
           code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
         });
@@ -305,6 +462,9 @@ export class WorktreeRecycleMaintenance {
     if (this.initialPass) {
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
@@ -708,16 +868,18 @@ export async function releaseObsoleteRecoverySnapshots(
       // Leave this batch for the next sweep if its locks or journal are unavailable.
     }
   }
-  for (const [baseRepo, candidates] of byRepo) {
-    if (!canContinue() || performance.now() >= deadlineAtMs) break;
-    let existing: Map<string, string>;
-    try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
-    for (const candidate of candidates) {
-      if (++scanned % 128 === 0) await setImmediate();
-      if (!canContinue() || performance.now() >= deadlineAtMs) return released;
-      if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+  await runWithLowPriorityGit(async () => {
+    for (const [baseRepo, candidates] of byRepo) {
+      if (!canContinue() || performance.now() >= deadlineAtMs) break;
+      let existing: Map<string, string>;
+      try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
+      for (const candidate of candidates) {
+        if (++scanned % 128 === 0) await setImmediate();
+        if (!canContinue() || performance.now() >= deadlineAtMs) return;
+        if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+      }
     }
-  }
+  });
   return released;
 }
 
