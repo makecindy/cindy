@@ -233,7 +233,18 @@ function registerIpc(): void {
     active?.setTranslationLanguage(event.sender, event.senderFrame, token, value) ?? false);
 }
 
+let privacyCoverUp: () => boolean = () => false;
+/**
+ * A privacy cover draws above everything; a fresh selection's frozen desktop would sit on
+ * top of it. Main wires "is a cover up right now"; while it returns true no selection may
+ * start. A cover rising under an in-flight start is handled by generation invalidation.
+ */
+export function setRegionScreenshotPrivacyGuard(guard: () => boolean): void {
+  privacyCoverUp = guard;
+}
+
 async function startRegionScreenshot(): Promise<void> {
+  if (privacyCoverUp()) return;
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
   if (active || starting) return;

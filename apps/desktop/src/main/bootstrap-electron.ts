@@ -737,6 +737,7 @@ import { loadDesktopIceServers } from './remote-desktop/iceConfig.js';
 let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
+  isPrivacyCoverUp,
   registerRemoteDesktopIpc,
   remoteDesktop,
   requestRemoteDesktop,
@@ -1197,6 +1198,7 @@ import {
   closeActiveRegionScreenshot,
   initRegionScreenshot,
   setRegionScreenshotLocale,
+  setRegionScreenshotPrivacyGuard,
   stopRegionScreenshot,
 } from './region-screenshot/index.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
@@ -5844,6 +5846,9 @@ const registerIpcHandlers = () => {
   }
 
   // 全局框选截图快捷键 (键盘快捷键设置里可改)，支持复制、保存、贴图与新任务。
+  // 隐私遮罩画在定格画面之下：遮罩在屏幕上的整个期间都不许新开框选，否则定格
+  // 桌面会露在遮罩上面（遮罩升起时另由 closeTransientOverlays 结束进行中的框选）。
+  setRegionScreenshotPrivacyGuard(isPrivacyCoverUp);
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
 

@@ -327,6 +327,16 @@ export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
 }
 
+/**
+ * Any privacy cover currently drawn on this computer: the away cover, the Linux
+ * compositor cover, or the in-session mask a viewer asked for. A new region-selection
+ * overlay draws one level above them and would show the frozen desktop, so starts are
+ * refused while this is true (the cover's own rise ends an in-flight start).
+ */
+export function isPrivacyCoverUp(): boolean {
+  return isAwayCoverUp() || linuxPrivacy.inputShielded || privacyScreen.active;
+}
+
 const supportsPrivacyScreen =
   (process.platform === 'darwin' &&
     typeof process.getSystemVersion === 'function' &&
