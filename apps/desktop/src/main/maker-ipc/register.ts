@@ -1396,6 +1396,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
@@ -2077,7 +2078,7 @@ async function isSavedUsageLimitWaitValid(record: SavedUsageLimitWait): Promise<
   if (!row || row.status !== 'active' || (row.clearedAt ?? 0) >= record.savedAt ||
     (row.userSendAt ?? 0) > record.savedAt || usageLimitSavedRoute(row) !== record.route) return false;
   const origin = record.item.origin;
-  if (origin?.kind === 'scheduler') {
+  if (origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(origin)) {
     const [schedule] = await getDbClient().drizzle.select({ status: schedules.status, targetSessionId: schedules.targetSessionId })
       .from(schedules).where(eq(schedules.id, origin.scheduleId)).limit(1);
     if (!isQuotaScheduleCurrent(schedule, record.sessionId)) return false;
@@ -2107,7 +2108,8 @@ export async function flushUsageLimitWaits(): Promise<void> { await usageLimitRe
 export async function reconcileScheduledUsageLimitWaits(scheduleId: string): Promise<void> {
   const scope = activeOwnerScopeKey();
   for (const [sessionId, pending] of savedUsageLimitWaits) {
-    if (pending.record.item.origin?.kind !== 'scheduler' || pending.record.item.origin.scheduleId !== scheduleId) continue;
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
     const valid = await isSavedUsageLimitWaitValid(pending.record);
     if (usageLimitRecoverySuspended || scope !== activeOwnerScopeKey()) return;
     if (!valid && savedUsageLimitWaits.get(sessionId) === pending) {
@@ -2120,7 +2122,8 @@ export async function reconcileScheduledUsageLimitWaits(scheduleId: string): Pro
 export async function findSchedulerUsageLimitWait(scheduleId: string): Promise<string | null> {
   const scope = activeOwnerScopeKey();
   for (const [sessionId, pending] of savedUsageLimitWaits) {
-    if (pending.record.item.origin?.kind !== 'scheduler' || pending.record.item.origin.scheduleId !== scheduleId) continue;
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
     const valid = await isSavedUsageLimitWaitValid(pending.record);
     if (usageLimitRecoverySuspended || scope !== activeOwnerScopeKey()) return null;
     if (valid && savedUsageLimitWaits.get(sessionId) === pending &&
@@ -2924,6 +2927,8 @@ type SendToSessionCreateDefaults = {
   workspaceKind?: 'project' | 'dialogue';
   projectDir?: string | null;
   permissionMode?: 'ask' | 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
+  /** Only pick local candidates when resolving `modelGroup` (e.g. primary-host schedules). */
+  modelGroupLocalOnly?: boolean;
 };
 
 type SendToSessionInternalResult =
@@ -3157,6 +3162,8 @@ interface OrcaCollabService {
     agentDeviceId?: string | null;
     /** create 分支可选:按本机模型组自动选路并持续托管；省略且未覆盖路由时继承 dispatcher 的本机模型组。 */
     modelGroup?: string;
+    /** Host-owned message origin for non-session callers such as scheduler script tasks. */
+    origin?: AgentInputQueuedMessage['origin'];
     /** Host-owned create defaults for non-session callers such as scheduler script tasks. */
     createDefaults?: SendToSessionCreateDefaults;
   }, fromSessionTool?: true) => Promise<SendToSessionResult>;
@@ -13400,7 +13407,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
-      ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
+      ...((queuedOrigin?.kind === 'session' || isIndependentSchedulerOrigin(queuedOrigin))
+        && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
         recoveryItem: async (session: Session, clientId: string) => {
           const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
@@ -13899,6 +13907,48 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           inherited = createDefaults!;
+          const explicitModelGroup = requestedModelGroup?.trim() || undefined;
+          if (explicitModelGroup && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
+            const prepared = await modelGroupSessionStart.prepare(explicitModelGroup, {
+              keptModelName: inherited.model.trim() || inherited.agentKind,
+              ...(queuedOrigin?.kind === 'scheduler' ? { scheduled: true } : {}),
+              ...(inherited.modelGroupLocalOnly ? { localOnly: true } : {}),
+            });
+            if (prepared?.route) {
+              const routeAgentKind: EngineKind =
+                prepared.route.agentKind === 'cc' ? 'claude-code' : prepared.route.agentKind;
+              inheritedAgentDeviceId = prepared.route.agentDeviceId ?? undefined;
+              inherited = {
+                ...inherited,
+                agentKind: routeAgentKind,
+                model: prepared.route.model,
+                providerId: prepared.route.providerId,
+                effort: prepared.route.effort as SendToSessionCreateDefaults['effort'],
+                fastMode: routeAgentKind === 'acp' ? false : (prepared.route.fastMode ?? false),
+              };
+              preparedModelGroup = {
+                token: prepared.token,
+                groupId: explicitModelGroup,
+                ...(!prepared.route.agentDeviceId
+                  ? { account: { providerId: prepared.route.providerId, accountId: prepared.route.accountId } }
+                  : {}),
+              };
+            } else if (!inherited.model.trim()) {
+              return {
+                ok: false,
+                errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+                message: `模型组 "${explicitModelGroup}" 当前没有可用来源。`,
+              };
+            } else if (prepared) {
+              preparedModelGroup = { token: prepared.token, groupId: explicitModelGroup };
+            }
+          } else if (!inherited.model.trim()) {
+            return {
+              ok: false,
+              errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+              message: `${inherited.agentKind} has no connected model source`,
+            };
+          }
         }
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
@@ -13984,6 +14034,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         } else {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(session, message, clientId, {
             planMode: false,
+            ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
             beforeProviderStart: assertTaskActionCurrent,
             onAccepted: async () => {
               await assertTaskActionCurrent();
@@ -22317,7 +22368,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // manual/usage-limit recovery path instead.
       // Ordinary inputs already claim in the coordinator's switch hold. Live
       // scheduler inputs skip that hold, so claim their shared budget here.
-      const groupBudgetExhausted = item.origin?.kind === 'scheduler'
+      const groupBudgetExhausted = schedulerPending
         ? interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action !== 'allow'
         : interruptedTurnAutoResumeGuard.isBudgetExhausted(sessionId);
       if (groupBudgetExhausted) {
