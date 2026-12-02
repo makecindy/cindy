@@ -146,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已在這個路由裡停用",
+      "unavailable": "沒有連線，或這個模型現在不可選",
+      "limited": "配額用完了",
+      "tight": "5 小時配額快滿了，先不用",
+      "noVision": "訊息裡有圖片，它看不了圖",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
       "order": "排在最前面的可用來源",
@@ -174,6 +179,7 @@
     "picker": {
       "switched": "「{{name}}」把這個任務換成了 {{model}}",
       "switchUnavailable": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。",
+      "selectedRouteUnavailable": "所選路由暫時沒有可用來源，訊息未傳送。",
       "chooseUnavailable": "「{{name}}」裡現在沒有能用的來源，沒有選它。",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
