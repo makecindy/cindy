@@ -2428,11 +2428,14 @@ export interface ModelRequestRoute {
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Oversized string fields externalized by Pi bridge; `file` is stripped before plugins see it. */
+  retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   /** Host transport failed before plugin delivery; no partial request is exposed. */
   failure?: 'request-too-large';
 }
 export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   skip?: true;
+  degraded?: true;
   route?: ModelRequestRoute;
   request?: Record<string, unknown>;
 }>;

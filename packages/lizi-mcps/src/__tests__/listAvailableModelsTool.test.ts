@@ -157,5 +157,29 @@ describe('list_available_models tool', () => {
     const description = registry.get('list_available_models')!.description;
     expect(description).toContain('send_to_session');
     expect(description).toContain('agent_kind');
+    expect(description).toContain('model_groups');
+  });
+
+  // 2026-12-01 回归：list_available_models 须将宿主返回的本机 modelGroups 暴露为 model_groups，供 Agent 传 model_group。
+  // 生产入口：registerListAvailableModelsTool；最小输入：含 modelGroups 的宿主目录快照；tier: unit。
+  it('exposes local model_groups summary for model_group discovery', async () => {
+    const listAvailableModels = vi.fn().mockResolvedValue({
+      ok: true as const,
+      agentDeviceId: null,
+      codex: [],
+      modelGroups: [
+        { id: 'frontline', name: '前沿', strategy: 'order', sources: 3 },
+      ],
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerListAvailableModelsTool(registry, {
+      getSessionContext: () => ({ sessionId: 'lead-1' }),
+      listAvailableModels,
+    });
+    const payload = parse(await registry.call('list_available_models', {}));
+    expect(payload).toMatchObject({
+      ok: true,
+      model_groups: [{ id: 'frontline', name: '前沿', strategy: 'order', sources: 3 }],
+    });
   });
 });

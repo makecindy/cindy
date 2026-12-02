@@ -5,12 +5,15 @@
 //!   (wire format: packages/agent-net-relay/src/udpRelay.ts; docs/dev-rules/protocol-compatibility/agent-net-udp-relay.md).
 //! The state machine follows relayUdp.ts step for step, with the same times. Both run inside `poll`;
 //! host names resolve on a short-lived thread so a slow DNS answer never blocks a poll.
-use std::{cell::Cell, collections::BTreeMap, io, net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket}, sync::{Arc, Mutex}, thread};
+use std::{cell::Cell, collections::BTreeMap, io, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs, UdpSocket}, sync::{Arc, Mutex}, thread};
 use serde_json::{Value, json};
 use ring::{digest, hmac};
 
 /// Consecutive non-transient UDP send errors that trigger a socket rebind (mirrors transport.ts `UDP_SEND_ERROR_REBIND_THRESHOLD`).
 const UDP_SEND_ERROR_REBIND_THRESHOLD: u32 = 3;
+/// RFC 7050 well-known IPv4 addresses returned under a carrier NAT64 `/96` prefix when resolving `ipv4only.arpa`.
+const RFC7050_IPV4_A: [u8; 4] = [192, 0, 0, 170];
+const RFC7050_IPV4_B: [u8; 4] = [192, 0, 0, 171];
 
 /// Whether a UDP `send_to` error means the underlying socket descriptor was permanently invalidated
 /// (e.g. macOS `NETransparentProxyProvider` tore down an intercepted UDP flow, leaving EPIPE/EBADF/ENOTSOCK).
@@ -27,20 +30,131 @@ fn is_fatal_udp_send_error(err: &io::Error) -> bool {
     }
 }
 
-/// The engine's UDP socket, counting the bytes it sends and receives as the Desktop driver does (node.mts `udpTraffic`: every
-/// datagram on the port, the core's, relay UDP's and STUN's alike), for the computer's UDP traffic meter.
+/// Whether a UDP `send_to` error indicates no route for that IP family (e.g. IPv4 send on an IPv6-only NAT64
+/// cellular network, or IPv6 send on an IPv4-only LAN).
+fn is_route_unavailable_error(err: &io::Error) -> bool {
+    if matches!(err.kind(), io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable | io::ErrorKind::AddrNotAvailable) {
+        return true;
+    }
+    match err.raw_os_error() {
+        #[cfg(target_vendor = "apple")]
+        Some(47 | 49 | 50 | 51 | 64 | 65) => true, // EAFNOSUPPORT, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        Some(97 | 99 | 100 | 101 | 112 | 113) => true, // EAFNOSUPPORT, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
+        #[cfg(windows)]
+        Some(10047 | 10049 | 10050 | 10051 | 10064 | 10065) => true,
+        _ => false,
+    }
+}
+
+/// Globally routable IPv4 (excludes RFC 1918, CGNAT, loopback, link-local, unspecified, multicast).
+/// NAT64 gateways only translate public IPv4 destinations.
+pub(crate) fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
+        || ip.is_multicast() || ip.is_documentation() || (a == 100 && (64..128).contains(&b)))
+}
+
+/// Extracts a valid RFC 7050 NAT64 `/96` prefix from DNS answers for `ipv4only.arpa`.
+pub(crate) fn extract_nat64_prefix(addrs: impl IntoIterator<Item = IpAddr>) -> Option<[u8; 12]> {
+    for addr in addrs {
+        let IpAddr::V6(v6) = addr else { continue; };
+        let octets = v6.octets();
+        if octets[12..16] != RFC7050_IPV4_A && octets[12..16] != RFC7050_IPV4_B { continue; }
+        let prefix: [u8; 12] = octets[..12].try_into().ok()?;
+        // Reject unspecified (`::`), loopback (`::1`), and IPv4-mapped (`::ffff:0:0/96`) prefixes.
+        if prefix == [0; 12] || prefix == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] { continue; }
+        return Some(prefix);
+    }
+    None
+}
+
+/// Synthesizes a NAT64 IPv6 destination (`prefix/96 || ipv4`) for an IPv4 address.
+pub(crate) fn synthesize_nat64(prefix: [u8; 12], v4: SocketAddrV4) -> SocketAddrV6 {
+    let mut octets = [0u8; 16];
+    octets[..12].copy_from_slice(&prefix);
+    octets[12..16].copy_from_slice(&v4.ip().octets());
+    SocketAddrV6::new(Ipv6Addr::from(octets), v4.port(), 0, 0)
+}
+
+/// Unmaps a NAT64 IPv6 source address back into its underlying IPv4 `SocketAddrV4` when its `/96` prefix matches.
+pub(crate) fn unmap_nat64(prefix: [u8; 12], v6: SocketAddrV6) -> Option<SocketAddrV4> {
+    let octets = v6.ip().octets();
+    if octets[..12] != prefix { return None; }
+    let ip = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+    Some(SocketAddrV4::new(ip, v6.port()))
+}
+
+/// Best-effort non-blocking companion IPv6 socket (`[::]:0`); returns `None` when IPv6 is disabled on the host.
+pub(crate) fn bind_optional_v6() -> Option<UdpSocket> {
+    let socket = UdpSocket::bind("[::]:0").ok()?;
+    socket.set_nonblocking(true).ok()?;
+    Some(socket)
+}
+
+/// Non-blocking RFC 7050 `ipv4only.arpa` resolver, triggered lazily only if IPv4 sends fail with route-unavailable.
+struct Nat64Lookup {
+    started: Cell<bool>,
+    done: Cell<bool>,
+    prefix: Cell<Option<[u8; 12]>>,
+    slot: Arc<Mutex<Option<Option<[u8; 12]>>>>,
+}
+impl Nat64Lookup {
+    fn new() -> Self {
+        Self {
+            started: Cell::new(false),
+            done: Cell::new(false),
+            prefix: Cell::new(None),
+            slot: Arc::new(Mutex::new(None)),
+        }
+    }
+    fn poll(&self) -> Option<[u8; 12]> {
+        if !self.done.get() && self.started.get() {
+            if let Ok(mut guard) = self.slot.try_lock() {
+                if let Some(found) = guard.take() {
+                    self.prefix.set(found);
+                    self.done.set(true);
+                }
+            }
+        }
+        self.prefix.get()
+    }
+    fn in_flight(&self) -> bool { self.started.get() && !self.done.get() }
+    fn ensure_started(&self) {
+        if self.started.replace(true) { return; }
+        let slot = self.slot.clone();
+        let spawned = thread::Builder::new().name("agent-net-nat64".into()).spawn(move || {
+            let found = ("ipv4only.arpa", 0u16).to_socket_addrs().ok()
+                .and_then(|addrs| extract_nat64_prefix(addrs.map(|a| a.ip())));
+            if let Ok(mut guard) = slot.lock() { *guard = Some(found); }
+        });
+        if spawned.is_err() { self.done.set(true); }
+    }
+}
+
+/// The engine's UDP sockets (IPv4 + optional companion IPv6 for native IPv6 and RFC 7050 NAT64 cellular fallback),
+/// counting bytes sent and received as the Desktop driver does (`udpTraffic`), for the computer's UDP traffic meter.
 pub(crate) struct Udp {
     socket: UdpSocket,
+    socket_v6: Option<UdpSocket>,
+    nat64: Nat64Lookup,
+    prefer_nat64: Cell<bool>,
+    poll_v6_first: Cell<bool>,
     sent: Cell<u64>,
     received: Cell<u64>,
     consecutive_send_errors: Cell<u32>,
     fatal_send_error: Cell<bool>,
 }
 impl Udp {
-    pub(crate) fn new(socket: UdpSocket) -> Self { Self::with_traffic(socket, [0, 0]) }
-    pub(crate) fn with_traffic(socket: UdpSocket, traffic: [u64; 2]) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(socket: UdpSocket) -> Self { Self::with_sockets(socket, None, [0, 0]) }
+    pub(crate) fn with_sockets(socket: UdpSocket, socket_v6: Option<UdpSocket>, traffic: [u64; 2]) -> Self {
         Self {
             socket,
+            socket_v6,
+            nat64: Nat64Lookup::new(),
+            prefer_nat64: Cell::new(false),
+            poll_v6_first: Cell::new(false),
             sent: Cell::new(traffic[0]),
             received: Cell::new(traffic[1]),
             consecutive_send_errors: Cell::new(0),
@@ -48,29 +162,119 @@ impl Udp {
         }
     }
     pub(crate) fn socket(&self) -> &UdpSocket { &self.socket }
+    pub(crate) fn socket_v6(&self) -> Option<&UdpSocket> { self.socket_v6.as_ref() }
+    pub(crate) fn has_v6(&self) -> bool { self.socket_v6.is_some() }
+    pub(crate) fn port_v6(&self) -> Option<u16> {
+        self.socket_v6.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port())
+    }
     pub(crate) fn send_to(&self, bytes: &[u8], to: SocketAddr) -> io::Result<usize> {
-        match self.socket.send_to(bytes, to) {
-            Ok(sent) => {
-                self.sent.set(self.sent.get().saturating_add(sent as u64));
-                self.consecutive_send_errors.set(0);
-                Ok(sent)
+        let nat64_prefix = self.nat64.poll();
+        match to {
+            SocketAddr::V6(v6) => {
+                let Some(sock) = &self.socket_v6 else {
+                    return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "ipv6 socket unavailable"));
+                };
+                match sock.send_to(bytes, SocketAddr::V6(v6)) {
+                    Ok(sent) => {
+                        self.sent.set(self.sent.get().saturating_add(sent as u64));
+                        self.consecutive_send_errors.set(0);
+                        Ok(sent)
+                    },
+                    Err(err) => {
+                        // Do not rebind the primary IPv4 socket merely because a host has no IPv6 route to a peer's v6 candidate.
+                        if is_fatal_udp_send_error(&err) {
+                            self.fatal_send_error.set(true);
+                        }
+                        Err(err)
+                    },
+                }
             },
-            Err(err) => {
-                if !matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
-                    if is_fatal_udp_send_error(&err) {
-                        self.fatal_send_error.set(true);
-                    } else {
-                        self.consecutive_send_errors.set(self.consecutive_send_errors.get().saturating_add(1));
+            SocketAddr::V4(v4) => {
+                if self.prefer_nat64.get() && is_public_ipv4(*v4.ip()) {
+                    if let (Some(prefix), Some(sock_v6)) = (nat64_prefix, &self.socket_v6) {
+                        if let Ok(sent) = sock_v6.send_to(bytes, SocketAddr::V6(synthesize_nat64(prefix, v4))) {
+                            self.sent.set(self.sent.get().saturating_add(sent as u64));
+                            self.consecutive_send_errors.set(0);
+                            return Ok(sent);
+                        }
                     }
                 }
-                Err(err)
+                match self.socket.send_to(bytes, SocketAddr::V4(v4)) {
+                    Ok(sent) => {
+                        self.sent.set(self.sent.get().saturating_add(sent as u64));
+                        self.consecutive_send_errors.set(0);
+                        self.prefer_nat64.set(false);
+                        Ok(sent)
+                    },
+                    Err(err) => {
+                        if is_route_unavailable_error(&err) && is_public_ipv4(*v4.ip()) {
+                            if let Some(sock_v6) = &self.socket_v6 {
+                                self.nat64.ensure_started();
+                                if let Some(prefix) = self.nat64.poll() {
+                                    if let Ok(sent) = sock_v6.send_to(bytes, SocketAddr::V6(synthesize_nat64(prefix, v4))) {
+                                        self.sent.set(self.sent.get().saturating_add(sent as u64));
+                                        self.consecutive_send_errors.set(0);
+                                        self.prefer_nat64.set(true);
+                                        return Ok(sent);
+                                    }
+                                } else if self.nat64.in_flight() {
+                                    return Err(err);
+                                }
+                            }
+                        }
+                        if !matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
+                            if is_fatal_udp_send_error(&err) {
+                                self.fatal_send_error.set(true);
+                            } else {
+                                self.consecutive_send_errors.set(self.consecutive_send_errors.get().saturating_add(1));
+                            }
+                        }
+                        Err(err)
+                    },
+                }
             },
         }
     }
-    pub(crate) fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    fn recv_v6(&self, sock_v6: &UdpSocket, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let (length, from) = sock_v6.recv_from(buffer)?;
+        self.received.set(self.received.get().saturating_add(length as u64));
+        let normalized = match from {
+            SocketAddr::V6(v6) => {
+                if let Some(mapped) = v6.ip().to_ipv4_mapped() {
+                    SocketAddr::V4(SocketAddrV4::new(mapped, v6.port()))
+                } else if let Some(prefix) = self.nat64.poll() {
+                    unmap_nat64(prefix, v6).map_or(SocketAddr::V6(v6), SocketAddr::V4)
+                } else {
+                    SocketAddr::V6(v6)
+                }
+            },
+            other => other,
+        };
+        Ok((length, normalized))
+    }
+    fn recv_v4(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let (length, from) = self.socket.recv_from(buffer)?;
         self.received.set(self.received.get().saturating_add(length as u64));
         Ok((length, from))
+    }
+    pub(crate) fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let Some(sock_v6) = &self.socket_v6 else {
+            return self.recv_v4(buffer);
+        };
+        let v6_first = self.poll_v6_first.replace(!self.poll_v6_first.get());
+        if v6_first {
+            match self.recv_v6(sock_v6, buffer) {
+                Ok(packet) => Ok(packet),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.recv_v4(buffer),
+                Err(_) => self.recv_v4(buffer),
+            }
+        } else {
+            match self.recv_v4(buffer) {
+                Ok(packet) => Ok(packet),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => self.recv_v6(sock_v6, buffer),
+                Err(_) => self.recv_v6(sock_v6, buffer),
+            }
+        }
     }
     /// Returns true once when a fatal fd error (EPIPE/EBADF/ENOTSOCK) or repeated send errors warrant rebinding the socket.
     pub(crate) fn take_send_error_trigger(&self) -> bool {
@@ -87,7 +291,7 @@ impl Udp {
     pub(crate) fn traffic(&self) -> [u64; 2] { [self.sent.get(), self.received.get()] }
 }
 
-/// `host:port` (IPv6 literals in brackets). The engine's socket is IPv4, so only IPv4 answers count.
+/// `host:port` (IPv6 literals in brackets).
 pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
     if server.len() > 260 { return None; }
     let index = server.rfind(':')?;
@@ -98,17 +302,27 @@ pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
 }
 
 /// One name lookup. `take` is `None` while it runs, then once `Some(answer)`.
+/// Prefers IPv4 when available, falling back to IPv6 (including DNS64-synthesized NAT64 answers on IPv6-only cellular).
 struct Lookup(Arc<Mutex<Option<Option<SocketAddr>>>>);
 impl Lookup {
-    fn start(host: &str, port: u16) -> Self {
+    fn start(host: &str, port: u16, allow_ipv6: bool) -> Self {
         let slot = Arc::new(Mutex::new(None));
         if let Ok(ip) = host.parse::<IpAddr>() {
-            *slot.lock().expect("fresh lock") = Some(Some(SocketAddr::new(ip, port)).filter(SocketAddr::is_ipv4));
+            let addr = SocketAddr::new(ip, port);
+            let accepted = addr.is_ipv4() || allow_ipv6;
+            *slot.lock().expect("fresh lock") = Some(accepted.then_some(addr));
             return Self(slot);
         }
         let (writer, host) = (slot.clone(), host.to_owned());
         let spawned = thread::Builder::new().name("agent-net-dns".into()).spawn(move || {
-            let found = (host.as_str(), port).to_socket_addrs().ok().and_then(|mut all| all.find(SocketAddr::is_ipv4));
+            let found = (host.as_str(), port).to_socket_addrs().ok().and_then(|all| {
+                let mut first_v6 = None;
+                for addr in all {
+                    if addr.is_ipv4() { return Some(addr); }
+                    if allow_ipv6 && first_v6.is_none() { first_v6 = Some(addr); }
+                }
+                first_v6
+            });
             if let Ok(mut slot) = writer.lock() { *slot = Some(found); }
         });
         if spawned.is_err() { *slot.lock().expect("fresh lock") = Some(None); }
@@ -136,48 +350,81 @@ struct StunServer {
     address: Option<SocketAddr>,
     transaction: Option<[u8; 12]>,
     attempts: u8,
-    sent_at: u64,
+    retry_at: u64,
     mapped: Option<SocketAddr>,
     finished: bool,
 }
 
 pub(crate) struct Stun { servers: Vec<StunServer> }
 
+enum StunSend {
+    Sent,
+    WaitingForNat64,
+    Failed,
+}
+
 impl Stun {
     pub(crate) fn new(servers: &[(String, u16)]) -> Self {
         Self { servers: servers.iter().take(MAX_STUN_SERVERS).map(|(host, port)| StunServer { host: host.clone(), port: *port,
-            lookup: None, address: None, transaction: None, attempts: 0, sent_at: 0, mapped: None, finished: false }).collect() }
+            lookup: None, address: None, transaction: None, attempts: 0, retry_at: 0, mapped: None, finished: false }).collect() }
     }
 
     /// The network changed: ask again (and look the names up again).
     pub(crate) fn restart(&mut self) {
         for server in &mut self.servers {
             *server = StunServer { host: std::mem::take(&mut server.host), port: server.port, lookup: None, address: None,
-                transaction: None, attempts: 0, sent_at: 0, mapped: None, finished: false };
+                transaction: None, attempts: 0, retry_at: 0, mapped: None, finished: false };
         }
     }
 
-    pub(crate) fn tick(&mut self, now: u64, socket: &Udp, mut random: impl FnMut() -> [u8; 12]) {
+    pub(crate) fn tick(&mut self, now: u64, socket: &Udp, random: impl FnMut() -> [u8; 12]) {
+        self.tick_with_send(now, socket.has_v6(), random, |request, address| {
+            match socket.send_to(request, address) {
+                Ok(_) => StunSend::Sent,
+                Err(error)
+                    if socket.nat64.in_flight()
+                        && matches!(address.ip(), IpAddr::V4(ip) if is_public_ipv4(ip))
+                        && is_route_unavailable_error(&error) => StunSend::WaitingForNat64,
+                Err(_) => StunSend::Failed,
+            }
+        });
+    }
+
+    fn tick_with_send(
+        &mut self,
+        now: u64,
+        has_v6: bool,
+        mut random: impl FnMut() -> [u8; 12],
+        mut send: impl FnMut(&[u8], SocketAddr) -> StunSend,
+    ) {
         for server in &mut self.servers {
             if server.finished { continue; }
             if server.address.is_none() {
                 match server.lookup.as_ref().map(Lookup::take) {
-                    None => { server.lookup = Some(Lookup::start(&server.host, server.port)); continue; },
+                    None => { server.lookup = Some(Lookup::start(&server.host, server.port, has_v6)); continue; },
                     Some(None) => continue,
                     Some(Some(found)) => { server.lookup = None; server.address = found; if found.is_none() { server.finished = true; continue; } },
                 }
             }
-            if server.transaction.is_some() && now.saturating_sub(server.sent_at) < STUN_ATTEMPT_US { continue; }
+            if now < server.retry_at { continue; }
             if server.attempts >= STUN_ATTEMPTS { server.transaction = None; server.finished = true; continue; }
             let id = random();
             let mut request = [0u8; 20];
             request[..2].copy_from_slice(&BINDING_REQUEST.to_be_bytes());
             request[4..8].copy_from_slice(&MAGIC_COOKIE.to_be_bytes());
             request[8..].copy_from_slice(&id);
-            server.transaction = Some(id);
-            server.attempts += 1;
-            server.sent_at = now;
-            if socket.send_to(&request, server.address.expect("resolved above")).is_err() { server.transaction = None; server.finished = true; }
+            server.retry_at = now.saturating_add(STUN_ATTEMPT_US);
+            match send(&request, server.address.expect("resolved above")) {
+                StunSend::Sent => {
+                    server.transaction = Some(id);
+                    server.attempts += 1;
+                },
+                StunSend::WaitingForNat64 => {},
+                StunSend::Failed => {
+                    server.transaction = None;
+                    server.finished = true;
+                },
+            }
         }
     }
 
@@ -205,19 +452,32 @@ impl Stun {
 }
 
 fn parse_mapped(message: &[u8]) -> Option<SocketAddr> {
+    if message.len() < 20 { return None; }
     let end = message.len().min(20 + u16::from_be_bytes([message[2], message[3]]) as usize);
     let (mut offset, mut plain) = (20, None);
     while offset + 4 <= end {
         let kind = u16::from_be_bytes([message[offset], message[offset + 1]]);
         let length = u16::from_be_bytes([message[offset + 2], message[offset + 3]]) as usize;
         let value = &message[offset + 4..(offset + 4 + length).min(end)];
-        if (kind == XOR_MAPPED_ADDRESS || kind == MAPPED_ADDRESS) && value.len() >= 8 && value[1] == 0x01 {
+        if (kind == XOR_MAPPED_ADDRESS || kind == MAPPED_ADDRESS) && value.len() >= 8 {
             let xor = kind == XOR_MAPPED_ADDRESS;
+            let family = value[1];
             let port = u16::from_be_bytes([value[2], value[3]]) ^ if xor { (MAGIC_COOKIE >> 16) as u16 } else { 0 };
-            let ip = u32::from_be_bytes([value[4], value[5], value[6], value[7]]) ^ if xor { MAGIC_COOKIE } else { 0 };
-            let address = SocketAddr::new(IpAddr::from(ip.to_be_bytes()), port);
-            if xor { return Some(address); }
-            plain = Some(address);
+            if family == 0x01 {
+                let ip = u32::from_be_bytes([value[4], value[5], value[6], value[7]]) ^ if xor { MAGIC_COOKIE } else { 0 };
+                let address = SocketAddr::new(IpAddr::from(ip.to_be_bytes()), port);
+                if xor { return Some(address); }
+                plain = Some(address);
+            } else if family == 0x02 && value.len() >= 20 {
+                // RFC 5389 §15.2: IPv6 XOR-MAPPED-ADDRESS XORs the 16-byte address with MAGIC_COOKIE || transaction_id (`message[4..20]`).
+                let mut octets = [0u8; 16];
+                for i in 0..16 {
+                    octets[i] = value[4 + i] ^ if xor { message[4 + i] } else { 0 };
+                }
+                let address = SocketAddr::new(IpAddr::V6(Ipv6Addr::from(octets)), port);
+                if xor { return Some(address); }
+                plain = Some(address);
+            }
         }
         // Attributes are aligned to four bytes.
         offset += 4 + length + (4 - length % 4) % 4;
@@ -454,8 +714,7 @@ impl RelayUdp {
         self.next_resolve_at = 0;
         self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
         let numeric = self.host.parse::<IpAddr>().ok()
-            .map(|ip| SocketAddr::new(ip, self.port))
-            .filter(SocketAddr::is_ipv4);
+            .map(|ip| SocketAddr::new(ip, self.port));
         if numeric.is_none() || numeric != self.server {
             self.server = None;
             self.reset_registration();
@@ -817,7 +1076,7 @@ impl RelayUdp {
             && self.resolved_at.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US)
             && self.unacked_since.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US);
         if self.lookup.is_none() && (now >= self.next_resolve_at || (down_too_long && self.resolve_retry_us == RESOLVE_RETRY_FIRST_US)) {
-            self.lookup = Some(Lookup::start(&self.host, self.port));
+            self.lookup = Some(Lookup::start(&self.host, self.port, socket.has_v6()));
         }
         if self.server.is_none() || self.credentials.is_none() { return; }
         if let Some(started_at) = self.probe_started_at {
@@ -1259,5 +1518,119 @@ mod tests {
         let expected: SocketAddr = "161.29.200.234:54520".parse().unwrap();
         assert_eq!(stun.mapped(), vec![expected]);
         assert_eq!(stun.observations(), vec![expected, expected]);
+    }
+
+    #[test]
+    fn stun_preserves_probe_budget_while_nat64_lookup_is_pending() {
+        let address: SocketAddr = "8.8.8.8:3478".parse().unwrap();
+        let mut stun = Stun::new(&[(address.ip().to_string(), address.port())]);
+        stun.servers[0].address = Some(address);
+        let mut sends = 0;
+        for (now, expected_sends) in [(0, 1), (1, 1), (500_000, 2), (1_000_000, 3)] {
+            stun.tick_with_send(now, true, || [1; 12], |_, _| {
+                sends += 1;
+                StunSend::WaitingForNat64
+            });
+            assert_eq!(sends, expected_sends);
+        }
+
+        for (attempt, now) in [1_500_000, 2_000_000, 2_500_000].into_iter().enumerate() {
+            stun.tick_with_send(now, true, || [attempt as u8 + 2; 12], |request, to| {
+                assert_eq!(to, address);
+                assert_eq!(request.len(), 20);
+                sends += 1;
+                StunSend::Sent
+            });
+            assert_eq!(sends, attempt + 4);
+        }
+        stun.tick_with_send(3_000_000, true, || [5; 12], |_, _| panic!("three probes already sent"));
+    }
+
+    #[test]
+    fn extracts_rfc7050_nat64_prefix_synthesizes_and_unmaps_public_ipv4() {
+        let well_known: IpAddr = "64:ff9b::192.0.0.170".parse().unwrap();
+        let prefix = extract_nat64_prefix([well_known]).expect("well-known /96 prefix");
+        assert_eq!(prefix, [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        let target: SocketAddrV4 = "203.0.113.5:54205".parse().unwrap();
+        let synth = synthesize_nat64(prefix, target);
+        assert_eq!(synth.ip(), &"64:ff9b::cb00:7105".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(synth.port(), 54205);
+        assert_eq!(unmap_nat64(prefix, synth), Some(target));
+
+        // Unrelated native IPv6 address must never be unmapped as NAT64.
+        let native_v6: SocketAddrV6 = "[2400:cb00:2048:1::1]:443".parse().unwrap();
+        assert_eq!(unmap_nat64(prefix, native_v6), None);
+
+        // Reject IPv4-mapped `::ffff:0:0/96`, unspecified prefix, and non-RFC7050 suffixes.
+        let rejected = [
+            "::ffff:192.0.0.170".parse::<IpAddr>().unwrap(),
+            "::192.0.0.170".parse::<IpAddr>().unwrap(),
+            "64:ff9b::198.51.100.1".parse::<IpAddr>().unwrap(),
+        ];
+        assert_eq!(extract_nat64_prefix(rejected), None);
+
+        assert!(is_public_ipv4(Ipv4Addr::new(161, 29, 200, 234)));
+        assert!(!is_public_ipv4(Ipv4Addr::new(192, 168, 68, 59)));
+        assert!(!is_public_ipv4(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(!is_public_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+    }
+
+    #[test]
+    fn parses_rfc5389_ipv6_xor_mapped_and_plain_mapped_addresses() {
+        let tx = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc];
+        let v6: Ipv6Addr = "2400:cb00:2048:1::6814:155".parse().unwrap();
+        let port: u16 = 54321;
+
+        let mut msg = vec![0u8; 44];
+        msg[0..2].copy_from_slice(&BINDING_SUCCESS.to_be_bytes());
+        msg[2..4].copy_from_slice(&24u16.to_be_bytes());
+        msg[4..8].copy_from_slice(&MAGIC_COOKIE.to_be_bytes());
+        msg[8..20].copy_from_slice(&tx);
+        msg[20..22].copy_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
+        msg[22..24].copy_from_slice(&20u16.to_be_bytes());
+        msg[25] = 0x02; // IPv6
+        let xport = port ^ ((MAGIC_COOKIE >> 16) as u16);
+        msg[26..28].copy_from_slice(&xport.to_be_bytes());
+        let octets = v6.octets();
+        for i in 0..16 {
+            msg[28 + i] = octets[i] ^ msg[4 + i];
+        }
+        assert_eq!(parse_mapped(&msg), Some(SocketAddr::new(IpAddr::V6(v6), port)));
+    }
+
+    #[test]
+    fn dual_socket_udp_exchanges_ipv6_loopback_and_ignores_missing_v6_for_rebind_trigger() {
+        // Without a companion v6 socket, sending to a peer's IPv6 candidate must not trigger a false v4 socket rebind.
+        let v4_only_raw = UdpSocket::bind("127.0.0.1:0").expect("bind v4");
+        v4_only_raw.set_nonblocking(true).expect("nonblocking");
+        let v4_only = Udp::new(v4_only_raw);
+        let v6_target: SocketAddr = "[::1]:54321".parse().unwrap();
+        for _ in 0..5 {
+            assert!(v4_only.send_to(b"probe", v6_target).is_err());
+        }
+        assert!(!v4_only.take_send_error_trigger(), "missing IPv6 socket must never trigger v4 send-error rebind");
+
+        // When IPv6 loopback is available on the host, dual-socket Udp sends/receives IPv6 packets and wakes `wait::readable`.
+        let Ok(peer_v6) = UdpSocket::bind("[::1]:0") else { return; };
+        peer_v6.set_read_timeout(Some(std::time::Duration::from_millis(200))).expect("timeout");
+        let Some(sock_v6) = bind_optional_v6() else { return; };
+        let sock_v4 = UdpSocket::bind("127.0.0.1:0").expect("bind v4");
+        sock_v4.set_nonblocking(true).expect("nonblocking");
+        let udp = Udp::with_sockets(sock_v4, Some(sock_v6), [0, 0]);
+        let peer_addr = peer_v6.local_addr().expect("peer v6 addr");
+        assert!(udp.send_to(b"hello-v6", peer_addr).is_ok());
+
+        let mut buf = [0u8; 64];
+        let (len, from) = peer_v6.recv_from(&mut buf).expect("peer recv v6");
+        assert_eq!(&buf[..len], b"hello-v6");
+        assert_eq!(from.port(), udp.port_v6().expect("v6 port"));
+
+        peer_v6.send_to(b"reply-v6", from).expect("peer send v6");
+        let wait_socks = [udp.socket(), udp.socket_v6().expect("v6 sock")];
+        assert!(crate::wait::readable(&wait_socks, 200), "wait::readable must wake on IPv6 socket");
+        let (rlen, rfrom) = udp.recv_from(&mut buf).expect("udp recv v6");
+        assert_eq!(&buf[..rlen], b"reply-v6");
+        assert_eq!(rfrom, peer_addr);
     }
 }

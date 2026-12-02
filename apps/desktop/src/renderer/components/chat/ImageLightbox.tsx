@@ -875,7 +875,7 @@ function ImageLightboxContent({
   onLeaveSettled,
   pendingSourceRef,
   draftOwnedByParent = false,
-  trackPresence,
+  trackPresence = true,
 }: ImageLightboxContentProps) {
   const { t } = useTranslation();
   // 会话全量图片列表(MessageStream 下发);非聊天场景无 Provider 时为 null。
