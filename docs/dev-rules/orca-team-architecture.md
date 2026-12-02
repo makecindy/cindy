@@ -649,8 +649,11 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    （`isFinal` 且 `isFullText`）。补发走与轮末回报同一条通道（`sendAutoBridgeToLead`），带
    `[Auto-bridged: worker 补充结果]` 标记；不重新置 pending、不触发一次回合结束、不重开 Lead 的
    等待状态。每个定稿片段各补发一段（工具调用会把一段回答拆成多个定稿片段，只发第一段会丢内容）。
-   资格按 worker session 记：回合终止被观察到时登记，新一轮派单清掉，上一轮的旧结果不会算到新
-   派单上；Worker 已主动回报、或用户已手动停止的派单不再补发。实现指针：`orcaTeamService.ts` 的
+   资格按 worker session 记、并绑在产生它的那次派单身份上：回合终止被观察到时登记，新一轮派单清掉
+   （派单失败回滚则原样恢复），上一轮的旧结果不会算到新派单上；用户直发新回合开始也清掉（用户直发
+   的轮次本来没有向 Lead 回报的义务；回合外片段不走这条路，同一段回答的多片段补发不受影响）；
+   Worker 已主动回报、或用户已手动停止的派单不再补发。补报被拒收要留痕但不废掉资格，送达后结清
+   同一派单欠的账，Lead 不再被压住。实现指针：`orcaTeamService.ts` 的
    `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText`，以及 `sessionEventStreamCore.ts` 的
    text 分支；回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例。
 
