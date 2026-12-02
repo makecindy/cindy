@@ -60,7 +60,7 @@
 | **Rerank** | 重排 | 重排 | リランキング | 재순위화 | Reclassement | Reordenación | Neusortierung | Reordenação | Reordenação | 重排 | 重排 | `Rerank`（保留英文） | Riordinamento | — |
 | **Working computer** | 工作电脑 | 工作電腦 | 作業用パソコン | 작업 컴퓨터 | Ordinateur de travail | Ordenador de trabajo | Arbeitscomputer | Computador de trabalho | Computador de trabalho | 工作電腦 | 工作电脑 | Komputer kerja | Computer di lavoro | — |
 | **Chat Completions** | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | Completamenti chat | — |
-| **Responses** | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | Risposte | — |
+| **Responses** | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | — |
 | **OpenClaw** | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | — |
 | **Plugin** | 插件 | 插件 | プラグイン | 플러그인 | plugin | Complemento | `Plugin`（保留英文） | plugin | plugin | 法器 | 法器 | `Plugin`（保留英文） | plugin | zh-CN: Plugin；zh-CN: plugin；zh-TW: Plugin；zh-TW: plugin；zh-TW: 外掛；zh-Hant-x-lzh: 外掛；zh-Hans-x-lzh: 插件 |
 | **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | Informativa sulla privacy | zh-TW: 隱私協議（仅当英文含 Privacy Policy） |
@@ -111,6 +111,14 @@
 | Active | pt-BR | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Active** | id | Aktif | 默认 |
 | Active | id | aktif | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Active** | it | Attivo | 默认 |
+| Active | it | attivo | 意语按性数变形，同一裁决下的屈折形。 |
+| Active | it | attiva | 意语按性数变形，同一裁决下的屈折形。 |
+| Active | it | attivi | 意语按性数变形，同一裁决下的屈折形。 |
+| Active | it | attive | 意语按性数变形，同一裁决下的屈折形。 |
+| **Agent Notch** | it | Notch Agent | 默认 |
+| Agent Notch | it | notch agent | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Agent Notch | it | Agent Notch | 标题里保留 Agent 首字母大写。 |
 | **Agent session** | es | Sesión de Agent | 默认 |
 | Agent session | es | sesión de Agent | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | Agent session | es | sesiones de Agent | Agent 运行时会话的复数。 |
@@ -129,6 +137,10 @@
 | **Agent session** | id | Sesi Agent | 默认 |
 | Agent session | id | sesi agent | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | Agent session | id | sesi Agent | 句中位置：sentence case 只大写首词，Agent 作为专名保持大写。 |
+| **Agent session** | it | Sessione Agent | 默认 |
+| Agent session | it | sessione Agent | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Agent session | it | sessioni Agent | 意语按性数变形，同一裁决下的屈折形。 |
+| Agent session | it | Sessione Agent | 句首或标题。 |
 | **Author** | es | Autor | 默认 |
 | Author | es | autor | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Author** | pt-PT | Autor | 默认 |
@@ -137,6 +149,10 @@
 | Author | pt-BR | autor | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Author** | id | Penulis | 默认 |
 | Author | id | penulis | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Author** | it | Autore | 默认 |
+| Author | it | autore | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Author | it | autori | 意语按性数变形，同一裁决下的屈折形。 |
+| Author | it | autrice | 意语按性数变形，同一裁决下的屈折形。 |
 | **Automation** | zh-CN | 自动化 | 默认 |
 | Automation | zh-CN | 自动操作 | Computer Use 语境——「自动操作电脑 / 浏览器」，指代操控设备而非定时任务 |
 | **Automation** | zh-TW | 自動化 | 默认 |
@@ -149,6 +165,9 @@
 | Automation | pt-BR | automação | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Balance** | es | Saldo | 默认 |
 | Balance | es | saldo | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Balance** | it | Saldo | 默认 |
+| Balance | it | saldo | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Balance | it | saldi | 意语按性数变形，同一裁决下的屈折形。 |
 | **Chat** | es | Conversación | 默认 |
 | Chat | es | conversación | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | Chat | es | chat | 指聊天过程、聊天模型或聊天界面时保留西语常用词 chat；不用于产品任务。 |
@@ -158,6 +177,10 @@
 | Chat | pt-BR | conversa | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Chat** | id | Obrolan | 默认 |
 | Chat | id | obrolan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Chat** | it | Chat | 默认 |
+| Chat | it | chat | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Chat | it | conversazione | 叙述句里指代聊天内容时用 conversazione。 |
+| Chat | it | conversazioni | 意语按性数变形，同一裁决下的屈折形。 |
 | **Collaboration** | es | Colaboración | 默认 |
 | Collaboration | es | colaboración | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Collaboration** | pt-PT | Colaboração | 默认 |
@@ -166,6 +189,9 @@
 | Collaboration | pt-BR | colaboração | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Collaboration** | id | Kolaborasi | 默认 |
 | Collaboration | id | kolaborasi | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Collaboration** | it | Collaborazione | 默认 |
+| Collaboration | it | collaborazione | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Collaboration | it | collaborazioni | 意语按性数变形，同一裁决下的屈折形。 |
 | **Collapse** | de | Einklappen | 默认 |
 | Collapse | de | einklappen | 动词位于句中或按钮的补语中。 |
 | **Credits** | zh-CN | 点数 | 默认 |
@@ -186,6 +212,13 @@
 | Credits | pt-BR | créditos | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Credits** | id | Kredit | 默认 |
 | Credits | id | kredit | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Credits** | it | Crediti | 默认 |
+| Credits | it | crediti | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Credits | it | credito | 意语按性数变形，同一裁决下的屈折形。 |
+| **Device Link** | it | Collegamento del dispositivo | 默认 |
+| Device Link | it | Collegamento dispositivo | 设置页标题，不加冠词与 del。 |
+| Device Link | it | collegamento dispositivo | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Device Link | it | Device Link | 保留英文的产品名用法。 |
 | **Directory** | es | Directorio | 默认 |
 | Directory | es | directorio | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Directory** | pt-PT | Diretório | 默认 |
@@ -194,6 +227,10 @@
 | Directory | pt-BR | diretório | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Directory** | id | Direktori | 默认 |
 | Directory | id | direktori | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Directory** | it | Cartella | 默认 |
+| Directory | it | cartella | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Directory | it | cartelle | 意语按性数变形，同一裁决下的屈折形。 |
+| Directory | it | directory | 技术语境（工作目录、安装目录）沿用 directory。 |
 | **Effort** | es | Intensidad de razonamiento | 默认 |
 | Effort | es | intensidad de razonamiento | 句中模型推理投入档位的名称。 |
 | **Effort** | pt-PT | Esforço de raciocínio | 默认 |
@@ -202,6 +239,10 @@
 | Effort | pt-BR | esforço de raciocínio | 句中模型推理投入档位的名称。 |
 | **Effort** | id | Tingkat penalaran | 默认 |
 | Effort | id | tingkat penalaran | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Effort** | it | Impegno | 默认 |
+| Effort | it | ragionamento | 指推理强度时界面用 livello di ragionamento。 |
+| Effort | it | sforzo | 模型参数语境。 |
+| Effort | it | impegno | 句中出现时用小写，与意语句中不大写普通名词一致。 |
 | **Issue** | es | Incidencia | 默认 |
 | Issue | es | incidencia | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Issue** | pt-PT | Issue | 默认 |
@@ -218,6 +259,13 @@
 | Message | pt-BR | mensagem | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Message** | id | Pesan | 默认 |
 | Message | id | pesan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Message** | it | Messaggio | 默认 |
+| Message | it | messaggio | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Message | it | messaggi | 意语按性数变形，同一裁决下的屈折形。 |
+| **Responses** | it | Responses | 默认 |
+| Responses | it | API Responses | 意语按语法插在 API 前后，词面随语序变化。 |
+| Responses | it | API OpenAI Responses | 意语按语法插在 API 前后，词面随语序变化。 |
+| Responses | it | OpenAI Responses | 意语按语法插在 API 前后，词面随语序变化。 |
 | **Plugin** | es | Complemento | 默认 |
 | Plugin | es | complemento | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Project** | es | Proyecto | 默认 |
@@ -228,6 +276,9 @@
 | Project | pt-BR | projeto | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Project** | id | Proyek | 默认 |
 | Project | id | proyek | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Project** | it | Progetto | 默认 |
+| Project | it | progetto | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Project | it | progetti | 意语按性数变形，同一裁决下的屈折形。 |
 | **Provider** | zh-CN | 供应商 | 默认 |
 | Provider | zh-CN | 模型供应商 | 首次出现或需要消歧时用全称，如设置页标题 |
 | **Provider** | zh-TW | 供應商 | 默认 |
@@ -268,6 +319,10 @@
 | Running | de | laufen | 复数主语的运行状态谓语。 |
 | **Running** | id | Berjalan | 默认 |
 | Running | id | berjalan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Running** | it | In esecuzione | 默认 |
+| Running | it | in esecuzione | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Running | it | In corso | 状态标签用 In corso。 |
+| Running | it | in corso | 句中出现时用小写，与意语句中不大写普通名词一致。 |
 | **Session** | zh-CN | 任务 | 默认 |
 | Session | zh-CN | 对话 | 指任务内人与 AI 交流的过程或其内容（对话区、对话正文、对话记录、继续对话） |
 | **Session** | zh-TW | 任務 | 默认 |
@@ -324,6 +379,11 @@
 | Usage | pt-BR | uso | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Usage** | id | Penggunaan | 默认 |
 | Usage | id | penggunaan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Usage** | it | Utilizzo | 默认 |
+| Usage | it | utilizzo | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Usage | it | uso | 短标签用 uso。 |
+| Usage | it | usi | 意语按性数变形，同一裁决下的屈折形。 |
+| Usage | it | utilizzi | 意语按性数变形，同一裁决下的屈折形。 |
 | **Working directory** | es | Directorio de trabajo | 默认 |
 | Working directory | es | directorio de trabajo | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Working directory** | pt-PT | Diretório de trabalho | 默认 |
@@ -332,10 +392,16 @@
 | Working directory | pt-BR | diretório de trabalho | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Working directory** | id | Direktori kerja | 默认 |
 | Working directory | id | direktori kerja | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Working directory** | it | Directory di lavoro | 默认 |
+| Working directory | it | directory di lavoro | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Working directory | it | cartella di lavoro | 非技术读者更易理解的说法。 |
 | **Worktree** | pt-PT | Worktree | 默认 |
 | Worktree | pt-PT | worktree | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Worktree** | pt-BR | Worktree | 默认 |
 | Worktree | pt-BR | worktree | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Worktree** | it | Albero di lavoro | 默认 |
+| Worktree | it | worktree | 界面沿用 git 术语 worktree。 |
+| Worktree | it | Worktree | 句首或标题。 |
 
 ### 裁决理由
 

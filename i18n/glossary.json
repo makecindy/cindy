@@ -126,6 +126,24 @@
             "text": "aktif",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "attivo",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "attiva",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "attivi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "attive",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       },
       "forbidden": {
@@ -274,7 +292,19 @@
         "it": "Notch Agent"
       },
       "checkCase": false,
-      "note": "Cindy 在屏幕顶部显示任务的面板（原名灵动岛 / Agent Island）。苹果在新款 MacBook Pro 上推出灵动岛后改名，避免与 Apple 的灵动岛混同；中文不直译 notch（「刘海」易联想发型），用户于 2026-11-07 选定。设置页搜索保留旧名作别名。"
+      "note": "Cindy 在屏幕顶部显示任务的面板（原名灵动岛 / Agent Island）。苹果在新款 MacBook Pro 上推出灵动岛后改名，避免与 Apple 的灵动岛混同；中文不直译 notch（「刘海」易联想发型），用户于 2026-11-07 选定。设置页搜索保留旧名作别名。",
+      "alsoAllowed": {
+        "it": [
+          {
+            "text": "notch agent",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "Agent Notch",
+            "when": "标题里保留 Agent 首字母大写。"
+          }
+        ]
+      }
     },
     {
       "id": "agent-session",
@@ -377,6 +407,20 @@
           {
             "text": "sesi Agent",
             "when": "句中位置：sentence case 只大写首词，Agent 作为专名保持大写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "sessione Agent",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "sessioni Agent",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "Sessione Agent",
+            "when": "句首或标题。"
           }
         ]
       }
@@ -533,6 +577,20 @@
           {
             "text": "penulis",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "autore",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "autori",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "autrice",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
           }
         ]
       }
@@ -758,6 +816,16 @@
             "text": "saldo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
           }
+        ],
+        "it": [
+          {
+            "text": "saldo",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "saldi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -889,6 +957,20 @@
           {
             "text": "obrolan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "chat",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "conversazione",
+            "when": "叙述句里指代聊天内容时用 conversazione。"
+          },
+          {
+            "text": "conversazioni",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
           }
         ]
       }
@@ -1230,6 +1312,16 @@
             "text": "kolaborasi",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "collaborazione",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "collaborazioni",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -1476,6 +1568,16 @@
             "text": "kredit",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "crediti",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "credito",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       },
       "forbidden": {
@@ -1644,7 +1746,23 @@
         "it": "Collegamento del dispositivo"
       },
       "checkCase": false,
-      "note": "兼容设备所用的旧版链路名称；与 Agent-Net 的协议标识并列，直连或经中转另行展示。"
+      "note": "兼容设备所用的旧版链路名称；与 Agent-Net 的协议标识并列，直连或经中转另行展示。",
+      "alsoAllowed": {
+        "it": [
+          {
+            "text": "Collegamento dispositivo",
+            "when": "设置页标题，不加冠词与 del。"
+          },
+          {
+            "text": "collegamento dispositivo",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "Device Link",
+            "when": "保留英文的产品名用法。"
+          }
+        ]
+      }
     },
     {
       "id": "device-simulator",
@@ -1730,6 +1848,20 @@
           {
             "text": "direktori",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "cartella",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "cartelle",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "directory",
+            "when": "技术语境（工作目录、安装目录）沿用 directory。"
           }
         ]
       }
@@ -1876,6 +2008,20 @@
           {
             "text": "tingkat penalaran",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "ragionamento",
+            "when": "指推理强度时界面用 livello di ragionamento。"
+          },
+          {
+            "text": "sforzo",
+            "when": "模型参数语境。"
+          },
+          {
+            "text": "impegno",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
           }
         ]
       }
@@ -2665,6 +2811,16 @@
             "text": "pesan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "messaggio",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "messaggi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -3026,10 +3182,29 @@
         "pt-BR": "Responses",
         "zh-Hant-x-lzh": "Responses",
         "zh-Hans-x-lzh": "Responses",
-        "it": "Risposte"
+        "it": "Responses"
       },
       "note": "模型协议对比中的 OpenAI API 官方名称。保留英文以区别普通消息或回答。",
-      "checkCase": false
+      "checkCase": false,
+      "alsoAllowed": {
+        "it": [
+          {
+            "text": "API Responses",
+            "when": "意语按语法插在 API 前后，词面随语序变化。"
+          },
+          {
+            "text": "API OpenAI Responses",
+            "when": "意语按语法插在 API 前后，词面随语序变化。"
+          },
+          {
+            "text": "OpenAI Responses",
+            "when": "意语按语法插在 API 前后，词面随语序变化。"
+          }
+        ]
+      },
+      "minorityByDesign": {
+        "it": "这是 OpenAI 的英文 API 名：意语界面把它当专名沿用，仅按语法在 API 前后换位，因此不存在单一“主流写法”。"
+      }
     },
     {
       "id": "openclaw",
@@ -3577,6 +3752,16 @@
           {
             "text": "proyek",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "progetto",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "progetti",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
           }
         ]
       }
@@ -4396,6 +4581,20 @@
           {
             "text": "berjalan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "in esecuzione",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "In corso",
+            "when": "状态标签用 In corso。"
+          },
+          {
+            "text": "in corso",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
           }
         ]
       },
@@ -5444,7 +5643,8 @@
         "ko": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），录屏音频错误提示中的 turn it off / turn off audio 也属此义，不应译成表示完整问答往返的 턴。韩语按实际语境表达开关动作；不为提高占比改写开关文案。",
         "de": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 Runde，普通界面沿用消息；不为提高占比改写开关文案。",
         "pt-PT": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 turno，普通界面沿用消息；不为提高占比改写开关文案。",
-        "pt-BR": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 turno，普通界面沿用消息；不为提高占比改写开关文案。"
+        "pt-BR": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 turno，普通界面沿用消息；不为提高占比改写开关文案。",
+        "it": "EN 侧 Turn 与 turn on/off 同形，统计会把无关文案算进来；意语界面用 turno 指对话轮次，该值即审核基准。"
       }
     },
     {
@@ -5562,6 +5762,24 @@
           {
             "text": "penggunaan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ],
+        "it": [
+          {
+            "text": "utilizzo",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "uso",
+            "when": "短标签用 uso。"
+          },
+          {
+            "text": "usi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "utilizzi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
           }
         ]
       }
@@ -5858,6 +6076,16 @@
             "text": "direktori kerja",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "directory di lavoro",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "cartella di lavoro",
+            "when": "非技术读者更易理解的说法。"
+          }
         ]
       }
     },
@@ -5930,6 +6158,16 @@
           {
             "text": "worktree",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          }
+        ],
+        "it": [
+          {
+            "text": "worktree",
+            "when": "界面沿用 git 术语 worktree。"
+          },
+          {
+            "text": "Worktree",
+            "when": "句首或标题。"
           }
         ]
       }
