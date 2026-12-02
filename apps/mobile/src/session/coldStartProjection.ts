@@ -1,8 +1,8 @@
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
-import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
+import type { DeviceProvidersPayload } from '../device-link/deviceProvidersCache';
 import type { MobileAgentCapabilities } from './agentCapabilities';
-import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSession';
+import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
 const agents = ['claude-code', 'codex', 'pi'] as const;
 const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
@@ -129,7 +129,9 @@ function defaults(value: unknown) {
   return byAgent;
 }
 export function safeWorkspaceDirectory(v: unknown): v is string {
-  return !!text(v, 1024) && /^(?:\/(?!\/)|[a-z]:[\\/])[^?#]*$/i.test(v as string);
+  if (typeof v !== 'string' || !text(v, 1024)) return false;
+  return /^(?:\/(?!\/)|[a-z]:[\\/])/i.test(v)
+    || /^(?:\\\\|\/\/)[^\\/:@?#]+[\\/][^\\/:?]+(?:[\\/]|$)/.test(v);
 }
 function directories(value: unknown): RecentWorkspaceOption[] | null {
   if (!Array.isArray(value)) return null;

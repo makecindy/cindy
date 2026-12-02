@@ -119,10 +119,14 @@ export function flushColdStartCache(): Promise<void> {
     if (active !== scope || !scope.dirty || scope.readFailed || !storage) return;
     const rows = boundedRows(scope);
     scope.dirty = false;
-    if (rows.length) await storage.setItem(scope.key, JSON.stringify({
-      version: 1, owner: digest(scope.accountKey), relay: scope.relayKey, rows,
-    }));
-    else await storage.removeItem(scope.key);
+    try {
+      if (rows.length) await storage.setItem(scope.key, JSON.stringify({
+        version: 1, owner: digest(scope.accountKey), relay: scope.relayKey, rows,
+      }));
+      else await storage.removeItem(scope.key);
+    } catch {
+      scope.dirty = true;
+    }
   });
 }
 function scheduleWrite(scope: Scope, immediate = false) {

@@ -76,6 +76,35 @@ it('opens the picker from scrubbed disk rows, still requires fresh submit, and i
   expect(getCachedDeviceProviders(device)?.providers).toEqual([]);
 });
 
+it('recovers the latest snapshot at the next flush after a temporary storage failure', async () => {
+  const route = { accountKey: owner, deviceId: device, sessionId: 'last-task', viewedAt: Date.now() };
+  store.setItem.mockRejectedValueOnce(new Error('temporary disk failure'));
+  putColdStartValue('route', 'last', route, route.viewedAt + 2 * 60 * 60_000);
+  await flushColdStartCache();
+  expect(entries.size).toBe(0);
+  await flushColdStartCache();
+  await start();
+  expect(getColdStartValue('route', 'last')).toEqual(route);
+
+  store.removeItem.mockRejectedValueOnce(new Error('temporary disk failure'));
+  putColdStartValue('route', 'last', null);
+  await flushColdStartCache();
+  expect(entries.size).toBe(1);
+  await flushColdStartCache();
+  await start();
+  expect(getColdStartValue('route', 'last')).toBeNull();
+  expect(entries.size).toBe(0);
+});
+
+it('persists host directory paths with UNC separators or URL-like filename characters', async () => {
+  const paths = ['/work/customer#1?', 'C:\\repos\\a#b', '\\\\Server\\Share\\project', '//server/share/project'];
+  const option = { title: 'Project', sessionCount: 1, lastActivityAt: new Date().toISOString() };
+  putColdStartValue('directories', device, [...paths, secretUrl, '//member:secret@host/share'].map(workingDir => ({ ...option, workingDir })));
+  await flushColdStartCache();
+  await start();
+  expect(getColdStartValue('directories', device)?.map(item => item.workingDir)).toEqual(paths);
+});
+
 it('isolates realm and relay, physically purges all previous-account scopes and fences a late read', async () => {
   const relay = coldStartRelayKey({ relayId: 'private', baseUrl: secretUrl });
   await start(owner, relay);

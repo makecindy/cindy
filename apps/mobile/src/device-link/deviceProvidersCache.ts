@@ -7,8 +7,8 @@
  * 语义对齐桌面 `useDeviceProviders`:按 deviceId 隔离 + inflight 去重 + 代际驱逐
  * (evict 时自增代际,作废在途 fetch 的回写,防设备切换 / 重连后串旧供应商)。
  */
-import { getColdStartValue, metadataDiskDeadline, putColdStartValue } from '@/session/mobileColdStartCache';
-import { displayProviderPayload } from '@/session/coldStartProjection';
+import { getColdStartValue, metadataDiskDeadline, putColdStartValue } from '../session/mobileColdStartCache';
+import { displayProviderPayload } from '../session/coldStartProjection';
 import { actualSourceIdForModel, nativeDefaultSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { MetadataSnapshotExpiry, isProviderAccessDeniedError, type ProviderMetadataContinuity, type ProviderPickerModel } from '@cindy/device-link';
