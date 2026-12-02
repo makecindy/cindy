@@ -19,7 +19,7 @@ import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { normalizeBotName } from '../../../../shared/botCreation.js';
 import { inferBotTemplatePresetId } from '../../../../shared/botTemplatePreset.js';
-import { isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
+import { isEditableVisibleUserRow, isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
 // inproc 回滚口：仅在 XDT_DB_INPROC=true 时使用。
 // 默认热路径走 file worker（dbWorker.ts + dispatcher），这里要和同名 tx handler 保持一致。
 
@@ -2584,7 +2584,7 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
       })();
   const rows = db
     .prepare(
-      `SELECT id, client_id, role, created_at, agent_meta, tool_use_id
+      `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
        FROM messages
       WHERE session_id = ?
         AND rewind_at IS NULL`,
@@ -2596,7 +2596,16 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
   // 并发落库的新轮次被保住;错误前缀被 main 侧识别为 REWIND_TARGET_NOT_LATEST。
   if (requireLatestUser) {
     for (const row of rows) {
-      if (row.role !== 'user') continue;
+      if (
+        !isEditableVisibleUserRow({
+          role: row.role,
+          clientId: row.client_id,
+          content: row.content,
+          agentMeta: row.agent_meta,
+        })
+      ) {
+        continue;
+      }
       const isNewer =
         row.created_at > targetCreatedAt ||
         (row.created_at === targetCreatedAt && targetMessageId !== null && row.id > targetMessageId);
@@ -2930,6 +2939,7 @@ interface RewindMessageRow {
   id: string;
   client_id: string;
   role: string;
+  content?: string | null;
   created_at: number;
   agent_meta: string | null;
   tool_use_id: string | null;
