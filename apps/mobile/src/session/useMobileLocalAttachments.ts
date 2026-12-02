@@ -109,6 +109,7 @@ async function deletePickerCacheCopies(uris: readonly string[], directory: 'Docu
 }
 
 export interface UseMobileLocalAttachmentsResult {
+  getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
@@ -702,6 +703,7 @@ export function useMobileLocalAttachments(
   };
 
   return {
+    getUploadPreview: controller.claimableTasks,
     beginOutboxAttachmentHandoff: async () => {
       for (;;) {
         await controller.waitForDelivering();

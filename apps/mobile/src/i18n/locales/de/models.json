@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Anpassen",
+    "chooseToAdjust": "Modell zum Anpassen wählen",
+    "useModel": "Modell verwenden",
+    "otherModels": "Weitere Modelle ({{count}})",
     "title": "Modell",
     "permissionTitle": "Berechtigungen",
     "searchAccessibility": "Modelle suchen",
@@ -142,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "In dieser Route deaktiviert",
+      "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
+      "limited": "Kontingent aufgebraucht",
+      "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
+      "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
       "expiring": "Nach Kontingent an erster Stelle",
       "order": "Die erste verfügbare Quelle",
@@ -170,6 +179,7 @@
     "picker": {
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",

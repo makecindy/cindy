@@ -382,6 +382,17 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(unclassifiedAgentErrorI18nKey('[CUSTOM_ERROR] private diagnostic')).toBe('session.tail.replyFailed');
   });
 
+  // #14699, unit: a missing expanded route has no display name. Keep a route
+  // explanation in live and restored errors instead of a provider/model error.
+  it('explains a blocked selected route even when its name is unavailable', async () => {
+    await i18n.changeLanguage(locale);
+    const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":[]}';
+    const expected = i18n.t('models.modelGroups.picker.selectedRouteUnavailable');
+    expect(expected).not.toBe('models.modelGroups.picker.selectedRouteUnavailable');
+    expect(localizeUnclassifiedAgentError(message)).toBe(expected);
+    expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
+  });
+
   it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
     'preserves %s guidance across history, live and tail, including language changes', async code => {
       await i18n.changeLanguage(locale);
