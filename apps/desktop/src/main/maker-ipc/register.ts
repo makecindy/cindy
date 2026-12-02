@@ -15266,7 +15266,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
           } });
         };
-        const draftSource = pluginSelection ?? route;
+        const draftSource = effectiveDefault ?? pluginSelection ?? route;
+        const draftFastMode = effectiveDefault
+          ? (effectiveDefault.harness === 'acp' ? undefined : effectiveDefault.fastMode)
+          : (pluginSelection ? undefined : route?.fastMode);
         const group = getSelectedNewMakerModelGroup(ownerScope);
         if (group && !group.deviceId) {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -15275,7 +15278,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
           keptModelName: draftSource?.model ?? '',
           throwOnResolveError: true,
-          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+          context: { effort: draftSource?.effort || undefined, fastMode: draftFastMode || undefined },
         }).catch(() => {
           assertOwner();
           throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
