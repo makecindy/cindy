@@ -5,6 +5,7 @@ import { createCwdProbeScheduler } from './cwdProbeScheduler.js';
 import { realpathWorkingDirectory, statWorkingDirectory } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+import { MacGitProbeUncertainError } from './macGitProbe.js';
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import type { DetectCwdResp } from './types.js';
@@ -97,6 +98,10 @@ function isGitSpawnEnoent(err: unknown): err is GitExecError {
     !err.aborted &&
     err.cause?.code === 'ENOENT'
   );
+}
+
+function isUncertainGitProbe(err: unknown): boolean {
+  return err instanceof MacGitProbeUncertainError || (err instanceof GitExecError && err.timedOut);
 }
 
 function isGitUnavailableCached(
@@ -219,6 +224,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     }
     return gitExec(args, dir, {
       ...opts,
+      avoidMacGitInstallPrompt: true,
       timeoutMs,
       deadlineAtMs: deadline,
       spawnEnoentDiagnosticLevel,
@@ -259,7 +265,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
         };
       }
     } catch (err) {
-      if (err instanceof GitExecError && err.timedOut) throw err;
+      if (isUncertainGitProbe(err)) throw err;
       if (isGitSpawnEnoent(err)) {
         // On both Windows and POSIX, libuv surfaces ENOENT with the binary path
         // whether `git` is missing or `cwd` vanished / is a regular file. Confirm
@@ -268,7 +274,11 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
         const cwdStatus = await confirmExistingDirectory(cwd);
         currentOperationBudget()?.check();
         if (cwdStatus === 'directory') {
-          recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+          // Developer tools may be installed without changing PATH. Keep their
+          // short probe cache instead of applying the missing-binary backoff.
+          if (!err.developerToolsUnavailable) {
+            recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+          }
           return makeGitUnavailableResp();
         }
         if (cwdStatus === 'missing-or-not-directory') {
@@ -292,9 +302,11 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     await probeGit(['--version']);
     recordGitAvailable();
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     if (isGitSpawnEnoent(err)) {
-      recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+      if (!err.developerToolsUnavailable) {
+        recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+      }
       return makeGitUnavailableResp();
     }
     // 其他失败也视为不可用(极罕见)
@@ -314,7 +326,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
       out.repoRoot = path.resolve(toplevel);
     }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     out.isGitRepo = false;
   }
 
@@ -326,7 +338,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     const branch = stdout.trim();
     if (branch && branch !== 'HEAD') out.currentBranch = branch;
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     // ignore — 分支信息不影响主流程
   }
 
@@ -342,7 +354,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
       probeGit(['rev-parse', '--git-common-dir'], cwd),
     ]);
     for (const result of results) {
-      if (result.status === 'rejected' && result.reason instanceof GitExecError && result.reason.timedOut) {
+      if (result.status === 'rejected' && isUncertainGitProbe(result.reason)) {
         throw result.reason;
       }
     }
@@ -357,7 +369,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
       out.isInsideWorktree = true;
     }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     // 解析失败 → 兜底走托管目录名启发式, 至少识别出 Cindy 自己创建的 worktree
     const normalizedRepoRoot = out.repoRoot?.replace(/\\/g, '/');
     if (normalizedRepoRoot && getManagedWorktreeBasePath(normalizedRepoRoot) != null) {

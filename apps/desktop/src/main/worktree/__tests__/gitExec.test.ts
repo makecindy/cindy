@@ -7,6 +7,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import os from 'node:os';
 import { OperationBudget } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
@@ -30,7 +31,14 @@ vi.mock('../../device-link/crossProcessLock', () => ({
 vi.mock('../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
+vi.mock('../../workdir-probe-host/index.js', () => ({
+  // detectCwd schedules using the test runner's path format, but this fixture
+  // supplies the canonical cwd a macOS filesystem would return.
+  realpathWorkingDirectory: async (cwd: string) => path.posix.join('/', path.basename(cwd)),
+  statWorkingDirectory: async () => ({ isDirectory: () => true }),
+}));
 
+import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
 import {
   getGitAvailableEpoch,
   gitExec,
@@ -200,6 +208,241 @@ afterEach(() => {
   setPlatform(realPlatform);
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe('macOS Git discovery', () => {
+  // #8454: even --version can start the Apple installer. Intercept the
+  // executable boundary while driving the real Git wrapper (unit tier).
+  it.each([
+    { selected: '/usr/bin/git', developerTools: false, blocked: true },
+    { selected: '/usr/bin/git', developerTools: true, blocked: false },
+    { selected: '/opt/homebrew/bin/git', developerTools: false, blocked: false },
+  ])('handles $selected with developer tools available=$developerTools', async ({
+    selected, developerTools, blocked,
+  }) => {
+    setPlatform('darwin');
+    mocks.execFile.mockImplementation((file, _args, _options, callback: ExecCb) => {
+      if (file === '/bin/sh') {
+        callback(null, selected === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+        return new EventEmitter();
+      }
+      callback(developerTools ? null : Object.assign(new Error('no developer directory'), { code: 2 }),
+        developerTools ? '/Developer\n' : '',
+        developerTools ? '' : 'xcode-select: error: unable to get active developer directory');
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('git version fixture\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    const version = () => gitExec(['--version'], undefined, {
+      avoidMacGitInstallPrompt: true,
+      extraEnv: { PATH: '/fixture/bin', DEVELOPER_DIR: `/fixture/${selected}/${developerTools}` },
+    });
+    if (blocked) {
+      const results = await Promise.allSettled([version(), version()]);
+      expect(results.map((result) =>
+        result.status === 'rejected' ? result.reason.cause?.code : result.status,
+      )).toEqual(['ENOENT', 'ENOENT']);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } else {
+      await expect(version()).resolves.toMatchObject({ stdout: 'git version fixture\n' });
+    }
+    expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select'))
+      .toHaveLength(selected === '/usr/bin/git' ? 1 : 0);
+  });
+
+  // #8454 P1: four hung executable lookups must leave the directory scheduler
+  // at its existing deadline. Existing Git timeout tests start after lookup.
+  // Unit tier: production detectCwd with a fake clock and a stalled subprocess.
+  it('returns unknown for stalled PATH checks and advances the next directory', async () => {
+    setPlatform('darwin');
+    const stalledSignals: AbortSignal[] = [];
+    mocks.execFile.mockImplementation((file, argv, options, callback: ExecCb) => {
+      if (file !== '/bin/sh') throw new Error(`Unexpected probe: ${file}`);
+      if (argv[3] === '/healthy/bin/git') {
+        callback(null, '0 independent\n', '');
+      } else {
+        stalledSignals.push(options.signal);
+      }
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/healthy\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    vi.stubEnv('PATH', 'bin:/usr/bin');
+    try {
+      const slow = Array.from({ length: 4 }, (_, index) => detectCwd(`/slow-${index}`));
+      const results = Promise.allSettled(slow);
+      const healthy = detectCwd('/healthy');
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(stalledSignals).toHaveLength(4);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await results).map((result) =>
+        result.status === 'rejected' && result.reason.timedOut,
+      )).toEqual([true, true, true, true]);
+      expect(stalledSignals.map((signal) => signal.aborted)).toEqual([true, true, true, true]);
+      await expect(healthy).resolves.toMatchObject({ isGitRepo: true, repoRoot: path.resolve('/healthy') });
+      expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+        '/healthy/bin/git', expect.any(Array), expect.objectContaining({ cwd: '/healthy' }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // #8454: a missing Apple developer directory is temporary, unlike a missing
+  // executable. Unit tier: exercise detectCwd through the real Git wrapper;
+  // the 5-second tools cache must not become the longer missing-Git backoff.
+  it('rechecks Apple Git shortly after developer tools become available', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/recovery');
+    let developerTools = false;
+    mocks.execFile.mockImplementation((file, _args, _options, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(developerTools ? null : Object.assign(new Error('no developer directory'), { code: 2 }),
+          developerTools ? '/Developer\n' : '',
+          developerTools ? '' : 'xcode-select: error: unable to get active developer directory');
+      } else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/recovery\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/recovery')).resolves.toMatchObject({ gitInstalled: false });
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      developerTools = true;
+      await vi.advanceTimersByTimeAsync(5_001);
+      await expect(detectCwd('/recovery')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select')).toHaveLength(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // #8454 review: transient xcode-select failures must not become a missing-Git
+  // result. Unit tier: drive the production directory probe, then immediately
+  // retry to verify that an uncertain result is neither cached nor run as Git.
+  it.each([
+    {
+      name: 'a timed-out tools check',
+      error: Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }),
+      stderr: '',
+    },
+    {
+      name: 'a tools check that could not start',
+      error: Object.assign(new Error('temporarily unavailable'), { code: 'EAGAIN' }),
+      stderr: '',
+    },
+    {
+      name: 'an unrecognized tools-check failure',
+      error: Object.assign(new Error('failed'), { code: 2 }),
+      stderr: 'unexpected failure',
+    },
+  ])('keeps $name unknown and retries without launching Apple Git', async ({ name, error, stderr }) => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', `/fixture/unknown/${name}`);
+    let checks = 0;
+    mocks.execFile.mockImplementation((file, _args, _options, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        checks += 1;
+        callback(checks === 1 ? error : null, checks === 1 ? '' : '/Developer\n', checks === 1 ? stderr : '');
+      } else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/unknown\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/unknown')).rejects.toBeInstanceOf(Error);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(detectCwd('/unknown')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(checks).toBe(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // #8454: xcode-select can echo an invalid DEVELOPER_DIR with exit 0.
+  // Unit tier: the production probe must not launch the Apple shim when the
+  // returned developer directory does not contain an executable Git.
+  it.each([
+    { name: 'missing', error: Object.assign(new Error('not found'), { code: 1 }) },
+    { name: 'timed out', error: Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }) },
+  ])('keeps a $name selected developer Git unknown and retries safely', async ({ name, error }) => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', `/__cindy_nonexistent_developer_dir__/${name}`);
+    let executableChecks = 0;
+    mocks.execFile.mockImplementation((file, args: string[], _options, callback: ExecCb) => {
+      if (file === '/bin/sh' && args[2] === 'selected-developer-git-probe') {
+        executableChecks += 1;
+        callback(executableChecks === 1 ? error : null, '', '');
+      } else if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') callback(null, '/__cindy_nonexistent_developer_dir__\n', '');
+      else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/unknown\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/unknown')).rejects.toBeInstanceOf(Error);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(detectCwd('/unknown')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(executableChecks).toBe(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('preserves raw Git failures for explicit worktree commands', async () => {
+    setPlatform('darwin');
+    const fake = installExecFileMock();
+    const pending = gitExec(['worktree', 'add', 'fixture'], '/repo');
+    fake.gitCb!(Object.assign(new Error('git failed'), { code: 128 }), '', 'fatal: branch already checked out\n');
+    await expect(pending).rejects.toMatchObject({
+      exitCode: 128,
+      stderr: 'fatal: branch already checked out\n',
+    });
+    expect(mocks.execFile).toHaveBeenCalledOnce();
+  });
 });
 
 describe('gitExec timeoutMs', () => {

@@ -69,6 +69,25 @@ describe('opened worktree refresh', () => {
     expect(result.current).toBeNull();
   });
 
+  // #8454 review, unit tier: a failed focus probe is not evidence that the
+  // currently displayed worktree disappeared, and a later probe can update it.
+  it('keeps a live worktree on a failed focus probe and retries on the next focus', async () => {
+    const { result } = renderHook(() =>
+      useTaskInfoWorktree(session, true, { observeTelemetry: true }),
+    );
+    await act(async () => {});
+    expect(result.current?.source).toBe('managed');
+
+    mocks.detect.mockRejectedValueOnce(new Error('[INTERNAL] Worktree directory probe failed'));
+    await act(async () => switchFocus());
+    expect(result.current?.source).toBe('managed');
+    expect(mocks.reportLiveness).not.toHaveBeenCalledWith(expect.anything(), false);
+
+    mocks.detect.mockResolvedValueOnce({ isInsideWorktree: false });
+    await act(async () => switchFocus());
+    expect(result.current).toBeNull();
+  });
+
   it('keeps an invalid official worktree hidden until a remount probe confirms it', async () => {
     const official = { path: '/tmp/wt/open', name: 'open', branch: 'feature' };
     mocks.official.mockImplementation((_session, options?: { includeInvalid?: boolean }) =>
