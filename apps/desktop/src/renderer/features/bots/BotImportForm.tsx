@@ -223,7 +223,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
         </button> : <div className="space-y-3">
           <div className="space-y-1">
             <p className="text-14 font-medium text-[var(--text-primary)]">{tr('grokBotTitle')}</p>
-            <p className="text-13 leading-5 text-[var(--text-secondary)]">{tr('grokBotHint')}</p>
+            <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{tr('grokBotHint')}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="md" disabled={busy} onClick={() => void copyGrokPrompt()}>{tr(grokCopied ? 'grokBotPromptCopied' : 'grokBotCopyPrompt')}</Button>
@@ -277,8 +277,8 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
         })}
       </div>
       {preview.source.kind === 'grok-bot' ? <>
-        {preview.entries.some(entry => (entry.category === 'memory' || entry.category === 'automations') && !selectedSet.has(entry.id)) ? <p className="text-13 leading-5 text-[var(--text-secondary)]">{tr('grokBotReviewNote')}</p> : null}
-        {preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <p className="text-13 leading-5 text-[var(--text-secondary)]">{tr('grokBotPausedNote')}</p> : null}
+        {preview.entries.some(entry => (entry.category === 'memory' || entry.category === 'automations') && !selectedSet.has(entry.id)) ? <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{tr('grokBotReviewNote')}</p> : null}
+        {preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{tr('grokBotPausedNote')}</p> : null}
       </> : preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <label className="flex items-start gap-3 text-13"><Checkbox checked={takeover} disabled={locked} onChange={event => setTakeover(event.target.checked)} className="mt-1" /><span>{tr('takeover')}</span></label> : null}
     </>}
     {(error || duplicate) ? <p role="alert" className="text-13 text-[var(--text-danger)]">{duplicate ? t('bots.guided.duplicateName') : tr(companionImportReasonKey(error))}</p> : null}
