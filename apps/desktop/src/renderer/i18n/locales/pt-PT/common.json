@@ -10316,7 +10316,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "O pacote não corresponde ao destino da submissão. Verifique o ID e a versão do plugin.",
           "PUBLISH_STORAGE_UNAVAILABLE": "O armazenamento de ficheiros está temporariamente indisponível. Tente novamente mais tarde.",
           "PUBLISH_INTERNAL_ERROR": "O servidor não conseguiu processar o pedido. Tente novamente mais tarde.",
-          "RELEASE_NOTES_REQUIRED": "Não submetido para revisão: preencha ghost.json.releaseNotes no código-fonte do plugin, instale o plugin atualizado e submeta-o para revisão.",
+          "RELEASE_NOTES_REQUIRED": "Não submetido para revisão: preencha ghost.json.releaseNotes com as notas da versão num só idioma no código-fonte do plugin, instale o plugin atualizado e submeta-o para revisão. Introduza as traduções separadamente na plataforma do marketplace.",
           "VERSION_ALREADY_SUBMITTED": "Esta versão já foi submetida. Altere o número da versão e instale o plugin atualizado antes de o submeter novamente para revisão.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em revisão. Veja ou cancele primeiro essa revisão.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado foi alterado após a apresentação do resumo. Atualize e verifique-o novamente.",

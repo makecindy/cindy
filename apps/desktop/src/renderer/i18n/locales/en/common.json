@@ -10237,7 +10237,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "The package does not match the submission target. Check the plugin ID and version.",
           "PUBLISH_STORAGE_UNAVAILABLE": "File storage is temporarily unavailable. Try again later.",
           "PUBLISH_INTERNAL_ERROR": "The server could not process the request. Try again later.",
-          "RELEASE_NOTES_REQUIRED": "Not submitted for review: Complete ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review.",
+          "RELEASE_NOTES_REQUIRED": "Not submitted for review: Write one set of release notes in a single language in ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review. Enter translations separately in the marketplace platform.",
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",

@@ -10180,7 +10180,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "法器套件與提交目標不符，請檢查法器 ID 與版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "卷之儲存服務暫不可用，請稍後再試。",
           "PUBLISH_INTERNAL_ERROR": "伺服器處理未成，請稍後再試。",
-          "RELEASE_NOTES_REQUIRED": "尚未送審：請於法器原始碼之 ghost.json.releaseNotes 中補齊更新說明，安裝更新後，重新呈審。",
+          "RELEASE_NOTES_REQUIRED": "尚未送審：請於法器原始碼之 ghost.json.releaseNotes 中以一語撰更新說明，安裝更新後，重新呈審。譯文於市集平台按語分別錄入。",
           "VERSION_ALREADY_SUBMITTED": "此版已送審，請改版本號並安裝更新後，重新呈審。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在審核，請先觀之或罷其審。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此機法器於摘要顯示後已變，請重整摘要後核對。",

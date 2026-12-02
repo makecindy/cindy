@@ -10194,7 +10194,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "插件套件與提交目標不符，請檢查插件 ID 和版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "檔案儲存服務暫時無法使用，請稍後再試。",
           "PUBLISH_INTERNAL_ERROR": "伺服器處理失敗，請稍後再試。",
-          "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中補齊更新說明，安裝更新後重新提交審核。",
+          "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中填寫一份單一語言的更新說明，安裝更新後重新提交審核。譯文在市場平台依語言分別輸入。",
           "VERSION_ALREADY_SUBMITTED": "此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
