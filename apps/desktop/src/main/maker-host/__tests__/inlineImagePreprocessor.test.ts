@@ -201,7 +201,8 @@ it('hits the raw-base64 cache on repeat controlRequestSize calls without re-enco
 });
 
 // Unit regression: base64Cache must not retain or serve PreparedImage entries
-// after the primary 64 MiB byte budget evicts them, nor alias >64 MiB outputs.
+// after the primary 64 MiB byte budget (raw bytes + 4/3 base64 copy) evicts them,
+// nor alias outputs whose combined raw + base64 footprint exceeds 64 MiB.
 it('cascades primary 64 MiB cache evictions to base64Cache without retaining evicted buffers', async () => {
   const mkBody = (bytes: Buffer) => Buffer.from(JSON.stringify({
     messages: [{ role: 'user', content: [
@@ -215,7 +216,9 @@ it('cascades primary 64 MiB cache evictions to base64Cache without retaining evi
   let seq = 0;
   const encode = vi.fn(async ({ bytes }: Parameters<typeof compressImageBuffer>[0]) => {
     seq++;
-    const size = bytes.equals(pngTooLarge) ? 65 * 1024 * 1024 : 33 * 1024 * 1024;
+    // 15 MiB raw -> 15 + 20 = 35 MiB budgeted (2 entries = 70 MiB > 64 MiB cap).
+    // 28 MiB raw -> 28 + 37.3 = 65.3 MiB budgeted (single entry > 64 MiB cap).
+    const size = bytes.equals(pngTooLarge) ? 28 * 1024 * 1024 : 15 * 1024 * 1024;
     return {
       bytes: Buffer.alloc(size, seq),
       mimeType: 'image/webp' as const,
@@ -229,12 +232,12 @@ it('cascades primary 64 MiB cache evictions to base64Cache without retaining evi
   const route = { providerId: 'openai', modelId: 'gpt-6-astra' };
   const preserve = async () => '/tmp/unused-evict.png';
 
-  // Populate A (33 MiB), then verify repeat hits base64Cache without re-encoding.
+  // Populate A (15 MiB raw / 35 MiB budgeted), then verify repeat hits base64Cache without re-encoding.
   await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(1);
 
-  // Inserting B (33 MiB) exceeds the 64 MiB cap and must evict A from both primary and base64 caches.
+  // Inserting B (15 MiB raw / 35 MiB budgeted) exceeds the 64 MiB cap and must evict A from both caches.
   await controlRequestSize(mkBody(pngB), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(2);
 
@@ -242,7 +245,7 @@ it('cascades primary 64 MiB cache evictions to base64Cache without retaining evi
   await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(3);
 
-  // Outputs larger than 64 MiB are not cached in primary or base64Cache.
+  // Outputs whose raw + 4/3 base64 copy exceed 64 MiB are not cached in primary or base64Cache.
   await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(5);

@@ -26,6 +26,11 @@ export function createInlineImagePreprocessor(
   const base64Cache = new Map<string, Base64CacheEntry>();
   const primaryToRawKeys = new Map<string, Set<string>>();
   const pending = new Map<string, Promise<PreparedImage | null>>();
+  // Budget covers both PreparedImage.bytes and the 4/3-size ASCII base64 Buffer
+  // cached lazily per PreparedImage in request-size-control.ts.
+  const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+  const cacheEntryBytes = (item: PreparedImage | null | undefined): number =>
+    item ? item.bytes.length + Math.ceil(item.bytes.length / 3) * 4 : 0;
   let cachedBytes = 0;
   let active = 0;
   const waiters: Array<() => void> = [];
@@ -80,16 +85,16 @@ export function createInlineImagePreprocessor(
             && (maxBytes === undefined || result.bytes.length <= maxBytes) ? result : null;
           // An aborted caller never publishes a late result into the cache.
           if (input.signal.aborted || !enabled()) return null;
-          if (!accepted || accepted.bytes.length <= 64 * 1024 * 1024) {
-            const prev = cache.get(key);
-            if (prev) cachedBytes -= prev.bytes.length;
+          const entryBytes = cacheEntryBytes(accepted);
+          if (!accepted || entryBytes <= MAX_CACHE_BYTES) {
+            cachedBytes -= cacheEntryBytes(cache.get(key));
             cache.delete(key);
             cache.set(key, accepted);
-            cachedBytes += accepted?.bytes.length ?? 0;
+            cachedBytes += entryBytes;
             if (accepted) rememberCompressedImage(accepted.bytes);
-            while (cachedBytes > 64 * 1024 * 1024 || cache.size > 512) {
+            while (cachedBytes > MAX_CACHE_BYTES || cache.size > 512) {
               const oldest = cache.keys().next().value!;
-              cachedBytes -= cache.get(oldest)?.bytes.length ?? 0;
+              cachedBytes -= cacheEntryBytes(cache.get(oldest));
               cache.delete(oldest);
               const rawKeys = primaryToRawKeys.get(oldest);
               if (rawKeys) {

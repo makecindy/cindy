@@ -105,14 +105,14 @@ for (let c = 0x30; c <= 0x39; c++) STRICT_BASE64_LUT[c] = 1;
 STRICT_BASE64_LUT[0x2b] = 1; // '+'
 STRICT_BASE64_LUT[0x2f] = 1; // '/'
 
-// Cache base64 string + ASCII Buffer per PreparedImage instance; freed automatically
-// when the image is evicted from the preprocessor's bounded LRU cache.
-const preparedBase64Cache = new WeakMap<PreparedImage, { base64: string; asciiBuf: Buffer }>();
-function getPreparedEncodedData(item: PreparedImage): { base64: string; asciiBuf: Buffer } {
+// Cache a single ASCII base64 Buffer per PreparedImage instance (whose 4/3-size
+// representation is charged to the preprocessor's 64 MiB byte budget); freed
+// automatically when the image is evicted from the preprocessor's LRU cache.
+const preparedBase64Cache = new WeakMap<PreparedImage, Buffer>();
+function getPreparedEncodedBuffer(item: PreparedImage): Buffer {
   let cached = preparedBase64Cache.get(item);
   if (cached === undefined) {
-    const base64 = item.bytes.toString('base64');
-    cached = { base64, asciiBuf: Buffer.from(base64, 'ascii') };
+    cached = Buffer.from(item.bytes.toString('base64'), 'ascii');
     preparedBase64Cache.set(item, cached);
   }
   return cached;
@@ -124,8 +124,8 @@ function serializeMediaBlockWithBase64(
   block: Record<string, unknown>,
   format: WireFormat,
   mimeType: string,
-  encoded: string,
   encodedBuf: Buffer,
+  populateBlock: boolean,
 ): Buffer {
   const applyValue = (value: string) => {
     if (format === 'anthropic' && record(block.source)) {
@@ -142,12 +142,13 @@ function serializeMediaBlockWithBase64(
   applyValue(BLOCK_B64_SENTINEL);
   const template = JSON.stringify(block);
   const firstIdx = template.indexOf(BLOCK_B64_SENTINEL);
-  applyValue(encoded);
   if (firstIdx !== -1 && template.indexOf(BLOCK_B64_SENTINEL, firstIdx + BLOCK_B64_SENTINEL.length) === -1) {
+    if (populateBlock) applyValue(encodedBuf.toString('ascii'));
     const prefix = Buffer.from(template.slice(0, firstIdx), 'utf8');
     const suffix = Buffer.from(template.slice(firstIdx + BLOCK_B64_SENTINEL.length), 'utf8');
     return Buffer.concat([prefix, encodedBuf, suffix], prefix.length + encodedBuf.length + suffix.length);
   }
+  applyValue(encodedBuf.toString('ascii'));
   return Buffer.from(JSON.stringify(block), 'utf8');
 }
 
@@ -1163,6 +1164,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
 
   // Serialize only prepared image blocks. All byte ledgers use these exact wire
   // bytes (including MIME/JSON overhead), as if preprocessing ran before replay.
+  const needParsedBlocks = policy.parsedBody !== undefined || parsedBodyHints.has(body);
   const rewrites = new Map<number, { start: number; end: number; bytes: Buffer; block: Record<string, unknown> }>();
   const inlineBytes: number[] = [];
   for (const [index, occurrence] of occurrences.entries()) {
@@ -1171,12 +1173,12 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     const originalBytes = occurrence.byteEnd - occurrence.byteStart;
     let bytes = originalBytes;
     if (item?.changed && item.bytes) {
-      const encodedData = item.preparedImage
-        ? getPreparedEncodedData(item.preparedImage)
-        : (() => { const base64 = item.bytes.toString('base64'); return { base64, asciiBuf: Buffer.from(base64, 'ascii') }; })();
+      const encodedBuf = item.preparedImage
+        ? getPreparedEncodedBuffer(item.preparedImage)
+        : Buffer.from(item.bytes.toString('base64'), 'ascii');
       const block = parseMediaBlockStub(body, occurrence);
       const replacementBytes = serializeMediaBlockWithBase64(
-        block, format, item.mimeType, encodedData.base64, encodedData.asciiBuf,
+        block, format, item.mimeType, encodedBuf, needParsedBlocks,
       );
       bytes = replacementBytes.length;
       rewrites.set(index, { start: occurrence.byteStart, end: occurrence.byteEnd, bytes: replacementBytes, block });

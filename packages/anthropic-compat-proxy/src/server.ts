@@ -2205,6 +2205,22 @@ function requestModelHint(body: Buffer): { model?: string } {
  */
 const REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES = 8 * 1024 * 1024;
 
+export interface ReplaySourceStoreOptions {
+  readSpoolFile?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer>;
+  removeSpoolDir?: (dir: string) => Promise<void>;
+  spoolRoot?: string;
+}
+
+const replaySpoolRoots = new WeakMap<ProxyOptions, string>();
+export async function withReplaySpoolRoot<T>(opts: ProxyOptions, spoolRoot: string, run: () => Promise<T>): Promise<T> {
+  replaySpoolRoots.set(opts, spoolRoot);
+  try {
+    return await run();
+  } finally {
+    replaySpoolRoots.delete(opts);
+  }
+}
+
 export class ReplaySourceStore {
   private memoryBuf: Buffer | undefined;
   private spool: { dir: string; filePath: string; releaseDisk: () => void } | undefined;
@@ -2213,11 +2229,18 @@ export class ReplaySourceStore {
   private cleanupPromise: Promise<void> | undefined;
   private drainPromise: Promise<void> | undefined;
   private resolveDrain: (() => void) | undefined;
+  private readonly readSpoolFile: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer>;
+  private readonly removeSpoolDir: (dir: string) => Promise<void>;
+  private readonly spoolRoot: string;
 
   constructor(
     private readonly registry: Set<ReplaySourceStore>,
-    private readonly readSpoolFile: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer> = readFile,
-  ) {}
+    options?: ReplaySourceStoreOptions,
+  ) {
+    this.readSpoolFile = options?.readSpoolFile ?? readFile;
+    this.removeSpoolDir = options?.removeSpoolDir ?? ((dir) => rm(dir, { recursive: true, force: true }));
+    this.spoolRoot = options?.spoolRoot ?? tmpdir();
+  }
 
   setMemory(buf: Buffer): void {
     if (this.released || this.spool || this.memoryBuf) return;
@@ -2237,18 +2260,18 @@ export class ReplaySourceStore {
     try {
       releaseDisk = await reserveAttachmentTransferDisk(bytes);
       if (this.released) { releaseDisk(); return; }
-      dir = await mkdtemp(joinPath(tmpdir(), 'cindy-replay-'));
+      dir = await mkdtemp(joinPath(this.spoolRoot, 'cindy-replay-'));
       const filePath = joinPath(dir, 'body.json');
       await rename(sourceFilePath, filePath);
       if (this.released) {
-        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        await this.removeSpoolDir(dir).catch(() => undefined);
         releaseDisk();
         return;
       }
       this.memoryBuf = undefined;
       this.spool = { dir, filePath, releaseDisk };
     } catch {
-      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      if (dir) await this.removeSpoolDir(dir).catch(() => undefined);
       releaseDisk?.();
       this.setMemory(fallbackBuf);
     } finally {
@@ -2276,18 +2299,18 @@ export class ReplaySourceStore {
     try {
       releaseDisk = await reserveAttachmentTransferDisk(buf.length);
       if (this.released) { releaseDisk(); return; }
-      dir = await mkdtemp(joinPath(tmpdir(), 'cindy-replay-'));
+      dir = await mkdtemp(joinPath(this.spoolRoot, 'cindy-replay-'));
       const filePath = joinPath(dir, 'body.json');
       await writeFile(filePath, buf, { flag: 'wx', mode: 0o600 });
       if (this.released) {
-        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        await this.removeSpoolDir(dir).catch(() => undefined);
         releaseDisk();
         return;
       }
       this.memoryBuf = undefined;
       this.spool = { dir, filePath, releaseDisk };
     } catch {
-      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      if (dir) await this.removeSpoolDir(dir).catch(() => undefined);
       releaseDisk?.();
       // Fail-open: retain in memory so 413/400 retry semantics are preserved.
     } finally {
@@ -2339,10 +2362,12 @@ export class ReplaySourceStore {
       return Promise.resolve();
     }
     this.spool = undefined;
-    this.registry.delete(this);
-    this.cleanupPromise = rm(currentSpool.dir, { recursive: true, force: true })
+    this.cleanupPromise = this.removeSpoolDir(currentSpool.dir)
       .catch(() => undefined)
-      .finally(() => { currentSpool.releaseDisk(); });
+      .finally(() => {
+        currentSpool.releaseDisk();
+        this.registry.delete(this);
+      });
     return this.cleanupPromise;
   }
 }
@@ -2638,6 +2663,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   let inflight = 0;
   const inflightSockets = new Set<Socket>();
   const activeReplayStores = new Set<ReplaySourceStore>();
+  const replaySpoolRoot = replaySpoolRoots.get(opts);
 
   // reqId 仅在本实例内递增。跨实例统计 WS 握手用 (proxyInstanceId, reqId)，不能只数 reqId。
   const proxyInstanceId = randomUUID();
@@ -3530,7 +3556,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     inflight++;
     const reqId = ++reqIdSeq;
     const settlement = createTransformSettlement(transforms, reqId, logger);
-    const replayStore = new ReplaySourceStore(activeReplayStores);
+    const replayStore = new ReplaySourceStore(
+      activeReplayStores,
+      replaySpoolRoot ? { spoolRoot: replaySpoolRoot } : undefined,
+    );
     const onSettled = (): void => {
       settlement.markResponseSettled();
       void replayStore.release();
