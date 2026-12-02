@@ -1278,7 +1278,7 @@ it('folds oversized plain clipboard text and sends the original with its display
     vendorKey: 'cc', initialWorkingDir: '/synthetic-workspace', initialModel: 'paste-model',
     initialProviderId: 'paste-provider', onSend });
   await waitFor(() => expect(h.editor).not.toBeNull());
-  const original = `start\r\n${'x'.repeat(2_000_000)}\r\n\r\nend`;
+  const original = `\r\nstart\r\n${'x'.repeat(2_000_000)}\r\n\r\nend\r\n`;
   fireEvent.paste(h.editor!.view.dom, {
     clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? original : '' },
   });
@@ -1289,14 +1289,19 @@ it('folds oversized plain clipboard text and sends the original with its display
   expect(h.editor!.view.dom.querySelectorAll('p')).toHaveLength(1);
   const editorView = h.editor!.view;
   const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
-  expect(copied.text).toBe(original);
-  expect(copied.dom.querySelector('[data-pasted-text-chip]')?.getAttribute('data-pasted-text')).toBe(original);
+  expect(copied.text === original, 'copied plain text matches the original').toBe(true);
+  await act(async () => h.editor!.commands.clearContent());
+  const clipboardHtml = copied.dom.innerHTML;
+  fireEvent.paste(editorView.dom, {
+    clipboardData: { items: [], getData: (type: string) => type === 'text/html' ? clipboardHtml : type === 'text/plain' ? original : '' },
+  });
+  await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
   const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
   await waitFor(() => expect(send.disabled).toBe(false));
   await act(async () => fireEvent.click(send));
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   const [sentText, , , , , , options] = onSend.mock.calls[0];
-  expect(sentText).toBe(original);
+  expect(sentText === original, 'sent text matches the original after HTML re-paste').toBe(true);
   expect(options.pastedTextRanges).toEqual([
     { start: 0, end: original.length, display: 'newChat.pastedText.chipLabel' },
   ]);

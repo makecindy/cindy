@@ -10,6 +10,7 @@
 import type { JSONContent } from '@tiptap/core';
 import type { AgentInputReference } from '../../shared/agentInputQueue';
 import { parseChatQuoteSegments, type ChatQuote, type ChatQuoteSegment } from '@/lib/chatQuotes';
+import { LONG_PASTE_MAX_CHARS } from '@/components/new-chat/longPasteText';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import { normalizeComposerDocumentJSON } from './composerListDocument';
 
@@ -283,8 +284,18 @@ export function serializeComposerContentBlocksWithRanges(
     previousKind = block.kind;
   });
 
-  const leadingTrim = serialized.length - serialized.trimStart().length;
-  const text = options.preserveTrailingWhitespace ? serialized.trimStart() : serialized.trim();
+  let leadingTrim = serialized.length - serialized.trimStart().length;
+  let end = options.preserveTrailingWhitespace
+    ? serialized.length
+    : serialized.trimEnd().length;
+  // Oversized pastes use the chip as a container for the original payload.
+  // Trim whitespace outside those ranges as usual.
+  for (const range of pastedTextRanges) {
+    if (range.end - range.start <= LONG_PASTE_MAX_CHARS) continue;
+    leadingTrim = Math.min(leadingTrim, range.start);
+    end = Math.max(end, range.end);
+  }
+  const text = serialized.slice(leadingTrim, end);
   return {
     text,
     agentReferences: agentReferences

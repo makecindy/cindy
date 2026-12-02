@@ -123,8 +123,26 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
         default: '',
         // ProseMirror serializes from the document when copying. Keep the
         // payload in that HTML even when the live NodeView omits it.
-        parseHTML: (element) => element.getAttribute('data-pasted-text') ?? '',
-        renderHTML: (attrs) => ({ 'data-pasted-text': attrs.text }),
+        parseHTML: (element) => {
+          const encoded = element.getAttribute('data-pasted-text-json');
+          if (encoded !== null) {
+            try {
+              const text: unknown = JSON.parse(encoded);
+              if (typeof text === 'string') return text;
+            } catch {
+              // Fall back to the original attribute for external markup.
+            }
+          }
+          return element.getAttribute('data-pasted-text') ?? '';
+        },
+        renderHTML: (attrs) => {
+          const text = (attrs as PastedTextChipAttrs).text;
+          // HTML parsing normalizes CR and null characters in attributes.
+          // Keep the old attribute readable by older clients.
+          return text.length > LONG_PASTE_MAX_CHARS && /[\r\u0000]/.test(text)
+            ? { 'data-pasted-text': text, 'data-pasted-text-json': JSON.stringify(text) }
+            : { 'data-pasted-text': text };
+        },
       },
       display: {
         default: '',
