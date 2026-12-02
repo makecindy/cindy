@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { currentOperationBudget, operationWait } from '../utils/operationBudget.js';
 import { createCwdProbeScheduler } from './cwdProbeScheduler.js';
-import { realpathWorkingDirectory, statWorkingDirectory } from '../workdir-probe-host/index.js';
+import { realpathWorkingDirectory, statAutomationDirectory, statWorkingDirectory } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
 import { gitPathOutput } from './gitPathOutput.js';
@@ -13,6 +13,10 @@ const scheduledDetectCwd = createCwdProbeScheduler(detectCwdOnce);
 type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory'>;
 // Read-only callers must never borrow a pending probe that can change global trust.
 const scheduledReadOnlyDetectCwd = createCwdProbeScheduler((cwd) => detectCwdOnce(cwd, { repairSafeDirectory: false }));
+// Background callers already resolved the directory in their own probe pool.
+export const detectAutomationWorktree = createCwdProbeScheduler(
+  (cwd) => detectCwdOnce(cwd, { repairSafeDirectory: false }, true),
+);
 export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
   // Automatic snapshots own cancellation. Never lend their abortable probe to
   // an unrelated UI request (or borrow an unabortable pending UI probe).
@@ -185,9 +189,10 @@ export function resetDetectCwdGitAvailabilityCacheForTests(): void {
 
 async function confirmExistingDirectory(
   cwd: string,
+  automation: boolean,
 ): Promise<'directory' | 'missing-or-not-directory' | 'unknown'> {
   try {
-    const stat = await statWorkingDirectory(cwd);
+    const stat = await (automation ? statAutomationDirectory(cwd) : statWorkingDirectory(cwd));
     return stat.isDirectory() ? 'directory' : 'missing-or-not-directory';
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
@@ -197,7 +202,7 @@ async function confirmExistingDirectory(
   }
 }
 
-async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
+async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, alreadyResolved = false): Promise<DetectCwdResp> {
   currentOperationBudget()?.check();
   const pathSnapshot = currentPathEnv();
   const gitAvailableEpochAtStart = getGitAvailableEpoch();
@@ -227,13 +232,15 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
   // Git resolves relative metadata paths from the physical process cwd. A
   // symlink spelling can otherwise make an ordinary repo look like a linked
   // worktree.
-  let physicalCwd = await realpathWorkingDirectory(cwd).catch((err) => {
-    // Keep timeout/pool exhaustion unknown; falling back to a symlink spelling
-    // could recreate the false linked-worktree result we are trying to avoid.
-    if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
-    if (err?.code === 'ENOENT') return null;
-    return cwd;
-  });
+  let physicalCwd = alreadyResolved
+    ? cwd
+    : await realpathWorkingDirectory(cwd).catch((err) => {
+      // Keep timeout/pool exhaustion unknown; falling back to a symlink spelling
+      // could recreate the false linked-worktree result we are trying to avoid.
+      if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
+      if (err?.code === 'ENOENT') return null;
+      return cwd;
+    });
   if (physicalCwd !== null) {
     cwd = physicalCwd;
     // One Git process returns the same snapshot that previously needed five.
@@ -265,7 +272,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
         // whether `git` is missing or `cwd` vanished / is a regular file. Confirm
         // `cwd` is still an existing directory before skipping `git --version`.
         currentOperationBudget()?.check();
-        const cwdStatus = await confirmExistingDirectory(cwd);
+        const cwdStatus = await confirmExistingDirectory(cwd, alreadyResolved);
         currentOperationBudget()?.check();
         if (cwdStatus === 'directory') {
           recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);

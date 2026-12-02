@@ -12,10 +12,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import {
+  detectAutomationWorktree,
   detectCwd,
   isPathEnvCwdIndependent,
   resetDetectCwdGitAvailabilityCacheForTests,
 } from '../worktree/detectCwd';
+import { statWorkingDirectory } from '../workdir-probe-host';
 import { recordGitProcessObserved } from '../worktree/gitAvailabilityState';
 import { GitExecError, type GitExecOpts } from '../worktree/gitExec';
 import { OperationBudget, currentOperationBudget } from '../utils/operationBudget';
@@ -90,6 +92,32 @@ function setupGitMock(opts: {
 }
 
 describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
+  // #11839 / unit: missing Git makes discovery confirm cwd after rev-parse.
+  // The existing background-pool tests do not cover this main-branch fallback;
+  // two stuck confirmations must not block an unrelated foreground stat.
+  it('keeps missing-git confirmation for automation out of the foreground pool', async () => {
+    vi.useFakeTimers();
+    const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' });
+    gitExecMock.mockRejectedValue(new GitExecError({ args: ['rev-parse'], exitCode: null, stderr: '', stdout: '', cause: enoent }));
+    const finish: Array<() => void> = [];
+    statMock.mockImplementation((dir: string) => dir.includes('background-stalled')
+      ? new Promise(resolve => { finish.push(() => resolve({ isDirectory: () => true })); })
+      : Promise.resolve({ isDirectory: () => true }));
+    const pending = [1, 2].map(index => detectAutomationWorktree(`/background-stalled-${index}`).catch(() => null));
+    const foreground: { value?: { isDirectory(): boolean } } = {};
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const check = statWorkingDirectory('/foreground-healthy').then(value => { foreground.value = value; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(foreground.value?.isDirectory()).toBe(true);
+      await check;
+    } finally {
+      finish.forEach(done => done());
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all(pending);
+    }
+  });
+
   // PR #10251, unit tier: a read-only status probe must not inherit the result of
   // a same-directory probe that repairs global trust. Existing tests share one policy.
   it('keeps read-only ownership failures separate from pending repairing probes', async () => {

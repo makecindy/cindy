@@ -12,6 +12,10 @@ import { awaitBackgroundCheckout, createWorktree, detectCwd } from '../worktree/
 import { createWorkerWorktree } from '../maker-ipc/orcaWorkerProject';
 import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
+import type { Scheduler } from '@cindy/maker-scheduler';
+import { ProjectAutomationLoader } from '../scheduler-host/project-automation-loader';
+import { projectAutomationConsents, recentWorkdirs, schedules, sessions } from '../localDb/schema';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
 
 const metadata = vi.hoisted(() => new Map<string, WorktreeMeta>());
 vi.mock('../worktree/worktreeStore', () => ({
@@ -105,6 +109,49 @@ beforeEach(() => {
   vi.stubEnv('GIT_CONFIG_GLOBAL', process.platform === 'win32' ? 'NUL' : os.devNull);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
 });
+
+// #11839 / git-integration: real Git identity and the production loader must
+// agree at both discovery entries; unit mocks cannot prove a detached review
+// worktree is distinguished from a normal repository and registered worktree.
+it('discovers registered projects but skips an unregistered temporary review worktree', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-discovery-git-'));
+  const repo = path.join(fixture, 'repo');
+  const review = path.join(fixture, 'review');
+  const registered = path.join(fixture, 'registered');
+  const saved = path.join(fixture, 'saved');
+  await fs.mkdir(repo);
+  const git = (...args: string[]) => exec('git', args, { cwd: repo, windowsHide: true, timeout: 10_000 });
+  await git('init', '--initial-branch=main');
+  const file = path.join(repo, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [
+    { id: 'daily', name: 'Daily', prompt: 'Run checks', cronExpr: '0 9 * * *' },
+  ] }));
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  for (const dir of [review, registered, saved]) await git('worktree', 'add', '--detach', dir);
+
+  const loader = new ProjectAutomationLoader({
+    scheduler: {} as Scheduler,
+    storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+    getDb: () => ({
+      select: () => ({ from: (table: unknown) => {
+        if (table === sessions) return { where: async () => [review, repo, registered, saved].map(workingDir => ({ workingDir })) };
+        if (table === schedules) return { where: async () => [{ workingDir: saved }] };
+        if (table === recentWorkdirs) return { orderBy: async () => [{ path: registered }] };
+        if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
+        throw new Error('Unexpected discovery table');
+      } }),
+    }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+    logger: {},
+  });
+  const expected = [repo, registered, saved].sort();
+  expect((await loader.listPendingImports()).map(item => item.workingDir).sort()).toEqual(expected);
+  const emitted: string[] = [];
+  loader.onEvent(event => { if (event.type === 'import-required') emitted.push(event.pendingImport.workingDir); });
+  await loader.reconcileAll();
+  expect(emitted.sort()).toEqual(expected);
+}, 30_000);
 
 it('preserves real Git snapshots for attached, detached, unborn, missing and nested directories', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-detect-cwd-'));
