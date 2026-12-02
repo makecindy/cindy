@@ -3092,6 +3092,11 @@ describe('root reference links and images', () => {
     ['asterisk thematic break in a list', '- item\n  * * *\n      ![hidden][s]', []],
     ['raw HTML continuation closing in a list', '- item\n  <pre>\n  </pre>\n      [hidden][s]', []],
     ['raw HTML started on the list marker', '- <pre>\n  </pre>\n      ![hidden][s]', []],
+    ['HTML after root indented code', '    code\n<span>\n[hidden][s]\n![hidden image][s]', [], true],
+    ['HTML in ordinary root prose', 'prose\n<span>\n[visible][s]', ['visible']],
+    ['heading in a list continuation quote', '- item\n  > # heading\n      ![hidden][s]', []],
+    ['open list continuation quote', '- item\n  > # heading\n  > prose\n      [visible][s]', ['visible']],
+    ['Setext ending a list continuation quote', '- item\n  > Heading\n  > ===\n      [hidden][s]', []],
     ['heading in a marker-line quote', '- > # heading\n      [hidden][s]', []],
     ['open prose in a marker-line quote', '- > prose\n      [visible][s]', ['visible']],
     ['prose following a marker-line quote heading', '- > # heading\n  > prose\n      [visible][s]', ['visible']],
@@ -3104,8 +3109,9 @@ describe('root reference links and images', () => {
     ['unsupported angle URI', '<mailto:a[hidden][s]@example.com>', []],
     ['angle URI with literal backticks', '<mailto:a[hidden][s]`x`@example.com>', []],
     ['malformed angle URI', '<mailto:a [visible][s]@example.com>', ['visible']],
-  ] as const)('preserves the reference boundary after %s', (_name, body, expected) => {
-    const source = body + '\n\n[after][s]\n\n[s]: https://example.com/';
+  ] as const)('preserves the reference boundary after %s', (_name, body, expected, definitionFirst?: true) => {
+    const definition = '[s]: https://example.com/a.png';
+    const source = definitionFirst ? definition + '\n\n' + body + '\n\n[after][s]' : body + '\n\n[after][s]\n\n' + definition;
     const full = parseMobileMarkdownDocument(source);
     const references = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.flatMap(inline =>
       inline.type === 'link' ? [inline.text] : inline.type === 'image' ? [inline.alt] : []) : []);

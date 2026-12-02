@@ -736,7 +736,8 @@ export function parseMobileMarkdownDocument(
         && afterClosedChild?.column !== owner
         && index > 0 && Boolean(lines[index - 1].trim()) && blocks.at(-1)?.type === 'list_item';
       rawHtmlEnd = referenceRawHtmlEnd(htmlLine);
-      const startsBlock = (paragraph.length === 0 && !followsOpenListItem) || (owner === undefined && index === rootHtmlBlockStart);
+      const startsBlock = (paragraph.length > 0 ? paragraph.length === paragraphIndentedCodeLines : !followsOpenListItem)
+        || (owner === undefined && index === rootHtmlBlockStart);
       referenceHtmlBlock = !rawHtmlEnd && startsReferenceHtmlBlock(htmlLine, startsBlock);
       referenceBlockComment = !referenceHtmlBlock && /^ {0,3}<!--/.test(htmlLine);
       if (rawHtmlEnd || referenceHtmlBlock || referenceBlockComment) listHtmlIndent = owner;
@@ -787,10 +788,16 @@ export function parseMobileMarkdownDocument(
       const quoteLines: string[] = [];
       const seed = listQuoteSeed;
       listQuoteSeed = undefined;
+      let quoteListColumn = hasReferenceContext && !lineStartsInComment && !insideReferenceHtml && htmlLimit !== 0
+        ? referenceListColumns.filter(column => column <= leadingIndentColumns(line)).at(-1) : undefined;
       let seedEndsAt: number | undefined;
       let quoteLength = 0;
       let literalPrefixEnd = 0;
       while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        if (quoteListColumn !== undefined
+          && !REFERENCE_QUOTE_PREFIX.test(stripReferenceListIndent(lines[index], quoteListColumn) ?? '')) {
+          quoteListColumn = undefined;
+        }
         if (seed && seedEndsAt === undefined && leadingIndentColumns(lines[index]) < seed.column) seedEndsAt = quoteLines.length;
         const ownsSeededComment = seed?.ownsBlockComment && seedEndsAt === undefined;
         let closesHtml = closesLiteralHtml;
@@ -811,21 +818,30 @@ export function parseMobileMarkdownDocument(
       const trimOffset = quoteText.length - quoteText.trimStart().length;
       const referenceStart = Math.max(0, literalPrefixEnd - trimOffset);
       let quoteHtmlSpans: Array<[number, number]> | undefined;
+      let canLazyContinue = true;
       if (hasReferenceContext && htmlLimit !== 0) {
         if (seed && !literalPrefixEnd && !lineStartsInComment && !referenceLineHtmlEnd) {
           const owned = quoteLines.slice(0, seedEndsAt);
-          quoteHtmlSpans = collectQuoteReferenceLiteralSpans([seed.content, ...owned], 0, trimOffset + seed.content.length + 1, false);
+          const scan = scanQuoteReferenceBlocks([seed.content, ...owned], 0, trimOffset + seed.content.length + 1, false);
+          quoteHtmlSpans = scan.spans;
+          canLazyContinue = scan.canLazyContinue;
           if (seedEndsAt !== undefined) {
             const start = owned.join('\n').length + 1;
-            for (const [from, to] of collectQuoteReferenceLiteralSpans(quoteLines.slice(seedEndsAt), 0, 0, false)) {
+            for (const [from, to] of scanQuoteReferenceBlocks(quoteLines.slice(seedEndsAt), 0, 0, false).spans) {
               quoteHtmlSpans.push([Math.max(0, start + from - trimOffset), start + to - trimOffset]);
             }
           }
-        } else if (/<|\$\$|`{2}|~{2}| {4}|\t/.test(quoteText)) {
-          quoteHtmlSpans = collectQuoteReferenceLiteralSpans(quoteLines, literalPrefixEnd, trimOffset, lineStartsInComment, referenceLineHtmlEnd);
+        } else if (quoteListColumn !== undefined || /<|\$\$|`{2}|~{2}| {4}|\t/.test(quoteText)) {
+          const scan = scanQuoteReferenceBlocks(quoteLines, literalPrefixEnd, trimOffset, lineStartsInComment, referenceLineHtmlEnd);
+          quoteHtmlSpans = scan.spans;
+          canLazyContinue = scan.canLazyContinue;
         }
       }
-      rememberContainerParagraph(quoteText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
+      if (quoteListColumn !== undefined && !canLazyContinue) {
+        closedListChild = { nextLine: index + 1, column: quoteListColumn };
+      } else {
+        rememberContainerParagraph(quoteText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
+      }
       pushBlock({
         type: 'blockquote',
         key: `quote:${lineNumber(quoteStart)}:${blockNumber()}`,
@@ -926,7 +942,7 @@ export function parseMobileMarkdownDocument(
             let ownsBlockComment = false;
             let hasLiteral = false;
             if (/<|\$\$|`{2}|~{2}| {4}|\t/.test(seed)) {
-              const spans = collectQuoteReferenceLiteralSpans([seed], 0, 0, false, undefined, () => { ownsBlockComment = true; });
+              const { spans } = scanQuoteReferenceBlocks([seed], 0, 0, false, undefined, () => { ownsBlockComment = true; });
               hasLiteral = spans.length > 0;
             }
             // Even plain prose can prevent an indented continuation from opening code.
@@ -2593,8 +2609,8 @@ function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): bool
 
 // The existing quote renderer flattens marker-stripped lines into one body.
 // Record the literal subranges without changing that body or its source lines.
-function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: number, trimOffset: number,
-  startsInComment: boolean, initialEnd?: RegExp, onBlockComment?: () => void): Array<[number, number]> {
+function scanQuoteReferenceBlocks(lines: readonly string[], skipUntil: number, trimOffset: number,
+  startsInComment: boolean, initialEnd?: RegExp, onBlockComment?: () => void): { spans: Array<[number, number]>; canLazyContinue: boolean } {
   const spans: Array<[number, number]> = [];
   type Literal = { start: number; depth: number } & (
     { kind: 'html' | 'math' | 'indented' } | { kind: 'raw'; end: RegExp } | { kind: 'code'; fence: ParsedOpeningCodeFence }
@@ -2711,7 +2727,7 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
     paragraphStart = true;
   }
   if (literal) addRange(literal.start, offset);
-  return spans;
+  return { spans, canLazyContinue: !paragraphStart && !literal && !inTable };
 }
 
 const REFERENCE_QUOTE_PREFIX = /^ {0,3}>[\t ]?/;
