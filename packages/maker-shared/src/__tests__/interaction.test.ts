@@ -879,6 +879,17 @@ describe('interaction shared model', () => {
     expect(pendingInteractionsBlockRemoteComposer([feedback,
       { request: { kind: 'permission', requestId: 'p1' } },
     ])).toBe(true);
+
+    // Remote file-grant confirmation is resolvable only when opted in, and never locks older clients' composer.
+    const remoteGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'ghost-grant-1', remoteConfirmSupported: true } };
+    const legacyGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-1' } };
+    expect(remoteInteractionHandling(remoteGrant)).toBe('resolvable');
+    expect(remoteInteractionHandling(legacyGrant)).toBe('desktop-only');
+    expect(interactionBlocksRemoteComposer(remoteGrant)).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant])).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ])).toBe(true);
   });
 
   it('lets the controller answer 代输入 without taking over its composer', () => {
