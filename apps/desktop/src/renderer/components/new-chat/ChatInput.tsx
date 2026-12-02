@@ -8065,7 +8065,7 @@ export function ChatInput({
           await makerChatStore.retryLastError(
             sessionId,
             { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision },
-            { ownerConfirmed: true },
+            { ownerConfirmed: true, confirmedRecoveryClientId: retryClientId },
           );
         }
         return selected;

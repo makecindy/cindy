@@ -3997,21 +3997,29 @@ export class AgentInputCoordinator {
       beforeMutation?: () => Promise<void>;
       beforeDelivery?: () => Promise<void>;
       /**
-       * Interactive owner retries must opt in explicitly. Internal, tool, or
-       * automatic credential retries leave this unset/false and never elevate
+       * Interactive owner retries must opt in explicitly and bind their confirmation
+       * to the recovery item's clientId seen at click time. Internal, tool, automatic,
+       * or stale-target retries leave these unset/mismatched and never elevate
        * unattended companion turns into provider-group failover.
        */
       ownerConfirmed?: boolean;
+      confirmedRecoveryClientId?: string;
     },
   ): Promise<AgentInputProjection> {
-    const ownerConfirmed = guards?.ownerConfirmed === true && !getDeviceLinkInvokeContext()?.sharedTask;
+    const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
+      && guards.confirmedRecoveryClientId.trim().length > 0
+      ? guards.confirmedRecoveryClientId.trim()
+      : undefined;
+    const ownerConfirmed = guards?.ownerConfirmed === true
+      && Boolean(confirmedRecoveryClientId)
+      && !getDeviceLinkInvokeContext()?.sharedTask;
     const recovery = this.getState(sessionId).recovery;
     const claim = expectedQueueHeadClientId === undefined && recovery?.kind === 'active-turn'
       ? recovery : undefined;
     if (claim) this.manualRetryClaims.set(claim, (this.manualRetryClaims.get(claim) ?? 0) + 1);
     try {
       const { projection } = await this.performRetryLastError(sessionId, {
-        expectedQueueHeadClientId, expectedSwitchRevision, ...guards, ownerConfirmed,
+        expectedQueueHeadClientId, expectedSwitchRevision, ...guards, ownerConfirmed, confirmedRecoveryClientId,
       });
       return projection;
     } finally {
@@ -4078,6 +4086,7 @@ export class AgentInputCoordinator {
       beforeMutation?: () => Promise<void>;
       beforeDelivery?: () => Promise<void>;
       ownerConfirmed?: boolean;
+      confirmedRecoveryClientId?: string;
       expectedQueueHeadClientId?: string;
       expectedSwitchRevision?: number;
       /** Quota/group continuation shares the wait token, but retains its actual recovery owner. */
@@ -4354,7 +4363,12 @@ export class AgentInputCoordinator {
     }
     state.usageLimitWait = null;
     state.recovery = null;
-    const ownerConfirmedManualRetry = !automatic && opts?.ownerConfirmed === true
+    const recoveryClientId = recovery.kind === 'active-turn' ? recovery.item.clientId : recovery.clientId;
+    const ownerConfirmedManualRetry = !automatic
+      && opts?.ownerConfirmed === true
+      && typeof opts?.confirmedRecoveryClientId === 'string'
+      && opts.confirmedRecoveryClientId.length > 0
+      && opts.confirmedRecoveryClientId === recoveryClientId
       && !getDeviceLinkInvokeContext()?.sharedTask;
     if (recovery.kind === 'queue-head' && state.pendingQueue[0]?.clientId === recovery.clientId) {
       const head = state.pendingQueue[0];
@@ -4803,6 +4817,9 @@ export class AgentInputCoordinator {
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
       if (this.manualUiInputs.has(current) && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
         this.manualUiInputs.add(replacement);
+      }
+      if (this.ownerManualCompanionFailoverItems.has(current) && !replacement.sharedTaskAuthor) {
+        this.ownerManualCompanionFailoverItems.add(replacement);
       }
       // Editing content cannot erase or forge the host's stable retry lineage.
       replacement.retrySourceClientId = current.retrySourceClientId;

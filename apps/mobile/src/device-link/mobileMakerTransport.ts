@@ -931,7 +931,10 @@ export interface MobileMakerTransport {
     ): Promise<InputProjection>;
     resume(sessionId: string): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
-    retryLastError(sessionId: string, opts?: { ownerConfirmed?: boolean }): Promise<InputProjection>;
+    retryLastError(
+      sessionId: string,
+      opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+    ): Promise<InputProjection>;
     clearError(sessionId: string): Promise<InputProjection>;
     /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
@@ -1678,11 +1681,15 @@ export function createMobileMakerTransport({
       },
       resume: (sessionId) => call("maker:input:resume", [sessionId]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
-      retryLastError: (sessionId, opts) =>
-        call(
+      retryLastError: (sessionId, opts) => {
+        const confirmedRecoveryClientId = opts?.confirmedRecoveryClientId?.trim();
+        return call(
           "maker:input:retry-last-error",
-          opts?.ownerConfirmed === true ? [sessionId, { ownerConfirmed: true }] : [sessionId],
-        ),
+          opts?.ownerConfirmed === true && confirmedRecoveryClientId
+            ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId }]
+            : [sessionId],
+        );
+      },
       clearError: (sessionId) => call("maker:input:clear-error", [sessionId]),
       cancelUsageLimitWait: (sessionId) =>
         call("maker:input:cancel-usage-limit-wait", [sessionId]),

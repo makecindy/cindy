@@ -9310,8 +9310,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const retryQueueError = () => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
+    const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
+    const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
+    const confirmedRecoveryClientId = typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
+      ? rawRecoveryClientId.trim()
+      : undefined;
     invalidateHistoryRecoveryNavigation();
-    void runQueueAction(() => maker.input.retryLastError(sessionId, { ownerConfirmed: true }));
+    void runQueueAction(() => maker.input.retryLastError(
+      sessionId,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    ));
   };
 
   const canContinueError = canContinueFailedTurn({

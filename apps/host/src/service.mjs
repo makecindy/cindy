@@ -405,7 +405,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
-        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), body.ownerConfirmed === true ? { ownerConfirmed: true } : undefined) };
+        const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
+          ? body.confirmedRecoveryClientId.trim() : undefined;
+        const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
+          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
         return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };

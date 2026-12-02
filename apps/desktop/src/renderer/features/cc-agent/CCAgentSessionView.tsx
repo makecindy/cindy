@@ -5856,16 +5856,28 @@ function CCAgentSessionContent({
   // 失败路径则天然保留红点,与仍在展示的横幅一致。
   const handleRetry = useCallback(() => {
     if (isHistoryRecoveryPending()) return;
+    const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
+    const confirmedRecoveryClientId = rec?.kind === 'active-turn'
+      ? rec.item.clientId
+      : rec?.kind === 'queue-head'
+        ? rec.clientId
+        : undefined;
     invalidateHistoryRecoveryNavigation();
     void rebuildClaudeSubscriptionSessionBeforeRetry(errorReason)
-      .then(() => retryLastError())
+      .then(() => retryLastError(confirmedRecoveryClientId))
       .catch((error) => {
         log.warn('retryLastError failed', error);
       });
-  }, [errorReason, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+  }, [errorReason, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
     if (!sessionId || !session || !canSwitchToClaudeSubscription) return;
+    const rec = makerChatStore.getSnapshot(sessionId).inputRecovery;
+    const confirmedRecoveryClientId = rec?.kind === 'active-turn'
+      ? rec.item.clientId
+      : rec?.kind === 'queue-head'
+        ? rec.clientId
+        : undefined;
     const model = session.model;
     const previousProviderId = session.providerId ?? null;
     const retryEffort =
@@ -5910,7 +5922,7 @@ function CCAgentSessionContent({
     }
 
     await refreshServerSession();
-    await retryLastError();
+    await retryLastError(confirmedRecoveryClientId);
   }, [
     canSwitchToClaudeSubscription,
     fastMode,

@@ -1282,7 +1282,12 @@ export function createInputQueue(deps) {
       },
       retryLastError: (id, opts) => command(id, () => {
         refuseWhileHeld();
-        return coordinator.retryLastError(id, undefined, undefined, { ownerConfirmed: opts?.ownerConfirmed === true });
+        const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim() : undefined;
+        return coordinator.retryLastError(id, undefined, undefined, {
+          ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
+          confirmedRecoveryClientId,
+        });
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {

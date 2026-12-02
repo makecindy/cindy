@@ -20917,7 +20917,10 @@ describe('provider group computer switch hold', () => {
     // origin/autoReviewUserText/directSessionRecovery, does not promote owner-author boundaries,
     // and enables companion group failover.
     const sendsBeforeRetry = vendorSend.mock.calls.length;
-    await createInputRetryHarness(h.coordinator)(sid, { ownerConfirmed: true });
+    await createInputRetryHarness(h.coordinator)(sid, {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: 'forwarded-1',
+    });
     await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(sendsBeforeRetry + 1));
     await flush();
     const retryCall = vendorSend.mock.calls.at(-1)!;
@@ -21001,6 +21004,8 @@ describe('provider group computer switch hold', () => {
   it.each([
     'omitted ownerConfirmed',
     'omitted IPC ownerConfirmed',
+    'missing confirmedRecoveryClientId on IPC retry',
+    'mismatched confirmedRecoveryClientId',
     'session_control retry',
     'shared-task caller',
     'shared-task authored item',
@@ -21010,6 +21015,7 @@ describe('provider group computer switch hold', () => {
     'autoRetryLastError',
     'new owner input while retry active',
     'new owner input while retry queued',
+    'updateQueuedWorkingDir preserves failover eligibility',
   ] as const)('companion manual-retry failover enforces boundary: %s', async scenario => {
     const sid = `companion-manual-boundary-${scenario.replace(/\s+/g, '-')}`;
     const forwardedOrigin = { kind: 'session' as const, senderSessionId: 'sender', displayText: 'forwarded' };
@@ -21065,6 +21071,27 @@ describe('provider group computer switch hold', () => {
       await flush();
       const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'missing confirmedRecoveryClientId on IPC retry') {
+      await createInputRetryHarness(h.coordinator)(sid, { ownerConfirmed: true });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'mismatched confirmedRecoveryClientId') {
+      await createInputRetryHarness(h.coordinator)(sid, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'older-failed-item',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'session_control retry') {
       await runSessionExecutionAction(
         { targetSessionId: sid, action: 'retry', beforeMutation: async () => {} },
@@ -21085,7 +21112,10 @@ describe('provider group computer switch hold', () => {
       } as unknown as NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['sharedTask'];
       await runDeviceLinkInvokeContext(
         { controllerDeviceId: 'guest-device', channel: 'maker:input:retry-last-error', sharedTask: capture },
-        () => h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true }),
+        () => h.coordinator.retryLastError(sid, undefined, undefined, {
+          ownerConfirmed: true,
+          confirmedRecoveryClientId: 'forwarded-boundary',
+        }),
       );
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
@@ -21095,7 +21125,10 @@ describe('provider group computer switch hold', () => {
       const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'shared-task authored item') {
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
       h.setRunning(false);
@@ -21106,7 +21139,10 @@ describe('provider group computer switch hold', () => {
     } else if (scenario === 'stop with keepQueue') {
       // Manual retry queues the head; before dispatch completes, Stop(keepQueue, pauseQueue) revokes the mark.
       h.setPendingInteraction(true);
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
       h.setPendingInteraction(false);
@@ -21120,7 +21156,10 @@ describe('provider group computer switch hold', () => {
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'clearError') {
       failBeforePersist = true;
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head');
       h.coordinator.clearError(sid);
@@ -21128,7 +21167,10 @@ describe('provider group computer switch hold', () => {
       await flush();
       expect(beforeSendEligible).toEqual([false, true, false]);
     } else if (scenario === 'model save') {
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
       h.setRunning(false);
@@ -21144,7 +21186,10 @@ describe('provider group computer switch hold', () => {
       h.setPendingInteraction(false);
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token: continueToken, lease })).toBe(false);
     } else if (scenario === 'autoRetryLastError') {
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
       h.setResumableTurnErrorTakeover(INFO);
@@ -21156,7 +21201,10 @@ describe('provider group computer switch hold', () => {
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(false);
     } else if (scenario === 'new owner input while retry active') {
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       expect(beforeSendEligible.at(-1)).toBe(true);
       h.coordinator.enqueue(sid, makeItem('owner-newer-active', 'owner takes over'));
@@ -21168,7 +21216,10 @@ describe('provider group computer switch hold', () => {
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
     } else if (scenario === 'new owner input while retry queued') {
       h.coordinator.setInteractionLock(sid, 'retry-lock', true);
-      await h.coordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed: true });
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
       await flush();
       h.coordinator.enqueue(sid, makeItem('owner-newer-queued', 'owner takes over while queued'));
       h.coordinator.setInteractionLock(sid, 'retry-lock', false);
@@ -21179,6 +21230,22 @@ describe('provider group computer switch hold', () => {
       await flush();
       const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'updateQueuedWorkingDir preserves failover eligibility') {
+      h.coordinator.setInteractionLock(sid, 'worktree-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      h.coordinator.updateQueuedWorkingDir(sid, '/rebased/worktree');
+      h.coordinator.setInteractionLock(sid, 'worktree-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
     }
     h.coordinator.onSessionClosed(sid);
   });

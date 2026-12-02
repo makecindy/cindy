@@ -347,10 +347,21 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:retry-last-error',
     webPath: 'maker.input.retryLastError',
     hostPath: '/api/input/retry-last-error',
-    body: ([sessionId, opts]) => ({
-      sessionId,
-      ...(opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true ? { ownerConfirmed: true } : {}),
-    }),
+    body: ([sessionId, opts]) => {
+      const confirmedRecoveryClientId =
+        opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
+        && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+      const ownerConfirmed = Boolean(
+        opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
+        && confirmedRecoveryClientId,
+      );
+      return {
+        sessionId,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      };
+    },
   },
   {
     desktopChannel: 'maker:input:clear-error',

@@ -96,6 +96,11 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
   expect(clear.body?.(['s1', 'explicit'])).toEqual({ sessionId: 's1', intent: 'explicit' });
   const retry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:retry-last-error')!;
   expect(retry.body?.(['s1'])).toEqual({ sessionId: 's1' });
-  expect(retry.body?.(['s1', { ownerConfirmed: true }])).toEqual({ sessionId: 's1', ownerConfirmed: true });
-  expect(retry.body?.(['s1', { ownerConfirmed: false }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true, confirmedRecoveryClientId: 'r-1' }])).toEqual({
+    sessionId: 's1',
+    ownerConfirmed: true,
+    confirmedRecoveryClientId: 'r-1',
+  });
+  expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
 });
