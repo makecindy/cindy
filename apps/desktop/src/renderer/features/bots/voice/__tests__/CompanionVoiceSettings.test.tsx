@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   voiceModelKey,
+  type EffectiveVoiceCallConfig,
   type SpeechVoiceCatalog,
   type VoiceConversationModel,
 } from '@/../shared/voiceConversation';
@@ -1979,4 +1980,48 @@ it('loads and saves voices for a global speech model without a default voice', a
   expect(save).not.toHaveBeenCalled();
   await act(async () => finishCatalog({ source: 'provider', voices: [{ id: 'custom-voice', name: 'Custom voice' }] }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelId: next.id, providerId: 'el', protocol: 'elevenlabs', voice: 'custom-voice' }), undefined));
+});
+
+it.each(['speech', 'realtime'] as const)('edits voices against the global route for a legacy %s companion', async (legacyMode) => {
+  const globalModel = { id: 'gpt-4o-mini-tts', name: 'OpenAI', providerId: 'openai', agent: 'codex', protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy' } as const;
+  const legacyModel = { id: 'speech-02-hd', name: 'MiniMax', providerId: 'minimax', agent: 'codex', protocol: 'minimax', protocolLocked: true, defaultVoice: 'legacy-voice' } as const;
+  models = [globalModel, legacyModel];
+  const speechSelection = { providerId: globalModel.providerId, agent: globalModel.agent, modelId: globalModel.id, voice: 'alloy' };
+  const legacySelection = { providerId: legacyModel.providerId, agent: legacyModel.agent, modelId: legacyModel.id, voice: 'legacy-voice' };
+  const globalConfig: EffectiveVoiceCallConfig = {
+    mode: 'speech', modeExplicit: true, modeAutoFallback: false,
+    selection: speechSelection, speechSelection, realtimeSelection: null,
+    voiceOverrideFallback: false, sentencePlayback: true,
+  };
+  let botConfig: EffectiveVoiceCallConfig = {
+    ...globalConfig, mode: legacyMode,
+    selection: legacyMode === 'speech' ? legacySelection : null,
+    speechSelection: legacySelection,
+  };
+  const api = window.electronAPI.voiceConversation;
+  api.globalPreference = async () => ({
+    mode: 'speech', modeCustomized: true, realtimeSelection: null, speechSelection,
+    sentencePlayback: true, sentencePlaybackCustomized: false, customized: true,
+  });
+  api.preference = vi.fn(async () => ({ selection: legacySelection, customized: true }));
+  api.effectiveConfig = async (botId) => botId ? botConfig : globalConfig;
+  api.setCompanionOverride = vi.fn(async (_botId, override) => {
+    const selection = { ...speechSelection, voice: override?.speechVoice ?? speechSelection.voice };
+    botConfig = { ...globalConfig, selection, speechSelection: selection };
+    return { selection: null, customized: true, companionOverride: override ?? undefined };
+  });
+  vi.mocked(api.voices).mockImplementation(async (route) => ({
+    source: 'provider',
+    voices: route.modelId === globalModel.id ? [{ id: 'coral', name: 'Coral' }] : [],
+  }));
+
+  renderSettings();
+  const picker = await openVoices('bots.voiceMode.companionOverride.voiceLabel');
+  fireEvent.click(await picker.findByRole('button', { name: 'Coral' }));
+  expect(api.voices).toHaveBeenCalledWith(expect.objectContaining({ modelId: globalModel.id, providerId: globalModel.providerId }));
+  expect(api.voices).not.toHaveBeenCalledWith(expect.objectContaining({ modelId: legacyModel.id }));
+  await waitFor(() => expect(api.setCompanionOverride).toHaveBeenCalledWith('bot', {
+    speechVoice: 'coral', speechModelKey: voiceModelKey(globalModel), speechProtocol: 'openai',
+  }));
+  await waitFor(() => expect(voicePicker('bots.voiceMode.companionOverride.voiceLabel').value).toBe('voice:coral'));
 });

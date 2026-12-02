@@ -223,13 +223,14 @@ function MobileVoiceSettingsSheetContent({
   const selection = data?.selection ?? null;
   const previousSelection = data?.previousSelection ?? null;
   const resolvedDefault = data?.resolvedDefault ?? null;
-  const globalMode: RemoteVoiceCallMode = data?.globalMode ?? 'realtime';
   const globalRealtimeSelection = data?.globalRealtimeSelection ?? resolvedDefault;
   const globalSpeechSelection = data?.globalSpeechSelection ?? data?.resolvedSpeechDefault ?? null;
   const companionOverride = data?.companionOverride ?? null;
-  const effectiveV2Mode: RemoteVoiceCallMode =
-    companionOverride?.mode ?? data?.effectiveMode ?? globalMode;
 
+  const globalRealtimeModel = findRemoteVoiceModel(models, globalRealtimeSelection);
+  const globalRealtimeProtocol = globalRealtimeModel?.protocolLocked
+    ? globalRealtimeModel.protocol ?? globalRealtimeSelection?.protocol
+    : globalRealtimeSelection?.protocol;
   const activeSpeechModel = useMemo<RemoteVoiceCallSpeechModelOption | undefined>(
     () => findRemoteSpeechModel(speechModels, globalSpeechSelection),
     [speechModels, globalSpeechSelection],
@@ -239,6 +240,14 @@ function MobileVoiceSettingsSheetContent({
   const activeSpeechProtocol = activeSpeechModel?.protocolLocked
     ? detectedSpeechProtocol
     : globalSpeechSelection?.protocol ?? detectedSpeechProtocol;
+  const preferredGlobalMode = data?.globalMode ?? 'realtime';
+  const globalMode: RemoteVoiceCallMode =
+    preferredGlobalMode === 'realtime' && !data?.globalModeCustomized &&
+      !globalRealtimeModel && activeSpeechModel && activeSpeechProtocol
+      ? 'speech'
+      : preferredGlobalMode;
+  // Saving a voice clears any legacy mode, so edit against the inherited mode.
+  const effectiveV2Mode = companionOverride?.mode ?? globalMode;
   const speechCatalogKey = globalSpeechSelection && activeSpeechProtocol
     ? JSON.stringify([deviceId, remoteSpeechSelectionKey(globalSpeechSelection), activeSpeechProtocol])
     : null;
@@ -366,18 +375,14 @@ function MobileVoiceSettingsSheetContent({
   const controlsDisabled = loading || saving || !online;
 
   // V2 simplified companion override helpers.
-  const globalRealtimeModel = useMemo(
-    () => findRemoteVoiceModel(models, globalRealtimeSelection),
-    [models, globalRealtimeSelection],
-  );
   const v2VoiceOptions = useMemo<RemoteVoiceCallVoiceOption[]>(() => {
     if (effectiveV2Mode === 'speech') {
       if (speechVoices?.key === speechCatalogKey) return speechVoices.voices;
       return activeSpeechProtocol === detectedSpeechProtocol ? activeSpeechModel?.voices ?? [] : [];
     }
-    if (!globalRealtimeSelection) return [];
-    return resolveRemoteVoiceOptions(globalRealtimeModel, globalRealtimeSelection.protocol);
-  }, [activeSpeechModel, activeSpeechProtocol, detectedSpeechProtocol, effectiveV2Mode, globalRealtimeModel, globalRealtimeSelection, speechCatalogKey, speechVoices]);
+    if (!globalRealtimeModel || !globalRealtimeProtocol) return [];
+    return resolveRemoteVoiceOptions(globalRealtimeModel, globalRealtimeProtocol);
+  }, [activeSpeechModel, activeSpeechProtocol, detectedSpeechProtocol, effectiveV2Mode, globalRealtimeModel, globalRealtimeProtocol, speechCatalogKey, speechVoices]);
 
   const activeSpeechCompatKey = speechModelCompatibilityKey(globalSpeechSelection);
   const v2OverrideVoice = useMemo(() => {
@@ -400,13 +405,13 @@ function MobileVoiceSettingsSheetContent({
     if (!companionOverride.realtimeVoice) return null;
     if (
       companionOverride.realtimeProtocol &&
-      globalRealtimeSelection?.protocol &&
-      companionOverride.realtimeProtocol !== globalRealtimeSelection.protocol
+      globalRealtimeProtocol &&
+      companionOverride.realtimeProtocol !== globalRealtimeProtocol
     ) {
       return null;
     }
     return companionOverride.realtimeVoice;
-  }, [activeSpeechCompatKey, activeSpeechProtocol, companionOverride, data?.voiceOverrideFallback, effectiveV2Mode, globalRealtimeSelection?.protocol]);
+  }, [activeSpeechCompatKey, activeSpeechProtocol, companionOverride, data?.voiceOverrideFallback, effectiveV2Mode, globalRealtimeProtocol]);
 
   const v2GlobalVoice =
     effectiveV2Mode === 'speech'
@@ -418,7 +423,9 @@ function MobileVoiceSettingsSheetContent({
     companionOverride?.mode || companionOverride?.realtimeVoice || companionOverride?.speechVoice,
   );
   const v2HasEffectiveModel =
-    effectiveV2Mode === 'speech' ? Boolean(globalSpeechSelection) : Boolean(globalRealtimeSelection);
+    effectiveV2Mode === 'speech'
+      ? Boolean(activeSpeechModel && activeSpeechProtocol)
+      : Boolean(globalRealtimeModel && globalRealtimeProtocol);
 
   const globalModelSummary = useMemo(() => {
     if (globalMode === 'speech') {
@@ -471,9 +478,7 @@ function MobileVoiceSettingsSheetContent({
         }
       } else if (trimmed) {
         next.realtimeVoice = trimmed;
-        if (globalRealtimeSelection?.protocol) {
-          next.realtimeProtocol = globalRealtimeSelection.protocol;
-        }
+        if (globalRealtimeProtocol) next.realtimeProtocol = globalRealtimeProtocol;
       } else {
         delete next.realtimeVoice;
         delete next.realtimeProtocol;
@@ -486,7 +491,7 @@ function MobileVoiceSettingsSheetContent({
       activeSpeechProtocol,
       companionOverride,
       effectiveV2Mode,
-      globalRealtimeSelection?.protocol,
+      globalRealtimeProtocol,
       persistOverride,
     ],
   );
@@ -616,7 +621,7 @@ function MobileVoiceSettingsSheetContent({
                           : t('message.voiceCall.settings.modeRealtime')}
                       </Text>
                       <Text style={styles.rowSubtitle} numberOfLines={2}>
-                        {[globalModelSummary, v2GlobalVoice].filter(Boolean).join(' · ')}
+                        {[globalModelSummary, (globalMode === 'speech' ? globalSpeechSelection : globalRealtimeSelection)?.voice].filter(Boolean).join(' · ')}
                       </Text>
                     </View>
                   </View>

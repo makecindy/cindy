@@ -139,7 +139,7 @@ export function CompanionVoiceOverrideSettings({
 
   const modeChoice: ModeChoice = override?.mode ?? 'inherit';
   const effectiveMode: VoiceCallMode =
-    override?.mode ?? effective?.mode ?? globalEffective?.mode ?? globalPref.mode;
+    override?.mode ?? globalEffective?.mode ?? globalPref.mode;
 
   const persistOverride = useCallback(
     (next: CompanionVoiceOverride | null) => {
@@ -171,8 +171,11 @@ export function CompanionVoiceOverrideSettings({
     [api, botId, disabled, preview, saving],
   );
 
-  const realtimeSelection = effective?.realtimeSelection ?? globalEffective?.realtimeSelection ?? null;
-  const speechSelection = effective?.speechSelection ?? globalEffective?.speechSelection ?? null;
+  // Saving an override clears legacy per-companion models. Offer the route
+  // the override will actually use, while keeping any compatible saved voice.
+  const editorConfig = override ? effective ?? globalEffective : globalEffective;
+  const realtimeSelection = editorConfig?.realtimeSelection ?? null;
+  const speechSelection = editorConfig?.speechSelection ?? null;
   const globalRealtimeVoice = globalEffective?.realtimeSelection?.voice ?? realtimeSelection?.voice ?? '';
   const globalSpeechVoice = globalEffective?.speechSelection?.voice ?? speechSelection?.voice ?? '';
 
@@ -196,7 +199,7 @@ export function CompanionVoiceOverrideSettings({
   const speechOverrideActive = Boolean(override?.speechVoice && !effective?.voiceOverrideFallback);
 
   const globalModeLabel = t(
-    globalPref.mode === 'realtime'
+    (globalEffective?.mode ?? globalPref.mode) === 'realtime'
       ? 'settings.voiceInput.conversation.mode.realtime'
       : 'settings.voiceInput.conversation.mode.speech',
   );
