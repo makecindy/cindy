@@ -800,14 +800,21 @@ export async function acquirePluginEngineAccount(
     accountDir,
     pinned,
     assertDispatchable() {
-      assertCurrent();
-      const account = effectivePluginEnginePool(engineKey).accounts.find(entry => entry.id === selected);
-      if (account?.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
+      assertOwner(state);
+      const latestPool = effectivePluginEnginePool(engineKey);
+      const account = latestPool.accounts.find(entry => entry.id === selected);
+      if (options.stayOnProvider && (!account || account.paused || accountSuffix(latestPool, selected) !== ref.suffix))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (!account) throw new Error('Subscription account was disconnected');
+      if (account.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === selected))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
-      if (account?.reloginIdentity && !signedInFor(snapshot, account))
+      if (account.reloginIdentity && !signedInFor(snapshot, account))
         throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      if (options.stayOnProvider && snapshot && !snapshot.failed
+        && (!offersModel(snapshot, model) || needsVerification(snapshot)))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },
     observeFailure(error, failedModel, phase) {
       try { assertCurrent(); } catch { return false; }

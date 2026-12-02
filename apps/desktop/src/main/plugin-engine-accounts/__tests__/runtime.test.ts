@@ -898,6 +898,15 @@ describe('plugin engine account pool', () => {
         expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
         expect(readPluginEngineBinding(ENGINE, 'task:guest-s1')?.accountId).toBe(B);
         expect(readPluginEngineBinding(ENGINE, 'native:guest-native-b')?.accountId).toBe(B);
+        if (mode === 'removed') {
+          // Removing the live session's bound account before idle reclaim must reject the next send with the stable code.
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: pool.accounts.filter(account => account.id !== B),
+          }));
+          await expect(fresh.send({ type: 'user', content: 'next turn after live removal' }))
+            .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+        }
       } else if (mode === 'private-only-spare') {
         await expect(agent.startSession(guestBase)).rejects.toThrow();
         expect(start).not.toHaveBeenCalled();

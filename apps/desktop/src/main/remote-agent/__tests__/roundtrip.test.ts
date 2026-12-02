@@ -2616,6 +2616,130 @@ describe('a plugin engine of another computer', () => {
   );
 
   // 测试价值
+  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost；验证活跃的分享插件引擎会话在
+  //   运行中收到账号认证终态错误（stream-auth）或 send() 派发前报账号不可用（send-unavailable）时，宿主机都经
+  //   deliverAccountFailure 携带活会话 nativeSessionId 探测并下发一次性 providerGroupSwitch 凭证，在终态错误/RPC 拒绝前送达控制端。
+  // - Bug／规则依据：PR #14853 Codex P1 审阅发现活会话运行中与 send 阶段漏走 deliverAccountFailure。
+  // - 现有覆盖缺口：上述往返用例只测冷启动 resume 与 idleReclaimed 热重连，未覆盖活跃运行中与 send 阶段账号失效。
+  // - 最小失败输入与 tier：unit（实测耗时：< 500ms），活跃分享 ACP 会话触发终态 acp-auth-required 事件或 send 抛 [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]。
+  it.each(['stream-auth', 'send-unavailable'] as const)(
+    'delivers a handoff switch offer for a live shared plugin engine on %s failure',
+    async (mode) => {
+      const probe = vi.fn(async () => true);
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        controllerTrust: () => 'guest',
+        startHosted: async (input) => {
+          hostInputs.push(input);
+          return fakeHostedAgent(input);
+        },
+        pluginEngines: {
+          canUse: () => true,
+          isOffered: (providerId) => providerId === ENGINE,
+          start: async (input) => {
+            const events = queue();
+            const base = fakeHostedAgent({ ...input, kind: 'pi' });
+            return {
+              ...base,
+              id: 'acp-live-native-1',
+              agentKind: 'acp' as const,
+              negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
+              events: () => events,
+              send: async () => {
+                if (mode === 'send-unavailable') {
+                  throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                }
+                events.push({
+                  type: 'error',
+                  data: { isTerminal: true, reason: 'acp-auth-required', message: 'The agent needs you to sign in before it can start a session' },
+                });
+              },
+              close: async () => {
+                events.end();
+              },
+            };
+          },
+        },
+        canSwitchLocalAccount: probe,
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+
+      const guestSwitch = createProviderGroupGuestSwitch(() => Date.now());
+      const starter = createDeviceAgentStarter({
+        remoteInvoke: async (_deviceId, _channel, args) => {
+          const req = JSON.parse(JSON.stringify(args[0]));
+          try {
+            const result = await host.handle(CONTROLLER, req);
+            return { ok: true, result: JSON.parse(JSON.stringify(result ?? null)) };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { ok: false, error: { code: 'IPC_ERROR', message } };
+          }
+        },
+        rgPath: () => RG,
+        codexPath: () => 'fixture-never-spawned',
+        mcpProviders: () => [],
+        prepareMcpBridge: async () => ({
+          mcpBridge: { servers: [] },
+          disposeSessionCtx: async () => {},
+          closeSessionInstance: () => {},
+        }) as never,
+        makerMemory: () => undefined,
+        captureKnownFileBefore: async () => undefined,
+        noteOpaqueTurnChange() {},
+        isGroupAssigned: () => true,
+        groupSwitch: guestSwitch,
+        logger: historyLogger,
+      });
+
+      const sessionId = `shared-plugin-live-${mode}`;
+      try {
+        const live = await starter({
+          agentKind: 'acp',
+          deviceId: 'share:s-plugin-agy',
+          options: {
+            sessionId,
+            workingDir: project,
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            permissionMode: 'default',
+          },
+        });
+        const terminalError = (async () => {
+          for await (const event of live.events()) {
+            if (event.type === 'error') return event;
+          }
+          return null;
+        })();
+
+        if (mode === 'send-unavailable') {
+          await expect(live.send({ type: 'user', content: 'send after live account removal' }))
+            .rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+        } else {
+          await live.send({ type: 'user', content: 'turn hitting auth error' });
+        }
+
+        const errEvent = await terminalError;
+        expect(errEvent?.type).toBe('error');
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(probe).toHaveBeenCalledWith({
+          providerId: ENGINE,
+          hostSessionId: expect.any(String),
+          model: 'deepseek-v4',
+          nativeSessionId: 'acp-live-native-1',
+        });
+        expect(guestSwitch.hasOffer(sessionId)).toBe(true);
+        await live.close({ reason: 'navigation' });
+      } finally {
+        host.dispose();
+      }
+    },
+  );
+
+  // 测试价值
   // - 生产入口与可观察结果：startRemoteAgentSession('acp') 传 ensureWorktreeReady；验证远程 ACP 的
   //   open/session/new 与 send(session/prompt) 不被未完成的后台 checkout 阻塞，直到远端执行首次工作树读取才等待。
   // - 规则依据：远程 ACP 延迟 worktree 全量检出到首次 cindy_exec/executor 工具调用前。

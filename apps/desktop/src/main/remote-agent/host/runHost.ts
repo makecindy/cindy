@@ -695,6 +695,22 @@ function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
     || failure.message.startsWith('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]');
 }
 
+function isPluginAccountFailure(failure: RelayRunFailure): boolean {
+  return isAccountFailure(failure) || failure.message?.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]') === true;
+}
+
+function pluginAccountSendFailureOf(error: unknown, info: RemoteAgentErrorInfo): RelayRunFailure | null {
+  if (isAccountSendFailure(info)
+    || info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+    || info.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) {
+    return info;
+  }
+  const cause = pluginEngineFailureCause(error);
+  if (cause === error) return null;
+  const signals = providerGroupFailureSignals(cause);
+  return isAccountFailure(signals) ? signals : null;
+}
+
 /** 本机侧的任务 id：控制端设备 + 控制端任务 id 派生，避免与本机自己的任务撞 id。 */
 
 function safeCall<T>(fn: (() => T) | undefined): T | undefined {
@@ -2174,7 +2190,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           append(run, { t: 'event', event });
           continue;
         }
-        if (failure && isAccountFailure(failure)) {
+        if (failure && (isAccountFailure(failure) || (run.pluginAccountSwitch && isPluginAccountFailure(failure)))) {
           groupTurnFailed = true;
           await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), failure, handle.model, () => {
             append(run, { t: 'event', event });
@@ -2484,6 +2500,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const sendCallId = run.lastSendCallId;
       const authorizedModel = run.authorizedModel;
       const providerId = run.providerId;
+      const nativeSessionId = run.resumeSessionId
+        ?? (run.handle?.id && run.handle.id !== '<pending>' && run.handle.id !== '<failed>' ? run.handle.id : undefined);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let probeTimedOut = false;
       let available = false;
@@ -2493,7 +2511,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             providerId: run.providerId,
             hostSessionId: run.hostSessionId,
             model,
-            ...(isPlugin && run.resumeSessionId ? { nativeSessionId: run.resumeSessionId } : {}),
+            ...(isPlugin && nativeSessionId ? { nativeSessionId } : {}),
           }),
           new Promise<false>(resolve => {
             timer = setTimeout(() => { probeTimedOut = true; resolve(false); }, 2_000);
@@ -2580,7 +2598,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const pending = { delivery: Promise.resolve(), deliver };
     run.accountFailure = pending;
     pending.delivery = Promise.resolve().then(async () => {
-      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad
+      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch
         ? await groupSwitchOfferFor(run, member, failure, model).catch(() => null)
         : null;
       if (run.closing || run.accountFailure !== pending) return;
@@ -3375,7 +3393,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const info = remoteAgentErrorInfo(error);
       if (error instanceof TurnDispatchRejectedError) info.code = error.code;
       if (method === 'send' && run.lastSendCallId === callId) {
-        const accountFailure = run.accountFailure !== undefined || isAccountSendFailure(info);
+        const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
+        const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;
+        const accountFailure = run.accountFailure !== undefined || sendFailure !== null;
         const previous = info.code === 'TURN_DISPATCH_REJECTED' && !accountFailure && !run.closing
           ? run.terminalOwnership?.rejectSend(callId) : undefined;
         if (previous) {
@@ -3385,8 +3405,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.activeTurn = false;
         }
         if (run.accountFailure) await run.accountFailure.delivery;
-        else if (isAccountSendFailure(info)) {
-          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), info, handle?.model ?? run.authorizedModel ?? '');
+        else if (sendFailure) {
+          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '');
         }
       }
       append(run, { t: 'result', callId, ok: false, error: info });
