@@ -5,6 +5,7 @@ import { registerTerminalTools, type TerminalToolCallbacks } from './xdt-helper/
 import { registerFileTools, type FileToolCallbacks } from './xdt-helper/files.js';
 import { registerStorageTools, type StorageToolCallbacks } from './xdt-helper/storage.js';
 import { registerHostServiceTools, type HostServicesToolCallbacks } from './xdt-helper/host_services.js';
+import { registerHostDiagnosticsTools, type HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';
 import { createControlReader } from './xdt-helper/control-catalog.js';
 import { registerAppModelsTools, type AppModelsCallbacks } from './xdt-helper/app_models.js';
 import { registerProviderReadTools, type ProviderReadCallbacks } from './xdt-helper/provider_reads.js';
@@ -198,8 +199,8 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   cindy: [
     `${BRAND_NAME} 能力说明、界面操作帮助（get_capabilities scope=help）与当前任务信息；`,
     `get_capabilities({key:"self-management"}) 是管理自己的任务、定时任务、项目、伙伴的工具索引；`,
-    `get_capabilities({key:"computer-use"}) 说明如何核实任务的桌面工具状态并定位自动操作电脑设置。`,
-    `本机。`,
+    `get_capabilities({key:"computer-use"}) 说明如何核实任务的桌面工具状态并定位自动操作电脑设置；`,
+    `只读宿主诊断（get_plugin_runtime_status / read_host_logs）默认查本机，可传 device 查同账号在线电脑（插件运行态与脱敏主日志）。`,
   ].join(''),
   settings: [
     '管理 Cindy 的全局设置、默认模型与 API 供应商连接（添加、安全填写密钥、发现型号、测试连接），普通任务和伙伴共用。',
@@ -494,6 +495,7 @@ export interface XdtHelperMcpDeps {
   files?: FileToolCallbacks;
   storage?: StorageToolCallbacks;
   hostServices?: HostServicesToolCallbacks;
+  hostDiagnostics?: HostDiagnosticsToolCallbacks;
   subscriptionUsage?: SubscriptionUsageCallbacks;
   github?: GithubToolCallbacks;
   getSessionProject?: import('./xdt-helper/get_current_session_id.js').GetCurrentSessionIdDeps['getSessionProject'];
@@ -682,6 +684,7 @@ export function createXdtHelperMcpServer(
   if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.hostServices) registerHostServiceTools(registry, deps.hostServices, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.hostDiagnostics) registerHostDiagnosticsTools(registry, deps.hostDiagnostics, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.subscriptionUsage) registerSubscriptionUsageTools(registry, deps.subscriptionUsage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx));
 
