@@ -105,15 +105,27 @@ struct MBModelUsage: Decodable, Equatable {
   let harness: String
   let money: Double
   let tokens: Double
+  let excludedMoney: [MBExcludedMoney]?
+}
+
+struct MBExcludedMoney: Decodable, Hashable {
+  let amount: Double
+  let currency: String
+  let kind: String
+  let approximate: Bool
 }
 
 extension MBModelUsage {
-  /// The usage page's model list: valued models first, then models with tokens only. Plugin
-  /// engines record tokens without a value (and another currency's value is not converted), so a
-  /// value-only filter hid models the user did use; they show "—" in the value column instead.
+  private var hasExcludedMoney: Bool { !(excludedMoney ?? []).isEmpty }
+
+  /// Rank by chart money first, then keep omitted amounts visible before token-only rows.
   static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
-    Array(models.filter { $0.money > 0 || $0.tokens > 0 }
-      .sorted { $0.money != $1.money ? $0.money > $1.money : $0.tokens > $1.tokens }
+    Array(models.filter { $0.money > 0 || $0.hasExcludedMoney || $0.tokens > 0 }
+      .sorted {
+        if $0.money != $1.money { return $0.money > $1.money }
+        if $0.hasExcludedMoney != $1.hasExcludedMoney { return $0.hasExcludedMoney }
+        return $0.tokens > $1.tokens
+      }
       .prefix(limit))
   }
 }
@@ -136,6 +148,7 @@ struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
+  let excludedMoney: [MBExcludedMoney]?
 }
 
 struct MBScopeData: Decodable, Equatable {
@@ -3369,13 +3382,40 @@ struct UsagePage: View {
         bigNumber(Fmt.money(row.money.reduce(0, +)))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
         let present = harnessOrder.filter { row.money[$0.index] > 0 }
+        let excluded = row.excludedMoney ?? []
         caption(present.isEmpty
-          ? store.s("noUsage")
+          ? store.s(excluded.isEmpty ? "noUsage" : "chartCurrencyOnly")
           : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.money[$0.index]))" }.joined(separator: " · "))
       } else {
         bigNumber(Fmt.money(total))
         caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
         caption(stats(daily: daily, total: total))
+      }
+      summaryDisclosure(daily: daily)
+    }
+  }
+
+  @ViewBuilder
+  private func summaryDisclosure(daily: [MBDaily]) -> some View {
+    let disclosures = Set(daily.compactMap(\.excludedMoney).filter { !$0.isEmpty })
+    if !disclosures.isEmpty {
+      ZStack(alignment: .topLeading) {
+        // Size against every distinct disclosure at the current width and locale so
+        // changing the selection cannot move the chart's hover target.
+        caption(store.s("chartCurrencyOnly")).hidden()
+        ForEach(Array(disclosures), id: \.self) { amounts in
+          VStack(alignment: .leading, spacing: 2) {
+            excludedAmounts(amounts)
+          }
+          .hidden()
+        }
+        if let selection, selection < daily.count {
+          VStack(alignment: .leading, spacing: 2) {
+            excludedAmounts(daily[selection].excludedMoney ?? [])
+          }
+        } else {
+          caption(store.s("chartCurrencyOnly"))
+        }
       }
     }
   }
@@ -3397,6 +3437,20 @@ struct UsagePage: View {
       .monospacedDigit()
       .lineLimit(1)
       .truncationMode(.tail)
+  }
+
+  private func excludedAmounts(_ amounts: [MBExcludedMoney]) -> some View {
+    ForEach(Array(amounts.enumerated()), id: \.offset) { _, money in
+      let symbol = money.currency == "CNY" ? "¥" : "$"
+      let amount = Fmt.money(money.amount, symbol: symbol)
+      let category = store.s(money.kind == "actual-cost" ? "paid" : "subscriptionEstimate")
+      let value = category + " " + (money.approximate ? "≈" + amount : amount)
+      Text(store.s("excludedFromChart", ["value": value]))
+        .font(.system(size: 11))
+        .foregroundStyle(Palette.ink2)
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+    }
   }
 
   private func stats(daily: [MBDaily], total: Double) -> String {
@@ -3471,15 +3525,20 @@ struct UsagePage: View {
         emptyRow(store.s("noUsage"))
       }
       ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
-        HStack(spacing: 8) {
-          Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
-          Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-          Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 8) {
+            Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
+            Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+            Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
+          }
+          excludedAmounts(model.excludedMoney ?? [])
+            .padding(.leading, 14)
         }
         .font(.system(size: 12))
         .monospacedDigit()
         .padding(.horizontal, 8)
-        .frame(height: 26)
+        .padding(.vertical, 4)
+        .frame(minHeight: 26)
       }
     }
   }
