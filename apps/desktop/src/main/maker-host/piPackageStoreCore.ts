@@ -126,7 +126,10 @@ const MAX_INSPECTION_ENTRIES = 4_096;
 const MAX_INSPECTION_DEPTH = 32;
 const MAX_INSPECTION_MS = 2_000;
 const MAX_INSPECTED_PACKAGES = 128;
-const MAX_ALL_INSPECTION_MS = 10_000;
+// A whole-store inspection is bounded by the fingerprint budget, not by a
+// shorter global cut: stopping early used to mark every later package as
+// `inspection-limit`, so Settings silently reported a store it never finished.
+const MAX_ALL_INSPECTION_MS = 30_000;
 const MAX_EXTENSION_FILES = 128;
 // A fresh inspection walks the whole managed package tree (~8s on a real
 // store), so consecutive startups need to reuse it. The cache identity below
@@ -548,12 +551,27 @@ interface SnapshotUnavailableRootProjection {
   durable: boolean;
 }
 
+/**
+ * Advisory projection of one completed inspection. It carries no approval proof:
+ * Settings and snapshots still decide approvals from `approvedExtensionFingerprints`.
+ */
+interface PersistedInspectionProjection {
+  savedAt: number;
+  /** `inspectionIdentity()` at computation time; a mismatch means the store moved. */
+  identity: string;
+  packageCount: number;
+  resources: PiManagedPackageResources;
+  promptCommands: Array<{ name: string; description: string }>;
+}
+
 interface PiPackageState {
   version: typeof STATE_VERSION;
   disabledSources: string[];
   approvedExtensionSources: string[];
   approvedExtensionFingerprints: Record<string, string>;
   snapshotUnavailablePackages: PersistedSnapshotUnavailablePackage[];
+  /** Last completed palette/session projection; additive and optional. */
+  inspectionProjection?: PersistedInspectionProjection;
 }
 
 type PiPackageStateReadResult =
@@ -701,6 +719,9 @@ class PiPackageInspectionLimitError extends Error {
 
 let mutationTail: Promise<void> = Promise.resolve();
 let inspectionPromise: Promise<InspectedPackage[]> | undefined;
+// Advisory projection lane: the same walk without approval fingerprints, kept
+// apart so a projection result can never answer a Settings or snapshot read.
+let advisoryInspectionPromise: Promise<InspectedPackage[]> | undefined;
 interface InspectionCacheEntry {
   /** Identity of the package/approval state the value was computed against. */
   readonly identity: string;
@@ -708,6 +729,7 @@ interface InspectionCacheEntry {
   readonly value: InspectedPackage[];
 }
 let inspectionCache: InspectionCacheEntry | undefined;
+let advisoryInspectionCache: InspectionCacheEntry | undefined;
 let inspectionGeneration = 0;
 const snapshotUnavailablePackages = new Map<string, SnapshotUnavailablePackageProjection>();
 const pendingEnabledSources = new Set<string>();
@@ -881,6 +903,79 @@ async function withPiPackageMutationLock<T>(
   );
 }
 
+const INSPECTION_PROJECTION_MAX_ENTRIES = 5_000;
+const INSPECTION_PROJECTION_MAX_FIELD = 4_096;
+
+function projectionStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > INSPECTION_PROJECTION_MAX_ENTRIES) return undefined;
+  if (!value.every((entry) => typeof entry === 'string'
+    && entry.length > 0 && entry.length <= INSPECTION_PROJECTION_MAX_FIELD)) return undefined;
+  return value as string[];
+}
+
+/** Validate the advisory projection without letting it break the disable ledger. */
+function parseInspectionProjection(value: unknown): PersistedInspectionProjection | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const rawResources = record.resources;
+  if (!rawResources || typeof rawResources !== 'object' || Array.isArray(rawResources)) return undefined;
+  const resources = rawResources as Record<string, unknown>;
+  const extensions = projectionStringList(resources.extensions);
+  const promptTemplates = projectionStringList(resources.promptTemplates);
+  const packageRoots = projectionStringList(resources.packageRoots);
+  if (!extensions || !promptTemplates || !packageRoots) return undefined;
+  const rawSkills = resources.skills;
+  if (!Array.isArray(rawSkills) || rawSkills.length > INSPECTION_PROJECTION_MAX_ENTRIES) return undefined;
+  const skills: PiManagedPackageSkill[] = [];
+  for (const entry of rawSkills) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+    const skill = entry as Record<string, unknown>;
+    if (typeof skill.path !== 'string' || !skill.path
+      || skill.path.length > INSPECTION_PROJECTION_MAX_FIELD) return undefined;
+    if (typeof skill.name !== 'string' || !skill.name
+      || skill.name.length > INSPECTION_PROJECTION_MAX_FIELD) return undefined;
+    if (skill.description !== undefined && (typeof skill.description !== 'string'
+      || skill.description.length > INSPECTION_PROJECTION_MAX_FIELD)) return undefined;
+    skills.push({
+      path: skill.path,
+      name: skill.name,
+      ...(typeof skill.description === 'string' ? { description: skill.description } : {}),
+    });
+  }
+  const rawPrompts = record.promptCommands;
+  if (!Array.isArray(rawPrompts) || rawPrompts.length > INSPECTION_PROJECTION_MAX_ENTRIES) return undefined;
+  const promptCommands: Array<{ name: string; description: string }> = [];
+  for (const entry of rawPrompts) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+    const prompt = entry as Record<string, unknown>;
+    if (typeof prompt.name !== 'string' || !prompt.name
+      || prompt.name.length > INSPECTION_PROJECTION_MAX_FIELD) return undefined;
+    if (typeof prompt.description !== 'string'
+      || prompt.description.length > INSPECTION_PROJECTION_MAX_FIELD) return undefined;
+    promptCommands.push({ name: prompt.name, description: prompt.description });
+  }
+  const savedAt = typeof record.savedAt === 'number' && Number.isFinite(record.savedAt)
+    ? record.savedAt
+    : 0;
+  const identity = typeof record.identity === 'string' && record.identity.length > 0
+    && record.identity.length <= INSPECTION_PROJECTION_MAX_FIELD
+    ? record.identity
+    : undefined;
+  const packageCount = typeof record.packageCount === 'number'
+    && Number.isInteger(record.packageCount) && record.packageCount >= 0
+    && record.packageCount <= INSPECTION_PROJECTION_MAX_ENTRIES
+    ? record.packageCount
+    : undefined;
+  if (!identity || packageCount === undefined) return undefined;
+  return {
+    savedAt,
+    identity,
+    packageCount,
+    resources: { extensions, skills, promptTemplates, packageRoots },
+    promptCommands,
+  };
+}
+
 function parseApprovedExtensionFingerprints(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const entries = Object.entries(value);
@@ -997,6 +1092,7 @@ async function readState(): Promise<PiPackageStateReadResult> {
     const unavailablePackages = (parseSnapshotUnavailablePackages(
       parsed.snapshotUnavailablePackages,
     ) ?? []).filter((entry) => entry.snapshotBudget === SNAPSHOT_BUDGET_IDENTITY);
+    const inspectionProjection = parseInspectionProjection(parsed.inspectionProjection);
     if (
       (parsed.version === STATE_VERSION || parsed.version === 4)
       && Array.isArray(parsed.disabledSources)
@@ -1017,6 +1113,7 @@ async function readState(): Promise<PiPackageStateReadResult> {
             approvedExtensionSources.map((source) => [source, fingerprints[source]!]),
           ),
           snapshotUnavailablePackages: unavailablePackages,
+          ...(inspectionProjection ? { inspectionProjection } : {}),
         },
       };
     }
@@ -2010,6 +2107,7 @@ async function inspectPackage(
   fingerprintCache: Map<string, Promise<string>>,
   aggregateFingerprintBudget: SnapshotBudgetCounters,
   startupTiming?: PiPackageStartupTiming,
+  skipFingerprint = false,
 ): Promise<InspectedPackage> {
   const empty: PiManagedPackageResources = {
     extensions: [], skills: [], promptTemplates: [], packageRoots: [],
@@ -2082,7 +2180,7 @@ async function inspectPackage(
       const resources = isExtension
         ? [await extensionResourceView(path.dirname(root), root, startupTiming)]
         : [];
-      const contentFingerprint = isExtension
+      const contentFingerprint = isExtension && !skipFingerprint
         ? await fingerprintPackageTreeCached(
             snapshotRoot,
             fingerprintCache,
@@ -2090,10 +2188,13 @@ async function inspectPackage(
             startupTiming,
           )
         : undefined;
-      const requiresExtensionApproval = isExtension && !(
-        contentFingerprint
-        && hasApprovedExtensionFingerprint(state, pkg.source, contentFingerprint)
-      );
+      // Advisory projection reads skip the byte-level proof: they keep listing
+      // an approved source's resources, while Settings and snapshots still
+      // require the exact fingerprint.
+      const extensionApproved = (contentFingerprint !== undefined
+        && hasApprovedExtensionFingerprint(state, pkg.source, contentFingerprint))
+        || (skipFingerprint && state.approvedExtensionSources.includes(pkg.source));
+      const requiresExtensionApproval = isExtension && !extensionApproved;
       const staleApproval = isExtension
         && state.approvedExtensionSources.includes(pkg.source)
         && requiresExtensionApproval;
@@ -2192,7 +2293,7 @@ async function inspectPackage(
     // Skills/Prompts-only packages. Apply the exact snapshot tree limits here
     // so one oversized package is quarantined during inspection instead of
     // aborting the combined task snapshot and hiding otherwise valid packages.
-    const contentFingerprint = hasLaunchResources
+    const contentFingerprint = hasLaunchResources && !skipFingerprint
       ? await fingerprintPackageTreeCached(
           snapshotRoot,
           fingerprintCache,
@@ -2200,10 +2301,10 @@ async function inspectPackage(
           startupTiming,
         )
       : undefined;
-    const requiresExtensionApproval = extensions.length > 0 && !(
-      contentFingerprint
-      && hasApprovedExtensionFingerprint(state, pkg.source, contentFingerprint)
-    );
+    const extensionApproved = (contentFingerprint !== undefined
+      && hasApprovedExtensionFingerprint(state, pkg.source, contentFingerprint))
+      || (skipFingerprint && state.approvedExtensionSources.includes(pkg.source));
+    const requiresExtensionApproval = extensions.length > 0 && !extensionApproved;
     const staleApproval = extensions.length > 0
       && state.approvedExtensionSources.includes(pkg.source)
       && requiresExtensionApproval;
@@ -2347,6 +2448,7 @@ async function persistedSnapshotLimitProjection(
 async function inspectAllPackagesUncached(
   options: {
     startupTiming?: PiPackageStartupTiming;
+    skipFingerprint?: boolean;
   } = {},
 ): Promise<InspectedPackage[]> {
   const [listed, stateResult] = await Promise.all([
@@ -2396,6 +2498,7 @@ async function inspectAllPackagesUncached(
             fingerprintCache,
             aggregateFingerprintBudget,
             options.startupTiming,
+            options.skipFingerprint === true,
           )))
         : await inspectPackage(
             pkg,
@@ -2403,6 +2506,7 @@ async function inspectAllPackagesUncached(
             fingerprintCache,
             aggregateFingerprintBudget,
             options.startupTiming,
+            options.skipFingerprint === true,
           );
     if (stateResult.ok) {
       inspected.push(inspectedPackage);
@@ -2439,10 +2543,18 @@ async function inspectAllPackagesUncached(
   return inspected;
 }
 
+/** Re-label the advisory cache after Cindy writes its own change token. */
+function rekeyAdvisoryInspectionCache(identity: string): void {
+  if (!advisoryInspectionCache) return;
+  advisoryInspectionCache = { ...advisoryInspectionCache, identity };
+}
+
 function invalidateInspectionCache(): void {
   inspectionGeneration += 1;
   inspectionCache = undefined;
   inspectionPromise = undefined;
+  advisoryInspectionCache = undefined;
+  advisoryInspectionPromise = undefined;
 }
 
 /**
@@ -2464,6 +2576,20 @@ async function inspectionTokenIdentity(tokenPath: string): Promise<string> {
   }
 }
 
+/**
+ * Cross-process identity for the advisory projection: the durable token bytes
+ * only. `inspectionIdentity()` also carries this process's generation counter,
+ * which resets on restart and must not make a persisted projection look stale.
+ */
+async function durableInspectionIdentity(): Promise<string> {
+  const [runtimeToken, legacyToken, viewToken] = await Promise.all([
+    inspectionTokenIdentity(runtimeChangeTokenPath()),
+    inspectionTokenIdentity(changeTokenPath()),
+    inspectionTokenIdentity(viewChangeTokenPath()),
+  ]);
+  return JSON.stringify([getUserDataDir(), runtimeToken, legacyToken, viewToken]);
+}
+
 async function inspectionIdentity(): Promise<string> {
   const [runtimeToken, legacyToken, viewToken] = await Promise.all([
     inspectionTokenIdentity(runtimeChangeTokenPath()),
@@ -2482,37 +2608,45 @@ async function inspectionIdentity(): Promise<string> {
   ]);
 }
 
-async function inspectAllPackages(startupTiming?: PiPackageStartupTiming): Promise<InspectedPackage[]> {
+async function inspectAllPackages(
+  startupTiming?: PiPackageStartupTiming,
+  skipFingerprint = false,
+): Promise<InspectedPackage[]> {
+  const currentPromise = skipFingerprint ? advisoryInspectionPromise : inspectionPromise;
   // Keep the handoff to in-flight work synchronous: a startup joining it must
   // account for the whole wait, not only for the time after token I/O resolves.
-  if (inspectionPromise) {
-    const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+  if (currentPromise) {
+    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => currentPromise);
   }
   const identityAtStart = await inspectionIdentity();
-  if (inspectionCache && inspectionCache.identity === identityAtStart
-    && inspectionCache.expiresAt > Date.now()) {
-    return inspectionCache.value;
+  const cached = skipFingerprint ? advisoryInspectionCache : inspectionCache;
+  if (cached && cached.identity === identityAtStart && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
-  if (inspectionPromise) {
-    const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+  const joined = skipFingerprint ? advisoryInspectionPromise : inspectionPromise;
+  if (joined) {
+    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => joined);
   }
-  const pending = inspectAllPackagesUncached({ startupTiming }).then(async (value) => {
+  const pending = inspectAllPackagesUncached({ startupTiming, skipFingerprint }).then(async (value) => {
     // A mutation or token edge during the walk must not let the stale result
     // become cacheable under the identity it started with.
     if (await inspectionIdentity() === identityAtStart) {
-      inspectionCache = {
+      const entry: InspectionCacheEntry = {
         identity: identityAtStart,
         expiresAt: Date.now() + INSPECTION_CACHE_MS,
         value,
       };
+      if (skipFingerprint) advisoryInspectionCache = entry;
+      else inspectionCache = entry;
     }
     return value;
   }).finally(() => {
-    if (inspectionPromise === pending) inspectionPromise = undefined;
+    if (skipFingerprint) {
+      if (advisoryInspectionPromise === pending) advisoryInspectionPromise = undefined;
+    } else if (inspectionPromise === pending) inspectionPromise = undefined;
   });
-  inspectionPromise = pending;
+  if (skipFingerprint) advisoryInspectionPromise = pending;
+  else inspectionPromise = pending;
   return pending;
 }
 
@@ -2731,6 +2865,159 @@ async function resolveManagedPiNativePackagePaths(): Promise<PiNativePackageEntr
   ));
 }
 
+/** Last completed advisory projection; `undefined` until the state file is read. */
+let persistedInspectionProjection: PersistedInspectionProjection | null | undefined;
+let projectionLoadPromise: Promise<PersistedInspectionProjection | null> | undefined;
+let projectionRefreshPromise: Promise<PiManagedPackageResources> | undefined;
+let projectionSettled: Promise<void> = Promise.resolve();
+
+async function loadInspectionProjection(): Promise<PersistedInspectionProjection | null> {
+  if (persistedInspectionProjection !== undefined) return persistedInspectionProjection;
+  projectionLoadPromise ??= (async () => {
+    const result = await readState();
+    // A projection is advisory: an unreadable ledger or a malformed cache falls
+    // back to no projection instead of failing the palette or a session start.
+    persistedInspectionProjection = result.ok
+      ? result.state.inspectionProjection ?? null
+      : null;
+    return persistedInspectionProjection;
+  })().finally(() => { projectionLoadPromise = undefined; });
+  return projectionLoadPromise;
+}
+
+function projectManagedPackageResources(
+  inspected: readonly InspectedPackage[],
+): PiManagedPackageResources {
+  return {
+    extensions: [...new Set(inspected.flatMap((pkg) => pkg.launch.extensions))],
+    skills: inspected.flatMap((pkg) => pkg.launch.skills),
+    promptTemplates: [...new Set(inspected.flatMap((pkg) => pkg.launch.promptTemplates))],
+    packageRoots: [...new Set(inspected.flatMap((pkg) => pkg.launch.packageRoots))],
+  };
+}
+
+function decorateStartupResourceTiming(
+  timing: PiPackageStartupTiming | undefined,
+  inspected: readonly InspectedPackage[],
+  resources: PiManagedPackageResources,
+): void {
+  if (!timing) return;
+  timing.packageCount = inspected.length;
+  timing.resourceCount = resources.extensions.length
+    + resources.skills.length
+    + resources.promptTemplates.length;
+  timing.skippedPackageCount = inspected.filter((pkg) => (
+    pkg.view.warning === 'inspection-failed'
+    || pkg.view.warning === 'inspection-limit'
+    || Boolean(pkg.snapshotUnavailable)
+  )).length;
+  if (timing.skippedPackageCount > 0
+    && timing.durationsMs['package-inspection'] !== undefined) {
+    timing.degradedStages.add('package-inspection');
+  }
+}
+
+/**
+ * Persist the projection, returning whether its content changed. `savedAt` and
+ * the identity are bookkeeping: a moved identity rewrites the state file so the
+ * next read does not block again, but only changed content publishes an event.
+ */
+async function persistInspectionProjection(
+  projection: PersistedInspectionProjection,
+): Promise<boolean> {
+  const state = await requireState();
+  const previous = state.inspectionProjection;
+  const contentChanged = !previous
+    || JSON.stringify(previous.resources) !== JSON.stringify(projection.resources)
+    || JSON.stringify(previous.promptCommands) !== JSON.stringify(projection.promptCommands);
+  if (!contentChanged && previous?.identity === projection.identity) return false;
+  await writeState({ ...state, inspectionProjection: projection });
+  return contentChanged;
+}
+
+/**
+ * Refresh the advisory projection off the read path. Single-flight so concurrent
+ * palette reads share one walk; it never runs approvals, because the palette only
+ * needs the resources a package exposes, not the byte-level approval decision.
+ */
+async function refreshInspectionProjection(
+  options: { startupTiming?: PiPackageStartupTiming; startedAt?: number } = {},
+): Promise<PiManagedPackageResources> {
+  if (projectionRefreshPromise) {
+    const joined = projectionRefreshPromise;
+    if (!options.startupTiming) return joined;
+    const timing = options.startupTiming;
+    const startedAt = options.startedAt ?? Date.now();
+    return joined.finally(() => {
+      recordPiPackageStartupDuration(timing, 'package-inspection', startedAt);
+    });
+  }
+  projectionRefreshPromise = (async () => {
+    const inspected = await inspectAllPackages(options.startupTiming, true);
+    const resources = projectManagedPackageResources(inspected);
+    decorateStartupResourceTiming(options.startupTiming, inspected, resources);
+    const projection: PersistedInspectionProjection = {
+      savedAt: Date.now(),
+      identity: await durableInspectionIdentity(),
+      packageCount: inspected.length,
+      resources,
+      promptCommands: inspected.flatMap((pkg) => (
+        snapshotUnavailableWarningForPackage(pkg) ? [] : pkg.promptCommands
+      )),
+    };
+    persistedInspectionProjection = projection;
+    // Nothing to serve yet (every package failed or exposes no resources):
+    // keep it in memory for this process but do not spend a state write.
+    const emptyProjection = projection.promptCommands.length === 0
+      && projection.resources.extensions.length === 0
+      && projection.resources.skills.length === 0
+      && projection.resources.promptTemplates.length === 0;
+    if (!emptyProjection) {
+      void enqueueMutation(async () => {
+        if (await persistInspectionProjection(projection)) {
+          await publishPiPackagesChanged({ invalidateCache: false });
+          // The event we just wrote moves the inspection identity. Record the new
+          // identity so the next read does not re-walk or block for our own
+          // token, and so the palette keeps serving this projection until the
+          // store moves.
+          const moved: PersistedInspectionProjection = {
+            ...projection,
+            identity: await durableInspectionIdentity(),
+          };
+          persistedInspectionProjection = moved;
+          rekeyAdvisoryInspectionCache(moved.identity);
+          await persistInspectionProjection(moved);
+        }
+      }, undefined, 0).catch(() => {
+        log.debug('Pi package projection persistence skipped');
+      });
+    }
+    if (options.startupTiming && (snapshotUnavailablePackages.size > 0
+      || inspected.some((pkg) => pkg.snapshotUnavailable))) {
+      // Persist advisory cache data off the startup path. Keep the existing
+      // state-write boundary, but skip this optional write when another
+      // instance owns it instead of waiting for an install/update to finish.
+      void enqueueMutation(async () => {
+        if (await persistSnapshotUnavailableProjection([], inspected)) {
+          await publishPiPackagesChanged({ invalidateCache: false });
+        }
+      }, undefined, 0).catch(() => {
+        log.debug('Pi package inspection cache persistence skipped');
+      });
+    }
+    return resources;
+  })().finally(() => { projectionRefreshPromise = undefined; });
+  projectionSettled = projectionRefreshPromise.then(() => undefined, () => undefined);
+  return projectionRefreshPromise;
+}
+
+/** Test seam: wait until no background projection work or state write is left. */
+async function settleInspectionProjection(): Promise<void> {
+  await projectionSettled;
+  await mutationTail;
+  await projectionSettled;
+}
+
 async function resolveManagedPiPackageResources(
   options?: {
     snapshotRoot?: string;
@@ -2744,6 +3031,31 @@ async function resolveManagedPiPackageResources(
     return { extensions: [], skills: [], promptTemplates: [], packageRoots: [] };
   }
   try {
+    if (!snapshotRoot) {
+      const advisoryStartedAt = Date.now();
+      // Advisory reads never queue behind the inspection walk: the palette and a
+      // starting session take the last completed projection while the store
+      // identity it was computed under still holds, and the refresh publishes a
+      // newer one when it changes. A moved identity (install, disable, approval,
+      // peer token) waits for one fingerprint-free refresh so a session never
+      // starts from resources the store already replaced.
+      const projection = await loadInspectionProjection();
+      if (projection && projection.identity === await durableInspectionIdentity()) {
+        if (startupTiming) {
+          startupTiming.packageCount = projection.packageCount;
+          startupTiming.resourceCount = projection.resources.extensions.length
+            + projection.resources.skills.length
+            + projection.resources.promptTemplates.length;
+        }
+        void refreshInspectionProjection({ startupTiming }).catch(() => undefined);
+        return projection.resources;
+      }
+      // A profile without any projection (first run after an upgrade) pays one
+      // fingerprint-free inspection so the first session still sees every
+      // disabled managed Skill.
+      if (!startupTiming) await mutationTail;
+      return await refreshInspectionProjection({ startupTiming, startedAt: advisoryStartedAt });
+    }
     const resolveResources = async (forceFresh = false): Promise<PiManagedPackageResources> => {
       const inspected = forceFresh
         ? await inspectAllPackagesFreshUnderMutationLock({ startupTiming })
@@ -2757,45 +3069,8 @@ async function resolveManagedPiPackageResources(
           await publishPiPackagesChanged();
         }
       }
-      const resources = {
-        extensions: [...new Set(inspected.flatMap((pkg) => pkg.launch.extensions))],
-        skills: inspected.flatMap((pkg) => pkg.launch.skills),
-        promptTemplates: [...new Set(inspected.flatMap((pkg) => pkg.launch.promptTemplates))],
-        packageRoots: [...new Set(inspected.flatMap((pkg) => pkg.launch.packageRoots))],
-      };
-      if (startupTiming) {
-        startupTiming.packageCount = inspected.length;
-        startupTiming.resourceCount = resources.extensions.length
-          + resources.skills.length
-          + resources.promptTemplates.length;
-        startupTiming.skippedPackageCount = inspected.filter((pkg) => (
-          pkg.view.warning === 'inspection-failed'
-          || pkg.view.warning === 'inspection-limit'
-          || Boolean(pkg.snapshotUnavailable)
-        )).length;
-        if (startupTiming.skippedPackageCount > 0
-          && startupTiming.durationsMs['package-inspection'] !== undefined) {
-          startupTiming.degradedStages.add('package-inspection');
-        }
-      }
-      if (!snapshotRoot) {
-        // Native Pi owns loading. Cache only advisory inspection limits here;
-        // startup timing must not reintroduce per-session package copies.
-        if (startupTiming && (snapshotUnavailablePackages.size > 0
-          || inspected.some((pkg) => pkg.snapshotUnavailable))) {
-          // Persist advisory cache data off the startup path. Keep the existing
-          // state-write boundary, but skip this optional write when another
-          // instance owns it instead of waiting for an install/update to finish.
-          void enqueueMutation(async () => {
-            if (await persistSnapshotUnavailableProjection([], inspected)) {
-              await publishPiPackagesChanged({ invalidateCache: false });
-            }
-          }, undefined, 0).catch(() => {
-            log.debug('Pi package inspection cache persistence skipped');
-          });
-        }
-        return resources;
-      }
+      const resources = projectManagedPackageResources(inspected);
+      decorateStartupResourceTiming(startupTiming, inspected, resources);
 
       const approvalsByRoot = new Map<string, Array<{ source: string; fingerprint: string }>>();
       for (const pkg of inspected) {
@@ -2984,13 +3259,7 @@ async function resolveManagedPiPackageResources(
         recordPiPackageStartupDuration(startupTiming, 'package-snapshot', snapshotStartedAt);
       }
     };
-    if (snapshotRoot) {
-      return await enqueueMutation(() => resolveResources(true));
-    }
-    // Native startup diagnostics are read-only and must not queue behind package
-    // mutations. Concurrent readers share the existing in-flight/short cache.
-    if (!startupTiming) await mutationTail;
-    return await resolveResources();
+    return await enqueueMutation(() => resolveResources(true));
   } catch (error) {
     log.warn('Pi package resources unavailable; starting without user packages', {
       failureCategory: piPackageMutationFailureCategory(error),
@@ -3005,10 +3274,13 @@ async function resolveManagedPiPackageResources(
 async function listManagedPiPromptCommands(): Promise<Array<{ name: string; description: string }>> {
   await mutationTail;
   try {
-    const inspected = await inspectAllPackages();
-    return inspected.flatMap((pkg) => (
-      snapshotUnavailableWarningForPackage(pkg) ? [] : pkg.promptCommands
-    ));
+    const projection = await loadInspectionProjection();
+    if (projection && projection.identity === await durableInspectionIdentity()) {
+      void refreshInspectionProjection().catch(() => undefined);
+      return projection.promptCommands;
+    }
+    await refreshInspectionProjection();
+    return (await loadInspectionProjection())?.promptCommands ?? [];
   } catch {
     return [];
   }
@@ -3239,6 +3511,10 @@ const __testing = {
     reason: PiPackageSnapshotLimitReason,
   ): boolean {
     return isDurableInspectionFailure(new PiPackageSnapshotLimitError(scope, reason));
+  },
+  /** Wait for background projection work so tests can clean their temp roots. */
+  settleInspectionProjection(): Promise<void> {
+    return settleInspectionProjection();
   },
   /** Narrow seam for the fingerprint budget and ordering contract. */
   fingerprintPiPackageTree(

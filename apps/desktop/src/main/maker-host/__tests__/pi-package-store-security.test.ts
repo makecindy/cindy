@@ -265,6 +265,14 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  // Palette reads refresh the advisory projection in the background; let it and
+  // the resulting state write finish before the temp roots disappear.
+  try {
+    const store = await import('../pi-package-store.js');
+    await store.__testing.settleInspectionProjection();
+  } catch {
+    /* a test may have replaced the store module */
+  }
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
@@ -738,6 +746,93 @@ describe('Pi package executable-code boundary', () => {
     expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
     await store.resolveManagedPiPackageResources({ startupTraceId: '1111111111111111' });
     expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+  });
+
+  // 测试价值：冷启动调色板/会话读到的是上次巡检落盘的投影，不再等整次包巡检。
+  // 覆盖缺口：既有用例都在同一进程内读，未覆盖「落盘 → 新进程 → 直接命中」。
+  // 最小失败输入：先读一次生成投影，resetModules 后重读；断言 pi list 不再 spawn。
+  // tier：unit（真实临时目录 + 进程内 spawn 计数）。
+  it('serves the persisted projection after a restart without walking the store', async () => {
+    const { root } = await createSkillOnlyPackage('npm:projection-restart');
+    runtime.listOutput = `User packages:\n  npm:projection-restart\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    const first = await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    expect(first.skills).toHaveLength(1);
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    expect(walks).toBe(1);
+
+    // A fresh module stands in for the next app process: it must answer from the
+    // persisted projection instead of re-walking the package store.
+    vi.resetModules();
+    const restarted = await import('../pi-package-store.js');
+    loggerRuntime.info.mockClear();
+    const second = await restarted.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
+    expect(second.skills).toEqual(first.skills);
+    // The read answered from the projection: no inspection stage ran, and the
+    // counts come from the persisted projection rather than a fresh walk.
+    const events = loggerRuntime.info.mock.calls
+      .filter(([message, fields]) => message === 'pi startup stage'
+        && (fields as Record<string, unknown>).startupTraceId === 'fedcba9876543210')
+      .map(([, fields]) => fields as Record<string, unknown>);
+    expect(events.find((event) => event.stage === 'package-inspection')).toMatchObject({
+      status: 'skipped',
+      durationMs: 0,
+      packageCount: 1,
+      resourceCount: 1,
+    });
+  });
+
+  // 测试价值：投影只在其巡检身份仍然成立时复用；包商店变了必须等一次刷新再回答，
+  // 不能让会话从已被替换的资源启动。
+  // 覆盖缺口：既有 token-edge 用例只断言 pi list 次数，不区分「阻塞刷新」与「后台刷新」。
+  // 最小失败输入：读到投影后写 peer token，再次读取必须重新 spawn 且不跑指纹。
+  // tier：unit（真实临时目录 token + 进程内 spawn 计数）。
+  it('waits for one fingerprint-free refresh when the store identity moved', async () => {
+    const { root } = await createSkillOnlyPackage('npm:projection-moved');
+    runtime.listOutput = `User packages:\n  npm:projection-moved\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    writePeerToken(
+      path.join(runtime.userData, 'pi-package-home', 'cindy-package-change-token'),
+      'peer:installed\n',
+    );
+    const refreshed = await store.resolveManagedPiPackageResources({
+      startupTraceId: 'fedcba9876543210',
+    });
+    expect(refreshed.packageRoots).toEqual([await fs.realpath(root)]);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list')).length).toBe(walks + 1);
+
+    const events = loggerRuntime.info.mock.calls
+      .filter(([message, fields]) => message === 'pi startup stage'
+        && (fields as Record<string, unknown>).startupTraceId === 'fedcba9876543210')
+      .map(([, fields]) => fields as Record<string, unknown>);
+    // The refreshing read still never computes approval fingerprints.
+    expect(events.find((event) => event.stage === 'package-fingerprint')).toMatchObject({
+      status: 'skipped',
+    });
+  });
+
+  // 测试价值：调色板的 prompt 命令与 skill 共用同一份投影，第二次读取不再走包巡检。
+  // 覆盖缺口：既有 prompt 用例都在同一进程内首次读取。
+  // 最小失败输入：读一次 prompt 命令后重置 spawn 计数再读；断言返回相同且无新 spawn。
+  // tier：unit（真实临时目录 + 进程内 spawn 计数）。
+  it('serves projected prompt commands without a second package walk', async () => {
+    const { root, source } = await createPackage({ source: 'npm:projection-prompts' });
+    runtime.listOutput = `User packages:\n  ${source}\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+    const first = await store.listManagedPiPromptCommands();
+    expect(first.map((command) => command.name)).toContain('hello');
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    const second = await store.listManagedPiPromptCommands();
+    expect(second).toEqual(first);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list')).length).toBe(walks);
   });
 
   it('records in-flight inspection wait separately for each startup and skips completed-cache hits', async () => {
@@ -2999,6 +3094,10 @@ describe('Pi package executable-code boundary', () => {
           packages: [{ source, enabled: true }],
         });
         await expect(store.listManagedPiPromptCommands()).resolves.not.toEqual([]);
+        // The advisory projection refresh publishes its own change; only the
+        // snapshot below is under test here.
+        await store.__testing.settleInspectionProjection();
+        listener.mockClear();
 
         const recoveredSnapshotRoot = path.join(runtime.userData, 'recovered-package-snapshot');
         await expect(store.resolveManagedPiPackageResources({
@@ -5786,7 +5885,15 @@ describe('Pi package executable-code boundary', () => {
       expect(events.find((event) => event.stage === 'package-snapshot')).toMatchObject({
         status: 'skipped', durationMs: 0, packageCount: 1, resourceCount: 1,
       });
-      for (const event of events.filter((event) => event.stage !== 'package-snapshot')) {
+      // The palette/session read is the advisory lane: it never computes
+      // approval fingerprints, so that stage stays skipped even though the walk
+      // completed within the same millisecond.
+      expect(events.find((event) => event.stage === 'package-fingerprint')).toMatchObject({
+        status: 'skipped', durationMs: 0,
+      });
+      for (const event of events.filter((event) => (
+        event.stage !== 'package-snapshot' && event.stage !== 'package-fingerprint'
+      ))) {
         expect(event).toMatchObject({ status: 'ok', durationMs: 0 });
       }
 
