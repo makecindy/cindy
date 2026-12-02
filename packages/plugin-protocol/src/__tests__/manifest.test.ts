@@ -268,6 +268,15 @@ describe('Ghost manifest contract', () => {
     ]) expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
     // Declared on a Host that did not know it: still installs, and is not a default there.
     expect(validateGhostManifest({ ...base, subscribe: { hooks } })).toMatchObject({ ok: true, manifest: { subscribe: { hooks } } });
+    // Historical records from such a Host stay loadable; only the default-on capability is dropped.
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) {
+      const stored = validateStoredGhostManifest({ ...base, subscribe });
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.subscribe?.defaultOn).toBeUndefined();
+    }
   });
 
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {

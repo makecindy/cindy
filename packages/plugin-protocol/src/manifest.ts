@@ -2299,14 +2299,17 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       else subscribe.hooks = list as GhostSubscribeHook[];
     }
     if (subRaw.defaultOn !== undefined) {
-      if (subRaw.defaultOn !== true || !subscribe.hooks?.length ||
-          subscribe.hooks.some((hook) => !(GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook))) {
+      const validDefaultOn = subRaw.defaultOn === true && !!subscribe.hooks?.length &&
+        subscribe.hooks.every((hook) => (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook));
+      if (validDefaultOn) {
+        subscribe.defaultOn = true;
+      } else if (!preserveHistoricalParameterSize) {
+        // 新包严格拒装；历史记录只关闭默认生效能力，插件本身照旧可用。
         return {
           ok: false,
           reason: 'subscribe.defaultOn 只能是 true，且 hooks 只能声明优化节点(will-model-request、did-tool-result)',
         };
       }
-      subscribe.defaultOn = true;
     }
     if (Object.keys(subscribe).length === 0) {
       return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
