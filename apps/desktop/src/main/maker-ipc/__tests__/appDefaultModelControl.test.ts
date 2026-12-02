@@ -380,6 +380,7 @@ describe('model-group route validation for teammates', () => {
       kind: 'custom_route',
       name: '专家',
       note: '复杂架构设计',
+      efforts: [],
       route: expect.objectContaining({ modelGroup: 'expert', model: 'luna' }),
     });
     expect(appDefault.available[1]?.id).toBe(id);
@@ -391,7 +392,14 @@ describe('model-group route validation for teammates', () => {
     });
     configureTaskModelGroupPreview(async () => ({ ...route, effort: 'high' }));
 
-    configureAppDefaultModelSelection((selection) => mirror(selection.route, selection.requestId));
+    let writes = 0;
+    configureAppDefaultModelSelection((selection) => {
+      writes++;
+      mirror(selection.route, selection.requestId);
+    });
+    // Unit regression for model-groups §6: route-only selection never exercised the false effort override.
+    await expect(changeAppDefaultModel('model-group:expert', 'low')).rejects.toThrow('路由及来源');
+    expect(writes).toBe(0);
     const changed = await changeAppDefaultModel('model-group:expert');
     expect(changed.current).toMatchObject({
       harness: 'codex',

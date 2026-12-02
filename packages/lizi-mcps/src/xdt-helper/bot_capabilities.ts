@@ -326,7 +326,8 @@ export function registerAppDefaultModelTools(
   if (deps.callbacks.setDefaultModel) registry.register({
     name: 'set_app_default_model', category: deps.category ?? 'bots',
     description: '用户明确要求更换应用默认模型时，使用 get_app_default_model 返回的可用自定义路由 id（model-group:<routeId>）或具体型号 id 保存并读回确认。作用于以后新建的普通任务；伙伴默认链与此独立，不覆盖已有任务、伙伴单独配置的模型或全局伙伴模型链。仅换当前伙伴时不要改这个全局默认值。失败后重新查询，不得声称已修改。',
-    inputShape: { id: z.string().min(1).max(2048), effort: z.string().max(64).optional(),
+    inputShape: { id: z.string().min(1).max(2048),
+      effort: z.string().max(64).optional().describe('仅具体型号可指定。选择自定义路由时省略，沿用路由及来源的推理强度。'),
       fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启；省略保留该型号偏好。') },
     handler: async (input) => {
       const context = deps.getSessionContext();

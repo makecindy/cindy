@@ -185,7 +185,7 @@ export async function inspectAppDefaultModel(options?: { includeCustomRoutes?: b
   assertOwner();
   return {
     current: enrichCurrentWithModelGroupName(current),
-    available: [...customChoices, ...available],
+    available: [...customChoices.map(choice => ({ ...choice, efforts: [] })), ...available],
   };
 }
 
@@ -354,10 +354,12 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
       .find((item) => item.id === id && !item.teammateOnly && item.route.harness !== 'acp');
     await assertCaller();
     if (custom && custom.route.harness !== 'acp') {
+      // The saved choice selects a group; its sources and group own the default effort.
+      if (effort !== undefined) throw new Error('自定义路由沿用路由及来源的推理强度；请选择路由时省略 effort，如需更改默认档位请在智能路由设置中修改');
       choice = {
         id: custom.id,
         route: custom.route,
-        efforts: custom.efforts,
+        efforts: [],
         supportsFastMode: custom.supportsFastMode,
         supportsUltrafastMode: custom.supportsUltrafastMode,
         name: custom.name,

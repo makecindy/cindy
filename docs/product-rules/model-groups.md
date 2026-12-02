@@ -703,7 +703,7 @@ Agent 在查看可用模型时就能**与具体模型同层、且优先看到**�
   - 覆盖 `list_available_models`（含 `agent="acp"` 与远程 Lead 场景）、`schedule_list_models`、以及 `get_app_default_model` / `update_teammate_profile` 模型候选列表（自定义路由以 `model-group:<routeId>` 置顶）。
 - **AI 全控制面切路由与说明管理**：
   - 当前/任意任务切换：`set_session_runtime(model_group)`（与具体模型参数互斥，可叠加 `effort` / `fast` / `permission_mode`，支持本机、Node Host 与跨电脑）；`get_session_runtime`（`route_source.model_group`）与 `get_task_digest`（`current_route.model_group`，共享任务访客隐藏）读回当前托管路由。
-  - 全局默认模型与伙伴：`set_app_default_model`、`update_teammate_profile` 接受 `model-group:<routeId>`（写入新任务草稿 `modelGroup` 与伙伴链）；`get_teammate_state` 返回 `modelGroupName`。
+  - 全局默认模型与伙伴：`set_app_default_model`、`update_teammate_profile` 接受 `model-group:<routeId>`（写入新任务草稿 `modelGroup` 与伙伴链）。设为新任务默认时仅选择路由，必须省略 `effort`；新任务使用路由及来源的配置，仍可单独调整当前任务档位。`get_teammate_state` 返回 `modelGroupName`。
   - 跨电脑派活：`create_worker` / `create_workers` 支持 `execution_device_id` + `model_group`，`send_to_session` 支持 `device` + `model_group`；两者均由目标电脑按其自身路由解析。
   - AI 管理说明：`cindy_helper` `settings` 分类提供 `manage_custom_routes`（`action: "list" | "set_note"`，走任务实效性闸 `assertTaskActionCurrent()` 并仅限本机，支持读写自定义路由 `note`；增删路由与改成员仍只在设置页）。
 
