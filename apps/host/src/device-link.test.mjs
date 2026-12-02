@@ -758,9 +758,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       hasLocalChannel: registry.has, dispatchLocalInvoke: registry.dispatch,
     });
     let virtualWorkspace = true;
+    const pollEntered = Promise.withResolvers();
+    const pollReply = Promise.withResolvers();
     dispatch.setRemoteAgentHandler({
       handle: async (peer, request) => {
         assert.equal(peer, 'host');
+        if (request.op === 'poll') {
+          pollEntered.resolve();
+          return pollReply.promise;
+        }
         assert.equal(request.op, 'caps');
         return { version: 1, maxRuns: 4, uploadChunkBytes: 64 * 1024, maxPayloadBytes: 4 * 1024 * 1024,
           virtualWorkspace, agents: [{ kind: 'claude-code', available: true }] };
@@ -810,7 +816,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(local.ok, true, JSON.stringify(local));
       assert.equal((await get()).modelAgentDeviceId, '');
       assert.equal((await scheduleCall(clients[2], 'delete', id)).ok, true);
+      const poll = host.invokeRemoteAgent(peerId, REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [], waitMs: 0 }]);
+      const deniedPoll = assert.rejects(poll, { code: 'PRECONDITION_FAILED' });
+      await pollEntered.promise;
+      held = projectHold;
+      pollReply.resolve({ items: [] });
+      await deniedPoll;
     } finally {
+      held = null;
+      pollReply.resolve({ items: [] });
       scheduleAgentDevice = undefined;
       off();
       executor.stop();
