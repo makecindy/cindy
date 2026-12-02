@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具钩子仅支持本机 Claude Code 和 Pi。",
     "title": "任务插件",
     "description": "为这个任务选择插件。修改从下一条消息起生效。",
-    "unsupported": "每次请求前处理仅支持本机 Pi，当前任务的引擎不支持。",
+    "unsupported": "每次请求前处理支持本机 Pi、Claude Code 与 Codex，当前任务的引擎或运行位置不支持。",
     "failed": "未能读取或保存设置，请重新打开此面板重试。"
   },
   "sharedTaskRecovery": {
@@ -4698,6 +4698,7 @@
         "enableProvider": "启用此供应商",
         "icon": "连接图标",
         "appearance": "名称与图标",
+        "resetName": "恢复默认名称",
         "ownImage": "选择自己的图片",
         "imageError": "请选择 10 MB 以内的 PNG、JPG 或 WebP 图片。",
         "connectionIcon": {
@@ -9233,7 +9234,13 @@
         "localOidcUnavailable": "此开发副本不会获得企业身份。需要自测时，请通过 Forge 明确安装到当前企业。",
         "personalTarget": "个人",
         "sourceChanged": "这次更新会改为本地来源。旧账号和数据会隔离保存，需要重新连接账号。",
-        "otherCopies": "还有 {{count}} 份该插件的其他副本；它们会继续保留，启用状态不变。另装的副本需要单独连接账号。"
+        "otherCopies": "还有 {{count}} 份该插件的其他副本；它们会继续保留，启用状态不变。另装的副本需要单独连接账号。",
+        "originRepository": "仓库 {{repository}}",
+        "originRepositoryRef": "仓库 {{repository}}（{{ref}}）",
+        "originLocalFolder": "本地文件夹",
+        "originSourceChanged": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。请确认你信任上面显示的仓库后再继续。",
+        "sourceChangedIsolated": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。",
+        "marketSourceChanged": "这次更新会改为插件市场里的版本。旧账号和数据会隔离保存，需要重新连接账号。"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -9314,6 +9321,8 @@
         "hostTools_handoffDetail": "通过 Cindy 的任务工具给已有任务发送消息。需要当前任务上下文的操作必须显式指定任务。",
         "hostTools_usage": "读取用量与电脑组状态",
         "hostTools_usageDetail": "读取当前 Cindy 账号在本机已连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及本机或同账号已授权其他电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
+        "hostTools_github": "GitHub PR 与任务关联",
+        "hostTools_githubDetail": "在本机或同一 Cindy 账号下已连接的其他电脑上，读取 GitHub PR 的状态、变化和详情，并查找或管理任务的 PR 关联。",
         "hostTools_settings": "应用设置",
         "hostTools_settingsDetail": "通过 Cindy 的设置工具读取和修改应用配置；不返回密钥，不代替你完成保密输入。",
         "hostTools_scheduler": "自动化管理",
@@ -9400,11 +9409,11 @@
         "subscribeStartTurn": "可在选定任务的每次回复前选择模型",
         "subscribeStartTurnDetail": "仅在你为任务选择此插件时，读取本条消息并选择已连接的模型、推理强度及 Fast。出错按该任务的设置处理，不能替你批准操作。",
         "subscribeModelRequest": "可在选定任务中处理每次模型请求",
-        "subscribeModelRequestDetail": "仅在你为任务选择此插件时，读取并处理发送给模型的请求内容，调整模型和参数。目前仅支持本机 Pi；出错按任务设置处理，不包含连接凭证。",
+        "subscribeModelRequestDetail": "仅在你为任务选择此插件时，读取并改写发送给模型的完整对话上下文、工具输出与参数（含大载荷），支持本机 Pi、Claude Code 与 Codex；出错按任务设置处理，不包含连接凭证。",
         "subscribeToolCall": "可处理所选任务的工具调用",
         "subscribeToolCallDetail": "可读取、修改或拒绝工具参数，实际支持随引擎而异；不能替你批准操作。",
         "subscribeToolResult": "可处理所选任务的工具结果",
-        "subscribeToolResultDetail": "可读取结果，按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
+        "subscribeToolResultDetail": "可读取完整工具结果（含大载荷输出），按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
         "subscribeStartTask": "可为新任务选模型",
         "subscribeStartTaskDetail": "新任务选了它提供的模型时，它会看第一条消息，从你已连接的模型里选一个。这个节点只在第一条消息发出前运行一次。",
         "card": "渲染消息卡片",
@@ -12448,7 +12457,7 @@
       "pinFailed": "未能更改伙伴的置顶状态",
       "hideFailed": "未能更改伙伴的隐藏状态",
       "moreActions": "{{name}} 的更多操作",
-      "viewIcons": "图标",
+      "viewIcons": "头像",
       "showCollapsedTeammateAvatars": "收起时显示头像",
       "sectionExpand": "展开伙伴",
       "showLess": "收起",
@@ -16035,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切换，但新引擎启动失败；发送消息时会自动重试",
+        "waitingForCompaction": "正在等待上下文压缩完成，随后登记模型切换…",
         "failed": "引擎切换失败，未生效",
         "deferred": "已登记切换：下一条消息发出时将切换到 {{agent}} · {{model}}"
       }
@@ -19094,6 +19104,7 @@
           }
         },
         "unresolved": "{{count}} 条未解决的 review 评论",
+        "checksFailed": "{{count}} 项检查失败",
         "summaryAria": "查看 PR #{{number}} 汇总",
         "unresolvedLabel": "未解决的 review 评论",
         "checks": "检查",
@@ -19814,7 +19825,8 @@
         "onFailure": {
           "allow": "照常运行",
           "skip": "跳过本次",
-          "block": "停止并记为失败"
+          "block": "停止并记为失败",
+          "skip-optimization": "跳过优化并继续"
         }
       },
       "validation": {
@@ -21760,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "未读更新",
+      "identifier": "Worker 标识",
+      "copyIdentifier": "复制 Worker 标识",
+      "identifierCopied": "已复制 Worker 标识",
+      "identifierCopyFailed": "未能复制 Worker 标识。",
+      "deviceLabel": "执行设备",
+      "modelLabel": "模型",
+      "statusAwaiting": "待处理",
+      "status": {
+        "idle": "空闲",
+        "running": "运行中",
+        "done": "已完成",
+        "error": "出错"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 运行中",
@@ -21777,9 +21802,8 @@
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左侧的 Worker",
       "scrollWorkersRightEdge": "已是最右侧的 Worker",
-      "errorBadge": "错误",
       "errorBadgeAria": "有 Worker 出错",
-      "awaitingBadgeAria": "有 Worker 等待你回复",
+      "awaitingBadgeAria": "有 Worker 待处理",
       "executionDevice": "在 {{device}} 运行",
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
@@ -22619,7 +22643,9 @@
       "bytedance": "字节跳动",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "阶跃星辰"
     },
     "families": {
       "qwen": "千问",
@@ -23798,7 +23824,9 @@
         "offline": "离线。打开那台电脑上的 Cindy 后可以迁移",
         "remote-control-off": "需要先在那台电脑开启「允许同账号设备控制本机」",
         "control-disabled": "这台电脑已关闭对它的控制，可在「远程连接」中重新打开"
-      }
+      },
+      "thisComputer": "这台电脑",
+      "refresh": "刷新"
     },
     "reading": "正在读取「{{name}}」上的设置…",
     "errors": {
@@ -23875,7 +23903,9 @@
       "sshDescription": "这台电脑会生成一把新的 SSH 密钥，由「{{name}}」加到这些服务器上（同样需要在那台电脑上允许），再逐台测试连接。私钥不会离开各自的电脑。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
-      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。"
+      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
+      "partialSections": "那台电脑上有部分内容这次没能读取（{{sections}}），下面只列出读到的内容。",
+      "skillLocalTransfer": "将从「{{name}}」加密传输到这台电脑（需在那台电脑确认）"
     },
     "permissions": {
       "title": "确认插件权限",
@@ -23923,7 +23953,16 @@
       "SSH_HOST_NOT_FOUND": "那台电脑上已经没有这台服务器",
       "SSH_AUTH_FAILED": "新密钥已加好，但服务器拒绝了这台电脑的连接",
       "SSH_CONNECT_FAILED": "这台电脑连不上这台服务器，它可能只在那台电脑的网络里可达",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件",
+      "SKILL_TOO_LARGE": "技能压缩包超过 10 MB 上限，请手动复制到这台电脑",
+      "SKILL_NOT_FOUND": "那台电脑上已经找不到这个技能",
+      "SKILL_INVALID": "技能包格式无效，无法自动导入",
+      "SKILL_INVALID_NAME": "技能名称不符合导入格式，请手动复制",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 元数据不完整，请手动复制",
+      "SKILL_MISSING_SKILL_MD": "技能包缺少 SKILL.md，无法自动导入",
+      "SKILL_CONFLICT_USER_OWNED": "这台电脑上已有同名技能",
+      "SKILL_TRANSFER_FAILED": "未能从那台电脑传回这个技能，请手动复制",
+      "SKILL_BUSY": "这个技能正在被其他安装任务占用，请稍后重试"
     },
     "checklist": {
       "done": "已完成",
@@ -24002,7 +24041,17 @@
         "action": "打开远程连接"
       },
       "startAll_one": "依次完成（{{count}} 项）",
-      "startAll_other": "依次完成（{{count}} 项）"
+      "startAll_other": "依次完成（{{count}} 项）",
+      "local-mcp": {
+        "title": "在这台电脑上配置本地 MCP「{{name}}」",
+        "detail": "本地 MCP 服务运行在原来的电脑上，需要在这台电脑上单独安装和启动",
+        "action": "前往设置"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外观",
@@ -24024,7 +24073,16 @@
       "modelCatalogOverrides": "模型参数调整",
       "modelPriceOverrides": "模型单价",
       "autoUpdate": "空闲时自动安装更新",
-      "updateChannel": "Beta 测试渠道"
+      "updateChannel": "Beta 测试渠道",
+      "displayLanguage": "显示语言",
+      "appShortcuts": "快捷键",
+      "screenshotTranslation": "截图翻译语言",
+      "browserBackend": "浏览器引擎",
+      "lspMode": "LSP 代码分析",
+      "sharedGlobalSkills": "跨 Agent 共享全局技能",
+      "pluginEnginePrefs": "插件引擎与模型",
+      "providerFastPolicy": "快速模式",
+      "pluginConcurrency": "插件并发上限"
     },
     "settings": {
       "title": "迁移助理",
@@ -24055,8 +24113,21 @@
         "notice": "如果不是你自己在设置新电脑，请拒绝。",
         "more": "以及另外 {{count}} 项",
         "allow": "允许",
-        "deny": "拒绝"
+        "deny": "拒绝",
+        "skills": "本地技能（加密复制到那台电脑，这台电脑上的技能保持不变）："
       }
+    },
+    "sections": {
+      "settings": "设置",
+      "rendererPrefs": "界面偏好",
+      "plugins": "插件",
+      "skills": "技能",
+      "mcpServers": "MCP",
+      "providers": "模型供应商",
+      "builtinTools": "内置工具",
+      "access": "访问设置",
+      "hints": "连接提示",
+      "sshHosts": "SSH 服务器"
     }
   },
   "featureIntro": {
@@ -24515,8 +24586,8 @@
         "hint": "剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。"
       },
       "order": {
-        "title": "按顺序",
-        "hint": "排在前面的用不了，才用下一个。"
+        "title": "按顺序用",
+        "hint": "总先用排在最前面的；它用不了才换下一个，恢复后会换回来。"
       },
       "rotate": {
         "title": "轮流",
@@ -24527,16 +24598,16 @@
         "hint": "还有配额的订阅先用，不另外花钱；其余按标价从低到高，没有标价的排在后面。"
       },
       "drain": {
-        "title": "用完再换",
+        "title": "用完一个再换",
         "hint": "一直用上一次的来源，它配额用完或用不了才换下一个；前面的恢复了也不换回去。"
       },
       "headroom": {
-        "title": "余量最多的先用",
+        "title": "剩得最多的先用",
         "hint": "剩余配额占比最高的先用（有周配额看周配额）；读不到配额的来源排在后面。"
       },
       "weighted": {
-        "title": "按权重",
-        "hint": "新任务按各来源的权重比例交错分配；用不了的来源这次不参与。"
+        "title": "按比例分配",
+        "hint": "新任务按各来源设定的比例交错分配；用不了的来源这次不参与。"
       }
     },
     "picker": {
@@ -24551,7 +24622,11 @@
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
-      "detached": "已解除智能路由托管，保留当前模型"
+      "detached": "已解除智能路由托管，保留当前模型",
+      "autoTab": "自动",
+      "routeDefault": "路由默认",
+      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
+      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
@@ -24574,7 +24649,7 @@
       "drainNext": "上一个来源用完或用不了，换到它",
       "headroom": "剩余配额最多",
       "headroomQuota": "还剩 {{left}}% 配额，比其他来源都多",
-      "weighted": "按权重这次分到它",
+      "weighted": "按比例这次分到它",
       "noVision": "消息里有图片，它看不了图",
       "exceptionImage": "消息里有图片，只在能看图的来源里选",
       "exceptionImageFallback": "消息里有图片，但没有能看图的来源，照常选",
@@ -24616,7 +24691,7 @@
       "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
-      "weightHint": "按权重分配时，权重越大分到的新任务越多，1–1000。",
+      "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
       "sources": "可以用的来源",
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
@@ -24763,9 +24838,9 @@
     "balance": {
       "current": "正在用",
       "sources": "全部来源",
-      "expiringShort": "快到期",
-      "expiringTitle_one": "{{count}} 份配额快到期，还没用完",
-      "expiringTitle_other": "{{count}} 份配额快到期，还没用完",
+      "expiringShort": "快过期",
+      "expiringTitle_one": "{{count}} 份配额快过期，还没用完",
+      "expiringTitle_other": "{{count}} 份配额快过期，还没用完",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
       "expiringHint": "重置后不保留，趁现在多用。"

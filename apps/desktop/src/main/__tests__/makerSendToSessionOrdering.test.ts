@@ -675,7 +675,7 @@ describe('sendToSession ordering', () => {
     const preloadSetModel = extractBetween(preloadSource, '    setModel: (', '    switchSessionAgent: (');
     // #5044 在 selection 上加了可选 thinking 载体；上游已把 fastMode 扩成 ultrafast。
     expect(preloadSetModel).toContain(
-      "selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean },",
+      "selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },",
     );
     expectOrder(
       preloadSetModel,

@@ -45,11 +45,14 @@ import {
 } from '../codexBuiltinToolPolicy.js';
 import { CINDY_MAKE_VENDOR_OPTION_KEY } from '../../../shared/cindyMakeSession.js';
 import { BOT_IM_CHANNELS_VENDOR_KEY } from '../../../shared/botImConnection.js';
+import type { CodexHttpBridge } from '../codexHttpBridge.js';
+import { createPiEnvironment } from '../piEnvironment.js';
 import {
   getPiExtraSpawnConfig,
   invalidatePiEnvironment,
   shutdownPiEnvironment,
 } from '../piEnvironment.desktop.js';
+import { withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { countLiveBridgeMcpSessions } from '../codexHttpBridge.desktop.js';
 
 function noopLogger(): Logger {
@@ -1505,5 +1508,129 @@ describe('piEnvironment per-session identity', () => {
       await reconnectedClient?.close().catch(() => {});
       await client.close().catch(() => {});
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createPiEnvironment().getPiExtraSpawnConfig / invalidatePiEnvironment /
+  //   shutdownPiEnvironment；启动窗口内并发触发 invalidatePiEnvironment 时在途 ACP/Pi 会话
+  //   自动重试拿到新代际桥而非静默降级为无 Cindy MCP（null），同时旧桥被 shutdown 不泄漏；
+  //   而 shutdownPiEnvironment（切号/退出硬边界）仍 fail-closed 返回 null 并等待废弃桥关停完成。
+  // - Bug／规则依据：修复冷启动期间 accountProviderReadinessBarrier 与 ACP 会话并发启动时
+  //   piEnvironment 换代竞态（ensureBridge 把 in-flight invalidation 误判为失败返回 null）。
+  // - 现有覆盖缺口：现有 invalidation 用例都在首次 bridge 已完成启动之后触发，未覆盖
+  //   doStart 在途时收到 invalidatePiEnvironment / shutdownPiEnvironment 的并发窗口。
+  // - 最小失败输入：startCodexHttpBridge 尚未 resolve 时调用 invalidatePiEnvironment() 或
+  //   shutdownPiEnvironment()，随后 resolve 首次桥启动。
+  // - tier：unit（进程内注入 fake startCodexHttpBridge，无真实 socket/等待）。
+  it('retries on a fresh generation when invalidatePiEnvironment fires while bridge startup is in flight', async () => {
+    let resolveFirstBridge!: (bridge: CodexHttpBridge) => void;
+    const firstBridgePromise = new Promise<CodexHttpBridge>((resolve) => {
+      resolveFirstBridge = resolve;
+    });
+    const firstShutdown = vi.fn(async () => {});
+    const secondShutdown = vi.fn(async () => {});
+    const makeFakeBridge = (port: number, shutdown: () => Promise<void>): CodexHttpBridge => ({
+      port,
+      token: `bridge-token-${port}`,
+      instanceId: `bridge-inst-${port}`,
+      url: (name: string) => `http://127.0.0.1:${port}/mcp/${name}`,
+      withDiscoveryContext: async (_ctx, run) => run(),
+      prepareToolCancellation: () => () => {},
+      registerThreadContext: vi.fn(),
+      unregisterThreadContext: vi.fn(),
+      registerSessionCtx: vi.fn(),
+      unregisterSessionCtx: vi.fn(),
+      registerSessionToken: vi.fn(() => 1),
+      unregisterSessionToken: vi.fn(),
+      closeSessionInstance: vi.fn(),
+      mcpSessionCount: () => 0,
+      shutdown,
+    });
+
+    let startCalls = 0;
+    const startCodexHttpBridge = vi.fn(async (): Promise<CodexHttpBridge> => {
+      startCalls += 1;
+      if (startCalls === 1) return firstBridgePromise;
+      return makeFakeBridge(62002, secondShutdown);
+    });
+
+    const env = createPiEnvironment({ startCodexHttpBridge, withMcpRouteIdentity });
+    const provider = makeProvider('cindy_orca');
+
+    const inFlight = env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'acp-inflight-invalidate',
+      sessionInstanceId: 'inst-1',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    await vi.waitFor(() => expect(startCodexHttpBridge).toHaveBeenCalledTimes(1));
+
+    // Startup readiness finishes refreshing providers while this ACP session is mid-doStart.
+    env.invalidatePiEnvironment();
+    resolveFirstBridge(makeFakeBridge(62001, firstShutdown));
+
+    const config = await inFlight;
+    expect(firstShutdown).toHaveBeenCalledTimes(1);
+    expect(startCodexHttpBridge).toHaveBeenCalledTimes(2);
+    expect(config?.mcpBridge?.servers[0]?.url).toContain('http://127.0.0.1:62002/mcp/cindy_orca');
+
+    config?.disposeSessionCtx?.();
+    await env.shutdownPiEnvironment();
+    expect(secondShutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed and awaits discarded bridge cleanup when shutdownPiEnvironment fires mid-startup', async () => {
+    let resolveFirstBridge!: (bridge: CodexHttpBridge) => void;
+    const firstBridgePromise = new Promise<CodexHttpBridge>((resolve) => {
+      resolveFirstBridge = resolve;
+    });
+    let resolveFirstShutdown!: () => void;
+    const firstShutdownPromise = new Promise<void>((resolve) => {
+      resolveFirstShutdown = resolve;
+    });
+    const firstShutdown = vi.fn(() => firstShutdownPromise);
+
+    const startCodexHttpBridge = vi.fn(async (): Promise<CodexHttpBridge> => firstBridgePromise);
+    const env = createPiEnvironment({ startCodexHttpBridge, withMcpRouteIdentity });
+    const provider = makeProvider('cindy_orca');
+
+    const inFlight = env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'acp-inflight-shutdown',
+      sessionInstanceId: 'inst-1',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    await vi.waitFor(() => expect(startCodexHttpBridge).toHaveBeenCalledTimes(1));
+
+    let shutdownSettled = false;
+    const shutdownTask = env.shutdownPiEnvironment().then(() => {
+      shutdownSettled = true;
+    });
+    resolveFirstBridge({
+      port: 62003,
+      token: 'bridge-token-62003',
+      instanceId: 'bridge-inst-62003',
+      url: (name: string) => `http://127.0.0.1:62003/mcp/${name}`,
+      withDiscoveryContext: async (_ctx, run) => run(),
+      prepareToolCancellation: () => () => {},
+      registerThreadContext: vi.fn(),
+      unregisterThreadContext: vi.fn(),
+      registerSessionCtx: vi.fn(),
+      unregisterSessionCtx: vi.fn(),
+      registerSessionToken: vi.fn(() => 1),
+      unregisterSessionToken: vi.fn(),
+      closeSessionInstance: vi.fn(),
+      mcpSessionCount: () => 0,
+      shutdown: firstShutdown,
+    });
+
+    await vi.waitFor(() => expect(firstShutdown).toHaveBeenCalledTimes(1));
+    expect(shutdownSettled).toBe(false);
+
+    resolveFirstShutdown();
+    await shutdownTask;
+    expect(shutdownSettled).toBe(true);
+    await expect(inFlight).resolves.toBeNull();
+    expect(startCodexHttpBridge).toHaveBeenCalledTimes(1);
   });
 });

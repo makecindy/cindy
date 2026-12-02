@@ -24,28 +24,63 @@ beforeEach(() => { feature.enabled = true; });
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children: ReactNode }) => children,
 }));
+const mockOrderState = vi.hoisted(() => ({
+  selectedMachine: 'all' as 'all' | string[],
+  localSnapshot: {
+    authoritative: false,
+    available: true,
+    manualProjectOrder: [] as string[],
+    projectOrder: 'activity' as 'activity' | 'custom',
+  },
+  localApply: vi.fn(async () => ({ kind: 'ok' as const, snapshot: { authoritative: true, available: true, manualProjectOrder: [], projectOrder: 'custom' as const } })),
+  remoteOrders: new Map<string, { authoritative: boolean; available: boolean; manualProjectOrder: string[]; projectOrder: 'activity' | 'custom' }>(),
+  remoteApply: vi.fn(async () => ({ kind: 'ok' as const, snapshot: { authoritative: true, available: true, manualProjectOrder: [], projectOrder: 'custom' as const } })),
+  sortableProps: [] as Array<{
+    items: ProjectNode[];
+    disabled?: boolean;
+    onReorder?: (ids: string[]) => void;
+    onReorderMove?: (move: { movedId: string; oldIndex: number; newIndex: number; newOrderIds: string[] }) => void;
+  }>,
+}));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
-  useEffectiveSelectedMachineId: () => 'all',
+  useEffectiveSelectedMachineId: () => mockOrderState.selectedMachine,
 }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: 'text' }) }));
-vi.mock('../features/cc-agent/hooks/useRemoteHostProjectOrders', () => ({
-  projectOrderWriteScopeForSelection: () => ({ kind: 'viewer' }),
-  useLocalHostProjectOrder: () => ({ snapshot: { manualProjectOrder: [] } }),
-  useRemoteHostProjectOrders: () => ({ orders: new Map() }),
-}));
+vi.mock('../features/cc-agent/hooks/useRemoteHostProjectOrders', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../features/cc-agent/hooks/useRemoteHostProjectOrders')>();
+  return {
+    ...actual,
+    useLocalHostProjectOrder: () => ({
+      snapshot: mockOrderState.localSnapshot,
+      apply: mockOrderState.localApply,
+    }),
+    useRemoteHostProjectOrders: () => ({
+      orders: mockOrderState.remoteOrders,
+      apply: mockOrderState.remoteApply,
+    }),
+  };
+});
 vi.mock('../features/cc-agent/sidebar/MainListScopeHeader', () => ({
   MainListScopeHeader: ({ fold }: { fold: { label: string; onClick: () => void } | null }) =>
     fold ? <button onClick={fold.onClick}>{fold.label}</button> : null,
 }));
 vi.mock('@/components/sidebar/SortableList', () => ({
-  SortableList: ({
-    items,
-    renderItem,
-  }: {
+  SortableList: (sortable: {
     items: ProjectNode[];
+    disabled?: boolean;
+    onReorder?: (ids: string[]) => void;
+    onReorderMove?: (move: { movedId: string; oldIndex: number; newIndex: number; newOrderIds: string[] }) => void;
     renderItem: (item: ProjectNode) => ReactNode;
-  }) => <>{items.map(renderItem)}</>,
+  }) => {
+    mockOrderState.sortableProps.push({
+      items: sortable.items,
+      disabled: sortable.disabled,
+      onReorder: sortable.onReorder,
+      onReorderMove: sortable.onReorderMove,
+    });
+    return <>{sortable.items.map(sortable.renderItem)}</>;
+  },
 }));
 vi.mock('../features/cc-agent/sidebar/sections/ProjectNode', () => ({
   ProjectNode: ({ project }: { project: ProjectNode }) => <span>{project.displayName}</span>,
@@ -148,6 +183,17 @@ function props(groupDevice: boolean): ProjectsSectionProps {
 }
 
 beforeEach(() => {
+  mockOrderState.selectedMachine = 'all';
+  mockOrderState.localSnapshot = {
+    authoritative: false,
+    available: true,
+    manualProjectOrder: [],
+    projectOrder: 'activity',
+  };
+  mockOrderState.localApply.mockClear();
+  mockOrderState.remoteOrders = new Map();
+  mockOrderState.remoteApply.mockClear();
+  mockOrderState.sortableProps = [];
   remoteProjectsStore.clear();
   localStorage.clear();
   localStorage.setItem('sidebar.collapse.projectSessionLimit', '1');
@@ -473,4 +519,236 @@ describe('Cindy Make sidebar entry', () => {
       expect(screen.queryByRole('button', { name: 'settings.cindyMake.create.title' })).toBeNull();
     },
   );
+});
+
+describe('Manual project order under device grouping and collapsed overflow', () => {
+  function makeProject(
+    projectKey: string,
+    displayName: string,
+    updatedAt: string,
+    deviceId: string | null = null,
+    sessionId = `s-${displayName}`,
+  ): ProjectNode {
+    const workingDir = projectKey.replace(/^local:|^device:[^:]+:/, '');
+    return {
+      projectKey,
+      displayName,
+      workingDir,
+      scope: deviceId ? 'remote' : 'local',
+      remoteHostId: null,
+      deviceLinkDeviceId: deviceId,
+      deviceLinkDeviceName: deviceId ? 'Remote device' : null,
+      deviceLinkConnectionStatus: deviceId ? 'connected' : null,
+      segments: 1,
+      sessions: [
+        {
+          id: sessionId,
+          title: `Task ${displayName}`,
+          workingDir,
+          workspaceKind: 'project',
+          status: 'active',
+          createdAt: updatedAt,
+          updatedAt,
+          ...(deviceId ? { deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Remote device' } : {}),
+        } as Session,
+      ],
+      latestActivityAt: updatedAt,
+    };
+  }
+
+  // 回归：单机范围 + 按设备分组时，splitEntriesByDevice 误用 viewer 的 filter.projectOrder /
+  // filter.manualProjectOrder，覆盖了主机账本（local / remote）里的手动顺序。
+  it.each([
+    {
+      label: 'local host',
+      selection: ['local'] as string[],
+      deviceId: null as string | null,
+      olderKey: 'local:/older',
+      newerKey: 'local:/newer',
+      setupHost: () => {
+        mockOrderState.localSnapshot = {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/older', 'local:/newer'],
+        };
+      },
+    },
+    {
+      label: 'remote host',
+      selection: ['remote'] as string[],
+      deviceId: 'remote',
+      olderKey: 'device:remote:/older',
+      newerKey: 'device:remote:/newer',
+      setupHost: () => {
+        mockOrderState.remoteOrders = new Map([
+          [
+            'remote',
+            {
+              authoritative: true,
+              available: true,
+              projectOrder: 'custom',
+              manualProjectOrder: ['local:/older', 'local:/newer'],
+            },
+          ],
+        ]);
+      },
+    },
+  ])(
+    'uses the $label manual project order inside device-grouped sections even when viewer projectOrder is activity',
+    ({ selection, deviceId, olderKey, newerKey, setupHost }) => {
+      mockOrderState.selectedMachine = selection;
+      setupHost();
+      const older = makeProject(olderKey, 'OlderProject', '2026-10-01T00:00:00Z', deviceId);
+      const newer = makeProject(newerKey, 'NewerProject', '2026-10-02T00:00:00Z', deviceId);
+      const p = props(true);
+      p.projects = [newer, older];
+      p.allKnownProjects = [newer, older];
+      p.allProjectKeysForOrder = [newerKey, olderKey];
+      p.filter.projectOrder = 'activity';
+      p.filter.manualProjectOrder = [];
+
+      render(<ProjectsSection {...p} />);
+
+      const olderEl = screen.getByText('OlderProject');
+      const newerEl = screen.getByText('NewerProject');
+      expect(
+        olderEl.compareDocumentPosition(newerEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(mockOrderState.sortableProps.at(-1)?.items.map((item) => item.projectKey)).toEqual([
+        olderKey,
+        newerKey,
+      ]);
+    },
+  );
+
+  // 回归：项目超过折叠上限（20）且未点「显示全部」时，SortableList 不应静默禁用，
+  // 且拖动折叠豁免项到顶部时，不应把原末位可见项甩到隐藏项目之后。
+  it.each([false, true])(
+    'keeps manual project dragging enabled while collapsed (groupDevice=%s) and moves exempt rows without displacing collapsed neighbors',
+    (groupDevice) => {
+      const projects = Array.from({ length: 22 }, (_, index) => {
+        const n = String(index + 1).padStart(2, '0');
+        return makeProject(
+          `local:/p${n}`,
+          `Project${n}`,
+          `2026-10-${String(index + 1).padStart(2, '0')}T00:00:00Z`,
+          null,
+          `s-p${n}`,
+        );
+      });
+      const scopedOrder = projects.map((project) => project.projectKey);
+      const filtered = makeProject('local:/filtered', 'FilteredProject', '2026-10-01T00:00:00Z');
+      const remote = makeProject(
+        'device:remote:/remote', 'RemoteProject', '2026-10-01T00:00:00Z', 'remote',
+      );
+      const outsideScope = groupDevice ? [filtered, remote] : [filtered];
+      const outsideKeys = outsideScope.map((project) => project.projectKey);
+      const initialOrder = [scopedOrder[0], ...outsideKeys, ...scopedOrder.slice(1)];
+      const p = props(groupDevice);
+      p.projects = groupDevice ? [...projects, remote] : projects;
+      p.allKnownProjects = [...projects, ...outsideScope];
+      p.allProjectKeysForOrder = initialOrder;
+      p.filter.projectOrder = 'custom';
+      p.filter.manualProjectOrder = initialOrder;
+      // p22 has an unread notification so collapse keeps [p01..p20, p22] visible while p21 is collapsed.
+      p.notifications = new Set(['s-p22']);
+
+      render(<ProjectsSection {...p} />);
+
+      // Verify overflow footer is present (the section really is collapsed).
+      expect(screen.getByText('ccAgent.sidebar.showAllSessions')).toBeTruthy();
+      const sortable = mockOrderState.sortableProps[0];
+      expect(sortable).toBeDefined();
+      expect(sortable?.disabled).toBe(false);
+      expect(sortable?.items.map((item) => item.projectKey)).toEqual([
+        ...scopedOrder.slice(0, 20),
+        'local:/p22',
+      ]);
+
+      // Drag exempt p22 from index 20 to index 0.
+      const nextVisible = ['local:/p22', ...scopedOrder.slice(0, 20)];
+      act(() => {
+        if (sortable?.onReorderMove) {
+          sortable.onReorderMove({
+            movedId: 'local:/p22',
+            oldIndex: 20,
+            newIndex: 0,
+            newOrderIds: nextVisible,
+          });
+        } else {
+          sortable?.onReorder?.(nextVisible);
+        }
+      });
+
+      expect(p.filter.setManualProjectOrder).toHaveBeenCalledWith(
+        ['local:/p22', ...outsideKeys, ...scopedOrder.slice(0, 21)],
+        initialOrder,
+      );
+    },
+  );
+
+  // 回归：单机本机 + 按设备分组 + 折叠溢出下拖拽后，写入主机账本并在新快照回流后生效，
+  // 即使查看端 filter.projectOrder 仍为 activity 也不被弹回。
+  it('persists and reflects a collapsed drag through the local host ledger under device grouping', () => {
+    mockOrderState.selectedMachine = ['local'];
+    const projects = Array.from({ length: 22 }, (_, index) => {
+      const n = String(index + 1).padStart(2, '0');
+      return makeProject(
+        `local:/p${n}`,
+        `Project${n}`,
+        `2026-10-${String(index + 1).padStart(2, '0')}T00:00:00Z`,
+        null,
+        `s-p${n}`,
+      );
+    });
+    const initialOrder = projects.map((project) => project.projectKey);
+    mockOrderState.localSnapshot = {
+      authoritative: true,
+      available: true,
+      projectOrder: 'custom',
+      manualProjectOrder: initialOrder,
+    };
+
+    const p = props(true);
+    p.projects = projects;
+    p.allKnownProjects = projects;
+    p.allProjectKeysForOrder = initialOrder;
+    p.filter.projectOrder = 'activity';
+    p.filter.manualProjectOrder = [];
+
+    const view = render(<ProjectsSection {...p} />);
+    const sortable = mockOrderState.sortableProps.at(-1);
+    expect(sortable?.disabled).toBe(false);
+
+    const visibleBefore = initialOrder.slice(0, 20);
+    const nextVisible = ['local:/p03', 'local:/p01', 'local:/p02', ...visibleBefore.slice(3)];
+    const expectedFull = [...nextVisible, 'local:/p21', 'local:/p22'];
+
+    act(() => {
+      sortable?.onReorderMove?.({
+        movedId: 'local:/p03',
+        oldIndex: 2,
+        newIndex: 0,
+        newOrderIds: nextVisible,
+      });
+    });
+
+    expect(mockOrderState.localApply).toHaveBeenCalledWith({
+      manualProjectOrder: expectedFull,
+      projectOrder: 'custom',
+    });
+
+    mockOrderState.localSnapshot = {
+      authoritative: true,
+      available: true,
+      projectOrder: 'custom',
+      manualProjectOrder: expectedFull,
+    };
+    view.rerender(<ProjectsSection {...p} />);
+
+    const p03 = screen.getByText('Project03');
+    const p01 = screen.getByText('Project01');
+    expect(p03.compareDocumentPosition(p01) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

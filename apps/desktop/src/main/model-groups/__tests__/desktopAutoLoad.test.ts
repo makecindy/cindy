@@ -28,6 +28,9 @@ const host = vi.hoisted(() => ({
   activities: vi.fn<() => { sessionId: string; phase: string }[]>().mockReturnValue([]),
   route: null as ModelGroupRoute | null,
   accounts: [] as LocalSubscriptionAccountSource[],
+  coolingAccounts: new Set<string>(),
+  poolScheduling: vi.fn<(...args: unknown[]) => Promise<{ accounts: number; full: boolean } | null>>()
+    .mockResolvedValue(null),
   engines: [] as PluginEngineView[],
   quotaSources: [] as ReturnType<typeof pluginEngineSource>[],
 }));
@@ -37,6 +40,10 @@ vi.mock('../../agent-island/service.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'load-test-owner' }));
 vi.mock('../../device-link/index.js', () => ({}));
+vi.mock('../../device-link/providerShareGuest.js', () => ({
+  onProviderShareReceivedChanged: () => () => {},
+  onReceivedShareCatalogChanged: () => () => {},
+}));
 vi.mock('../../device-link/remoteModelAccess.js', () => ({}));
 vi.mock('../../goal-host/index.js', () => ({}));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -65,8 +72,11 @@ vi.mock('../../quota-overview/service.js', () => ({
 }));
 vi.mock('../../scheduler-host/billingHolds.js', () => ({}));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
-  listSubscriptionPoolSources: () => host.accounts,
+  isSubscriptionPoolAccountCooling: (providerId: string, accountId: string) =>
+    host.coolingAccounts.has(`${providerId}:${accountId}`),
+  listSubscriptionPoolSources: (providerId: string) => (providerId === 'openai' ? host.accounts : []),
   onSubscriptionAccountsChanged: () => {},
+  readSubscriptionPoolScheduling: (...args: unknown[]) => host.poolScheduling(...args),
 }));
 vi.mock('../../usage/modelPricing.js', () => ({}));
 vi.mock('../../usage/referenceModelPricing.js', () => ({}));
@@ -91,6 +101,8 @@ afterEach(() => {
   clearSessionProvider('busy-task');
   host.route = null;
   host.accounts = [];
+  host.coolingAccounts.clear();
+  host.poolScheduling.mockReset().mockResolvedValue(null);
   host.engines = [];
   host.quotaSources = [];
   host.activities.mockReset().mockReturnValue([]);
@@ -138,6 +150,49 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
 
   host.accounts[1].running = 0;
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { accountId: 'default' } });
+});
+
+// 2026-12-01 回归：自动路由展开的本机订阅账号须遵守账号池实时冷却；自定义路由查内层订阅池余量须以
+// excludeCreditsFallback: true 调用 readSubscriptionPoolScheduling，避免把只剩 credits 的耗尽池当健康免费额度。
+// 生产入口：desktopResolver.resolver.resolve；最小输入：冷却中的拆平账号 + 仅剩 credits 的双号 OpenAI 池；tier: unit。
+it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {
+  host.accounts = [
+    { id: 'default', label: 'First subscription', paused: false, usable: true, running: 0 },
+    { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
+  ];
+  host.coolingAccounts.add('openai:default');
+  host.route = {
+    ...route,
+    id: 'flat-cooling-test',
+    strategy: 'order',
+    parent: { id: 'source-route', name: 'OpenAI' },
+    candidates: [
+      { agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6' },
+      { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6' },
+    ],
+  };
+  const flatResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
+  expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
+  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+
+  // Custom routes without accountId exclude the inner pool's Credits fallback.
+  host.coolingAccounts.clear();
+  host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
+    const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
+    return excludeCredits ? { accounts: 0, full: false } : { accounts: 2, full: false };
+  });
+  host.route = {
+    ...route,
+    id: 'custom-pool-plan-only',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+      { agentKind: 'codex', providerId: 'second-source', model: 'gpt-6' },
+    ],
+  };
+  const customResolved = await resolver.resolve({ selection: { type: 'route', id: 'custom-pool-plan-only' }, dryRun: true });
+  expect(customResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'second-source' } });
+  expect(host.poolScheduling).toHaveBeenCalledWith('openai', 'gpt-6', expect.objectContaining({ agent: 'codex', excludeCreditsFallback: true }));
 });
 
 it('routes by the plugin window model IDs and applies shared windows to every model', async () => {
