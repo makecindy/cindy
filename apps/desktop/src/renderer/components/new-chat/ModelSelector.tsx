@@ -915,6 +915,15 @@ export interface ModelSelectorBaseProps {
   toggleRequest?: number;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
+  /** 可选的触发器元素 id(用于 FormField 的 label htmlFor 与焦点定位)。 */
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
+  'aria-required'?: boolean;
+  /** 字段校验错误态(仅 triggerVariant="field" 生效，与 Input / Select 边框与焦点环一致)。 */
+  error?: boolean;
+  /** Request-owned preferences; edits never reach the user's saved defaults. */
+  preferenceStore?: ModelPickerPreferenceStore;
   'data-setting-id'?: string;
   /** 语义同 ModelSelectorContentProps.pluginModels。 */
   pluginModels?: PluginModelsPickerProps;
@@ -4929,6 +4938,12 @@ export function ModelSelector({
   resolvedTriggerSource,
   unknownModelDescription,
   ariaContext,
+  id,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
+  'aria-required': ariaRequired,
+  error = false,
+  preferenceStore,
   'data-setting-id': settingId,
   currentProviderId,
   sourceDisconnected = false,
@@ -6011,11 +6026,15 @@ export function ModelSelector({
 
   const trigger = (
     <button
+      id={id}
       data-setting-id={settingId}
       // 界面检查(scripts/ui-page/audit.mjs)按它核对字段最窄宽度(MODEL_FIELD_MIN_WIDTH_PX)。
       data-model-field={isFieldTrigger ? '' : undefined}
       type="button"
       disabled={switching || disabled}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={error ? true : ariaInvalid}
+      aria-required={ariaRequired}
       // 阻 mousedown 抢焦点 —— 否则点 pill 会先把光标从输入框挪走,选完模型后
       // 还要再点一次才能接着打字。键盘 Tab 仍可正常 focus。
       onMouseDown={morphEnabled ? (event) => event.preventDefault() : undefined}
@@ -6036,6 +6055,8 @@ export function ModelSelector({
               'w-full rounded-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
               'h-9',
               'hover:bg-[var(--surface-hover-soft)]',
+              (error || ariaInvalid === true) &&
+                'border-[var(--error-border)] focus-visible:border-[var(--error-fg)] focus-visible:ring-[var(--error-fg)]',
             )
           : splitEffortTrigger
             ? 'h-full shrink overflow-hidden rounded-full pl-2.5 pr-0.5 hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]'
@@ -6503,6 +6524,7 @@ export function ModelSelector({
       thinkingEnabled={thinkingEnabled}
       onThinkingChange={onThinkingChange}
       modelMemory={modelMemory}
+      {...(preferenceStore ? { preferenceStore } : {})}
       vendorKey={vendorKey}
       deviceId={deviceId}
       {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
