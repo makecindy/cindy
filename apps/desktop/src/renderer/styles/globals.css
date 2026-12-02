@@ -1081,15 +1081,18 @@ html:lang(ko) {
     var(--beam-mask-off) 97% 100%
   );
 }
-.composer-send-beam-rim {
+.composer-send-beam-rim,
+.composer-send-beam-highlight {
   padding: var(--space-px);
-  background: var(--beam-base);
-  isolation: isolate;
-  mix-blend-mode: var(--beam-layer-blend);
   mask:
     linear-gradient(black 0 0) content-box,
     linear-gradient(black 0 0);
   mask-composite: exclude;
+}
+.composer-send-beam-rim {
+  background: var(--beam-base);
+  isolation: isolate;
+  mix-blend-mode: var(--beam-layer-blend);
 }
 .composer-send-beam-rim > .composer-send-beam-colors {
   filter: brightness(1.3) saturate(var(--beam-saturate));
@@ -1117,12 +1120,7 @@ html:lang(ko) {
   );
 }
 .composer-send-beam-highlight {
-  padding: var(--space-px);
   background: var(--beam-highlight);
-  mask:
-    linear-gradient(black 0 0) content-box,
-    linear-gradient(black 0 0);
-  mask-composite: exclude;
 }
 .composer-send-beam-bloom {
   padding: var(--space-px);
