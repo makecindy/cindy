@@ -518,6 +518,7 @@ describe("DingTalkIM", () => {
     expect(fetchRemoteImage).toHaveBeenCalledWith(
       "https://temporary-media.example-cdn.net/signed/image",
       20 * 1024 * 1024,
+      { signal: expect.any(AbortSignal) },
     );
     expect(received[0]?.attachments).toEqual([
       expect.objectContaining({
@@ -832,6 +833,70 @@ describe("DingTalkIM", () => {
       expect(discard).toHaveBeenCalledOnce();
       expect(received).toHaveLength(0);
     });
+  });
+
+  // Unit regression #14801: a download still running when the connection is
+  // replaced must stop, otherwise a disconnected client keeps reading bytes
+  // whose result is discarded anyway.
+  it("aborts an in-flight file download when the connection is replaced", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    let observedSignal: AbortSignal | undefined;
+    const fetchRemoteImage = vi.fn(
+      async (_url: string, _maxBytes: number, options?: { signal?: AbortSignal }) =>
+        await new Promise<{ buffer: Uint8Array; mimeType: string }>((_resolve, reject) => {
+          observedSignal = options?.signal;
+          options?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("download aborted")),
+            { once: true },
+          );
+        }),
+    );
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    host.files = {
+      stage: vi.fn(async () => ({ absPath: "/staging/quote.xlsx", discard: async () => {} })),
+    };
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-abort",
+        msgtype: "file",
+        content: { downloadCode: "download-abort", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(fetchRemoteImage).toHaveBeenCalled());
+    expect(observedSignal?.aborted).toBe(false);
+
+    await im.dispose();
+
+    expect(observedSignal?.aborted).toBe(true);
+    expect(received).toHaveLength(0);
   });
 
   it("accepts an unmentioned owner reply for a pending group interaction", async () => {

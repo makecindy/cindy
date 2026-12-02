@@ -124,6 +124,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private ownerUserId = "";
   private connectionVersion = 0;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * 本条连接的在途下载取消信号：连接被替换或断开时中止，避免旧连接的文件
+   * 还在后台把最多 30MiB 读完才被版本号判定丢弃。
+   */
+  private connectionAbort: AbortController | null = null;
   private readonly connectionRetry = new ConnectionRetry();
 
   constructor(
@@ -151,6 +156,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   async dispose(): Promise<void> {
     this.connectionRetry.reset();
     this.connectionVersion += 1;
+    this.abortConnectionDownloads();
     this.stopStatusMonitor();
     this.client?.disconnect();
     this.client = null;
@@ -500,6 +506,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const version = this.connectionVersion + (retrying ? 0 : 1);
     await this.stopConnection(!retrying);
     if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    // 重连沿用同一条连接代次，在途下载继续有效；只有换连接才另起一个取消信号。
+    if (!retrying) this.connectionAbort = new AbortController();
     try {
       await this.openConnection(credentials, version);
       if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
@@ -586,7 +594,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
 
   private async stopConnection(resetRetry = true): Promise<void> {
     if (resetRetry) this.connectionRetry.reset();
-    if (resetRetry) this.connectionVersion += 1;
+    if (resetRetry) {
+      this.connectionVersion += 1;
+      // 代次已换：旧连接的在途下载没有接收方了，立刻中止，别把字节读完。
+      this.abortConnectionDownloads();
+    }
     this.stopStatusMonitor();
     const client = this.client;
     this.client = null;
@@ -599,6 +611,12 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       this.seenMessageIds.clear();
       this.rejectPendingReplies("DINGTALK_CONNECTION_REPLACED");
     }
+  }
+
+  /** 中止本连接的在途下载；下次建连会另起一个信号。 */
+  private abortConnectionDownloads(): void {
+    this.connectionAbort?.abort();
+    this.connectionAbort = null;
   }
 
   private startStatusMonitor(version: number, credentials: Credentials): void {
@@ -707,9 +725,12 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
         downloadCode,
         connectionVersion,
       ).catch((error) => {
-        this.log.warn(
-          `dingtalk image download failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        // 连接已换：下载是被主动中止的，不是下载失败，不必报警。
+        if (connectionVersion === this.connectionVersion) {
+          this.log.warn(
+            `dingtalk image download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         return null;
       });
       if (attachment) attachments.push(attachment);
@@ -720,9 +741,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
         file,
         connectionVersion,
       ).catch((error) => {
-        this.log.warn(
-          `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        if (connectionVersion === this.connectionVersion) {
+          this.log.warn(
+            `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         return {
           attachment: null,
           unsupported: {
@@ -781,7 +804,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const downloaded = await this.requireApi().downloadImage(
       downloadCode,
       media.fetchRemoteImage
-        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes)
+        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes, {
+            signal: this.connectionAbort?.signal,
+          })
         : undefined,
     );
     if (connectionVersion !== this.connectionVersion) return null;
@@ -860,7 +885,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const downloaded = await this.requireApi().downloadFile(
       file.downloadCode,
       media?.fetchRemoteImage
-        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes, { includeNonImageMime: true })
+        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes, {
+            includeNonImageMime: true,
+            signal: this.connectionAbort?.signal,
+          })
         : undefined,
     );
     if (connectionVersion !== this.connectionVersion) return { attachment: null };

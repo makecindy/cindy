@@ -174,11 +174,13 @@ export interface IMHostMediaCache {
    * 下载公开 HTTPS 图片供 IM 出站上传或拉取平台签发的临时媒体 URL。
    * host 必须逐跳执行 SSRF / DNS rebinding 防护并在读取过程中执行
    * maxBytes 上限；返回字节不落盘。
+   * signal 由调用方给出：连接断开或被替换时中止这次下载，别再把已失效的
+   * 字节读满。
    */
   fetchRemoteImage?(
     url: string,
     maxBytes: number,
-    options?: { includeNonImageMime?: boolean },
+    options?: { includeNonImageMime?: boolean; signal?: AbortSignal },
   ): Promise<{ buffer: Uint8Array; mimeType?: string }>;
 }
 
