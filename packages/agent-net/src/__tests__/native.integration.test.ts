@@ -160,7 +160,8 @@ function diagnoseRelayRequests(run: () => Promise<void>): () => Promise<void> {
     };
     const fsHook = createHook({
       init(id, type) {
-        if (type !== 'FSREQPROMISE' && type !== 'FSREQCALLBACK') return;
+        // writeFile({ flush: true }) also awaits the FileHandle close request.
+        if (type !== 'FSREQPROMISE' && type !== 'FSREQCALLBACK' && type !== 'FILEHANDLECLOSEREQ') return;
         if (pendingFs.size < 64) pendingFs.set(id, performance.now()); else fsSamplesOmitted++;
       },
       before: completeFs,
