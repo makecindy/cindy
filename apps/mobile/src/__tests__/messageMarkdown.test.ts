@@ -2789,6 +2789,11 @@ describe('root reference links and images', () => {
     '> <!-- note --> [hidden][s]\n> [after][s]',
     '> > <div>\n> > [hidden][s]\n> > </div>\n> >\n> > [after][s]',
     '> > <div>\n> > [hidden][s]\n> [after][s]',
+    '- > <div>\n  > [hidden][s]\n  > </div>\n[after][s]',
+    '- > > <div>\n  > > [hidden][s]\n  > [after][s]',
+    '> - item\n>   <div>\n>   [hidden][s]\n> [after][s]',
+    '> - <div>\n>   [hidden][s]\n> [after][s]',
+    '> - > <div>\n>   > [hidden][s]\n>   [after][s]',
   ])('keeps reference syntax literal within a list or quote boundary: %s', container => {
     const source = '[s]: https://example.com/\n\n' + container;
     const full = parseMobileMarkdownDocument(source);
