@@ -3,12 +3,13 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
-import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
+import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
 
 import {
   __testing,
   ProjectAutomationLoader,
   schedulesDiffer,
+  type ProjectCreateScheduleInput,
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
@@ -1409,6 +1410,8 @@ describe('project automation explicit Harness reconciliation', () => {
     let now = Date.UTC(2026, 5, 1, 9, 0, 0);
     type Row = Parameters<typeof scheduleToCamel>[0];
     const rows = new Map<string, Row>();
+    const runs = new Map<string, ScheduleRun>();
+    const claimedIds: string[] = [];
     const fireSpy = vi.fn(async () => ({ sessionId: 'sess-1' }));
     const storage = {
       list: async () => [...rows.values()].map(scheduleToCamel),
@@ -1426,9 +1429,36 @@ describe('project automation explicit Harness reconciliation', () => {
       delete: async (id: string) => {
         rows.delete(id);
       },
-      insertRun: async () => undefined,
-      updateRun: async () => undefined,
-      listRuns: async () => [],
+      claimDueFire: async (id: string, expectedNextFireAt: number, expectedUpdatedAt?: number) => {
+        if (!rows.has(id)) return null;
+        const current = scheduleToCamel(rows.get(id)!);
+        if (current.status !== 'active' || current.nextFireAt !== expectedNextFireAt
+          || (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt)) {
+          return null;
+        }
+        rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow({ nextFireAt: undefined }) });
+        claimedIds.push(id);
+        return scheduleToCamel(rows.get(id)!);
+      },
+      insertRun: async (run: ScheduleRun) => {
+        runs.set(run.id, { ...run });
+        return { ...run };
+      },
+      updateRun: async (id: string, patch: Partial<ScheduleRun>) => {
+        const cur = runs.get(id);
+        if (!cur) return null;
+        const next = { ...cur, ...patch };
+        runs.set(id, next);
+        return { ...next };
+      },
+      deleteRun: async (id: string) => {
+        const cur = runs.get(id) ?? null;
+        runs.delete(id);
+        return cur;
+      },
+      listRuns: async (scheduleId: string) => [...runs.values()].filter(r => r.scheduleId === scheduleId),
+      markStaleRunningRunsInterrupted: async () => [],
+      touchRunHeartbeats: async () => undefined,
       deleteOrphanRuns: async () => 0,
       hasSuccessfulRunSince: async () => false,
     };
@@ -1545,19 +1575,42 @@ describe('project automation explicit Harness reconciliation', () => {
       // Guard is persisted while SQLite row is still 'active'.
       expect((await storage.get(prePauseRow.id))?.status).toBe('active');
 
-      // Restart with guarded runner: tick BEFORE reconcile must block actual dispatch!
+      // Positive control: an unguarded project schedule alongside the guarded one must still dispatch.
+      const unguardedCfg = projectConfig({ id: 'unguarded-control-job', intervalMs: 60_000 });
+      await loader2.upsertSchedule(projectDir, unguardedCfg, { paused: false });
+      const unguardedRow = (await storage.list()).find(s => s.projectConfigId === 'unguarded-control-job')!;
+      expect(unguardedRow.status).toBe('active');
+
+      // Restart with guarded runner: tick BEFORE reconcile must claim both due schedules,
+      // block the guarded one inside withProjectAutomationGuard, and still dispatch the unguarded control!
       const { createProjectAutomationGuardStore, withProjectAutomationGuard } = await import('../projectAutomationGuards.js');
       const restartedGuardStore = createProjectAutomationGuardStore({ filePath: () => guardFile });
+      const guardEvents: Array<{ configId?: string; reason: string }> = [];
+      const firedConfigIds: Array<string | undefined> = [];
+      const restartedFireSpy = vi.fn(async (schedule: Schedule) => {
+        firedConfigIds.push(schedule.projectConfigId);
+        return { sessionId: `sess-${schedule.projectConfigId}` };
+      });
       const restartedScheduler = new Scheduler({
         storage: storage as unknown as ScheduleStorage,
-        runner: withProjectAutomationGuard({ fire: fireSpy }, restartedGuardStore),
+        runner: withProjectAutomationGuard(
+          { fire: restartedFireSpy },
+          restartedGuardStore,
+          (schedule, reason) => { guardEvents.push({ configId: schedule.projectConfigId, reason }); },
+        ),
         clock: { now: () => now },
       });
       try {
+        claimedIds.length = 0;
         await restartedScheduler.start();
         now += 120_000;
         await restartedScheduler.tick();
-        expect(fireSpy).not.toHaveBeenCalled();
+        // Both due schedules must actually be claimed by Scheduler (not swallowed by a claim error).
+        expect(claimedIds).toContain(prePauseRow.id);
+        expect(claimedIds).toContain(unguardedRow.id);
+        // Guard branch intercepted the blocked schedule while positive control dispatched normally.
+        expect(guardEvents).toContainEqual({ configId: 'pre-pause-abort-job', reason: 'restore-blocked' });
+        expect(firedConfigIds).toEqual(['unguarded-control-job']);
 
         // Reconcile on restarted loader must converge the still-active guarded row to paused.
         const restartedLoader = new ProjectAutomationLoader({
@@ -1574,6 +1627,7 @@ describe('project automation explicit Harness reconciliation', () => {
         await restartedLoader.reconcile(projectDir);
         expect((await storage.get(prePauseRow.id))?.status).toBe('paused');
         await restartedLoader.removeSchedule(projectDir, 'pre-pause-abort-job');
+        await restartedLoader.removeSchedule(projectDir, 'unguarded-control-job');
       } finally {
         await restartedScheduler.stop();
       }
@@ -1614,4 +1668,331 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  // 2026-12-02 review (#11999 14:24Z) P1-2, integration (real Scheduler + claimDueFire storage + guard file):
+  // When the persisted guard file is temporarily unreadable (corrupt JSON, no backup), an unguarded
+  // one-shot project schedule must fail closed WITHOUT consuming its single execution (defer/retry,
+  // not skipped -> expired), and once the guard file becomes readable again it must dispatch exactly once.
+  it('defers an unguarded one-shot schedule while the guard file is unreadable and executes it once after recovery', async () => {
+    const { createProjectAutomationGuardStore, withProjectAutomationGuard } = await import('../projectAutomationGuards.js');
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-guard-unreadable-oneshot-'));
+    const projectDir = path.join(root, 'project');
+    const guardFile = path.join(root, 'owners', 'owner-1', 'project-automation-guards.json');
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(path.dirname(guardFile), { recursive: true });
+
+    let now = Date.UTC(2026, 5, 1, 9, 0, 0);
+    type Row = Parameters<typeof scheduleToCamel>[0];
+    const rows = new Map<string, Row>();
+    const runs = new Map<string, ScheduleRun>();
+    const claimedIds: string[] = [];
+    const storage = {
+      list: async () => [...rows.values()].map(scheduleToCamel),
+      listActive: async () => [...rows.values()].map(scheduleToCamel).filter(s => s.status === 'active'),
+      get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+      insert: async (schedule: Schedule) => {
+        rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+        return scheduleToCamel(rows.get(schedule.id)!);
+      },
+      update: async (id: string, patch: Partial<Schedule>) => {
+        if (!rows.has(id)) return null;
+        rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+        return scheduleToCamel(rows.get(id)!);
+      },
+      delete: async (id: string) => { rows.delete(id); },
+      claimDueFire: async (id: string, expectedNextFireAt: number, expectedUpdatedAt?: number) => {
+        if (!rows.has(id)) return null;
+        const current = scheduleToCamel(rows.get(id)!);
+        if (current.status !== 'active' || current.nextFireAt !== expectedNextFireAt
+          || (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt)) return null;
+        rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow({ nextFireAt: undefined }) });
+        claimedIds.push(id);
+        return scheduleToCamel(rows.get(id)!);
+      },
+      insertRun: async (run: ScheduleRun) => { runs.set(run.id, { ...run }); return { ...run }; },
+      updateRun: async (id: string, patch: Partial<ScheduleRun>) => {
+        const cur = runs.get(id);
+        if (!cur) return null;
+        const next = { ...cur, ...patch };
+        runs.set(id, next);
+        return { ...next };
+      },
+      deleteRun: async (id: string) => { const cur = runs.get(id) ?? null; runs.delete(id); return cur; },
+      listRuns: async (scheduleId: string) => [...runs.values()].filter(r => r.scheduleId === scheduleId),
+      markStaleRunningRunsInterrupted: async () => [],
+      touchRunHeartbeats: async () => undefined,
+      deleteOrphanRuns: async () => 0,
+      hasSuccessfulRunSince: async () => false,
+    };
+
+    const guardStore = createProjectAutomationGuardStore({ filePath: () => guardFile });
+    const guardReasons: string[] = [];
+    const fireSpy = vi.fn(async () => ({ sessionId: 'sess-oneshot' }));
+    const scheduler = new Scheduler({
+      storage: storage as unknown as ScheduleStorage,
+      runner: withProjectAutomationGuard({ fire: fireSpy }, guardStore, (_schedule, reason) => {
+        guardReasons.push(reason);
+      }),
+      clock: { now: () => now },
+    });
+
+    try {
+      await scheduler.start();
+      const oneShotInput: ProjectCreateScheduleInput = {
+        name: 'One-shot project task',
+        prompt: 'Run once',
+        kind: 'cron',
+        agentKind: 'claude-code',
+        useWorktree: false,
+        recurring: false,
+        cronExpr: '1 9 1 6 *',
+        timezone: 'UTC',
+        notify: { desktop: false, feishu: false },
+        source: 'project',
+        workingDir: projectDir,
+        projectConfigId: 'one-shot-job',
+      };
+      const oneShot = await scheduler.create(oneShotInput);
+      const dueAt = oneShot.nextFireAt!;
+      // Corrupt guard file (no backup) before the one-shot fires.
+      await fs.writeFile(guardFile, '{not valid json', 'utf8');
+
+      now = dueAt + 1_000;
+      await scheduler.tick();
+
+      expect(claimedIds).toEqual([oneShot.id]);
+      expect(guardReasons).toEqual(['unreadable']);
+      expect(fireSpy).not.toHaveBeenCalled();
+      // Must stay active (deferred), NOT consumed as skipped -> expired, and leave no skipped run behind.
+      const deferredRow = await storage.get(oneShot.id);
+      expect(deferredRow?.status).toBe('active');
+      expect(deferredRow?.nextFireAt).toBeGreaterThan(now);
+      expect(await storage.listRuns(oneShot.id)).toEqual([]);
+
+      // Restore readable guard file (empty / no guards) and advance to deferred retry time.
+      await fs.rm(guardFile, { force: true });
+      now = deferredRow!.nextFireAt! + 1_000;
+      await scheduler.tick();
+
+      expect(fireSpy).toHaveBeenCalledTimes(1);
+      expect((await storage.get(oneShot.id))?.status).toBe('expired');
+
+      // Further ticks must never dispatch the one-shot schedule a second time.
+      now += 300_000;
+      await scheduler.tick();
+      expect(fireSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await scheduler.stop();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // 2026-12-02 review (#11999 14:24Z) P1-1, integration (two real Schedulers + two Loaders + shared
+  // claimDueFire storage + real guard file + applyProjectAutomations):
+  // An async pause triggered when Scheduler A intercepts a guarded dispatch must coordinate via the
+  // same per-project cross-process lock as Scheduler B's valid active restore — whether A holds the
+  // lock during a slow pause write or enters the lock after B finishes restoring — so the restored
+  // active schedule keeps the new definition, stays active, and fires on its next due tick.
+  it.each(['pause-holds-lock-first', 'restore-finishes-before-pause'] as const)(
+    'prevents a stale dispatch-triggered pause from overwriting a valid active restore (%s)',
+    async (ordering) => {
+      const { applyProjectAutomations } = await import('../../companion-cloud/project.js');
+      const { createCompanionProjectIo } = await import('../../companion-cloud/projectHostCore.js');
+      const { createProjectAutomationGuardStore } = await import('../projectAutomationGuards.js');
+      const { wrapWithProjectAutomationGuard } = await import('../project-automation-loader.js');
+
+      const root = await fs.mkdtemp(path.join(tmpdir(), `cindy-dual-scheduler-guard-${ordering}-`));
+      const projectDir = path.join(root, 'teammate-project');
+      const guardFile = path.join(root, 'owners', 'owner-1', 'project-automation-guards.json');
+      await fs.mkdir(projectDir, { recursive: true });
+      const file = path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+
+      let now = Date.UTC(2026, 5, 1, 9, 0, 0);
+      type Row = Parameters<typeof scheduleToCamel>[0];
+      const rows = new Map<string, Row>();
+      const runs = new Map<string, ScheduleRun>();
+      let pauseWriteGate: Promise<void> | null = null;
+      let releasePauseWrite: (() => void) | null = null;
+      let notifyPauseWriteEntered: (() => void) | null = null;
+      const pauseWriteEntered = new Promise<void>((resolve) => { notifyPauseWriteEntered = resolve; });
+
+      const storage = {
+        list: async () => [...rows.values()].map(scheduleToCamel),
+        listActive: async () => [...rows.values()].map(scheduleToCamel).filter(s => s.status === 'active'),
+        get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+        insert: async (schedule: Schedule) => {
+          rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+          return scheduleToCamel(rows.get(schedule.id)!);
+        },
+        update: async (id: string, patch: Partial<Schedule>) => {
+          if (!rows.has(id)) return null;
+          if (patch.status === 'paused' && pauseWriteGate) {
+            notifyPauseWriteEntered?.();
+            notifyPauseWriteEntered = null;
+            await pauseWriteGate;
+          }
+          rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+          return scheduleToCamel(rows.get(id)!);
+        },
+        delete: async (id: string) => { rows.delete(id); },
+        claimDueFire: async (id: string, expectedNextFireAt: number, expectedUpdatedAt?: number) => {
+          if (!rows.has(id)) return null;
+          const current = scheduleToCamel(rows.get(id)!);
+          if (current.status !== 'active' || current.nextFireAt !== expectedNextFireAt
+            || (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt)) return null;
+          rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow({ nextFireAt: undefined }) });
+          return scheduleToCamel(rows.get(id)!);
+        },
+        insertRun: async (run: ScheduleRun) => { runs.set(run.id, { ...run }); return { ...run }; },
+        updateRun: async (id: string, patch: Partial<ScheduleRun>) => {
+          const cur = runs.get(id);
+          if (!cur) return null;
+          const next = { ...cur, ...patch };
+          runs.set(id, next);
+          return { ...next };
+        },
+        deleteRun: async (id: string) => { const cur = runs.get(id) ?? null; runs.delete(id); return cur; },
+        listRuns: async (scheduleId: string) => [...runs.values()].filter(r => r.scheduleId === scheduleId),
+        markStaleRunningRunsInterrupted: async () => [],
+        touchRunHeartbeats: async () => undefined,
+        deleteOrphanRuns: async () => 0,
+        hasSuccessfulRunSince: async () => false,
+      };
+
+      const makeDb = () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>;
+
+      const fireA = vi.fn(async (schedule: Schedule) => ({ sessionId: `a-${schedule.prompt}` }));
+      const fireB = vi.fn(async (schedule: Schedule) => ({ sessionId: `b-${schedule.prompt}` }));
+      const guardStoreA = createProjectAutomationGuardStore({ filePath: () => guardFile });
+      const guardStoreB = createProjectAutomationGuardStore({ filePath: () => guardFile });
+      let loaderARef: ProjectAutomationLoader | null = null;
+      let loaderBRef: ProjectAutomationLoader | null = null;
+
+      const pendingPauses: Array<Promise<boolean>> = [];
+      let delayPauseBeforeLock: Promise<void> | null = null;
+      let releaseDelayBeforeLock: (() => void) | null = null;
+
+      const schedulerA = new Scheduler({
+        storage: storage as unknown as ScheduleStorage,
+        runner: wrapWithProjectAutomationGuard({ fire: fireA }, guardStoreA, () => loaderARef),
+        clock: { now: () => now },
+      });
+      const schedulerB = new Scheduler({
+        storage: storage as unknown as ScheduleStorage,
+        runner: wrapWithProjectAutomationGuard({ fire: fireB }, guardStoreB, () => loaderBRef),
+        clock: { now: () => now },
+      });
+
+      const loaderA = new ProjectAutomationLoader({
+        scheduler: schedulerA,
+        storage: storage as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: makeDb,
+        logger: { warn: vi.fn(), debug: vi.fn() },
+        getTeammateProjectState: async () => 'active',
+        guardState: { filePath: () => guardFile },
+      });
+      const loaderB = new ProjectAutomationLoader({
+        scheduler: schedulerB,
+        storage: storage as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: makeDb,
+        logger: { warn: vi.fn(), debug: vi.fn() },
+        getTeammateProjectState: async () => 'active',
+        guardState: { filePath: () => guardFile },
+      });
+      loaderARef = loaderA;
+      loaderBRef = loaderB;
+
+      const realPauseIfStillGuarded = loaderA.pauseIfStillGuarded.bind(loaderA);
+      vi.spyOn(loaderA, 'pauseIfStillGuarded').mockImplementation((...args) => {
+        const p = (async () => {
+          if (delayPauseBeforeLock) await delayPauseBeforeLock;
+          return realPauseIfStillGuarded(...args);
+        })();
+        pendingPauses.push(p);
+        return p;
+      });
+
+      const ioB = createCompanionProjectIo({
+        prepareProject: async () => projectDir,
+        loader: () => loaderB,
+        scheduler: () => schedulerB,
+      });
+
+      try {
+        // Seed active schedule and persist restoreBlocked WITHOUT pausing the row (simulating pre-pause abort).
+        const oldCfg = projectConfig({ id: 'race-job', prompt: 'old prompt', intervalMs: 60_000 });
+        await loaderA.upsertSchedule(projectDir, oldCfg, { paused: false });
+        const row = (await storage.list()).find(s => s.projectConfigId === 'race-job')!;
+        expect(row.status).toBe('active');
+        await guardStoreA.addRestoreBlocked(await fs.realpath(projectDir), 'race-job');
+
+        await schedulerA.start();
+        await schedulerB.start();
+
+        const newCfg = projectConfig({ id: 'race-job', prompt: 'new valid prompt', intervalMs: 60_000 });
+        if (ordering === 'pause-holds-lock-first') {
+          pauseWriteGate = new Promise<void>((resolve) => { releasePauseWrite = resolve; });
+        } else {
+          delayPauseBeforeLock = new Promise<void>((resolve) => { releaseDelayBeforeLock = resolve; });
+        }
+
+        // Scheduler A claims due fire, sees restoreBlocked, skips execution, and starts async pauseIfStillGuarded.
+        now += 60_000;
+        await schedulerA.tick();
+        expect(fireA).not.toHaveBeenCalled();
+        expect(pendingPauses.length).toBe(1);
+
+        if (ordering === 'pause-holds-lock-first') {
+          // Wait until A is inside storage.update({ status: 'paused' }) while holding the per-project lock.
+          await pauseWriteEntered;
+          // Start B's valid active restore — it must serialize behind A's lock, then update, clear guard, and resume.
+          const restorePromise = applyProjectAutomations({
+            botId: 'bot-1',
+            selfDeviceId: 'desk-1',
+            io: ioB,
+            assertCurrent: () => undefined,
+            rows: [{ id: 'race-job', value: { config: newCfg, paused: false, originDeviceId: 'desk-1' } }],
+          });
+          releasePauseWrite!();
+          const issues = await restorePromise;
+          expect(issues.size).toBe(0);
+          await Promise.all(pendingPauses);
+        } else {
+          // B finishes valid active restore while A's async pause is still waiting to enter the lock.
+          const issues = await applyProjectAutomations({
+            botId: 'bot-1',
+            selfDeviceId: 'desk-1',
+            io: ioB,
+            assertCurrent: () => undefined,
+            rows: [{ id: 'race-job', value: { config: newCfg, paused: false, originDeviceId: 'desk-1' } }],
+          });
+          expect(issues.size).toBe(0);
+          // Now release A's stale pause callback: inside the lock it re-reads guards and skips pausing.
+          releaseDelayBeforeLock!();
+          expect(await pendingPauses[0]).toBe(false);
+        }
+
+        // Final row must retain the new definition, remain active, and have no lingering guard.
+        const finalRow = await storage.get(row.id);
+        expect(finalRow?.prompt).toBe('new valid prompt');
+        expect(finalRow?.status).toBe('active');
+        expect(finalRow?.nextFireAt).toBeDefined();
+        await expect(fs.access(guardFile)).rejects.toThrow();
+
+        // Advance to next due fire: restored active schedule must actually execute with the new prompt.
+        now = finalRow!.nextFireAt! + 1_000;
+        await schedulerB.tick();
+        expect(fireB).toHaveBeenCalledTimes(1);
+        expect(fireB.mock.calls[0]?.[0].prompt).toBe('new valid prompt');
+      } finally {
+        await schedulerA.stop();
+        await schedulerB.stop();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

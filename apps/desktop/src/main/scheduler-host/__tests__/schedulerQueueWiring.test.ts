@@ -63,10 +63,13 @@ vi.mock('../storage.desktop', () => ({ DrizzleScheduleStorage: class {
   update = mocks.storageUpdate;
   hasSuccessfulRunSince = mocks.hasSuccessfulRunSince;
 } }));
-vi.mock('../project-automation-loader', () => ({ ProjectAutomationLoader: class {
-  async enforcePersistedGuards() { return 0; }
-  async reconcileAll() {}
-} }));
+vi.mock('../project-automation-loader', () => ({
+  ProjectAutomationLoader: class {
+    async enforcePersistedGuards() { return 0; }
+    async reconcileAll() {}
+  },
+  wrapWithProjectAutomationGuard: (runner: unknown) => runner,
+}));
 vi.mock('../runner.desktop', () => ({ MakerScheduleRunner: class {
   constructor(deps: MakerScheduleRunnerDeps) { mocks.runnerDeps = deps; }
   fire = mocks.runnerFire;

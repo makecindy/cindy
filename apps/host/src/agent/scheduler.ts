@@ -518,6 +518,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           importingCompanionAutomation.run(true, () => loader.blockSchedule(...args)),
         removeSchedule: (...args: Parameters<typeof loader.removeSchedule>) =>
           importingCompanionAutomation.run(true, () => loader.removeSchedule(...args)),
+        setSchedulePaused: (...args: Parameters<typeof loader.setSchedulePaused>) =>
+          importingCompanionAutomation.run(true, () => loader.setSchedulePaused(...args)),
       };
     },
     companionAutomationScheduler() {

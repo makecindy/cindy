@@ -62,7 +62,7 @@ export async function backupTeammateProject(ownerRoot: string, botId: string, ta
 
 type ProjectScheduler = Pick<import('@cindy/maker-scheduler').Scheduler, 'list' | 'pause' | 'resume'>;
 type AutomationLoader = Pick<import('../scheduler-host/project-automation-loader.js').ProjectAutomationLoader,
-  'loadProjectSchedules' | 'upsertSchedule' | 'blockSchedule' | 'removeSchedule' | 'listGuardedConfigIds'>;
+  'loadProjectSchedules' | 'upsertSchedule' | 'blockSchedule' | 'removeSchedule' | 'listGuardedConfigIds' | 'setSchedulePaused'>;
 
 async function projectSchedules(workingDir: string, scheduler: ProjectScheduler): Promise<Schedule[]> {
   return listProjectSchedulesIn(workingDir, await scheduler.list());
@@ -149,15 +149,9 @@ export function createCompanionProjectIo(ports: {
     },
     setAutomationPaused: async (workingDir, configId, paused, assertCurrent) => {
       assertCurrent?.();
-      const scheduler = await ports.scheduler();
+      const loader = await ports.loader();
       assertCurrent?.();
-      const target = (await projectSchedules(workingDir, scheduler)).find(schedule => schedule.projectConfigId === configId);
-      assertCurrent?.();
-      if (!target) throw new Error(`AUTOMATION_NOT_FOUND:${configId}`);
-      const canPause = target.status === 'active'
-        || (target.status === 'expired' && (target.recurring || target.lastFiredAt === undefined));
-      if (paused && canPause) await scheduler.pause(target.id);
-      else if (!paused && target.status === 'paused') await scheduler.resume(target.id);
+      await loader.setSchedulePaused(workingDir, configId, paused, assertCurrent ? { assertCurrent } : undefined);
     },
   };
 }

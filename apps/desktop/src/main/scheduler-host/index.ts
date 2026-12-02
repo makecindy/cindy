@@ -15,8 +15,8 @@ import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindC
 import { assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
-import { ProjectAutomationLoader } from './project-automation-loader';
-import { createProjectAutomationGuardStore, withProjectAutomationGuard } from './projectAutomationGuards';
+import { ProjectAutomationLoader, wrapWithProjectAutomationGuard } from './project-automation-loader';
+import { createProjectAutomationGuardStore } from './projectAutomationGuards';
 import type { TeammateProjectState } from './ownTeammateProject';
 import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
@@ -186,13 +186,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       : null;
     const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
     const wrappedPrimary = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
-    let schedulerRef: Scheduler | null = null;
+    let loaderRef: ProjectAutomationLoader | null = null;
     const runner = guardStore
-      ? withProjectAutomationGuard(wrappedPrimary, guardStore, (schedule, reason, runId) => {
-          if (reason !== 'unreadable' && schedule.status === 'active') {
-            void schedulerRef?.pause(schedule.id, { exemptRunId: runId }).catch(() => {});
-          }
-        })
+      ? wrapWithProjectAutomationGuard(wrappedPrimary, guardStore, () => loaderRef)
       : wrappedPrimary;
 
     // 双开让位开关:同一台机器同时跑 dev + release(共用同一 userData/DB)时,
@@ -298,7 +294,6 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         });
       },
     });
-    schedulerRef = scheduler;
     const loader = runtime.projectAutomations === false ? null : new ProjectAutomationLoader({
       scheduler,
       storage,
@@ -309,6 +304,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       validateSchedule: runtime.validateProjectSchedule,
       ...(runtime.projectAutomationGuardState ? { guardState: runtime.projectAutomationGuardState } : {}),
     });
+    loaderRef = loader;
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler
     promptRunner.attachScheduler(scheduler);
     scriptRunner.attachScheduler(scheduler);
@@ -358,7 +354,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     }, runtime.automationAccount);
     const wrappedContinuation = runtime.wrapInterruptedRunner?.(continuation) ?? continuation;
     const guardedContinuation = runtime.projectAutomationGuardState
-      ? withProjectAutomationGuard(wrappedContinuation, createProjectAutomationGuardStore(runtime.projectAutomationGuardState))
+      ? wrapWithProjectAutomationGuard(
+          wrappedContinuation,
+          createProjectAutomationGuardStore(runtime.projectAutomationGuardState),
+          () => _loader,
+        )
       : wrappedContinuation;
     return _scheduler.resumeInterruptedRun(sessionId, guardedContinuation);
   }

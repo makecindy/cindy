@@ -365,10 +365,15 @@ async function resolvePhysicalDir(workingDir: string): Promise<string> {
 
 export type ProjectAutomationDispatchBlockReason = 'pending-delete' | 'restore-blocked' | 'unreadable';
 
+/** Base retry delay when the guard file is temporarily unreadable (escalates in Scheduler). */
+export const PROJECT_AUTOMATION_GUARD_UNREADABLE_RETRY_MS = 30_000;
+
 /**
  * Enforces persisted project automation guards (`pendingDelete` / `restoreBlocked`) right before
  * dispatch so a schedule whose guard was persisted before `scheduler.pause` completed (or by
- * another process) can never fire before startup reconcile runs. Fails closed if the guard file is unreadable.
+ * another process) can never fire before startup reconcile runs.
+ * Fails closed if the guard file is temporarily unreadable using Scheduler defer/retry semantics
+ * so an unguarded one-shot schedule is never consumed and expired before the file recovers.
  */
 export function withProjectAutomationGuard(
   runner: ScheduleRunner,
@@ -386,7 +391,13 @@ export function withProjectAutomationGuard(
         const state = guardStore.readProject(physicalDir);
         if (state.status === 'unreadable') {
           await onBlocked?.(schedule, 'unreadable', ctx.runId);
-          return { sessionId: '', skipped: true, resultText: 'Skipped: project automation guard state is unreadable' };
+          return {
+            sessionId: '',
+            deferred: true,
+            deferRetryMs: PROJECT_AUTOMATION_GUARD_UNREADABLE_RETRY_MS,
+            deferReason: 'project-automation-guards-unreadable',
+            resultText: 'Deferred: project automation guard state is unreadable',
+          };
         }
         if (state.pendingDelete.has(schedule.projectConfigId)) {
           await onBlocked?.(schedule, 'pending-delete', ctx.runId);

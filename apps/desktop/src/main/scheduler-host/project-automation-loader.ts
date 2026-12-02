@@ -9,6 +9,7 @@ import type {
   Logger,
   Schedule,
   ScheduleNotifyConfig,
+  ScheduleRunner,
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
@@ -22,6 +23,8 @@ import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.deskt
 import type { TeammateProjectState } from './ownTeammateProject';
 import {
   createProjectAutomationGuardStore,
+  withProjectAutomationGuard,
+  type ProjectAutomationDispatchBlockReason,
   type ProjectAutomationGuardStateConfig,
   type ProjectAutomationGuardStore,
 } from './projectAutomationGuards';
@@ -245,6 +248,64 @@ export class ProjectAutomationLoader {
       });
     }
     return paused;
+  }
+
+  /**
+   * Re-checks persisted guards and the current schedule row INSIDE the per-project cross-process
+   * lock before pausing a schedule whose dispatch was intercepted by a persisted guard.
+   * Ensures a late dispatch-triggered pause can never overwrite a concurrent valid restore.
+   */
+  async pauseIfStillGuarded(
+    workingDir: string,
+    configId: string,
+    scheduleId: string,
+    opts?: { exemptRunId?: string },
+  ): Promise<boolean> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      const physicalDir = await physicalWorkingDir(workingDir);
+      const currentGuard = this.guards.readProject(physicalDir);
+      if (currentGuard.status !== 'ready') return false;
+      if (!currentGuard.pendingDelete.has(configId) && !currentGuard.restoreBlocked.has(configId)) {
+        return false;
+      }
+      const current = await this.deps.storage.get(scheduleId);
+      if (!current || current.source !== 'project' || current.projectConfigId !== configId) {
+        return false;
+      }
+      if (!current.workingDir || (await physicalWorkingDir(current.workingDir)) !== physicalDir) {
+        return false;
+      }
+      if (current.status === 'active'
+        || (current.status === 'expired' && (current.recurring || current.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(current.id, opts);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /**
+   * Pause or resume one project schedule inside the same per-project cross-process lock used by
+   * upsert/block/remove/reconcile and dispatch-triggered guard convergence.
+   */
+  async setSchedulePaused(
+    workingDir: string,
+    configId: string,
+    paused: boolean,
+    options: { assertCurrent?: () => void } = {},
+  ): Promise<void> {
+    options.assertCurrent?.();
+    return this.serializeProjectMutation(workingDir, async () => {
+      options.assertCurrent?.();
+      const target = (await this.projectSchedulesIn(workingDir))
+        .find((schedule) => schedule.projectConfigId === configId);
+      options.assertCurrent?.();
+      if (!target) throw new Error(`AUTOMATION_NOT_FOUND:${configId}`);
+      const canPause = target.status === 'active'
+        || (target.status === 'expired' && (target.recurring || target.lastFiredAt === undefined));
+      if (paused && canPause) await this.deps.scheduler.pause(target.id);
+      else if (!paused && target.status === 'paused') await this.deps.scheduler.resume(target.id);
+    });
   }
 
   private async pauseGuardedSchedulesUnlocked(
@@ -481,13 +542,14 @@ export class ProjectAutomationLoader {
     const inserted = current ? 0 : 1;
     const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
       this.deps.supportsDesktopNotification) ? 1 : 0;
+    let persistedSchedule: Schedule | undefined = current;
     try {
       options.assertCurrent?.();
       if (!current) {
-        await this.deps.scheduler.create(options.paused ? { ...input, initialPaused: true } : input);
+        persistedSchedule = await this.deps.scheduler.create(options.paused ? { ...input, initialPaused: true } : input);
       } else if (updated || wasGuarded) {
         const updateInput = scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification);
-        await this.deps.scheduler.update(
+        persistedSchedule = await this.deps.scheduler.update(
           current.id,
           options.paused ? { ...updateInput, initialPaused: true } : updateInput,
         );
@@ -500,6 +562,12 @@ export class ProjectAutomationLoader {
     }
     // Clear any prior pending-delete or restore-blocked guard only after both file and scheduler succeed.
     await this.guards.clearConfig(physicalDir, config.id);
+    // If a concurrent dispatch-triggered pause converged the row to 'paused' right before this
+    // valid active restore acquired the per-project lock, resume it inside the same lock.
+    if (options.paused === false && persistedSchedule && persistedSchedule.status === 'paused') {
+      options.assertCurrent?.();
+      await this.deps.scheduler.resume(persistedSchedule.id);
+    }
     this.emit({ type: 'reconciled', workingDir, inserted, updated, deleted: 0,
       isFirstTime: !current, hashChanged: true });
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
@@ -976,6 +1044,37 @@ function normalizeNotify(
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
   };
+}
+
+/**
+ * Production dispatch-guard wrapper: intercepts guarded project schedules before execution and
+ * converges any still-guarded active row to `paused` through `loader.pauseIfStillGuarded(...)`
+ * under the same per-project cross-process lock used by restores and deletes.
+ */
+export function wrapWithProjectAutomationGuard(
+  runner: ScheduleRunner,
+  guardStore: ProjectAutomationGuardStore,
+  getLoader: () => Pick<ProjectAutomationLoader, 'pauseIfStillGuarded'> | null,
+  onGuardEvent?: (
+    schedule: Schedule,
+    reason: ProjectAutomationDispatchBlockReason,
+    runId: string,
+  ) => void,
+): ScheduleRunner {
+  return withProjectAutomationGuard(runner, guardStore, (schedule, reason, runId) => {
+    onGuardEvent?.(schedule, reason, runId);
+    if (reason !== 'unreadable' && schedule.workingDir && schedule.projectConfigId) {
+      const loader = getLoader();
+      if (loader) {
+        void loader.pauseIfStillGuarded(
+          schedule.workingDir,
+          schedule.projectConfigId,
+          schedule.id,
+          { exemptRunId: runId },
+        ).catch(() => {});
+      }
+    }
+  });
 }
 
 export const __testing = {
