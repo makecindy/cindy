@@ -2,6 +2,7 @@ import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from 
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop.js';
 import { createDesktopRuntimePluginHost } from './runtimePluginHost.desktop.js';
+import { setRuntimePluginDefaultsFrom } from './runtimePluginHostCore.js';
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { setPluginEnabled } from './pluginEnableService.js';
 import { warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
@@ -3323,6 +3324,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
 
 /** 钩子熔断通知通道(main → 全窗口 renderer;toast 提示用)。 */
 export { GHOST_HOOK_FUSED_CHANNEL } from './runtimePluginHostCore.js';
+export { setRuntimePluginDefaultsFrom } from './runtimePluginHostCore.js';
 /** 用户消息被拦通知通道(main → 全窗口 renderer;气泡原地降级用)。 */
 export const GHOST_MESSAGE_BLOCKED_CHANNEL = 'ghosts:user-message-blocked';
 /** 用户消息被意识钩子改写通知通道(main → 全窗口 renderer;气泡静默换文本,v1 无留痕标记)。 */
@@ -12996,6 +12998,7 @@ function broadcastGhostsChanged(
   },
 ): void {
   if (!opts?.projectionOnly) {
+    setRuntimePluginDefaultsFrom(ghosts);
     if (hasPluginHostTools()) reconcilePluginHostTools(new Map(ghosts.filter(ghost => hasPluginHostToolGroupApproval(ghost, 'computer'))
       .map(ghost => [installedGhostStoragePart(ghost), ghostInstallApprovalToken(ghost.approval)])));
     taskEventIndex.replace(ghosts, getGhostOwnerPushStamp());

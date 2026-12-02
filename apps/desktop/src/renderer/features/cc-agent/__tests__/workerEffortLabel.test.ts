@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { evictDeviceProviders } from '@/hooks/useDeviceProviders';
+import { OpenAIMark } from '@/components/icons/OpenAIMark';
 import type { WorkerInfo } from '../hooks/useWorkers';
 import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
@@ -43,6 +48,9 @@ describe('RolePillDropdown worker effort label', () => {
 
   afterEach(() => {
     cleanup();
+    invalidateProvidersSnapshot();
+    evictDeviceProviders('mac-mini');
+    vi.unstubAllGlobals();
   });
 
   // CI #14323: cover the displayed metadata through both real menus and the focus-opened
@@ -108,16 +116,52 @@ describe('RolePillDropdown worker effort label', () => {
       expect(rendered.getByText('orca.rolePill.deviceUnreachable')).toBeTruthy();
       expect(entry.textContent).not.toMatch(/gpt-5\.6-sol|Extra high/);
     } else {
-      expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol · Extra high');
+      if (surface === 'detail card') {
+        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol · Extra high');
+        expect(rendered.getByText('Codex')).toBeTruthy();
+      } else {
+        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol Extra high');
+        expect(rendered.getByRole('img', { name: 'Codex' })).toBeTruthy();
+      }
       expect(rendered.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
     }
     expect(rendered.queryByLabelText(/^effort /)).toBeNull();
   });
 
+  // Production entry: actual RolePillDropdown menu and trigger. Previous tests
+  // only covered the engine glyph, not a model whose catalog icon differs from
+  // its source's logo. The route star must win over the remote mark. Unit tier.
+  it.each(['managed', 'remote', 'ordinary', 'known-source-no-catalog', 'unknown'] as const)('uses the %s model source identity', async mode => {
+    const owner = getDataOwnerGeneration();
+    const providers = [{ id: 'source', name: 'Source', logoKind: 'anthropic', source: 'builtin', connected: true,
+      agents: ['codex'], auth: { method: 'oauth' }, routing: { codex: {} }, models: {
+        codex: [{ id: 'gpt-5.6-sol', name: 'GPT', icon: 'openai', contextWindow: 272000, efforts: [], defaultEffort: null }],
+      } }] as unknown as ProviderView[];
+    commitProvidersSnapshot(beginProvidersRefresh(), {
+      dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation, providerOrder: ['source'], providers,
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke: vi.fn(async () => ({ providers })) } });
+    renderDropdown(worker({
+      providerId: mode === 'unknown' ? undefined : mode === 'known-source-no-catalog' ? 'openai' : 'source',
+      agentDeviceId: mode === 'managed' || mode === 'remote' ? 'mac-mini' : undefined,
+      modelGroupRouteName: mode === 'managed' ? 'QA route' : undefined,
+    }));
+    const row = screen.getByRole('button', { name: /^developer\s*gpt-5\.6-sol/ });
+    const source = row.querySelector('[data-worker-source-mark]')!;
+    const reference = render(createElement(OpenAIMark, { size: 13 }));
+    const expectedPath = reference.container.querySelector('svg path')?.getAttribute('d');
+    await waitFor(() => {
+      expect(source.querySelector('[data-route-source-mark]') !== null).toBe(mode === 'managed');
+      expect(source.querySelector('[data-remote-source-mark]') !== null).toBe(mode === 'remote');
+      const actualPath = source.querySelector('svg path')?.getAttribute('d');
+      expect(actualPath === expectedPath).toBe(mode !== 'unknown');
+    });
+  });
+
   it.each([null, 'unknown'])('shows the model without a fallback effort for %s', (effort) => {
     const current = worker({ effort });
     renderDropdown(current);
-    const row = screen.getByRole('button', { name: /^developer\s*gpt-5\.6-sol$/ });
+    const row = screen.getByRole('button', { name: /^developer\s*gpt-5\.6-sol\s*Codex$/ });
     expect(within(row).getByText('gpt-5.6-sol')).toBeTruthy();
     expect(within(row).queryByLabelText(/^effort /)).toBeNull();
   });
@@ -125,7 +169,7 @@ describe('RolePillDropdown worker effort label', () => {
   it('keeps the full model and effort available to assistive technology in the list', () => {
     renderDropdown(worker({ model: 'custom-provider/an-unreasonably-long-model-identifier-that-would-overflow' }));
     expect(screen.getByRole('button', {
-      name: /^developer\s*an-unreasonably-long-model-identifier-that-would-overflow\s*·\s*Extra high$/,
+      name: /^developer\s*an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
     })).toBeTruthy();
   });
 });

@@ -8,6 +8,7 @@ import { PROJECT_SETTINGS_SET_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL } from '@cindy
 import { BrowserWindow, ipcMain } from 'electron';
 import * as core from './projectAliasesCore.js';
 import {
+  HOST_PROJECT_SETTINGS_VERSION,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_ALIASES_CHANGED_CHANNEL,
   type HostProjectAliasesSnapshot,
@@ -66,7 +67,7 @@ export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAlias
       .map(({ projectKey, alias }) => ({ projectKey, alias })),
     icons: Object.fromEntries(Object.entries(readProjectIcons()).filter(([key]) => !key.startsWith('device:'))),
     settingsSupported: true,
-    settingsVersion: 7,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
     directories: readProjectDirectories(),
     platform: process.platform,

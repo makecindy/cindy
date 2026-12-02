@@ -507,7 +507,15 @@ export type GhostSubscribeHook = (typeof GHOST_SUBSCRIBE_HOOKS)[number] | 'will-
 export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
+  /**
+   * 纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务
+   * 生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。
+   */
+  defaultOn?: true;
 }
+
+/** 可以配合 `subscribe.defaultOn` 的节点:只改写请求或工具结果,失败时不影响任务继续。 */
+export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
 
 /* ── network 槽详单──────────────────────────────────
  * 意识自带服务:作者声明域名白名单 + 凭证需求,装入时钉死、确认框逐项展示。
@@ -2264,7 +2272,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -2289,6 +2297,19 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
       if (field === 'topics') subscribe.topics = list as GhostSubscribeTopic[];
       else subscribe.hooks = list as GhostSubscribeHook[];
+    }
+    if (subRaw.defaultOn !== undefined) {
+      const validDefaultOn = subRaw.defaultOn === true && !!subscribe.hooks?.length &&
+        subscribe.hooks.every((hook) => (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook));
+      if (validDefaultOn) {
+        subscribe.defaultOn = true;
+      } else if (!preserveHistoricalParameterSize) {
+        // 新包严格拒装；历史记录只关闭默认生效能力，插件本身照旧可用。
+        return {
+          ok: false,
+          reason: 'subscribe.defaultOn 只能是 true，且 hooks 只能声明优化节点(will-model-request、did-tool-result)',
+        };
+      }
     }
     if (Object.keys(subscribe).length === 0) {
       return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };

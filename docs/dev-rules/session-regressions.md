@@ -48,7 +48,7 @@ pnpm --filter mobile exec vitest run src/__tests__/newSessionCreation.test.ts sr
 pnpm --filter desktop exec vitest run src/main/maker-ipc/__tests__/sessionPermissionPersistence.test.ts src/renderer/features/bots/__tests__/botPermissionSwitch.test.ts
 ```
 
-移动端提取 hook 或修改参数类型后补 `pnpm --filter mobile typecheck`。测试移动到新模块时，应保留静态生产依赖，让关联选测能选中它；共享夹具用[现有 typed fixtures](../../apps/mobile/src/__tests__/fixtures/newSession.ts)，不再复制一整套页面变量。
+移动端提取 hook 或修改参数类型后补 `pnpm mobile:typecheck`。测试移动到新模块时，应保留静态生产依赖，让关联选测能选中它；共享夹具用[现有 typed fixtures](../../apps/mobile/src/__tests__/fixtures/newSession.ts)，不再复制一整套页面变量。
 
 ## 页面验证记录
 
