@@ -52,6 +52,7 @@ describe('shared device list presentation model', () => {
     expect(platformLabel('linux')).toBe('Linux');
     expect(platformLabel('ios')).toBe('iOS');
     expect(platformLabel('android')).toBe('Android');
+    expect(platformLabel('harmonyos')).toBe('HarmonyOS');
     expect(platformLabel(null)).toBe('Unknown');
   });
 
@@ -70,6 +71,7 @@ describe('shared device list presentation model', () => {
   it('keeps ready mobile clients closed while preserving desktop ready and busy projections', () => {
     expect(toDeviceListItem(device({ platform: 'ios' }))).toMatchObject({ state: 'ready', canOpen: false });
     expect(toDeviceListItem(device({ platform: 'android' }))).toMatchObject({ state: 'ready', canOpen: false });
+    expect(toDeviceListItem(device({ platform: 'harmonyos' }))).toMatchObject({ state: 'ready', canOpen: false });
     expect(toDeviceListItem(device())).toMatchObject({ state: 'ready', canOpen: true });
     expect(toDeviceListItem(device({ busy: true }))).toMatchObject({ state: 'busy', canOpen: true });
   });
@@ -80,6 +82,8 @@ describe('shared device list presentation model', () => {
       device({ deviceId: 'self', isSelf: true }),
       device({ deviceId: 'phone', platform: 'ios' }),
       device({ deviceId: 'tablet', platform: 'android' }),
+      // A Harmony phone advertises remoteControlEnabled=false but must not appear as a disabled computer.
+      device({ deviceId: 'harmony-phone', platform: 'harmonyos', remoteControlEnabled: false }),
       device({ deviceId: 'disabled', name: 'Charlie', remoteControlEnabled: false }),
       device({ deviceId: 'busy', name: 'Alpha', busy: true }),
       device({ deviceId: 'revoked', name: 'Delta' }),

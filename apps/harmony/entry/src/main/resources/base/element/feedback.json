@@ -171,6 +171,7 @@
     {"name": "feedback_guest_closed", "value": "你已无法访问此共享任务。"},
     {"name": "feedback_guest_invite_unavailable", "value": "邀请无效或已失效，请向房主获取新邀请"},
     {"name": "feedback_guest_invite_renew", "value": "旧邀请无法再次加入，请向房主获取新邀请"},
-    {"name": "feedback_guest_agent_net", "value": "此邀请需要 Agent-Net。请在支持 Agent-Net 的 Cindy 客户端中打开。"}
+    {"name": "feedback_guest_agent_net", "value": "此邀请需要 Agent-Net。请在支持 Agent-Net 的 Cindy 客户端中打开。"},
+    {"name": "feedback_schedule_uncertain", "value": "创建结果尚未确认，请检查自动化列表后再新建。"}
   ]
 }

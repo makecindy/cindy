@@ -171,6 +171,7 @@
     {"name": "feedback_guest_closed", "value": "This task is no longer shared with you."},
     {"name": "feedback_guest_invite_unavailable", "value": "This invitation is invalid or has expired. Ask the host for a new invitation."},
     {"name": "feedback_guest_invite_renew", "value": "This old invitation cannot be used to rejoin. Ask the host for a new invitation."},
-    {"name": "feedback_guest_agent_net", "value": "This invitation requires Agent-Net. Open it in a Cindy client that supports Agent-Net."}
+    {"name": "feedback_guest_agent_net", "value": "This invitation requires Agent-Net. Open it in a Cindy client that supports Agent-Net."},
+    {"name": "feedback_schedule_uncertain", "value": "Creation has not been confirmed. Check the automations list before creating another."}
   ]
 }

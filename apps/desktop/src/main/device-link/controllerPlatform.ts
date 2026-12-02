@@ -1,9 +1,11 @@
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+
 /**
  * 控制端平台登记表(deviceId → platform)。
  *
  * platform 来自 relay 广播的 presence 快照(`PresenceSnapshot.platform`):桌面报
  * `process.platform`(`darwin` / `win32` / `linux`),手机报 `Platform.OS`
- * (`ios` / `android`)。两端取值天然不重叠,所以它是现成可用的「控制端是电脑还是
+ * (`ios` / `android` / `harmonyos`)。两端取值天然不重叠,所以它是现成可用的「控制端是电脑还是
  * 手机」判据 —— 不需要往 relay 协议里新加 clientType 字段。
  *
  * ⚠️ **可信度:仅体验分流,不是安全边界。** 这个值由对端设备在 hello 帧里自报
@@ -18,24 +20,11 @@
 
 /** 桌面平台取值(Node.js `process.platform` 中客户端支持的全集)。 */
 const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
-/** 手机平台取值(手机侧 `Platform.OS` 的全集)。 */
-const MOBILE_PLATFORMS = new Set(['ios', 'android']);
+export { isMobilePlatform };
 
 /** 是否桌面平台。未知值保持 fail-closed，不参与桌面词典同步。 */
 export function isDesktopPlatform(platform: string | undefined | null): boolean {
   return typeof platform === 'string' && DESKTOP_PLATFORMS.has(platform);
-}
-
-/**
- * 是否手机平台。
- *
- * **刻意写成正向判定,而不是 `!isDesktopPlatform(p)`**:presence 可能还没到、旧版本
- * 客户端可能报别的字符串,那些情况下 platform 是未知而非「手机」。取反会把未知一律
- * 当手机,是 fail-open;正向白名单在未知时返回 false,行为退化成「不加任何手机相关
- * 处理」,这才是安全方向。
- */
-export function isMobilePlatform(platform: string | undefined | null): boolean {
-  return typeof platform === 'string' && MOBILE_PLATFORMS.has(platform);
 }
 
 /** 是否当前客户端认识的平台；目录只用这些值初始化在线设备。 */

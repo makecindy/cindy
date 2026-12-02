@@ -2592,3 +2592,98 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   assert.deepEqual(closed,opened);
   await assert.rejects(guest.send('after removal'));
 });
+
+// Tier 2. The active credential shares the native store with parked accounts.
+// Selecting an expired account must not destroy the active identity or either draft.
+test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const vault=new Map(), refreshes=[], invalid=new Set();
+  globalThis.harmonyPorts={
+    accountUrl:'https://account.invalid', deviceIdentity:async()=>'phone',
+    readSession:async(key='active')=>structuredClone(vault.get(key)),
+    saveSession:async(value,key='active')=>{if(value)vault.set(key,structuredClone(value));else vault.delete(key);},
+    request:async(_url,{refreshToken})=>{
+      refreshes.push(refreshToken);
+      if(invalid.has(refreshToken))throw Object.assign(Error('expired'),{httpStatus:401});
+      return {membership:{id:refreshToken[0],displayName:refreshToken[0]},refreshToken:refreshToken+'x',accessToken:'fixture'};
+    }};
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#parked-accounts');
+  const make=async()=>{const w=new Workspace(()=>{});w.start=()=>{};await w.init({config:{language:'en'}});return w;};
+  const a=await make();
+  await a.accept({membership:{id:'A',displayName:'A'},refreshToken:'Ar',accessToken:'fixture'});
+  const draft=['A','fixture-host','fixture-task','draft'];await a.cache.write(draft,'keep me');
+  await a.switchAccount();assert.equal(a.session,null);assert.equal(await a.cache.read(draft),'keep me');
+  await a.accept({membership:{id:'B',displayName:'B'},refreshToken:'Br',accessToken:'fixture'});
+  const b=await make();assert.equal(b.session.id,'B');assert.deepEqual(b.state.savedAccounts,[{id:'A',title:'A'}]);
+  await b.switchAccount('A');assert.equal(b.session.id,'A');assert.deepEqual(refreshes,['Ar']);
+  assert.deepEqual(b.state.savedAccounts,[{id:'B',title:'B'}]);assert.equal(await b.cache.read(draft),'keep me');
+  invalid.add('Br');await assert.rejects(b.switchAccount('B'),/expired/);
+  assert.equal(b.session.id,'A');assert.deepEqual(b.state.savedAccounts,[]);
+  assert.equal(vault.get('active').refresh,'Arx');
+});
+
+// Tier 2. UI-driven resource actions must respect host placement, option values,
+// confirmations and the active connection, including deleting a fixture schedule.
+test('manage devices, usage, automations and advertised resources using the confirmed owner and computer',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const devices=[{deviceId:'phone',name:'Phone',platform:'harmonyos',isSelf:true},{deviceId:'host',name:'Computer',platform:'darwin'},{deviceId:'old',name:'Old device',platform:'android'}];
+  const edits=[],ops=[];
+  globalThis.harmonyPorts={directoryUrl:'https://directory.invalid/devices',
+    request:async(url,_body,_token,method)=>{
+      if(method==='DELETE'){const id=url.split('/').pop();devices.splice(devices.findIndex(x=>x.deviceId===id),1);return {deleted:true,deviceId:id};}
+      return {devices};
+    },
+    patchSelfName:async(id,name)=>{devices.find(d=>d.deviceId===id).name=name;edits.push(id);return {deviceId:id,name};}};
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#manage-parity');
+  const app=new Workspace(()=>{});app.session={id:'owner'};app.id='phone';app.locale='en';app.token=async()=>'fixture';
+  app.show({relay:'online',devices:[{id:'host',title:'Computer'}]});app.devices=async()=>{};app.forgetHost=async id=>edits.push(id);
+  const items=(ids)=>ids.map(id=>({ref:{collectionId:'fixtures',kind:'note',id},display:{title:'Note '+id}}));
+  const action={id:'label',label:'Label',confirmation:{title:'Apply?'},fields:[{id:'choice',kind:'select',required:true,label:'Choice',options:[{value:'a',label:'A'}]}]};
+  const schedules=[{id:'automation',name:'Fixture automation',status:'active',cronExpr:'30 10 * * *',timezone:'UTC',prompt:'fixture'}];
+  let reply, loseCreateReceipt=false;
+  app.client={isLinkReady:()=>false,openLink:async(_peer,hello)=>{assert.ok(hello.protocolVersion);},async invoke(host,{channel,args},_t,{beforeDispatch}){
+    beforeDispatch();assert.equal(host,'host');ops.push([channel,args]);
+    if(channel==='maker:schedule:list')reply=schedules;
+    else if(channel==='maker:schedule:get')reply=schedules.find(item=>item.id===args[0]);
+    else if(channel==='maker:get-new-maker-defaults')reply={selectedAgentKind:'codex'};
+    else if(channel==='maker:schedule:list-runs')reply=[{id:'run',scheduleId:'automation',status:'completed'}];
+    else if(channel==='maker:schedule:create' && loseCreateReceipt){schedules.push({...args[0],id:'new',status:'active'});return {ok:false,error:{code:'INVOKE_TIMEOUT',message:'fixture'}};}
+    else if(channel.startsWith('maker:schedule:'))reply={ok:true};
+    else if(channel.endsWith(':manifest'))reply={protocolVersion:1,collections:[
+      {id:'fixtures',placement:'home-scope',resourceKind:'note',title:'Notes',actions:[action]},
+      {id:'session-only',placement:'session:private',resourceKind:'note',title:'Hidden'}]};
+    else if(channel.endsWith(':list'))reply={collectionId:'fixtures',items:items(args[0].cursor?['2']:['1']),nextCursor:args[0].cursor?undefined:'next'};
+    else if(channel.endsWith(':get'))reply={...items(['2'])[0],actions:[action],blocks:[{primitive:'markdown',fallbackMarkdown:'Details'}]};
+    else if(channel.endsWith(':invoke'))reply={effects:[{kind:'toast',message:'Saved'}]};
+    else if(channel.includes('usage'))reply={ok:true,snapshot:{version:1,sources:[],usage:{days:['Mon'],daily:[{tokens:[2,3]}]}}};
+    else assert.fail(channel);
+    return {ok:true,result:structuredClone(reply)};
+  }};
+  const directory=app.management.open('devices');
+  const catalog=await directory.list();
+  assert.equal(catalog.find(r=>r.id==='phone').detail,'harmonyos');
+  await directory.device('rename','host','Renamed');await directory.device('remove','old');
+  assert.deepEqual(edits,['host','old']);assert.equal(devices[1].name,'Renamed');
+  const usage=app.management.open('usage','host');
+  assert.match((await usage.list())[0].detail,/5 tokens/);
+  const sched=app.management.open('schedules','host');assert.equal((await sched.list())[0].id,'automation');
+  assert.equal((await sched.schedule('automation')).zone,'UTC');
+  const fields={name:'Edited',prompt:'Fixture',cron:'0 9 * * *',zone:'UTC'};
+  await sched.writeSchedule('automation',fields);loseCreateReceipt=true;
+  await assert.rejects(sched.writeSchedule('',fields),error=>error.feedbackKey==='schedule_uncertain');
+  await sched.writeSchedule('',fields);
+  assert.equal(ops.filter(([k])=>k==='maker:schedule:create').length,1);
+  for(const op of ['pause','resume','run','delete'])await sched.scheduleAction(op,'automation');
+  assert.equal(ops.filter(([k])=>k==='maker:schedule:delete').length,1);
+  assert.equal((await sched.scheduleAction('history','automation'))[0].id,'run');
+  const resources=app.management.open('resources','host');
+  assert.deepEqual((await resources.list()).map(r=>r.id),['fixtures']);
+  const first=await resources.collection('fixtures');assert.equal(first.cursor,'next');
+  assert.equal((await resources.collection('fixtures',first.cursor)).rows[0].id,'2');
+  assert.equal(resources.collectionActions()[0].confirmation,'Apply?');
+  assert.equal((await resources.detail('2')).detail,'Details');
+  await assert.rejects(resources.act('2','label',{choice:'bad'}));
+  await resources.act('2','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef.id,'2');
+  const feedback=await resources.act('','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef,undefined);assert.equal(feedback[0].value,'Saved');
+  const count=ops.length;app.authEpoch++;await assert.rejects(resources.act('','label',{choice:'a'}));assert.equal(ops.length,count);
+});

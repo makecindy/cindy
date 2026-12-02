@@ -21,6 +21,9 @@ const bundle = await build({
       export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
       export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
       export { filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
+      export { createPluginManagementClient } from './apps/mobile/src/plugins/pluginManagementClient.ts';
+      export { marketItemMatchesPlugin } from './apps/mobile/src/plugins/pluginManagementTypes.ts';
+      export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';
       export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
       export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
@@ -145,6 +148,14 @@ const bundle = await build({
       // app has its own diagnostics and audio ports, and does not ship React Native.
       b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) =>
         importer.endsWith('/agent-net/src/portableBytes.ts') ? {path:resolve(root,'packages/device-link/src/selfHostedRelayAuth.ts')} : undefined);
+      b.onResolve({filter:/^@cindy\/plugin-protocol$/}, ({importer})=>
+        importer.endsWith('/pluginManagementTypes.ts') ? {path:resolve(root,'packages/plugin-protocol/src/toolUi.ts')}:undefined);
+      b.onResolve({filter:/^@cindy\/auth-client$/}, ({importer})=>
+        importer.endsWith('/authOwnerGeneration.ts') ? {path:resolve(root,'packages/auth-client/src/accountMetadata.ts')}:undefined);
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>importer.endsWith('/pluginManagementClient.ts') ?
+        {path:'plugin-channels',namespace:'harmony'}:undefined);
+      b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
+        "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
       b.onResolve({filter: /^@cindy\//}, ({path}) => {
         const [, name, ...subpath] = path.split('/');
         const dir = resolve(root, 'packages', name);

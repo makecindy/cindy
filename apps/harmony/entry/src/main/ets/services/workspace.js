@@ -1,6 +1,7 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
+import { HomeManagement } from './homeManagement';
 import { GuestTasks } from './guestTasks';
-import { SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
+import { isMobilePlatform, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { TaskAnswerCards } from './richCards';
 import { queueProjection } from './taskInputActions';
@@ -43,6 +44,7 @@ export class Workspace {
     this.taskHome = taskHome;
     this.home = taskHome ? new HomeDevices(this) : null;
     this.openWork = new Set();
+    this.management=new HomeManagement(this);
     this.guestTasks = new GuestTasks(this);
     this.textStream = new TaskTextStream();
     this.promptMemory = new Map();
@@ -254,6 +256,8 @@ export class Workspace {
     }
     this.cache = await openCache(context);
     this.id = await deviceIdentity(context);
+    const saved = await readSession('cn.account-list');
+    this.savedAccounts = Array.isArray(saved) ? saved.filter(row => row && typeof row.id === 'string' && typeof row.title === 'string') : [];
     const session = await readSession();
     if (session) {
       this.session = session;
@@ -261,6 +265,7 @@ export class Workspace {
     } else {
       this.show({ ssoWaiting: !!await pendingAuthorization(this.id) });
     }
+    this.showSavedAccounts();
     if (this.native) {
       await this.native.cleanStaging(context);
       this.native.listen(event => this.external(event));
@@ -363,6 +368,7 @@ export class Workspace {
     await this.storeSession(session);
     if (epoch !== this.authEpoch) throw feedbackError('login_signed_out');
     this.session = session;
+    this.showSavedAccounts();
     this.access = reply.accessToken;
     const { email, avatarUrl } = reply.membership;
     const accountEmail = typeof email === 'string' ? email.trim() : '';
@@ -380,6 +386,55 @@ export class Workspace {
     const write = this.sessionWrite.then(() => saveSession(session));
     this.sessionWrite = write.catch(() => {});
     return write;
+  }
+  showSavedAccounts() {
+    this.show({savedAccounts:(this.savedAccounts||[]).filter(row=>row.id!==this.session?.id).map(({id,title})=>({id,title}))});
+  }
+  async saveParked(session) {
+    if(!session?.id || !session.refresh)throw feedbackError('login_again');
+    const rows=(this.savedAccounts||[]).filter(row=>row.id!==session.id);
+    rows.push({id:session.id,title:session.name});
+    await saveSession(session,'cn.parked.'+session.id);
+    await saveSession(rows,'cn.account-list');
+    this.savedAccounts=rows;
+  }
+  async forgetParked(id) {
+    if(!(this.savedAccounts||[]).some(row=>row.id===id))return;
+    const rows=this.savedAccounts.filter(row=>row.id!==id);
+    await saveSession(null,'cn.parked.'+id);
+    await saveSession(rows,'cn.account-list');this.savedAccounts=rows;
+    this.showSavedAccounts();
+  }
+  async switchAccount(target) {
+    if(this.switchingAccount)throw feedbackError('action_unavailable');
+    this.switchingAccount=true;
+    try{
+      if(this.refreshing)await this.refreshing;
+      await this.sessionWrite;
+      const epoch=this.authEpoch, owner=this.session;
+      if(target && (!(this.savedAccounts||[]).some(row=>row.id===target) || owner?.id===target))throw feedbackError('login_again');
+      let reply;
+      if(target){
+        const saved=await readSession('cn.parked.'+target);
+        if(saved?.id!==target || !saved.refresh)throw feedbackError('login_again');
+        try{ reply=await request(accountUrl+'/api/auth/refresh',{refreshToken:saved.refresh,deviceId:this.id}); }
+        catch(e){if(epoch===this.authEpoch && [401,403].includes(e.httpStatus))await this.forgetParked(target);throw e;}
+        if(reply?.membership?.id!==target || !reply.refreshToken || !reply.accessToken)throw feedbackError('login_response');
+        if (epoch !== this.authEpoch || this.session?.id !== owner?.id) throw feedbackError('login_signed_out');
+        await this.saveParked({...saved,refresh:reply.refreshToken});
+      }
+      if(epoch!==this.authEpoch || this.session?.id!==owner?.id)throw feedbackError('login_signed_out');
+      if(owner){
+        await this.flushDraft();
+        if (epoch!==this.authEpoch || this.session?.id!==owner.id) throw feedbackError('login_signed_out');
+        await this.saveParked(this.session);
+        if (epoch!==this.authEpoch || this.session?.id!==owner.id) throw feedbackError('login_signed_out');
+        await this.clearAccount(true, true);
+      }
+      if (this.session || this.authEpoch!==epoch+(owner?1:0)) throw feedbackError('login_signed_out');
+      if(reply){await this.accept(reply);this.start();await this.forgetParked(target);}
+      this.showSavedAccounts();
+    }finally{this.switchingAccount=false;}
   }
   async token() {
     if (this.access && Date.now() + 30000 < this.expires) return this.access;
@@ -455,6 +510,7 @@ export class Workspace {
     const directoryEpoch = this.directoryEpoch || 0;
     this.cache.read(this.key('devices', '', '')).then(rows => {
       if (client !== this.client || directoryEpoch !== (this.directoryEpoch || 0) || !rows) return;
+      rows=rows.filter(row=>!isMobilePlatform(row.platform));
       this.show({ devices: rows });
       if (this.taskHome && this.state.relay !== 'online' && !this.state.device && rows.length) {
         return this.cache.read(this.key('home-device', '', '')).then(id => {
@@ -576,7 +632,7 @@ export class Workspace {
       await this.publishSelfName(self.name);
       if (!current()) return false;
     }
-    const listed = result.devices.filter(d => !d.isSelf && d.remoteControlEnabled && (d.online || known.some(old => old.id === d.deviceId)))
+    const listed = result.devices.filter(d => !d.isSelf && d.deviceId !== this.id && !isMobilePlatform(d.platform) && d.remoteControlEnabled && (d.online || known.some(old => old.id === d.deviceId)))
       .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, offline: !d.online }));
     for (const d of known) {
       if (!listed.some(row => row.id === d.id)) {
@@ -2416,7 +2472,7 @@ export class Workspace {
       this.show({ ...hostView, error: '' });
     }
   }
-  async clearAccount(waitForPush = true) {
+  async clearAccount(waitForPush = true, keepLocal = false) {
     const owner = this.session?.id;
     const access = this.access;
     this.native?.invalidateExternal?.();
@@ -2437,7 +2493,7 @@ export class Workspace {
     this.resetTask();
     client?.stop();
     this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', relay: '', devices: [], error: '' });
-    await Promise.all([this.storeSession(null), owner && this.cache.forget(owner)]);
+    await Promise.all([this.storeSession(null), owner && !keepLocal && this.cache.forget(owner)]);
     if (owner && this.native) {
       const disable = () => this.native.disablePush(owner, access);
       this.pushQueue = (this.pushQueue || Promise.resolve()).then(disable, disable);
@@ -2445,5 +2501,5 @@ export class Workspace {
       else this.pushQueue.catch(e => this.report(e));
     }
   }
-  async logout() { await this.clearAccount(); }
+  async logout() { const id=this.session?.id; await this.clearAccount();if(id)await this.forgetParked(id);this.showSavedAccounts(); }
 }

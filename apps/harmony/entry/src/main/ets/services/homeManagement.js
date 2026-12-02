@@ -1,0 +1,422 @@
+import { openControllerLink } from './controllerLink';
+import util from '@ohos.util';
+import { directoryUrl, request, patchSelfName } from './platform';
+import {
+  isSharedTaskPeer,
+  normalizeScheduleList,
+  normalizeScheduleRuns,
+  resolveRemoteText,
+  REMOTE_RESOURCE_PROTOCOL_VERSION,
+  createPluginManagementClient,
+  marketItemMatchesPlugin,
+  DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL,
+} from './protocol.generated';
+import { feedbackError } from './interfaceFeedback';
+
+const fail = () => {
+  throw feedbackError('action_unavailable');
+};
+const text = (value, locale) => (value ? resolveRemoteText(value, locale) : '');
+const row = (id, title, detail = '', actions = []) => ({ id, title, detail, actions });
+export class HomeManagement {
+  constructor(app) {
+    this.app = app;
+  }
+  open(kind, host = '') {
+    return new ManagementView(this.app, kind, host);
+  }
+}
+class ManagementView {
+  constructor(app, kind, host) {
+    this.app = app;
+    this.kind = kind;
+    this.host = host;
+    this.client = app.client;
+    this.epoch = app.authEpoch;
+    this.owner = app.session?.id;
+    this.descriptor = {
+      protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
+      primitives: ['status', 'markdown', 'action', 'form', 'list'],
+      locale: app.locale,
+    };
+    this.rows = new Map();
+  }
+  guard() {
+    if (
+      this.closed ||
+      !this.owner ||
+      this.app.session?.id !== this.owner ||
+      this.epoch !== this.app.authEpoch ||
+      this.client !== this.app.client
+    )
+      fail();
+    if (this.host && (isSharedTaskPeer(this.host) || !this.app.available(this.host))) fail();
+  }
+  async peer(channel, args = [], guard) {
+    const check = () => {
+      this.guard();
+      guard?.();
+    };
+    check();
+    if (!this.client.isLinkReady?.(this.host)) {
+      this.opening ??= openControllerLink(this.client, this.host).finally(() => {
+        this.opening = undefined;
+      });
+      await this.opening;
+    }
+    check();
+    const result = await this.app.requestHost(this.client, this.host, channel, args, check);
+    check();
+    return result;
+  }
+  async directory() {
+    this.guard();
+    const token = await this.app.token();
+    this.guard();
+    const raw = await request(directoryUrl, null, token);
+    this.guard();
+    if (!Array.isArray(raw?.devices)) fail();
+    this.rows = new Map(raw.devices.filter((d) => typeof d.deviceId === 'string').map((d) => [d.deviceId, d]));
+    return [...this.rows.values()].map((d) =>
+      row(
+        d.deviceId,
+        d.name || d.deviceId,
+        d.platform || '',
+        d.isSelf || d.deviceId === this.app.id ? ['rename'] : ['rename', 'remove'],
+      ),
+    );
+  }
+  async device(action, id, value) {
+    const allowed = (await this.directory()).find((d) => d.id === id)?.actions || [];
+    if (!allowed.includes(action)) fail();
+    const token = await this.app.token();
+    this.guard();
+    let receipt;
+    if (action === 'rename') {
+      value = value?.trim();
+      if (!value || [...value].length > 64) fail();
+      if (id === this.app.id) {
+        await this.app.renameSelf(value);
+        return;
+      }
+      receipt = await patchSelfName(id, value, token);
+      this.guard();
+      if (receipt?.deviceId !== id || !receipt?.name) fail();
+    } else {
+      receipt = await request(directoryUrl + '/' + encodeURIComponent(id), null, token, 'DELETE');
+      this.guard();
+      if (receipt?.deleted !== true || (receipt.deviceId && receipt.deviceId !== id)) fail();
+      await this.app.forgetHost(id);
+    }
+    await this.app.devices();
+  }
+  async list() {
+    this.guard();
+    if (this.kind === 'devices') return this.directory();
+    if (this.kind === 'accounts')
+      return (this.app.savedAccounts || []).filter((r) => r.id !== this.owner).map((r) => row(r.id, r.title));
+    if (!this.host) fail();
+    if (this.kind === 'usage') {
+      const result = await this.peer(DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL),
+        snapshot = result?.snapshot;
+      if (!result?.ok || snapshot?.version !== 1 || !Array.isArray(snapshot.usage?.daily)) return [];
+      const dayRows = snapshot.usage.daily.map((day, i) =>
+        row(
+          'day:' + i,
+          snapshot.usage.days[i],
+          (day.tokens || []).reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0).toLocaleString(this.app.locale) +
+            ' tokens',
+        ),
+      );
+      return [
+        ...(snapshot.sources || []).map((s, i) =>
+          row(
+            'plan:' + i,
+            s.name || s.detail?.title || '',
+            [(s.value ?? s.label) || '', s.unit, s.when].filter(Boolean).join(' '),
+          ),
+        ),
+        ...dayRows.reverse(),
+      ];
+    }
+    if (this.kind === 'schedules') {
+      const schedules = normalizeScheduleList(await this.peer('maker:schedule:list', [null, { summaryOnly: true }]));
+      this.rows = new Map(schedules.map((s) => [s.id, s]));
+      return schedules.map((s) =>
+        row(s.id, s.name, s.status, ['history', 'edit', 'run', s.status === 'paused' ? 'resume' : 'pause', 'delete']),
+      );
+    }
+    if (this.kind === 'plugins') {
+      this.plugins ??= createPluginManagementClient({
+        deviceId: this.host,
+        captureOwner: () => () => this.app.session?.id === this.owner && this.app.authEpoch === this.epoch,
+        isCurrent: () => !this.closed && this.app.client === this.client && this.app.available(this.host),
+        invoke: (_id, ch, args, opts) => {
+          if (!this.closed) return this.peer(ch, args, opts?.preSend);
+          const requireOwner = () => {
+            if (
+              this.app.authEpoch !== this.epoch ||
+              this.app.session?.id !== this.owner ||
+              this.client !== this.app.client ||
+              !this.app.available(this.host)
+            )
+              fail();
+            opts?.preSend?.();
+          };
+          return this.app.requestHost(this.client, this.host, ch, args, requireOwner);
+        },
+      });
+      if ((await this.plugins.capability()) !== 'supported') throw feedbackError('action_unavailable');
+      this.snapshot = await this.plugins.snapshot();
+      return [
+        ...this.snapshot.ghosts.map((g) =>
+          row(
+            'installed:' + g.instanceKey,
+            g.manifest.name,
+            g.manifest.version,
+            g.builtin ? [g.enabled ? 'disable' : 'enable'] : [g.enabled ? 'disable' : 'enable', 'uninstall'],
+          ),
+        ),
+        ...this.snapshot.market.items
+          .filter((m) => ['not-installed', 'update-available'].includes(m.installState))
+          .map((m) =>
+            row('market:' + m.pluginId, m.name, m.version, [
+              m.installState === 'update-available' ? 'update' : 'install',
+            ]),
+          ),
+      ];
+    }
+    const raw = await this.peer('maker:remote-resources:manifest', [{ client: this.descriptor }]);
+    this.collections = new Map(
+      (raw?.collections || [])
+        .filter((c) => c.id && c.placement === 'home-scope' && !['plugins', 'routines'].includes(c.id))
+        .map((c) => [c.id, c]),
+    );
+    return [...this.collections.values()].map((c) => row(c.id, text(c.title, this.app.locale)));
+  }
+  async schedule(id) {
+    if (!this.rows.has(id)) fail();
+    const value = await this.peer('maker:schedule:get', [id]);
+    if (value?.id !== id) fail();
+    return { name: value.name, prompt: value.prompt || '', cron: value.cronExpr || '', zone: value.timezone || '' };
+  }
+  async writeSchedule(id, fields) {
+    const name = fields.name.trim(),
+      prompt = fields.prompt.trim(),
+      cronExpr = fields.cron.trim(),
+      timezone = fields.zone.trim();
+    if (!name || !prompt || !cronExpr || !timezone || (id && !this.rows.has(id))) fail();
+    if (id) {
+      const old = await this.schedule(id);
+      const patch = { name, prompt };
+      if (old.cron !== cronExpr) Object.assign(patch, { cronExpr, manual: false, intervalMs: null });
+      if (old.zone !== timezone) patch.timezone = timezone;
+      return this.peer('maker:schedule:update', [id, patch]);
+    }
+    if (this.unconfirmedCreate) {
+      // The Host allocates the ID. Reconcile a lost receipt before proposing another create.
+      const { previous, request } = this.unconfirmedCreate;
+      const matches = (await this.list()).filter((r) => !previous.has(r.id) && r.title === request.name);
+      if (matches.length === 1) {
+        const saved = await this.schedule(matches[0].id);
+        if (
+          saved.name === name &&
+          saved.prompt === prompt &&
+          saved.cron === cronExpr &&
+          saved.zone === timezone &&
+          Object.keys(saved).every((key) => saved[key] === request[key])
+        ) {
+          this.unconfirmedCreate = undefined;
+          return;
+        }
+      }
+      throw feedbackError('schedule_uncertain');
+    }
+    const defaults = await this.peer('maker:get-new-maker-defaults', ['codex']);
+    const previous = new Set(this.rows.keys());
+    try {
+      return await this.peer('maker:schedule:create', [
+        {
+          name,
+          prompt,
+          cronExpr,
+          timezone,
+          kind: 'cron',
+          recurring: true,
+          agentKind: defaults.selectedAgentKind || 'codex',
+          useWorktree: false,
+          workspaceKind: 'dialogue',
+          notify: { desktop: true },
+        },
+      ]);
+    } catch (error) {
+      if (
+        ![
+          'INVOKE_TIMEOUT',
+          'PEER_RESET',
+          'TRANSPORT_CLOSED',
+          'SOCKET_CLOSED',
+          'NOT_CONNECTED',
+          'DEVICE_OFFLINE',
+        ].includes(error.code)
+      )
+        throw error;
+      this.unconfirmedCreate = { previous, request: { name, prompt, cron: cronExpr, zone: timezone } };
+      throw feedbackError('schedule_uncertain');
+    }
+  }
+  async scheduleAction(action, id) {
+    if (!this.rows.has(id) || !['history', 'pause', 'resume', 'run', 'delete'].includes(action)) fail();
+    if (action === 'history')
+      return normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50])).map((r) =>
+        row(r.id, r.status, String(r.startedAt || r.createdAt || '')),
+      );
+    await this.peer('maker:schedule:' + (action === 'run' ? 'run-now' : action), [id]);
+    return [];
+  }
+  async plugin(action, id, confirm) {
+    if (!this.snapshot || !this.plugins) fail();
+    const key = id + '|' + action;
+    if (this.operation && this.operation.key !== key) fail();
+    let actionData;
+    if (id.startsWith('installed:')) {
+      const installed = this.snapshot.ghosts.find((g) => 'installed:' + g.instanceKey === id);
+      if (
+        !installed ||
+        !(installed.builtin ? ['enable', 'disable'] : ['enable', 'disable', 'uninstall']).includes(action)
+      )
+        fail();
+      actionData = { kind: action, installed };
+    } else {
+      if (!['install', 'update'].includes(action)) fail();
+      const m = this.snapshot.market.items.find((item) => 'market:' + item.pluginId === id);
+      if (!m) fail();
+      const detail = await this.plugins.detail(m.pluginId);
+      if (detail.releaseId !== m.releaseId) fail();
+      actionData = {
+        kind: 'install',
+        detail,
+        installed: this.snapshot.ghosts.find((g) => marketItemMatchesPlugin(detail, g)),
+      };
+    }
+    const previous = this.operation;
+    const operation = (this.operation = previous || { key, id: util.generateRandomUUID(true) });
+    let receipt = previous
+      ? await this.plugins.operation(operation.id)
+      : await this.plugins.begin({ ...actionData, operationId: operation.id });
+    while (!this.closed && ['confirmation', 'running'].includes(receipt.phase)) {
+      if (receipt.phase === 'confirmation') {
+        const c = receipt.consent;
+        if (!c?.requestId) fail();
+        const accepted = await confirm(JSON.stringify(c.facts, null, 2));
+        this.guard();
+        receipt = await this.plugins.answer(operation.id, c.requestId, accepted);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        this.guard();
+        receipt = await this.plugins.operation(operation.id);
+      }
+    }
+    this.guard();
+    this.operation = undefined;
+    if (receipt.phase === 'failed') throw feedbackError('action_unavailable');
+  }
+  async collection(id, cursor) {
+    const c = this.collections?.get(id);
+    if (!c) fail();
+    const page = await this.peer('maker:remote-resources:list', [
+      { collectionId: id, client: this.descriptor, limit: 50, ...(cursor ? { cursor } : {}) },
+    ]);
+    if (page?.collectionId !== id || !Array.isArray(page.items)) fail();
+    if (!cursor || this.collectionId !== id) this.rows.clear();
+    this.collectionId = id;
+    const items = page.items.filter((i) => i.ref?.collectionId === id && i.ref.kind === c.resourceKind);
+    items.forEach((i) => this.rows.set(i.ref.id, i));
+    return {
+      rows: items.map((i) =>
+        row(i.ref.id, text(i.display.title, this.app.locale), text(i.display.subtitle, this.app.locale)),
+      ),
+      cursor: page.nextCursor || '',
+    };
+  }
+  actions(source) {
+    return (source?.actions || [])
+      .filter(
+        (action) =>
+          !action.disabled &&
+          (action.fields || []).every((field) => ['text', 'multiline', 'toggle', 'select'].includes(field.kind)),
+      )
+      .map((action) => ({
+        id: action.id,
+        title: text(action.label, this.app.locale),
+        confirmation: action.confirmation
+          ? text(action.confirmation.body || action.confirmation.title, this.app.locale)
+          : '',
+        fields: (action.fields || []).map((field) => ({
+          id: field.id,
+          title: text(field.label, this.app.locale),
+          kind: field.kind,
+          required: !!field.required,
+          options: (field.options || []).map((o) => ({ id: o.value, title: text(o.label, this.app.locale) })),
+        })),
+      }));
+  }
+  collectionActions() {
+    return this.actions(this.collections?.get(this.collectionId));
+  }
+  async detail(id) {
+    const ref = this.rows.get(id)?.ref;
+    if (!ref || ref.collectionId !== this.collectionId) fail();
+    const result = await this.peer('maker:remote-resources:get', [{ ref, client: this.descriptor }]);
+    if (result?.ref?.collectionId !== ref.collectionId || result.ref.kind !== ref.kind || result.ref.id !== id) fail();
+    this.resource = result;
+    return {
+      title: text(result.display.title, this.app.locale),
+      detail: (result.blocks || [])
+        .map((b) => b.fallbackMarkdown)
+        .filter(Boolean)
+        .join('\n'),
+      actions: this.actions(result),
+    };
+  }
+  async act(id, actionId, values) {
+    const source = id ? this.resource : this.collections?.get(this.collectionId);
+    if (!source || (id && (source.ref?.id !== id || source.ref.collectionId !== this.collectionId))) fail();
+    const action = this.actions(source).find((a) => a.id === actionId);
+    if (!action) fail();
+    const input = Object.create(null);
+    for (const f of action.fields) {
+      const value = values[f.id];
+      if (f.required && (value === undefined || value === '')) fail();
+      if (f.kind === 'select' && value !== undefined && !f.options.some((o) => o.id === value)) fail();
+      if (value !== undefined) input[f.id] = f.kind === 'toggle' ? value === 'true' : value;
+    }
+    const result = await this.peer('maker:remote-resources:invoke', [
+      {
+        client: this.descriptor,
+        collectionId: this.collectionId,
+        ...(id ? { resourceRef: source.ref } : {}),
+        actionId,
+        input,
+      },
+    ]);
+    return (result?.effects || []).flatMap((e) => {
+      if (e.kind === 'toast') return [{ kind: 'toast', id: '', value: text(e.message, this.app.locale) }];
+      if (e.kind !== 'navigate') return [];
+      if (e.target?.kind === 'session' && typeof e.target.sessionId === 'string')
+        return [{ kind: 'session', id: e.target.sessionId, value: '' }];
+      if (e.target?.kind === 'resource' && this.collections?.has(e.target.ref?.collectionId))
+        return [{ kind: 'resource', id: e.target.ref.id, value: e.target.ref.collectionId }];
+      return [];
+    });
+  }
+  close() {
+    if (this.closed) return;
+    const pending = this.operation;
+    this.closed = true;
+    if (pending) this.plugins?.cancelForCleanup(pending.id).catch(() => {});
+    this.rows.clear();
+    this.snapshot = undefined;
+    this.resource = undefined;
+  }
+}

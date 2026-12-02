@@ -10,6 +10,7 @@ import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
+import { HomeManagementPage } from './HomeManagementPage';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -221,7 +222,7 @@ struct Index {
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
       // Restoring the last home computer can finish after an external invitation opens.
       const keepAccountPage = !!state.account && state.account === this.view.account &&
-        this.panel === 'shared-guest';
+        (this.panel === 'shared-guest' || this.panel.startsWith('manage-'));
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
       this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
       this.dismissPalette(); this.sharingRows = false; this.selectedRows = [];
@@ -386,7 +387,7 @@ struct Index {
         if (this.sharePicker()) next.push('share');
         if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
         if (this.panel === 'device-name') next.push('device-name');
-        if(this.panel==='shared-guest')next.push(this.panel);
+        if(this.panel==='shared-guest'||this.panel.startsWith('manage-'))next.push(this.panel);
         if (this.view.task && ['task-files', 'task-desktop'].includes(this.panel)) next.push(this.panel);
         if (this.selectedFile) next.push('preview');
       }
@@ -1321,7 +1322,12 @@ struct Index {
             ForEach(this.view.accounts, (item: Item) => {
               DirectoryRow({ title: item.title, targetId: item.id, available: !this.busy, open: () => this.run(() => this.workspace.choose(item.id)) })
             }, (item: Item) => item.id)
-          } else { this.loginForm() }
+          } else {
+            this.loginForm()
+            ForEach(this.view.savedAccounts||[],(item:Item)=>{
+              DirectoryRow({title:item.title,targetId:item.id,available:!this.busy,open:()=>this.run(()=>this.workspace.switchAccount(item.id))})
+            },(item:Item)=>item.id)
+          }
           this.errorNotice()
         }.padding(this.view.ssoWaiting || this.view.verification || this.view.accounts.length ? 20 : 0).width('90.67%').borderRadius(16).backgroundColor($r('app.color.login_card'))
         if (!this.enterprise && !this.codeSent && !this.view.verification && !this.view.accounts.length && !this.view.ssoWaiting) {
@@ -1535,7 +1541,7 @@ struct Index {
     else this.panel = '';
   }
 
-  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop' && this.panel !== 'shared-guest'; }
+  private isSheet(): boolean { return !!this.panel && this.panel !== 'settings' && this.panel !== 'device-name' && this.panel !== 'task-files' && this.panel !== 'task-desktop' && this.panel !== 'shared-guest' && !this.panel.startsWith('manage-'); }
   private sharePicker(): boolean { return !!this.view.shareLabel && this.pickingShareTarget; }
 
   private openRename(): void {
@@ -1836,13 +1842,18 @@ struct Index {
         Text(this.view.account).layoutWeight(1).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).maxLines(1)
         IconAction({ icon: $r('sys.symbol.xmark'), label: $r('app.string.close'), onTap: () => { this.drawerOpen = false; } })
       }.width('100%').padding({ left: 12 })
+      Scroll() { Column({ space: 8 }) {
       OptionRow({ label: $r('app.string.search'), value: '', action: () => { this.drawerOpen = false; this.showSearch = true; }, control: 'drawer-search' })
       OptionRow({ label: $r('app.string.select_host'), value: this.scope ? this.hostName(this.scope) : $r('app.string.all_hosts'), action: () => {
         this.drawerOpen = false; this.panel = 'hosts';
       }, control: 'scope' })
+      ForEach(['devices','accounts','usage','schedules','plugins','resources'],(kind:string)=>{
+        OptionRow({label:this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('manage_'+kind),
+          value:'',action:()=>{this.drawerOpen=false;this.panel='manage-'+kind;},control:'drawer-'+kind})
+      })
       OptionRow({label:$r('app.string.guest_title'),value:'',action:()=>{this.drawerOpen=false;this.panel='shared-guest';},control:'drawer-shared'})
       OptionRow({ label: $r('app.string.settings'), value: '', action: () => { this.drawerOpen = false; this.notice = ''; this.panel = 'settings'; }, control: 'settings' })
-      Blank().layoutWeight(1)
+      }.width('100%') }.width('100%').layoutWeight(1)
       OptionRow({ label: $r('app.string.sign_out'), value: '', action: () => { this.drawerOpen = false; this.confirmLogout(); }, control: 'drawer-logout' })
     }.width('100%').height('100%').backgroundColor($r('app.color.panel'))
       .padding({ top: 8, left: 12, right: 12, bottom: 8 })
@@ -2787,6 +2798,8 @@ struct Index {
       NavDestination() { this.cloudConversation() }
         .title(this.cloudTitle(), { backgroundColor: $r('app.color.canvas') }).menus(this.groupMenu())
         .onBackPressed(() => this.onBackPress())
+    } else if(page.startsWith('manage-')) {
+      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},kind:page.slice(7),devices:this.view.devices,close:()=>this.closePanel()})
     } else if (page === 'shared-guest') {
       SharedGuestPage({workspace:this.workspace, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
     } else if (page === 'task-files') {
