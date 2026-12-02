@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具掛鉤惟本機 Claude Code、Pi 可用。",
     "title": "差事法器",
     "description": "為此差事擇法器，改動自下一訊起生效。",
-    "unsupported": "逐次請求前處置僅本機 Pi 可用，此差事引擎不支援。",
+    "unsupported": "逐次請求前處置支援本機 Pi、Claude Code 與 Codex，此差事引擎或處所不支援。",
     "failed": "設定未能讀取或儲存，請重開此頁再試。"
   },
   "sharedTaskRecovery": {
@@ -4698,6 +4698,7 @@
         "enableProvider": "啟此供方",
         "icon": "連接之徽",
         "appearance": "名與徽",
+        "resetName": "復本名",
         "ownImage": "自擇圖",
         "imageError": "請擇 PNG、JPG 或 WebP 圖，不逾 10 MB。",
         "connectionIcon": {
@@ -9233,7 +9234,13 @@
         "localOidcUnavailable": "此開發副本不得企業身分。欲自測，請以 Forge 明確裝入目前企業。",
         "personalTarget": "私",
         "sourceChanged": "此次更新將改為此機來源。舊名籍與資料隔離保留，須重新連接名籍。",
-        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆蓋或停用。另納之法器須各自連接名籍。"
+        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆蓋或停用。另納之法器須各自連接名籍。",
+        "originRepository": "儲存庫 {{repository}}",
+        "originRepositoryRef": "儲存庫 {{repository}}（{{ref}}）",
+        "originLocalFolder": "此機卷匣",
+        "originSourceChanged": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。唯信上列之儲存庫，方可續之。",
+        "sourceChangedIsolated": "此番更新所出之源，與已裝之版不同。舊名籍與資料隔離保留，須重新連接名籍。",
+        "marketSourceChanged": "此次更新將改為法器坊之版。舊名籍與資料隔離保留，須重新連接名籍。"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9300,6 +9307,8 @@
         "hostTools_handoffDetail": "得循 Cindy 之器傳訊息於既有任務。需當前任務之境者，須明指任務。",
         "hostTools_usage": "查用量及機組狀態",
         "hostTools_usageDetail": "可查現用 Cindy 帳號於此機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查此機及同帳號已授權他機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定。亦可查有權存取之任務額度，含同帳號已授權他機及准予閱額度之分享供應商。",
+        "hostTools_github": "GitHub PR 與差事關聯",
+        "hostTools_githubDetail": "可於本機及同一 Cindy 帳號下已連線之他機，讀取 GitHub PR 的狀態、變更及詳情，並查找或管理差事的 PR 關聯。",
         "hostTools_settings": "應用設定",
         "hostTools_settingsDetail": "得循 Cindy 之器閱改應用設定；不返金鑰，祕文仍由主人親填。",
         "hostTools_scheduler": "自動化治辦",
@@ -9541,11 +9550,11 @@
         "subscribeStartTurn": "可於所選差事每次回覆前擇模型",
         "subscribeStartTurnDetail": "僅在差事選用此法器時，彼可閱本條訊息，擇已連之模型、思之深淺及 Fast。出錯依差事所設處理，不得代君批准操作。",
         "subscribeModelRequest": "可處理所選差事之每次模型請求",
-        "subscribeModelRequestDetail": "僅在差事選用此法器時，彼可閱並調整模型請求之內容、模型及參數。現僅支援本機 Pi；出錯依差事所設處理，不含連接憑證。",
+        "subscribeModelRequestDetail": "唯於差事選此法器時，方可閱改發予模型之完整對話上下文、工具輸出與參數（含大載荷），適用於本機 Pi、Claude Code 與 Codex；有失則依差事之設處置，不含連接憑證。",
         "subscribeToolCall": "可處理所選任務的工具呼叫",
         "subscribeToolCallDetail": "可讀取、修改或拒絕工具參數，實際支援隨引擎而異；不能替你批准操作。",
         "subscribeToolResult": "可處理所選任務的工具結果",
-        "subscribeToolResultDetail": "可讀取結果，按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
+        "subscribeToolResultDetail": "可讀取完整工具結果（含大載荷輸出），按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
         "subscribeStartTask": "可為新差事擇模型",
         "subscribeStartTaskDetail": "新任務擇其所供之模型時，彼閱首條訊息，於汝已連之模型中擇一。此節唯於首條訊息發出前行一次。",
         "agentChecks": "可驗諸源有無新增",
@@ -16035,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切換，然新引擎啟動未成；遣訊時將自再試",
+        "waitingForCompaction": "俟上下文壓縮畢，再登記切換模型…",
         "failed": "引擎切換未成，未生效",
         "deferred": "已登記切換：下則訊遣出時，將切換至 {{agent}} · {{model}}"
       }
@@ -19094,6 +19104,7 @@
           }
         },
         "unresolved": "{{count}} 條未決之 review 評論",
+        "checksFailed": "{{count}} 項查驗未成",
         "summaryAria": "覽 PR #{{number}} 摘要",
         "unresolvedLabel": "未決之 review 評論",
         "checks": "查驗",
@@ -19822,7 +19833,8 @@
         "onFailure": {
           "allow": "照常運行",
           "block": "止之並錄為未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "略優化而續行"
         },
         "onFailureLabel": "法器有失時",
         "source": {
@@ -21760,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "新報未讀",
+      "identifier": "Worker 識別碼",
+      "copyIdentifier": "錄 Worker 識別碼",
+      "identifierCopied": "已錄 Worker 識別碼",
+      "identifierCopyFailed": "未能錄 Worker 識別碼。",
+      "deviceLabel": "執行之裝置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待處置",
+      "status": {
+        "idle": "閒",
+        "running": "方行",
+        "done": "已畢",
+        "error": "有誤"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 方行",
@@ -21777,9 +21802,8 @@
       "scrollWorkersRight": "右觀更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "謬",
       "errorBadgeAria": "有 Worker 出謬",
-      "awaitingBadgeAria": "有 Worker 待君回覆",
+      "awaitingBadgeAria": "有 Worker 待處置",
       "executionDevice": "行於 {{device}}",
       "deviceUnreachable": "暫不得其狀",
       "unknownDevice": "他機",
@@ -23927,7 +23951,9 @@
         "offline": "離線。開啟那台電腦上的 Cindy 後可以遷移",
         "remote-control-off": "需要先在那台電腦開啟「允許同帳號裝置控制本機」",
         "control-disabled": "這台電腦已關閉對它的控制，可在「遠端連線」中重新開啟"
-      }
+      },
+      "thisComputer": "此機",
+      "refresh": "重讀"
     },
     "reading": "方讀「{{name}}」之規制…",
     "errors": {
@@ -24004,7 +24030,9 @@
       "sshDescription": "這台電腦會產生一把新的 SSH 金鑰，由「{{name}}」加到這些伺服器上（同樣需要在那台電腦上允許），再逐台測試連線。私鑰不會離開各自的電腦。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
-      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。"
+      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
+      "partialSections": "彼機有部分內容此番未能讀取（{{sections}}），下方僅列已讀者。",
+      "skillLocalTransfer": "將自「{{name}}」密傳至此機（須於彼機允之）"
     },
     "permissions": {
       "title": "確認法器權限",
@@ -24052,7 +24080,16 @@
       "SSH_HOST_NOT_FOUND": "那台電腦上已經沒有這台伺服器",
       "SSH_AUTH_FAILED": "新金鑰已加好，但伺服器拒絕了這台電腦的連線",
       "SSH_CONNECT_FAILED": "這台電腦連不上這台伺服器，它可能只在那台電腦的網路裡可達",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案",
+      "SKILL_TOO_LARGE": "技藝壓縮包逾 10 MB 之限，請手錄至此機",
+      "SKILL_NOT_FOUND": "彼機已無此技藝",
+      "SKILL_INVALID": "技藝包格式有謬，未能自納",
+      "SKILL_INVALID_NAME": "技藝名不合納法，請手錄之",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 元資料未全，請手錄之",
+      "SKILL_MISSING_SKILL_MD": "技藝包缺 SKILL.md，未能自納",
+      "SKILL_CONFLICT_USER_OWNED": "此機已有同名技藝",
+      "SKILL_TRANSFER_FAILED": "未能自彼機傳回此技藝，請手錄之",
+      "SKILL_BUSY": "此技藝方為他務所占，少頃再試"
     },
     "checklist": {
       "done": "已畢",
@@ -24131,7 +24168,17 @@
         "action": "開啟遠端連線"
       },
       "startAll_one": "依次辦理 {{count}} 項",
-      "startAll_other": "依次辦理 {{count}} 項"
+      "startAll_other": "依次辦理 {{count}} 項",
+      "local-mcp": {
+        "title": "於此機設本機 MCP「{{name}}」",
+        "detail": "本機 MCP 服務行於舊機，須於此機另行裝設並啟之",
+        "action": "往規制"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外觀",
@@ -24153,7 +24200,16 @@
       "modelCatalogOverrides": "模型參數調整",
       "modelPriceOverrides": "模型單價",
       "autoUpdate": "空閒時自動安裝更新",
-      "updateChannel": "Beta 測試管道"
+      "updateChannel": "Beta 測試管道",
+      "displayLanguage": "顯示語言",
+      "appShortcuts": "快捷鍵",
+      "screenshotTranslation": "截圖譯語",
+      "browserBackend": "瀏覽器引擎",
+      "lspMode": "LSP 程式碼解析",
+      "sharedGlobalSkills": "跨 Agent 共享全域技藝",
+      "pluginEnginePrefs": "法器引擎與模型",
+      "providerFastPolicy": "疾速模式",
+      "pluginConcurrency": "法器並行上限"
     },
     "settings": {
       "title": "遷移助理",
@@ -24184,8 +24240,21 @@
         "notice": "如果不是你自己在設定新電腦，請拒絕。",
         "more": "以及另外 {{count}} 項",
         "allow": "允許",
-        "deny": "拒絕"
+        "deny": "拒絕",
+        "skills": "本機技能（加密複製到那台電腦，這台電腦上的技能保持不變）："
       }
+    },
+    "sections": {
+      "settings": "規制",
+      "rendererPrefs": "介面偏好",
+      "plugins": "法器",
+      "skills": "技藝",
+      "mcpServers": "MCP",
+      "providers": "模型供方",
+      "builtinTools": "內建工具",
+      "access": "存取規制",
+      "hints": "連線提點",
+      "sshHosts": "SSH 伺服器"
     }
   },
   "featureIntro": {

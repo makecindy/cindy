@@ -284,6 +284,34 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     expect(route?.localHandler).toBeTypeOf('function');
   });
 
+  // #14313, unit: exercise both authenticated Pi routing branches. The native
+  // serializer tests cannot detect a path filter that skips transparent requests.
+  it.each([false, true])('fills Copilot inference headers on Pi routes (session selected=%s)', async selected => {
+    const id = 'copilot-test';
+    const upstream = 'https://api.business.githubcopilot.com';
+    setCustomProviders([buildUserProvider({ id, name: 'Copilot',
+      auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      runtimes: { pi: { baseUrl: upstream, catalogPresetId: 'github-copilot',
+        wireProtocol: 'openai-chat', models: [{ id: 'unlisted', name: 'Unlisted' }] } },
+    })]);
+    setOAuthTokenReader(() => 'fixture-token');
+    if (selected) setSessionProvider('sess-race', id);
+    const dispose = registerPiProxySession('sess-race', 'pi-secret', () => id);
+    try {
+      for (const url of ['/chat/completions', '/v1/messages', '/responses', '/v1/messages/count_tokens']) {
+        const decision = await transform({ model: 'unlisted' }, { reqId: 1, method: 'POST', url,
+          headers: { 'x-cindy-pi-session-id': 'sess-race', 'x-cindy-pi-session-token': 'pi-secret',
+            'x-cindy-pi-provider-id': id, 'editor-version': 'user-editor' } });
+        expect(decision?.upstreamOverride).toBe(upstream);
+        const headers = new Headers(decision?.headerOverride);
+        expect(headers.has('editor-version')).toBe(false);
+        expect(headers.get('copilot-integration-id')).toBe(url.endsWith('count_tokens') ? null : 'vscode-chat');
+        expect(decision?.localHandler).toBeUndefined();
+        expect(decision?.pathOverride ?? url).toBe(url);
+      }
+    } finally { dispose(); }
+  });
+
   it.each(['individual', 'business', 'enterprise'])('sends Copilot %s requests with native headers to the assigned host', async account => {
     const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'anthropic-messages')!;
     const token = `fixture-token;proxy-ep=proxy.${account}.githubcopilot.com;`;
