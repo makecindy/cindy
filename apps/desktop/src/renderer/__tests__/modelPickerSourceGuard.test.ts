@@ -51,6 +51,7 @@ describe('模型选择器的来源声明', () => {
  * 这里把「哪个文件是哪种用途」锁成清单，改用途或新增入口必须同时改这里和规格里的入口表。
  */
 const ENTRY_PURPOSES: Record<string, string[]> = {
+  'cindy-brain/GhostFormDialogHost.tsx': ['one-shot'],
   'cindy-brain/OneshotModelPinPicker.tsx': ['model-only'],
   'cindy-brain/PluginModelPickerHost.tsx': ['one-shot'],
   // 能建任务的插件存完整配置；只有快问快答的插件只选模型。

@@ -63,6 +63,7 @@
     "label": "Mention a buddy",
     "avatarHint": "Mentions this buddy at the end of the draft.",
     "allBots": "All buddies",
+    "groupBuddyTag": "Group buddy",
     "allBotsHint": "Buddies only"
   },
   "composer": {

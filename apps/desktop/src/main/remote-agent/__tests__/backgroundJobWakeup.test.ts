@@ -11,6 +11,13 @@
  *   没有退出事件时数组为空不能区分 shell 尚未退出与通知丢失。真实 Windows shell 通知 smoke 复用 `executor.test.ts`。
  * - 最小失败输入：保持 `work` 子进程运行超过原 5 秒预算，再发 exit；以及 `service`/KillShell/close 后发 exit、启动准备期间停止。
  * - tier：unit（只替换 spawn，保留实际执行器、ShellSession、临时脚本和输出读取；事件与时间可控，无外部进程启动等待）。
+ *
+ * 「仍会唤醒会话的后台命令数」上报（onBackgroundWorkChanged，2026-12-02）：
+ * - 生产入口与可观察结果：`RemoteExecutor.callTool('Bash' | 'KillShell')`、`syncBackgroundWork()`、`close()` 报出的数目，
+ *   host 据此在回合结束后显示任务仍在后台工作。
+ * - Bug／规则依据：Antigravity 插件引擎用 cindy_exec 后台跑测试、回合先结束，唤醒前界面一直显示空闲。
+ * - 现有覆盖缺口：上面只验证退出唤醒，没有「命令还在跑」的信号。
+ * - 最小失败输入：启动一条 work 命令后读上报（修复前没有任何上报）；长驻服务、KillShell、停止代次变化、关闭各一格。
  */
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -324,6 +331,7 @@ describe('RemoteExecutor background exit notifications', () => {
     epoch?: () => number;
     onExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
     onObserved?: (id: string) => void;
+    onWork?: (workingCount: number) => void;
     beforeWorktreeAccess?: () => Promise<void>;
   }) {
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -336,6 +344,7 @@ describe('RemoteExecutor background exit notifications', () => {
       ...(hooks.epoch ? { backgroundNotificationEpoch: hooks.epoch } : {}),
       ...(hooks.onExit ? { onBackgroundJobExit: hooks.onExit } : {}),
       ...(hooks.onObserved ? { onBackgroundJobObserved: hooks.onObserved } : {}),
+      ...(hooks.onWork ? { onBackgroundWorkChanged: hooks.onWork } : {}),
       ...(hooks.beforeWorktreeAccess ? { beforeWorktreeAccess: hooks.beforeWorktreeAccess } : {}),
     });
   }
@@ -421,6 +430,44 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(children).toHaveLength(4);
       children[3]!.emit('exit', 1, null);
       expect(exits.some((item) => item.event.id === closedId)).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('reports how many running background commands will still wake the session as they start, exit, are killed, are orphaned by a stop, or the executor closes', async () => {
+    const work: number[] = [];
+    let epoch = 1;
+    const executor = makeExecutor({
+      epoch: () => epoch,
+      onExit: () => undefined,
+      onWork: (count) => work.push(count),
+    });
+    const start = async (command: string) =>
+      /ID: (bash_[0-9a-f]+)/.exec(text(await executor.callTool('Bash', { command, run_in_background: true })))?.[1];
+
+    try {
+      await start('pnpm test');
+      // A long-lived service never wakes the session: not counted.
+      await start('pnpm dev');
+      expect(work).toEqual([1]);
+      const buildId = await start('pnpm build');
+      expect(work).toEqual([1, 2]);
+      // KillShell: the command will not wake the session, so it stops counting before the process exits.
+      await executor.callTool('KillShell', { shell_id: buildId });
+      expect(work).toEqual([1, 2, 1]);
+      children[2]!.emit('exit', 143, null);
+      children[0]!.emit('exit', 0, null);
+      expect(work).toEqual([1, 2, 1, 0]);
+
+      // A stop bumps the epoch: commands started before it no longer wake the session.
+      await start('pnpm test');
+      epoch += 1;
+      executor.syncBackgroundWork();
+      await start('pnpm lint');
+      expect(work).toEqual([1, 2, 1, 0, 1, 0, 1]);
+      await executor.close();
+      expect(work).toEqual([1, 2, 1, 0, 1, 0, 1, 0]);
     } finally {
       await executor.close();
     }

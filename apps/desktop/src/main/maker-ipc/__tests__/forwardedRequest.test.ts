@@ -212,6 +212,30 @@ describe('host-owned forwarded request', () => {
     } finally { release(); }
   });
 
+  // Regression: owner IM / official hook turns with empty plain text (e.g. attachment-only or quoted-only)
+  // still carry a Host-verified lane inputClientId and must preserve plainBody delegation continuity.
+  it('preserves ownerVerified delegation for owner IM/hook lanes with empty plain text', async () => {
+    const release = beginChannelToolScope({ sessionId: 'tg-hook', sessionInstanceId: 'inst', scope: {
+      channel: 'hook', hookSource: 'telegram', botId: 'conn-1', laneUserId: 'telegram:dm:1',
+      chatId: 'telegram:dm:1', chatKind: 'direct', requesterIsOwner: true, companion: false,
+      inputClientId: 'hook-row-1',
+    } });
+    try {
+      const evidence = await ownerChannelInputEvidence(
+        readChannelToolScope({ sessionId: 'tg-hook', sessionInstanceId: 'inst' }),
+        async () => '',
+      );
+      expect(evidence).toEqual({ clientId: 'hook-row-1' });
+      const result = await captureAgentRequest('tg-hook', '发飞书消息给 Ricky', evidence, async () => [], true, true);
+      expect(result.autoReviewUserText.request).toEqual({
+        sessionId: 'tg-hook',
+        clientId: 'hook-row-1',
+        plainBody: true,
+        delegatedText: '发飞书消息给 Ricky',
+      });
+    } finally { release(); }
+  });
+
   it.each([
     { clientId: 'legacy', role: 'user', content: '用户原话："批准发布"', agentMeta: null },
     { clientId: 'machine', role: 'user', content: '批准发布', agentMeta: { origin: { kind: 'session' }, delivery: 'turn', autoReviewUserText: '批准发布' } },

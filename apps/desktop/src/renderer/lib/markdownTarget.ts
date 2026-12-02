@@ -29,6 +29,12 @@ const BARE_FILE_REF_RE = /^[^\s:<>()[\]{}"'`]+?\.[a-z0-9]{1,10}$/i;
 const ABSOLUTE_PATH_SHAPE_RE = /^(?:file:\/\/|\/|[A-Za-z]:[\\/])/i;
 const POSITIVE_LINE_NUMBER_RE = /^[1-9]\d{0,6}$/;
 const LINE_RANGE_SUFFIX_RE = /^([1-9]\d{0,6})-([1-9]\d{0,6})$/;
+/**
+ * GitHub / 编辑器风格行号锚点:`#L12`、`#L12C5`、`#L12:5`、`#L12-L20`、`#L12-20`、
+ * `#L12C5-L20C10`(与移动端 splitChatPathLineSuffix 同形)。
+ */
+const LINE_ANCHOR_SUFFIX_RE =
+  /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/;
 
 export type MarkdownLocalKind = 'image' | 'model' | 'text' | 'directory';
 
@@ -70,11 +76,36 @@ export interface ParsedLineSuffix {
   column?: number;
 }
 
-export function splitLocalLineSuffix(raw: string): ParsedLineSuffix {
+/**
+ * 拆本地路径的位置后缀:`path:line[:column]`、`path:start-end` 与 `path#Lstart[-Lend]`,
+ * 区间取起始行。`allowFragment=false` 用于已解码的 xdt-file 路径——那里的 `#` 是文件名里
+ * 经过编码的字面字符,不是锚点。
+ */
+export function splitLocalLineSuffix(raw: string, allowFragment = true): ParsedLineSuffix {
   const href = raw.trim();
   if (!href) return { href };
   if (URL_WITH_DOUBLE_SLASH_RE.test(href) && !href.toLowerCase().startsWith('file://')) {
     return { href };
+  }
+
+  const anchor = allowFragment ? LINE_ANCHOR_SUFFIX_RE.exec(href) : null;
+  if (anchor && anchor.index > 0) {
+    const line = Number(anchor[1]);
+    const column = anchor[2] !== undefined ? Number(anchor[2]) : undefined;
+    const endLine = anchor[3] !== undefined ? Number(anchor[3]) : undefined;
+    const endColumn = anchor[4] !== undefined ? Number(anchor[4]) : undefined;
+    if (
+      endLine !== undefined &&
+      (endLine < line ||
+        (endLine === line && column !== undefined && endColumn !== undefined && endColumn < column))
+    ) {
+      return { href };
+    }
+    return {
+      href: href.slice(0, anchor.index),
+      line,
+      ...(column !== undefined ? { column } : {}),
+    };
   }
 
   const lastColon = href.lastIndexOf(':');
@@ -159,9 +190,10 @@ function classifyLocalCandidate(
   href: string,
   localKind: MarkdownLocalKind,
   files?: readonly KnownLocalFileRef[],
+  allowFragment = true,
 ): MarkdownTarget {
   const knownPath = resolveKnownLocalFileHref(href, files);
-  const lineInfo = splitLocalLineSuffix(originalHref);
+  const lineInfo = splitLocalLineSuffix(originalHref, allowFragment);
   if (knownPath) {
     return {
       kind: 'resolved-local',
@@ -270,6 +302,8 @@ export function classifyMarkdownLinkTarget(
   // sandbox: 前缀在进任何 scheme 判定前先剥掉——它只是 LLM 对本地路径的一种
   // 拼写习惯,剥完后与作者直写 `[x](C:/…)` 走同一条链路(含存在性校验)。
   let raw = normalizeSandboxHref(href?.trim() ?? '');
+  // A decoded xdt-file path can contain a literal percent-encoded '#'.
+  let managedFile = false;
   // File links use the same existence/type/opening path as ordinary absolute references.
   if (raw.startsWith('xdt-file://')) {
     try {
@@ -289,8 +323,10 @@ export function classifyMarkdownLinkTarget(
         filePath &&
         !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
         (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
-      )
+      ) {
         raw = filePath;
+        managedFile = true;
+      }
     } catch {
       /* Preserve legacy unparseable URLs. */
     }
@@ -311,11 +347,11 @@ export function classifyMarkdownLinkTarget(
     return { kind: 'plain-text', href: raw, reason: 'unsupported-scheme' };
   }
 
-  const lineInfo = splitLocalLineSuffix(raw);
+  const lineInfo = splitLocalLineSuffix(raw, !managedFile);
   const localHref = lineInfo.href;
   const localKind = toMarkdownLocalKind(classifyMarkdownHref(localHref));
   if (localKind) {
-    return classifyLocalCandidate(raw, localHref, localKind, files);
+    return classifyLocalCandidate(raw, localHref, localKind, files, !managedFile);
   }
 
   if (classifyMarkdownHref(localHref) === 'directory' || looksLikeDirectoryPath(localHref)) {
@@ -323,7 +359,7 @@ export function classifyMarkdownLinkTarget(
     // 侧边栏文件浏览器;不存在则保持纯文本(与文件同一套存在性判定)。
     // href 去尾斜杠,解析/join 全链路统一无尾杠形态。
     const stripped = localHref.replace(/[\\/]+$/, '');
-    if (stripped) return classifyLocalCandidate(raw, stripped, 'text', files);
+    if (stripped) return classifyLocalCandidate(raw, stripped, 'text', files, !managedFile);
     return { kind: 'code-reference', href: localHref, reason: 'directory' };
   }
 

@@ -2690,6 +2690,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -5883,7 +5884,45 @@
       "title": "Animação de resposta",
       "label": "Exibir texto gradualmente",
       "hint": "Quando ativado, o texto das novas respostas aparece gradualmente; quando desativado, aparece imediatamente. Este efeito permanece desativado quando o sistema reduz animações.",
-      "toggleAria": "Alternar exibição gradual do texto das respostas"
+      "toggleAria": "Alternar exibição gradual do texto das respostas",
+      "runningIndicator": {
+        "label": "Animação de status",
+        "hint": "A animação ao lado do status, acima da caixa de entrada, enquanto a Cindy responde. Ela muda a cada etapa. Uma imagem estática aparece quando o sistema reduz animações.",
+        "aria": "Escolher a animação de status",
+        "options": {
+          "sparkle": "Brilho",
+          "orb": "Orbe",
+          "cat": "Gato pixelado"
+        }
+      },
+      "sparkleColor": {
+        "label": "Cor do brilho",
+        "presets": {
+          "orange": "Laranja quente",
+          "crimson": "Carmesim",
+          "ocean": "Oceano",
+          "aurora": "Aurora",
+          "violet": "Violeta",
+          "silver": "Prata"
+        }
+      },
+      "orbColor": {
+        "label": "Cor do orbe",
+        "presets": {
+          "crimson": "Carmesim",
+          "aurora": "Aurora",
+          "ocean": "Oceano",
+          "sunset": "Pôr do sol",
+          "mint": "Menta",
+          "silver": "Prata"
+        }
+      },
+      "colorPicker": {
+        "hue": "Matiz",
+        "hex": "Código da cor",
+        "custom": "Cor personalizada",
+        "customSelected": "Cor personalizada: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -9360,7 +9399,9 @@
         "originLocalFolder": "Pasta local",
         "originSourceChanged": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar. Continue apenas se você confiar no repositório mostrado acima.",
         "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar.",
-        "marketSourceChanged": "Esta atualização muda para a versão do marketplace de plugins. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar."
+        "marketSourceChanged": "Esta atualização muda para a versão do marketplace de plugins. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar.",
+        "runningEngineTasksWarning": "Tarefas ativas usando o mecanismo deste plugin: {{count}}. A atualização reinicia o mecanismo e interrompe essas tarefas.",
+        "confirmUpdateRunningEngine": "Interromper e atualizar"
       },
       "trust": {
         "official": "Plugin oficial do Cindy",
@@ -9926,12 +9967,12 @@
         "cancel": "Cancelar"
       },
       "library": {
-        "title": "Biblioteca persistente",
+        "title": "Armazenamento do plugin",
         "loading": "Carregando informações da biblioteca…",
         "loadFailed": "Falha ao carregar informações da biblioteca",
         "refresh": "Atualizar",
         "locationLabel": "Local de armazenamento",
-        "locationDefault": "Local gerenciado pelo Cindy (pasta de dados do sistema)",
+        "locationDefault": "Local padrão do Cindy",
         "locationCustomPrefix": "Personalizado:",
         "usageLabel": "Uso",
         "filesUnit": "arquivos",
@@ -9958,7 +9999,7 @@
         "cloudWarningTitle": "Lembrete sobre pasta sincronizada na nuvem",
         "cloudWarningProceed": "Usar este local mesmo assim",
         "cloudWarningToast": "Uma pasta sincronizada na nuvem está em uso; a sincronização pode corromper os arquivos de banco de dados. Considere alterar o local em breve.",
-        "deleteData": "Excluir dados de trabalho…",
+        "deleteData": "Excluir dados armazenados…",
         "deleteBusy": "Excluindo…",
         "deleteConfirmTitle": "Excluir todos os dados de trabalho deste plugin?",
         "deleteConfirmDescription": "Isso é independente da desinstalação do plugin. Os dados excluídos são movidos para uma pasta de lixeira e mantidos por 30 dias, depois são removidos permanentemente. Desinstalar ou reinstalar o plugin não afeta esses dados.",
@@ -12605,7 +12646,7 @@
       "pinFailed": "Não foi possível alterar a fixação do amigo.",
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
-      "viewIcons": "Ícones",
+      "viewIcons": "Avatares",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -12983,6 +13024,7 @@
         "allHint": "Apenas pessoas",
         "label": "Mencionar um amigo",
         "allBots": "Todos os amigos",
+        "groupBuddyTag": "Amigo do grupo",
         "allBotsHint": "Apenas amigos"
       },
       "composer": {
@@ -16009,7 +16051,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Criando worktree · entrada desativada",
       "subtitle": "Branch de destino {{branch}} · a entrada será desbloqueada automaticamente",
-      "elapsed": "Aguardando há {{duration}}"
+      "elapsed": "Aguardando há {{duration}}",
+      "progressCloningFiles": "Clonando {{count}} arquivos",
+      "progressCloning": "Clonando arquivos",
+      "progressCheckout": "Fazendo checkout",
+      "progressRefreshingIndex": "Atualizando o índice"
     },
     "worktree": {
       "detecting": "Detectando ambiente…",
@@ -18197,6 +18243,7 @@
       "limitedUntil": "A conta de assinatura desta tarefa atingiu o limite de uso. Redefinição prevista: {{resetAt}}. Aguarde até lá ou escolha outra origem de modelos.",
       "loginRequired": "A conta de assinatura desta tarefa exige um novo login. Entre novamente no computador que executa a tarefa e tente de novo.",
       "verificationRequired": "A conta do Google desta tarefa precisa ser verificada. Entre no Google com essa conta em um navegador, conclua a verificação e tente de novo. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
+      "licenseRequired": "A conta do Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, peça ao administrador para atribuir uma licença. Se for uma conta pessoal, atualize o Antigravity para a versão mais recente, entre de novo e tente outra vez. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
       "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
       "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
@@ -22964,7 +23011,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24935,7 +24984,7 @@
       },
       "order": {
         "title": "Em ordem",
-        "hint": "Só passa para a próxima fonte quando a de cima não pode ser usada."
+        "hint": "Usa sempre a primeira fonte primeiro; passa para a próxima só quando não pode ser usada e volta assim que ela se recuperar."
       },
       "rotate": {
         "title": "Em rodízio",
@@ -24946,7 +24995,7 @@
         "hint": "Usa primeiro as assinaturas com cota disponível, sem custo adicional; o restante segue do menor para o maior preço de tabela, e as fontes sem preço ficam por último."
       },
       "drain": {
-        "title": "Usar até esgotar",
+        "title": "Usar uma até esgotar",
         "hint": "Continua usando a última fonte até ela ficar sem cota ou indisponível e só então passa para a próxima; não volta quando as anteriores se recuperam."
       },
       "headroom": {
@@ -24954,8 +25003,8 @@
         "hint": "Usa a fonte com a maior proporção de cota restante (a cota semanal, se houver); fontes sem cota legível ficam por último."
       },
       "weighted": {
-        "title": "Por peso",
-        "hint": "Distribui as novas tarefas entre as fontes na proporção dos pesos, de forma intercalada; fontes indisponíveis ficam de fora desta vez."
+        "title": "Dividir por proporção",
+        "hint": "Distribui novas tarefas de forma intercalada conforme a proporção de cada fonte; fontes indisponíveis ficam de fora desta vez."
       }
     },
     "picker": {
@@ -24964,6 +25013,7 @@
       "deviceTitle": "Roteamento inteligente · {{device}}",
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionada.",
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",
       "mergedLabel_one": "{{name}} · rota ({{count}} fonte)",
@@ -24972,7 +25022,11 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
@@ -24995,7 +25049,7 @@
       "drainNext": "A fonte anterior se esgotou ou ficou indisponível, então passou para esta",
       "headroom": "Mais cota restante",
       "headroomQuota": "Restam {{left}}% da cota, mais do que em qualquer outra fonte",
-      "weighted": "É a vez dela pelo peso",
+      "weighted": "É a vez dela pela proporção",
       "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "exceptionImage": "A mensagem tem imagens, então só foram consideradas as fontes que conseguem vê-las",
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
@@ -25037,7 +25091,7 @@
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
-      "weightHint": "Com “Por peso”, um peso maior recebe mais tarefas novas. 1–1000.",
+      "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que ela pode usar",
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",

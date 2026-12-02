@@ -22,8 +22,8 @@ const failedTask = (): NewSessionCreationTask => ({
 type Props = Parameters<typeof useFailedCreationReturnToEdit>[0];
 type Recovery = Parameters<typeof returnNewSessionToEdit>[0];
 function Screen(props: Props) {
-  useFailedCreationReturnToEdit(props);
-  return <span>Chat</span>;
+  const edit = useFailedCreationReturnToEdit(props);
+  return <span onClick={edit}>Chat</span>;
 }
 let root: Root;
 let container: HTMLDivElement;
@@ -191,4 +191,15 @@ it.each(['save-fails', 'leaves'])('does not navigate after composer handoff %s',
   await act(async () => finishSave());
   expect(props.onReady).not.toHaveBeenCalled();
   expect(props.onError).toHaveBeenCalledTimes(outcome === 'save-fails' ? 1 : 0);
+});
+
+// P1-3: a failed upload stays visible after reconnect; only the edit tap hands back the draft.
+it('keeps an attachment failure in the conversation until the user edits', async () => {
+  props.task = { ...failedTask(), enteredWithAttachments: true };
+  await render();
+  props.connectionEpoch++;
+  await render();
+  expect(state.recover).not.toHaveBeenCalled();
+  act(() => container.querySelector('span')!.click());
+  expect(state.recover).toHaveBeenCalledTimes(1);
 });

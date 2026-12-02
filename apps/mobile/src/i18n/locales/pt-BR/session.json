@@ -325,6 +325,7 @@
     "nextAgentSwitch": "A próxima muda para {{agent}} · {{model}}",
     "nextModelSelection": "Próxima · {{model}}",
     "createFailedTitle": "Falha ao criar sessão",
+    "fileUploadFailed": "Não foi possível enviar “{{name}}”. {{reason}}",
     "createFailedDefault": "Falha ao criar sessão.",
     "createFailedNotice": "Falha ao criar sessão: {{message}}",
     "backToEdit": "Voltar à edição",
@@ -403,7 +404,6 @@
     "forkConfirm": "Iniciar nova sessão",
     "forkCancel": "Cancelar",
     "modelSwitchPreparation": {
-      "pending": "Próxima mensagem",
       "preparing": "Preparando…",
       "failed": "Falha ao mudar",
       "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."

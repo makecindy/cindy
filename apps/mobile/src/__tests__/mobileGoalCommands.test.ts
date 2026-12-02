@@ -14,7 +14,7 @@ import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposer
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { deviceDisplayName } from '@/device-link/deviceName';
+import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
   applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, resolveHostModelGroup,
 } from '@/session/hostModelGroups';
@@ -56,7 +56,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
   const noop = vi.fn();
   const draft = { agentKind: 'pi', model: 'test-model', providerId: 'test-provider', workspaceKind: 'dialogue', workingDir: '', firstMessage: text, agentDeviceId: 'agent-device' };
   const bindings = {
-    deviceDisplayName,
+    deviceDisplayName, knownMobileDeviceName,
     parseGoalCommand, parseMobileDesktopCommand,
     firstMessageRef: { current: text }, slashCommands: [], pendingGoalSkillRef: { current: null as string | null },
     creatingRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
@@ -67,6 +67,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     draft, remoteAgentPick: {}, deviceProvidersRef: { current: { ready: false } },
     prepareWorktreeCreateIntent: () => ({ applicable: false, enabled: false }), isWorktreeCreateIntentCurrent: () => true,
     setCreating: noop, setGoalBusy: noop, auth: { user: { id: 'test-user' } },
+    setComposerVoiceHoldArmed: noop, firstMessageInputRef: { current: { blur: vi.fn() } }, Keyboard: { dismiss: vi.fn() },
     getMobileAuthOwner, isMobileAuthOwnerCurrent, captureNewSessionOwner,
     agentAuthVerdict: 'ready', applyRemoteAgentPick: (value: unknown) => value,
     // Built-in drafts only: no plugin engine picked.
@@ -82,8 +83,10 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     setAttachments: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
     // Model groups (model-groups.md §6.3): none selected unless a test picks one.
+    modelGroupDraftEffort: null,
     activeHostModelGroup: null as { id: string; name: string } | null,
     activeAttachedSourceRouteId: null as string | null,
+    sourcePinned: false,
     hostModelGroupsPayload: null,
     implicitMobileSourceRouteSelection,
     basePillModelSummary: 'test-model',
@@ -113,6 +116,7 @@ function existingHarness(args = 'target') {
     // Native editors have a mounted handle without the optional WebView flush.
     composerInputRef: { current: { blur: vi.fn() } },
     setComposerVoiceHoldArmed: vi.fn(),
+    Keyboard: { dismiss: vi.fn() },
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
     composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
@@ -313,6 +317,22 @@ describe('existing task /goal send boundary', () => {
     expect(stored).toEqual(draft);
   });
 
+  it('does not dismiss the keyboard again when the outbox write completes', async () => {
+    const harness = existingHarness();
+    const draft = textComposerDocument('outbox message');
+    harness.bindings.composerDocumentRef.current = draft;
+    harness.bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => {
+      expect(harness.bindings.Keyboard.dismiss).toHaveBeenCalledOnce();
+    });
+
+    await harness.run();
+
+    expect(harness.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
+    expect(harness.bindings.applyComposerDocument).toHaveBeenCalledWith(emptyComposerDocument());
+    expect(harness.bindings.composerInputRef.current.blur).toHaveBeenCalledOnce();
+    expect(harness.bindings.Keyboard.dismiss).toHaveBeenCalledOnce();
+  });
+
   // PR #13772 Greptile P1, unit: a slow remote rebalance-decision RPC (auto or post-confirm)
   // must not hold the navigation guard open; leaving while waiting cancels the send safely.
   it('releases the navigation guard before remote rebalance RPCs and cancels the send if the user leaves', async () => {
@@ -480,6 +500,8 @@ describe('existing task /goal send boundary', () => {
     if (scenario === 'attachments') h.bindings.attachmentsRef.current = [{}];
     if (scenario === 'busy') h.bindings.goalBusy = true;
     await h.run();
+    const goalDismissCount = scenario === 'attachments' || scenario === 'busy' ? 0 : 1;
+    expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount);
     expect(h.bindings.beginOutboxBackgroundSend).not.toHaveBeenCalled();
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.bindings.sending).toBe(false);
@@ -494,8 +516,9 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
     }));
-    expect(h.bindings.composerInputRef.current.blur).toHaveBeenCalledOnce();
-    expect(h.bindings.setComposerVoiceHoldArmed).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.bindings.composerInputRef.current.blur).toHaveBeenCalledTimes(goalDismissCount + 1);
+    expect(h.bindings.setComposerVoiceHoldArmed).toHaveBeenCalledTimes(goalDismissCount + 1);
+    expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.bindings.sending).toBe(false);
     expect(h.release).toHaveBeenCalledTimes(2);
