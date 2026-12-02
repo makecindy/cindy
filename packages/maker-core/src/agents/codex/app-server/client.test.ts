@@ -264,7 +264,7 @@ describe('AppServerClient response timing', () => {
     const sample = {
       threadId: 't', turnId: 'u', responseId: 'resp_1', sampledTokensTotal: 51, samplingMs: 894,
     };
-    expect(onResponseTiming.mock.calls).toEqual([[sample], [sample], [sample]]);
+    expect(onResponseTiming.mock.calls).toEqual([[sample], [sample]]);
   });
 });
 

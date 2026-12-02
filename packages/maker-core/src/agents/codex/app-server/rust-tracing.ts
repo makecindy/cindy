@@ -16,7 +16,7 @@ export type RustTracingEvent = {
   target: string;
   message: string;
 } & (
-  { format: 'text'; fields: Record<string, string | null> } |
+  { format: 'text'; fields: Record<string, string | null>; hasSpan: boolean } |
   { format: 'json'; fields: Record<string, unknown> }
 );
 
@@ -80,5 +80,11 @@ export function parseRustTracingEvent(plain: string): RustTracingEvent | undefin
   const spans = TEXT_SPANS_RE.exec(body);
   const event = (spans && TEXT_EVENT_RE.exec(body.slice(spans[0].length))) || TEXT_EVENT_RE.exec(body);
   if (!event) return undefined;
-  return { format: 'text', level: header[1] as TracingLevel, target: event[1]!, ...parseTextFields(event[2]!) };
+  return {
+    format: 'text',
+    level: header[1] as TracingLevel,
+    target: event[1]!,
+    hasSpan: Boolean(spans),
+    ...parseTextFields(event[2]!),
+  };
 }

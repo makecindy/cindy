@@ -58,6 +58,7 @@ export function parseCodexResponseTiming(input: string | RustTracingEvent): Code
   // The pre-connection warm-up request samples nothing and is not a model response.
   const warmup = event.fields.warmup;
   if (warmup !== undefined && warmup !== (event.format === 'json' ? false : 'false')) return undefined;
+  if (event.format === 'text' && (event.hasSpan || event.fields.session_id !== undefined)) return undefined;
   if (event.format === 'text' &&
       !['thread_id', 'turn_id', 'payload'].every((name) => event.fields[name]?.startsWith('"'))) return undefined;
   const threadId = readRustTracingField(event, 'thread_id');
