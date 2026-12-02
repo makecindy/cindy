@@ -462,6 +462,17 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    dispose 未确认 runner 退出必须失败；Host 观察到的退出要能通过控制协议通知前台等待，不能只靠 status.json。
    Windows 上 SIGTERM 不得带 taskkill /F；前台若已读到终态必须先返回，不得被 Host 退出通知盖成失败。
 
+12. **包投影与设置页真值(2026-12-02)**:`/` 与 Pi 会话启动读上一次巡检落盘的 **advisory 投影**
+    (`PiPackageState.inspectionProjection`:resources / promptCommands / packageCount / 持久身份),
+    不阻塞在包巡检上;投影身份来自三个 change token 的字节(不含进程内 generation),身份变化时
+    只等一次**不含指纹**的刷新,绝不拿旧资源启动会话。设置页(`listPiPackages`)相反:每次打开
+    强制全新巡检(绕过 30 秒检查缓存),同步等待指纹;全批上限与指纹总预算对齐,超限包以
+    `inspection-limit` 警告留在列表里,不静默消失。内容指纹只服务审批与快照,遍历必须保持
+    「≤`PI_PACKAGE_FINGERPRINT_CONCURRENCY` 个 in-flight open、≤`PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES`
+    在途字节、按 DFS 序号提交」;父目录证明在枚举时与目录收尾各一次,每个打开的文件由
+    `openCanonicalRegularFile` 以 open + fstat + 回路径 lstat 绑定到枚举 stat。由
+    `pi-package-store-security.test.ts` 的投影/身份/指纹用例守。
+
 ### 4.1 包变更与执行终态
 
 - 工具或原生包命令的回执写入队列、`extension_ui_response` 发出，只表示发送，不能据此
