@@ -89,9 +89,10 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
   readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null): void }) => {
     const id = dir ? path.basename(dir) : 'default';
-    const usage = h.usage.get(id) ?? null;
-    options?.onProbeResult?.(usage);
-    return usage ?? h.usageFallback.get(id) ?? null;
+    const usage = h.usage.get(id);
+    const fallback = h.usageFallback.get(id);
+    if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null);
+    return usage ?? fallback ?? null;
   },
   invalidatePluginHarnessUsage: h.invalidateUsage,
   loginPluginHarnessAccount: h.login,
@@ -833,7 +834,7 @@ describe('plugin engine account pool', () => {
       },
     };
     resetPluginEngineAccountsRuntimeForTests();
-    h.usage.set(A, {
+    const recoveredUsage = {
       updatedAt: now + 1_000,
       windows: [
         { label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
@@ -841,13 +842,26 @@ describe('plugin engine account pool', () => {
         // Low headroom (< 5%) on Claude must NOT clear the Claude cooldown.
         { label: 'Claude · weekly', remainingPercent: 2, resetsAt: now + 86_400_000, models: ['claude-opus-5-5'] },
       ],
-    });
+    };
     h.usage.set(B, {
       updatedAt: now + 1_000,
       windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] }],
     });
 
-    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    const olderUsage = { ...recoveredUsage, updatedAt: now - 5_000 };
+    h.usageFallback.set(A, olderUsage);
+    for (const probe of [undefined, null, olderUsage]) {
+      if (probe !== undefined) h.usage.set(A, probe);
+      const view = await readPluginEnginePoolView(PROVIDER, undefined, true);
+      expect(view.accounts.find(account => account.id === A)?.usage?.plugin).toEqual(olderUsage);
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: A, usable: false }),
+      ]));
+      expect(h.clearCooling).not.toHaveBeenCalled();
+    }
+
+    h.usage.set(A, recoveredUsage);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
     expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
     // Account-wide cooldown on B (auth/overload) is never cleared by usage.
     expect(h.clearCooling).not.toHaveBeenCalledWith(ENGINE, B, expect.anything());

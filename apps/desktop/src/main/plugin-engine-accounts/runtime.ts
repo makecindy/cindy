@@ -132,6 +132,7 @@ interface RuntimeState {
   /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
   weightCounters: Map<string, Map<string, number>>;
   cooling: Map<string, Record<string, number>>;
+  coolingLoadedAt: number;
   /** When each in-session cooling scope was recorded, so stale cached usage cannot clear a newer limit. */
   coolingRecordedAt: Map<string, Record<string, number>>;
   logins: Map<string, LoginState>;
@@ -154,6 +155,7 @@ function currentRuntime(): RuntimeState {
       lastPicked: new Map(),
       weightCounters: new Map(),
       cooling: new Map(),
+      coolingLoadedAt: Date.now(),
       coolingRecordedAt: new Map(),
       logins: new Map(),
     };
@@ -450,7 +452,7 @@ async function readUsage(
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: readAt });
     if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
-    if (usage?.windows?.length) reconcileCoolingWithUsage(state, ref.engineKey, accountId, usage, readAt);
+    if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
   })();
   state.usageFlights.set(key, read);
@@ -516,8 +518,8 @@ function reconcileCoolingWithUsage(
   const cleared: string[] = [];
   for (const [scope] of entries) {
     if (!scope) continue;
-    const recordedAt = recorded?.[scope];
-    if (recordedAt !== undefined && usage.updatedAt <= recordedAt) continue;
+    const recordedAt = recorded?.[scope] ?? state.coolingLoadedAt;
+    if (usage.updatedAt <= recordedAt) continue;
     let matching: typeof liveWindows;
     if (scope.startsWith('model:')) {
       const modelId = scope.slice('model:'.length);
