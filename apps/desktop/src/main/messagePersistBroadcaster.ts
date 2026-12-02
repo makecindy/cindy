@@ -3784,7 +3784,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!message) return null;
     const occurredAt = Date.now();
     return {
-      content: buildTurnErrorContent(sessionId, data, message),
+      // 补落的是失败那一轮的错误行，没有后台轮次的信息，按前台处理。
+      content: buildTurnErrorContent(sessionId, data, message, 'turn'),
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       turnStartedAt:
