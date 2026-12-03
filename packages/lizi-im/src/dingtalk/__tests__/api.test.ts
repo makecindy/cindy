@@ -194,6 +194,81 @@ describe("DingTalkApiClient", () => {
     await sending;
   });
 
+  it("cancels a pending signed-URL setup when inbound downloads stop", async () => {
+    let setupSignal: AbortSignal | undefined;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === "https://api.dingtalk.com/v1.0/oauth2/accessToken") {
+        return jsonResponse({ accessToken: "token", expireIn: 7200 });
+      }
+      if (url === "https://api.dingtalk.com/v1.0/robot/messageFiles/download") {
+        setupSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    // 立刻挂上处理: 否则拒绝发生在断言挂载之前, Node 会报未处理拒绝。
+    const downloading = api.downloadFile("download-code").then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await vi.waitFor(() => expect(setupSignal).toBeDefined());
+
+    api.abortActiveMediaRequests();
+
+    expect(await downloading).toBeInstanceOf(Error);
+    expect(setupSignal?.aborted).toBe(true);
+  });
+
+  it("keeps the signed-URL setup deadline and abort handle alive through the body read", async () => {
+    vi.useFakeTimers();
+    try {
+      let setupSignal: AbortSignal | undefined;
+      const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url === "https://api.dingtalk.com/v1.0/oauth2/accessToken") {
+          return jsonResponse({ accessToken: "token", expireIn: 7200 });
+        }
+        if (url === "https://api.dingtalk.com/v1.0/robot/messageFiles/download") {
+          setupSignal = init?.signal ?? undefined;
+          // 头部到了、body 一直不来: 定时器与 controller 必须还挂着。
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              init?.signal?.addEventListener(
+                "abort",
+                () => controller.close(),
+                { once: true },
+              );
+            },
+            cancel() {},
+          });
+          return new Response(body);
+        }
+        throw new Error(`unexpected URL: ${url}`);
+      });
+      const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+      const downloading = api.downloadFile("download-code").then(
+        () => null,
+        (err: unknown) => err,
+      );
+      await vi.waitFor(() => expect(setupSignal).toBeDefined());
+
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(setupSignal?.aborted).toBe(true);
+      expect(await downloading).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects media download URLs outside the expected service domains", async () => {
     const fetcher = vi
       .fn<typeof fetch>()

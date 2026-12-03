@@ -163,6 +163,9 @@ export class DingTalkApiClient {
       DOWNLOAD_URL,
       { downloadCode, robotCode: this.appKey },
       token,
+      // 取签名下载地址是入站下载的一环：账号换代时要能立刻中止，
+      // 且 body 读也必须有截止时间（见 fetchGuarded）。
+      { mediaScoped: true },
     );
     const downloadUrl = stringField(response, "downloadUrl");
     if (!downloadUrl)
@@ -204,6 +207,9 @@ export class DingTalkApiClient {
       DOWNLOAD_URL,
       { downloadCode, robotCode: this.appKey },
       token,
+      // 取签名下载地址是入站下载的一环：账号换代时要能立刻中止，
+      // 且 body 读也必须有截止时间（见 fetchGuarded）。
+      { mediaScoped: true },
     );
     const downloadUrl = stringField(response, "downloadUrl");
     if (!downloadUrl)
@@ -401,17 +407,32 @@ export class DingTalkApiClient {
     url: string,
     body: Record<string, unknown>,
     accessToken?: string,
+    opts?: { mediaScoped?: boolean },
   ): Promise<unknown> {
-    const res = await this.fetchWithTimeout(url, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        "Content-Type": "application/json",
-        ...(accessToken ? { "x-acs-dingtalk-access-token": accessToken } : {}),
+    const { res, release, signal } = await this.fetchGuarded(
+      url,
+      {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "Content-Type": "application/json",
+          ...(accessToken ? { "x-acs-dingtalk-access-token": accessToken } : {}),
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
-    const payload = (await res.json().catch(() => null)) as unknown;
+      { mediaScoped: opts?.mediaScoped === true },
+    );
+    let payload: unknown = null;
+    try {
+      payload = (await res.json().catch((err: unknown) => {
+        // 被账号边界中止时 body 读会失败：这不是「响应不是 JSON」，
+        // 要把中止原样抛出去，调用方才知道是换代而不是响应异常。
+        if (signal.aborted) throw err;
+        return null;
+      })) as unknown;
+    } finally {
+      release();
+    }
     if (!res.ok)
       throw new Error(`dingtalk API request failed: HTTP ${res.status}`);
     if (isRecord(payload)) {
@@ -433,15 +454,41 @@ export class DingTalkApiClient {
     input: Parameters<DingTalkFetch>[0],
     init: Parameters<DingTalkFetch>[1],
   ): Promise<Response> {
+    const { res, release } = await this.fetchGuarded(input, init);
+    release();
+    return res;
+  }
+
+  /**
+   * 带信号与截止时间的请求。
+   *
+   * `mediaScoped` 的 controller 额外登记进 activeMediaRequests：账号边界中止入站
+   * 下载时，这类请求也必须能立刻停（否则换号要等满整段超时）。
+   *
+   * `release` 交给调用方在读完 body 之后再调用 —— 在此之前 controller 与定时器都
+   * 留着：头部到达就撤掉定时器的话，body 卡住时既没有截止时间也无法再中止。
+   */
+  private async fetchGuarded(
+    input: Parameters<DingTalkFetch>[0],
+    init: Parameters<DingTalkFetch>[1],
+    opts?: { mediaScoped?: boolean },
+  ): Promise<{ res: Response; release: () => void; signal: AbortSignal }> {
     if (this.closed) throw new Error("dingtalk API client is closed");
     const controller = new AbortController();
     this.activeRequests.add(controller);
+    if (opts?.mediaScoped) this.activeMediaRequests.add(controller);
     const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
-    try {
-      return await this.fetcher(input, { ...init, signal: controller.signal });
-    } finally {
+    const release = (): void => {
       clearTimeout(timer);
       this.activeRequests.delete(controller);
+      this.activeMediaRequests.delete(controller);
+    };
+    try {
+      const res = await this.fetcher(input, { ...init, signal: controller.signal });
+      return { res, release, signal: controller.signal };
+    } catch (err) {
+      release();
+      throw err;
     }
   }
 }
