@@ -172,4 +172,14 @@ describe('Claude Extra Usage / 100% plan exhaustion', () => {
     expect(recovered.usingOverage).toBeUndefined();
     expect(claudeAccountUsageLimit(recovered, 'claude-opus', now + 4000)?.limited).toBe(false);
   });
+
+  it('does not carry an expired overage signal into a replacement SDK window', () => {
+    const overage = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', status: 'allowed', isUsingOverage: true,
+    }, now + 1000)!);
+    const recovered = merge(overage, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', utilization: 0.1, resetsAt: reset + 18_000,
+    }, reset * 1000)!);
+    expect(claudeAccountUsageLimit(recovered, 'claude-sonnet', reset * 1000)?.limited).toBe(false);
+  });
 });

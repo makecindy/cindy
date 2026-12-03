@@ -552,11 +552,14 @@ describe('durable direct task routing', () => {
   // Unit, direct-execution §7: real installed O service must fence both the
   // startup's generation and M's account probe. Existing coverage only moved
   // to another physical executor and never raced the probe with reauthorization.
-  it.each(['available', 'no-account', 'replaced', 'revoked'] as const)(
+  it.each(['available', 'removed', 'unconfirmed-removal', 'no-account', 'replaced', 'revoked'] as const)(
     'permits one same-M account handoff only from current executor evidence: %s', async mode => {
       await installDirectHost();
       const first = await allocate('account-recovery');
-      state.accountView = { providerId: 'openai', state: 'bound', account: {
+      state.accountView = mode === 'removed' || mode === 'unconfirmed-removal'
+        ? { providerId: 'openai', state: 'unavailable', routeProviderId: 'openai',
+          ...(mode === 'removed' ? { replacementProviderId: 'openai' } : {}) }
+        : { providerId: 'openai', state: 'bound', account: {
         isDefault: false, number: 2, status: 'limited', paused: false,
         blocked: true, switchAvailable: mode !== 'no-account',
       } };
@@ -581,7 +584,7 @@ describe('durable direct task routing', () => {
       } else {
         expect(result.token).toBeTruthy();
         expect(state.switchToken).toHaveBeenCalledWith(guestPeer, 'account-recovery',
-          expect.any(Set), ...(mode === 'available' ? [true] : []));
+          expect.any(Set), ...(mode === 'available' || mode === 'removed' ? [true] : []));
         expect(await locate('account-recovery')).toEqual({ deviceId: 'one' });
       }
     },

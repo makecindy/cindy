@@ -11046,10 +11046,19 @@ describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switchin
         await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
         expect(nativeSend).toHaveBeenCalledTimes(1);
         expect(await canSwitchHostedSubscriptionAccount('anthropic', sessionId, 'claude-sonnet-4-6')).toBe(true);
+        const accountView = () => readSubscriptionSessionAccount('anthropic', {
+          sessionId, model: 'claude-sonnet-4-6', routeProviderId: 'anthropic',
+        }, { remote: true, ownComputer: true });
+        if (action === 'removed') {
+          await expect(accountView()).resolves.toMatchObject({
+            state: 'unavailable', routeProviderId: 'anthropic', replacementProviderId: 'anthropic',
+          });
+        }
 
         // When the remaining sibling is also paused, hosted switch availability becomes false.
         h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('second'), paused: true }] };
         expect(await canSwitchHostedSubscriptionAccount('anthropic', sessionId, 'claude-sonnet-4-6')).toBe(false);
+        expect((await accountView()).replacementProviderId).toBeUndefined();
       } finally {
         await handle.close();
       }

@@ -2620,9 +2620,14 @@ export async function readSubscriptionSessionAccount(
   if (
     !config || index < 0 ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
-  )
+  ) {
+    const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
+      : options.remote && keys.routeProviderId && keys.model ? requestedRoute : undefined;
+    const replacement = destination && await canReplace(binding.accountId, pinnedLegacyAccountId ? undefined : destination)
+      && resolveBinding()?.accountId === binding.accountId;
     return { providerId: provider, state: 'unavailable', ...routeEcho,
-      ...(pinnedLegacyAccountId && await canReplace(binding.accountId) ? { replacementProviderId: accountProviderId(provider, binding.accountId) } : {}) };
+      ...(replacement ? { replacementProviderId: destination } : {}) };
+  }
   const info = await snapshot(state, provider, config.id);
   assertOwner(state);
   const usage = providerGroupMemberUsageState(
@@ -2696,21 +2701,7 @@ export async function canSwitchHostedSubscriptionAccount(
       && view.account.switchAvailable === true
       && (!view.replacementProviderId || view.replacementProviderId === providerId);
   }
-  if (view.state === 'unavailable') {
-    // The bound account was removed/disconnected from the pool: allow switching if another
-    // account on this published provider can serve the model.
-    const pool = readPool(ref.kind);
-    if (!pool || (pool.disconnected && ref.providerId === ref.kind)) return false;
-    try {
-      await acquireSubscriptionAccount(providerId, model, [], false, {
-        dryRun: true, resuming: false, remote: true,
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return view.state === 'unavailable' && view.replacementProviderId === providerId;
 }
 
 export async function readSubscriptionPoolUsage(

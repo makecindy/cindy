@@ -335,7 +335,8 @@ Claude 保留官方 `subscriptionType` 与 `planTier`，另存可选 `planDispla
     1. 解析 SDK `rate_limit_event` 时同时识别 `isUsingOverage` / `overageInUse` / `rateLimitType='overage'` 及
        `status='rejected'` 附带 `overageStatus` 的超额计费状态（`usingOverage`）；当实时事件报告窗口达 100% 且未以 `rejected` 拒流时，
        `mergeHeaderWindow` 不得用较早的 `<100%` OAuth 端点快照掩盖 100% 耗尽信号。
-    2. `claudeAccountUsageLimit` 在任意适用窗口达到 100% 或 `usingOverage === true` 时即判定 `limited: true`。
+    2. `claudeAccountUsageLimit` 在任意有效的适用窗口达到 100% 或 `usingOverage === true` 时即判定 `limited: true`；
+       已知关联窗口到达重置时刻后，旧的超额标记不再拦截，也不随仅更新窗口的新事件续期。
     3. 本机多账号池与未建池的单账号 Claude 运行时（含本机与远端托管／分享的存活会话句柄）在每次派发新回合前均实时核对缓存可信额度：
        一旦套餐窗口耗尽即直接抛出 `[SUBSCRIPTION_ACCOUNT_LIMITED]`（携带已知重置时刻），自动切往同池或组内其他尚有套餐额度的账号／电脑，
        无替补时停下等待重置，绝不在存活句柄上继续向 Anthropic 发请求烧 credits。

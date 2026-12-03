@@ -282,6 +282,21 @@ describe('received share quota for group ranking', () => {
     // A cached reading expires on its own clock rather than staying ranked.
     expect(providerGroupMemberUsageState({ shareQuota }, null, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1).urgency).toBeNull();
   });
+
+  it('routes each Claude model using the best account that can serve that model', () => {
+    const shareQuota = providerGroupShareQuotaFromInsights(insights([account(80), account(30, {
+      windows: [
+        { kind: 'week', label: null, remainingPercent: 30, resetsAt: NOW + DAY, windowMinutes: null },
+        { kind: 'scoped', label: 'Opus', remainingPercent: 50, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+      ],
+    })]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-opus-5-5', NOW)).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(70),
+    });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW)).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(20),
+    });
+  });
 });
 
 describe('provider group usage reads', () => {

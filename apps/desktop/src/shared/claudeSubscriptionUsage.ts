@@ -28,6 +28,7 @@ import {
   type ClaudeSubscriptionUsageSnapshot,
   type ClaudeUsageWindow,
 } from '@cindy/maker-shared/subscription-usage';
+import { claudeOveragePlanReset } from './accountUsageLimit.js';
 
 // 快照契约与模型窗口匹配在 maker-shared,mobile 任务菜单复用同一份口径。
 export type {
@@ -395,6 +396,9 @@ export function mergeClaudeSubscriptionUsageSnapshot(
     const nextSevenDay = mergeHeaderWindow(
       prev.sevenDay, incoming.sevenDay, incoming.updatedAt, prev.source, !alreadyRejected('seven_day'),
     );
+    const overageReset = prev.usingOverage === true ? claudeOveragePlanReset(prev) : null;
+    const usingOverage = incoming.usingOverage ?? (overageReset !== null && overageReset * 1000 <= (incoming.updatedAt ?? 0)
+      ? false : prev.usingOverage);
     return {
       ...prev,
       fiveHour: nextFiveHour,
@@ -405,11 +409,7 @@ export function mergeClaudeSubscriptionUsageSnapshot(
       representativeClaim: incoming.rateLimitStatus != null
         ? incoming.representativeClaim ?? null
         : incoming.representativeClaim ?? prev.representativeClaim,
-      ...(incoming.usingOverage !== undefined
-        ? { usingOverage: incoming.usingOverage }
-        : prev.usingOverage !== undefined
-          ? { usingOverage: prev.usingOverage }
-          : {}),
+      ...(usingOverage !== undefined ? { usingOverage } : {}),
       updatedAt: incoming.updatedAt ?? prev.updatedAt,
       accountFingerprint: incoming.accountFingerprint ?? prev.accountFingerprint,
       // Quota-only events omit the label; an attached status may explicitly clear it.

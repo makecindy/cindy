@@ -78,11 +78,12 @@ export class ProviderGroupMemberBlockedError extends Error {
   readonly code = 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' as const;
   readonly reason: 'paused' | 'removed';
 
-  constructor(reason: 'paused' | 'removed') {
+  constructor(reason: 'paused' | 'removed', cause?: unknown) {
     super(
       reason === 'paused'
         ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'
         : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available',
+      { cause },
     );
     this.name = 'ProviderGroupMemberBlockedError';
     this.reason = reason;
@@ -2422,6 +2423,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
               skipped.failed(pick.member, isUnreachableTarget(target));
             }
           }
+        } catch (error) {
+          if (error instanceof ProviderGroupMemberBlockedError) throw error;
+          throw new ProviderGroupMemberBlockedError(blockedReason, error);
         } finally {
           done();
         }

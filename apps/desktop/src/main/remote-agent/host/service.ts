@@ -2024,14 +2024,18 @@ export function installRemoteAgentHost(options: {
               const reply = await Promise.race([
                 remoteBackgroundInvoke(target.executorDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
                   action: 'session', providerId: target.providerId,
-                  sessionId: hostSessionIdFor(controller, request.sessionId), model: target.model,
+                   routeProviderId: target.providerId,
+                   sessionId: hostSessionIdFor(controller, request.sessionId), model: target.model,
                 }]),
                 new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2000); }),
               ]);
               const view = reply?.ok ? parseSubscriptionSessionAccountView(reply.result, target.providerId) : null;
               canChangeAccount = view?.state === 'bound'
-                && (view.account.blocked === true || view.account.paused === true)
-                && view.account.switchAvailable === true;
+                ? (view.account.blocked === true || view.account.paused === true)
+                  && view.account.switchAvailable === true
+                  && (!view.replacementProviderId || view.replacementProviderId === target.providerId)
+                : view?.state === 'unavailable' && view.routeProviderId === target.providerId
+                  && view.replacementProviderId === target.providerId;
             } catch { /* Old/unreachable M: keep the established machine-switch path. */ }
             finally { if (timer) clearTimeout(timer); }
           }
@@ -2043,7 +2047,9 @@ export function installRemoteAgentHost(options: {
           if (canChangeAccount) {
             if (!valid()) return {};
             if (next?.kind === 'member' && next.agentDeviceId === target.executorDeviceId) {
-              const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true);
+              const token = target.kind === 'live' && next.providerId === target.providerId && liveDirectTargetAllowed(target.route)
+                ? host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true)
+                : undefined;
               if (token) {
                 directSwitchIssued.set(key, { generation: target.generation,
                   executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });

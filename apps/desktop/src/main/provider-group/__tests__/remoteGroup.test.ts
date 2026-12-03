@@ -933,6 +933,10 @@ describe('switching computers within a group on another computer', () => {
     blocked.bindings.set('s1', { providerId: 'anthropic', groupDeviceId: OWNER, memberKey: OWNER_LOCAL.key, at: 1 });
     await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
     expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    blocked.remote.pick.mockRejectedValueOnce(new Error('group computer disconnected during replacement selection'));
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(OWNER_LOCAL.key);
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 });
 
