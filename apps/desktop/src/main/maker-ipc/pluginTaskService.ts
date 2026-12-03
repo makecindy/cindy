@@ -57,6 +57,8 @@ export interface PluginTaskStore {
     limit: number,
   ): Promise<PluginTaskReceipt[]>;
   forSession(taskId: string): Promise<PluginTaskReceipt[]>;
+  /** Host-only replay lookup, independent of current plugin ownership or the opening link's lifetime. */
+  findRemoteFollowUp(targetId: string, deliveryKey: string): Promise<Pick<PluginTaskReceipt, 'id' | 'pluginId'> | undefined>;
   /** `followUp` receipts of one opened task, oldest first. Without it no follow-up runs are made. */
   followUpLinks?(openedTaskId: string): Promise<PluginTaskReceipt[]>;
   insert(row: PluginTaskReceipt): Promise<void>;
@@ -80,6 +82,9 @@ export function parsePluginPageBinding(payload: string): PluginPageBinding | nul
       typeof value.sourceKey === 'string' ? { viewId: value.viewId, name: value.name, sourceKey: value.sourceKey } : null;
   } catch { return null; }
 }
+
+/** This attempt failed during read-only routing. A previous attempt may still have a receipt. */
+export class PluginFollowUpLookupError extends Error {}
 
 export class PluginTaskError extends Error {
   constructor(
@@ -509,6 +514,49 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       }
       await save(row, run);
     } catch { /* Bookkeeping only: the input itself is delivered either way. */ }
+  };
+  // Read-only preparation. Keep insertion in openFollowUp, outside the lookup-error boundary.
+  const prepareFollowUp = async (sender: string, target: string, deliveryKey?: string):
+    Promise<{ followUp: PluginTaskFollowUp; receipt?: PluginTaskReceipt } | undefined> => {
+    if (deliveryKey) {
+      const prior = await deps.store.findRemoteFollowUp(target, deliveryKey);
+      deps.assertCurrent();
+      if (prior) return { followUp: { runId: prior.id, clientId: `plugin-task:${prior.id}`,
+        pluginId: prior.pluginId, previousDelivery: true } };
+    }
+    if (sender === target || !deps.store.followUpLinks) return undefined;
+    const links = await deps.store.followUpLinks(sender);
+    for (const link of [...links].reverse()) {
+      if (now() - link.createdAt > PLUGIN_TASK_FOLLOW_UP_MS) continue;
+      let data: { openerTaskId?: unknown; runId?: unknown; relay?: unknown; ownershipRevoked?: unknown };
+      try { data = JSON.parse(link.payload); } catch { continue; }
+      if (data?.openerTaskId !== target || typeof data.runId !== 'string' || data.ownershipRevoked === true) continue;
+      let view: PluginTaskView;
+      try { view = await ownTask(link.pluginId, target); }
+      catch (error) {
+        if (deliveryKey && !(error instanceof PluginTaskError && ['TASK_NOT_FOUND', 'PERMISSION_DENIED'].includes(error.code))) throw error;
+        continue;
+      }
+      if (view.status !== 'active') continue;
+      const runId = id();
+      const run: PluginTaskRun = {
+        runId,
+        taskId: target,
+        inputMessageId: `plugin-task:${runId}`,
+        status: 'queued',
+        acceptedAt: now(),
+        acceptedConfig: view.resolvedConfig,
+        usage: { status: 'unavailable', reason: 'Per-input usage has not been reconciled.' },
+        followUps: { tasks: 0 },
+        followUpOf: data.runId,
+      };
+      const relay = readMessageSourcePluginRelay(data.relay);
+      return {
+        followUp: { runId, clientId: run.inputMessageId, pluginId: link.pluginId, ...(relay ? { relay } : {}) },
+        receipt: newReceipt(link.pluginId, 'send', target, deliveryKey || `follow-up:${runId}`, '', run, runId),
+      };
+    }
+    return undefined;
   };
   return {
     relocatePlugin: (from: string, to: string) => completeOperation(() => lifecycle(from, () => exclusive(async () => {
@@ -1180,49 +1228,20 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
      * that task's word counts; the owner's own turns and other tasks' messages never do.
      */
     openFollowUp: (senderTaskId: string, targetTaskId: string, deliveryId?: string) =>
-      exclusive(async (): Promise<PluginTaskFollowUp | undefined> => {
-        if (senderTaskId === targetTaskId || !deps.store.followUpLinks) return undefined;
-        const links = await deps.store.followUpLinks(senderTaskId);
-        // The latest turn that opened it decides which plugin follows the answer.
-        for (const link of [...links].reverse()) {
-          if (now() - link.createdAt > PLUGIN_TASK_FOLLOW_UP_MS) continue;
-          let data: { openerTaskId?: unknown; runId?: unknown; relay?: unknown; ownershipRevoked?: unknown };
-          try { data = JSON.parse(link.payload); } catch { continue; }
-          if (data?.openerTaskId !== targetTaskId || typeof data.runId !== 'string' || data.ownershipRevoked === true) continue;
-          let view: PluginTaskView;
-          try { view = await ownTask(link.pluginId, targetTaskId); } catch { continue; }
-          if (view.status !== 'active') continue;
-          const relay = readMessageSourcePluginRelay(data.relay);
-          // Transport retries for the same authenticated delivery keep the queue's original input id.
-          const deliveryKey = deliveryId && `remote-follow-up:${hash([senderTaskId, deliveryId])}`;
-          if (deliveryKey) {
-            const previous = await deps.store.find(link.pluginId, 'send', targetTaskId, deliveryKey);
-            deps.assertCurrent();
-            deps.assertAuthorized(link.pluginId);
-            if (previous) {
-              const run = JSON.parse(previous.payload) as PluginTaskRun;
-              if (run.followUpOf !== data.runId) return undefined;
-              return { runId: run.runId, clientId: run.inputMessageId, pluginId: link.pluginId,
-                previousDelivery: true, ...(relay ? { relay } : {}) };
-            }
-          }
-          const runId = id();
-          const run: PluginTaskRun = {
-            runId,
-            taskId: targetTaskId,
-            // Same prefix as plugin input: run progress is attributed by it.
-            inputMessageId: `plugin-task:${runId}`,
-            status: 'queued',
-            acceptedAt: now(),
-            acceptedConfig: view.resolvedConfig,
-            usage: { status: 'unavailable', reason: 'Per-input usage has not been reconciled.' },
-            followUps: { tasks: 0 },
-            followUpOf: data.runId,
-          };
-          await deps.store.insert(newReceipt(link.pluginId, 'send', targetTaskId, deliveryKey || `follow-up:${runId}`, '', run, runId));
-          return { runId, clientId: run.inputMessageId, pluginId: link.pluginId, ...(relay ? { relay } : {}) };
+      enqueue(async (): Promise<PluginTaskFollowUp | undefined> => {
+        const deliveryKey = deliveryId && `remote-follow-up:${hash([senderTaskId, deliveryId])}`;
+        let prepared;
+        try {
+          deps.assertCurrent();
+          prepared = await prepareFollowUp(senderTaskId, targetTaskId, deliveryKey);
+          deps.assertCurrent();
+          if (prepared?.receipt) deps.assertAuthorized(prepared.receipt.pluginId);
+        } catch (error) {
+          if (deliveryKey) throw new PluginFollowUpLookupError('Plugin follow-up lookup unavailable', { cause: error });
+          throw error;
         }
-        return undefined;
+        if (prepared?.receipt) await deps.store.insert(prepared.receipt);
+        return prepared?.followUp;
       }),
     /** Host-only: the follow-up's word was not delivered after all. */
     abandonFollowUp: (runId: string) =>

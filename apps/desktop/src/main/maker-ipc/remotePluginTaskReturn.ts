@@ -1,5 +1,5 @@
 import type { RemoteSessionHandoffResult } from '../mcp-integrations/sessionHandoffRemote.js';
-import type { PluginTaskFollowUp } from './pluginTaskService.js';
+import { PluginFollowUpLookupError, type PluginTaskFollowUp } from './pluginTaskService.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 
@@ -34,10 +34,16 @@ export async function deliverRemotePluginTaskReturn(
 ): Promise<SessionHandoffSendResult> {
   const { origin, clientId } = params;
   if (origin?.kind !== 'session' || !clientId) return deps.send(params);
-  const followUp = await withSendToSessionLock(origin.senderSessionId, () => {
-    assertAccess();
-    return deps.open(origin.senderSessionId, params.targetSessionId, clientId);
-  });
+  let followUp;
+  try {
+    followUp = await withSendToSessionLock(origin.senderSessionId, () => {
+      assertAccess();
+      return deps.open(origin.senderSessionId, params.targetSessionId, clientId);
+    });
+  } catch (error) {
+    if (error instanceof PluginFollowUpLookupError) throw error;
+    return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Could not confirm the follow-up receipt. Inspect the existing turn.' };
+  }
   if (!followUp) {
     assertAccess();
     return deps.send(params);

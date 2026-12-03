@@ -660,7 +660,7 @@ it('rolls back an interrupted page registration and replays only an existing Ses
   }
 });
 
-function fixture() {
+function fixture(now = () => 1) {
   let seq = 0;
   let current = true;
   const rows = new Map<string, PluginTaskReceipt>();
@@ -701,6 +701,8 @@ function fixture() {
       ),
     forSession: async (t) =>
       copy([...rows.values()].filter((r) => r.operation === 'send' && r.targetId === t)),
+    findRemoteFollowUp: async (target, key) => [...rows.values()].find(r =>
+      r.targetId === target && r.operation === 'send' && r.requestKey === key && r.fingerprint === ''),
     followUpLinks: async (t) =>
       copy([...rows.values()].filter((r) => r.operation === 'followUp' && r.targetId === t)),
     insert: async (r) => {
@@ -737,7 +739,7 @@ function fixture() {
       if (!current) throw new Error('Owner changed');
     },
     id: () => `id-${++seq}`,
-    now: () => 1,
+    now,
     resolveRoute: vi.fn(async (_, r) => r ?? route),
     createSession: vi.fn(async (_, taskId, title, resolvedConfig, _isolated, _requested, onPersistenceStarted) => {
       onPersistenceStarted();
@@ -1034,8 +1036,9 @@ it('delivers one plugin-visible final answer when an authenticated child replies
 });
 
 // A receiver restart preserves the queue body and run receipt, but drops the in-memory guard.
-it('keeps a restored follow-up unconfirmed and settles only proven pre-queue failures', async () => {
-  const f = fixture();
+it('keeps a restored follow-up unconfirmed across link expiry and settles only proven pre-queue failures', async () => {
+  let now = 1;
+  const f = fixture(() => now);
   const task = await f.create();
   const parent = await f.service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
     requestKey: 'parent', text: 'Fixture question', followUps: true });
@@ -1087,6 +1090,7 @@ it('keeps a restored follow-up unconfirmed and settles only proven pre-queue fai
   expect(released.has('before')).toBe(true);
   expect(await first('peer', wire('before'))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
 
+  now += PLUGIN_TASK_FOLLOW_UP_MS - 1;
   expect(await first('peer', wire('queued'))).toMatchObject({ ok: true, wakeKind: 'queued' });
   expect(snapshot).toHaveLength(1);
   const pendingId = snapshot[0].clientId;
@@ -1109,6 +1113,61 @@ it('keeps a restored follow-up unconfirmed and settles only proven pre-queue fai
   const followUps = (await runs()).items.filter(run => run.followUpOf === parent.runId);
   expect(followUps).toHaveLength(3);
   expect(followUps.filter(run => run.status === 'failed').map(run => run.runId)).toEqual([failed.runId]);
+
+  // The original sender receipt is still valid two ticks later, but the seven-day link has expired.
+  now += 2;
+  const afterExpiry = receiver();
+  expect(await afterExpiry('peer', wire('queued'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(snapshot).toHaveLength(2);
+  expect(released.has('queued')).toBe(false);
+  expect(await afterExpiry('peer', wire('fresh'))).toMatchObject({ ok: true });
+  expect(send.mock.lastCall?.[0]).toMatchObject({ clientId: 'remote-task-action:fresh' });
+  expect(send.mock.lastCall?.[0].origin).not.toHaveProperty('pluginReply');
+});
+
+it('revalidates the same receipt after a read-only lookup failure but retains the claim on an uncertain insert', async () => {
+  const f = fixture();
+  const task = await f.create();
+  const parent = await f.service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+    requestKey: 'parent', text: 'Question', followUps: true });
+  await f.service.noteOpenedTask(task.taskId, [parent.inputMessageId], 'peer::child');
+  const send = vi.fn(async () => ({ ok: true, wakeKind: 'queued', agentKind: 'codex',
+    targetTitle: null, targetLastUserSendAt: null } as const));
+  const validate = vi.fn(async () => true);
+  const makeReceiver = () => createSessionHandoffHandler({ send, validate,
+    sendTaskReturn: (input, guard) => deliverRemotePluginTaskReturn(input, guard, {
+      send, open: f.service.openFollowUp, name: () => undefined, abandon: f.service.abandonFollowUp,
+    }),
+  });
+  const handle = makeReceiver();
+  const wire = { sessionId: task.taskId, sender: { sessionId: 'child' }, taskActionReceipt: 'read', message: 'Fixture' };
+  f.deps.store.followUpLinks = vi.fn(f.deps.store.followUpLinks!).mockRejectedValueOnce(new Error('Fixture read failed'));
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(validate).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+  expect((await f.service.listRuns('p', task.taskId)).items).toHaveLength(1);
+  expect(await handle('peer', wire)).toMatchObject({ ok: true, wakeKind: 'queued' });
+  expect(validate).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledOnce();
+
+  const insert = f.deps.store.insert;
+  vi.spyOn(f.deps.store, 'insert').mockImplementationOnce(async row => {
+    await insert(row);
+    throw new Error('Fixture lost insert acknowledgement');
+  });
+  const uncertain = { ...wire, taskActionReceipt: 'write' };
+  // No queue call on this attempt, but the plugin run may already exist.
+  expect(await handle('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await handle('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(validate).toHaveBeenCalledTimes(3);
+  expect(send).toHaveBeenCalledOnce();
+  const restarted = makeReceiver();
+  vi.spyOn(f.deps.store, 'findRemoteFollowUp').mockRejectedValueOnce(new Error('Fixture dedup read failed'));
+  expect(await restarted('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await restarted('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(validate).toHaveBeenCalledTimes(5);
+  expect(send).toHaveBeenCalledOnce();
+  expect((await f.service.listRuns('p', task.taskId)).items).toHaveLength(3);
 });
 
 it('keeps a lost creation acknowledgement recoverable without registering a proven rejection', async () => {

@@ -16,6 +16,7 @@ import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBounda
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import { taskActionRevocationCode, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import { RemoteTaskActionSourceControlDisabled, validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
+import { PluginFollowUpLookupError } from './pluginTaskService.js';
 import { uiText } from '../uiText.js';
 import type {
   SessionControlRemotePluginCaller,
@@ -295,7 +296,11 @@ export function createSessionHandoffHandler(deps: {
     if (claimed.size >= 1024)
       return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Pending task action limit reached; inspect the target before retrying.' };
     const assertAccess = deps.captureAccess?.(controllerDeviceId);
-    claimed.set(claimKey, Date.now() + 2 * 60 * 60_000);
+    const claimUntil = Date.now() + 2 * 60 * 60_000;
+    claimed.set(claimKey, claimUntil);
+    const releaseLocalClaim = () => {
+      if (claimed.get(claimKey) === claimUntil) claimed.delete(claimKey);
+    };
     const taskActionDeliveryGuard = async (explainSourceControlDisabled = false) => {
       assertAccess?.();
       if (!await deps.validate!(controllerDeviceId, { receiptId, ...actor, targetSessionId, message: body, ...(operation ? { operation } : {}) }, assertAccess, explainSourceControlDisabled))
@@ -307,7 +312,7 @@ export function createSessionHandoffHandler(deps: {
       // Once the sender forgets the receipt, a replay fails validation even after
       // removing our claim. Failed release keeps the original expiry as fallback.
       if (await deps.validate!(controllerDeviceId, { receiptId, ...actor,
-        targetSessionId, message: body, release: true, ...(operation ? { operation } : {}) }, assertAccess)) claimed.delete(claimKey);
+        targetSessionId, message: body, release: true, ...(operation ? { operation } : {}) }, assertAccess)) releaseLocalClaim();
     };
     try { await taskActionDeliveryGuard(true); } catch (error) {
       return initialTaskActionReceiptRejection(error);
@@ -352,9 +357,19 @@ export function createSessionHandoffHandler(deps: {
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
     };
-    const result = !creation && !plugin && deps.sendTaskReturn
-      ? await deps.sendTaskReturn(sendParams, () => assertAccess?.())
-      : await deps.send(sendParams);
+    let result: SessionHandoffSendResult;
+    if (!creation && !plugin && deps.sendTaskReturn) {
+      try {
+        result = await deps.sendTaskReturn(sendParams, () => assertAccess?.());
+      } catch (error) {
+        if (!(error instanceof PluginFollowUpLookupError)) throw error;
+        // Only this read attempt is known unsent. Leave the sender's receipt intact for revalidation.
+        releaseLocalClaim();
+        return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Could not check the existing delivery. The same receipt can be checked again.' };
+      }
+    } else {
+      result = await deps.send(sendParams);
+    }
     if (!result.ok) {
       // An uncertain existing-task delivery may still need its receipt at queue dispatch.
       if (created || result.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);

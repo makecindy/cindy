@@ -81,7 +81,7 @@ import type { OrcaMcpDeps } from '@cindy/mcps';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
-import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
+import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginFollowUpLookupError, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
@@ -15190,8 +15190,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     send: sendHandoffInput,
     sendTaskReturn: async (params, assertAccess) => {
       // Admission and cleanup use the same owner-bound receipt store, even if the device disconnects.
-      const service = pluginTaskServiceForCurrentOwner?.();
-      if (!service) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Task storage is unavailable.' };
+      let service;
+      try { service = pluginTaskServiceForCurrentOwner?.(); }
+      catch (error) { throw new PluginFollowUpLookupError('Task receipt store unavailable', { cause: error }); }
+      if (!service) throw new PluginFollowUpLookupError('Task receipt store unavailable');
       return deliverRemotePluginTaskReturn(params, assertAccess, {
         send: sendHandoffInput, open: service.openFollowUp, abandon: service.abandonFollowUp,
         name: pluginId => sanitizeSourceName(getInstalledGhostName(pluginId)),
