@@ -265,6 +265,32 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it.each([false, true])("keeps code isolation after a code-containing link with outer strong %s", async (outerStrong) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = outerStrong
+      ? `**${"a".repeat(2000)}[\`x\`](https://example.com)\`**\`${"b".repeat(2000)}**`
+      : `[\`x\`](https://example.com)\n\`**literal\`\n${"a".repeat(4000)}**`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      if (outerStrong) {
+        expect(chunks[0].endsWith("**")).toBe(true);
+        expect(chunks[1]).toMatch(/^\*\*b+\*\*$/);
+        expect(chunks[0]).toContain("[`x`](https://example.com)`**`");
+      } else {
+        expect(chunks.join("")).toBe(text);
+      }
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["# ", "> ", "- ", "1. "])("preserves the %s block prefix on continuation messages", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

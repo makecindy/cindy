@@ -1215,7 +1215,8 @@ function findMarkdownChunkSpans(text: string): {
   let linkIndex = 0;
   let codeIndex = 0;
   for (let index = 0; index < text.length; index += 1) {
-    if (code[codeIndex]?.start === index) {
+    while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
+    if (code[codeIndex] && code[codeIndex].start <= index) {
       index = code[codeIndex].end - 1;
       codeIndex += 1;
       continue;
