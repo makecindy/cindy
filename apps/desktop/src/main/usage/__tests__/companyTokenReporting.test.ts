@@ -31,7 +31,10 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
 }));
 vi.mock('../../model-access/effectiveEndpoint.js', () => ({ effectiveXdGatewayBaseUrl: () => '' }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
-  getPluginHarnessRegistry: () => ({ list: () => [{ key: '_root__cindy-antigravity-acp:agy', reportsUsage: true }] }),
+  getPluginHarnessRegistry: () => ({ list: () => [
+    { key: '_root__cindy-antigravity-acp:agy', reportsUsage: true },
+    { key: 'registered:without-usage', reportsUsage: false },
+  ] }),
 }));
 const org = { id: 'member1', orgId: 'org1', membershipKind: 'org' };
 const state = {
@@ -126,9 +129,9 @@ it('delivers enterprise SSO usage without granting personal analytics consent', 
   } finally { vi.useRealTimers(); }
 });
 
-// Unit, enterprise policy boundary: ACP is a separate execution route. A registered
-// engine may capture one turn, but only an allowed public model reaches the outbox.
-it('captures the public model of a registered ACP engine and excludes BYOK', async () => {
+// Unit, PR #14779: the ACP eligibility test covered an unknown engine, but a known
+// engine without reportsUsage must also be denied before a public model can reach the outbox.
+it('captures only reported public usage from registered ACP engines that declare usage', async () => {
   const batches: unknown[] = [];
   ports.fetch.mockImplementation(async (url, options) => {
     if (url.endsWith('/api/me')) return Response.json(me(true));
@@ -142,6 +145,8 @@ it('captures the public model of a registered ACP engine and excludes BYOK', asy
     await vi.advanceTimersByTimeAsync(0);
     const context = {};
     beginCompanyTurn(context, 'acp-plugin:unregistered:agy', 'acp');
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    beginCompanyTurn(context, 'acp-plugin:registered:without-usage', 'acp');
     expect(takeCompanyTurn(context)).toBeUndefined();
     beginCompanyTurn(context, 'acp-plugin:_root__cindy-antigravity-acp:agy', 'acp');
     takeCompanyTurn(context)!([{ model: 'openai/gpt-5-high', ...counts }, { model: 'byok-hidden/gpt-5', ...counts }]);
