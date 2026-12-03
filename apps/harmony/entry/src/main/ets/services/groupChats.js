@@ -3,7 +3,7 @@ import { feedbackError } from './interfaceFeedback';
 // account. A compatibility row belongs to the authenticated computer that listed it.
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
   hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard,
-  createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './protocol.generated';
+  createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName, chatGroupOwnerName, BOT_GROUP_ASSISTANT_AVATAR } from './protocol.generated';
 
 import { messageTimestamp } from './taskModel';
 import { portraitFields } from './companionAvatar';
@@ -57,7 +57,7 @@ export async function hostGroupHistory(call, id, locale) {
       interactive: message.kind === 'message', quote: message.quote, taskCard: message.task, role: mine ? 'user' : 'assistant' }] : [];
   });
   return { messages, profile: { title: group.name, topic: group.topic, description: group.description, members: group.members,
-    allowAll: true, allowBots: group.supportsMentionAudiences === true && group.allowMentionAllBots === true,
+    assistantEnabled: group.assistantEnabled === true, allowAll: true, allowBots: group.supportsMentionAudiences === true && group.allowMentionAllBots === true,
     running: group.round?.status === 'running', writable: !group.archived && !group.dissolvedAt, attachments: group.supportsAttachments === true } };
 }
 
@@ -191,8 +191,11 @@ export class ServerGroups {
             }
             row.previewFromMainPage = needsMainPage && previewReady;
             const roster = members.filter(m => chatId(m.id)).map(m => ({
-              key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members), kind: m.kind, role: m.role, assistant: m.assistant === true, owned: m.ownerActorId === this.self,
-              ...portraitFields(m.name, m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
+              key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members, this.self),
+              kind: m.kind, role: m.role, assistant: m.assistant === true, owned: m.ownerActorId === this.self,
+              displayName: m.displayName ?? m.name, nickname: m.nickname, ownerName: chatGroupOwnerName(m, members),
+              orgName: m.orgName, showOrgName: m.showOrgName,
+              ...portraitFields(m.name, m.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR : m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
             }));
             row.unreadByThread = unreadSequences(snapshot, this.self);
             row.unread = unreadCount(row.unreadByThread);
@@ -204,6 +207,7 @@ export class ServerGroups {
             row.profile = { managerId: manager?.id, managerRole: manager?.role, title: snapshot.room.name ?? room.name, topic: snapshot.room.topic,
               self: this.self, revision: snapshot.room.revision, allowInvites: snapshot.room.allow_member_invites === true && me.capabilities?.groupMemberInvites === 1,
               audiences: me.capabilities?.groupMentionAudiences === 1, personalMentions: me.capabilities?.personalMentionHistory === 1,
+              assistantEnabled: me.capabilities?.groupAssistant === 1 && chatId(me.groupAssistantActorId) && snapshot.room.assistant !== false,
               allowAll: me.capabilities?.groupMemberMentionAll !== 1 || snapshot.room.allow_member_mention_all === true ||
                 members.some(m => m.id === this.self && ['owner','admin'].includes(m.role)),
               allowBots: me.capabilities?.groupMentionAudiences === 1 && snapshot.room.allow_mention_all_bots === true,

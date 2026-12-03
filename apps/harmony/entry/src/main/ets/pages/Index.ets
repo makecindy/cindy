@@ -1,7 +1,8 @@
+import { AfterEditorLayout } from './AfterEditorLayout';
 import { BuddyCreate } from './BuddyCreate';
 import { MessageActionGlyph } from './CompanionMessageActions';
 import { titleTypography } from './titleTypography';
-import { window, FrameCallback, LengthMetrics, KeyboardAvoidMode as WindowKeyboardAvoidMode } from '@kit.ArkUI';
+import { window, LengthMetrics, KeyboardAvoidMode as WindowKeyboardAvoidMode } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { PreparedAsset } from '../services/imageAnnotation';
 import { AttachmentPreviewPage, PreviewBack } from './AttachmentPreviewPage';
@@ -44,13 +45,6 @@ import { Row as Item, RowTag, PreferenceOption, Workspace, Companion, CreationHo
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
 const TERMS_URL = 'https://cindy.cn/terms';
-
-// Updating TextArea.text resets the native selection during layout.
-class AfterEditorLayout extends FrameCallback {
-  private apply: () => void;
-  constructor(apply: () => void) { super(); this.apply = apply; }
-  onIdle(): void { this.apply(); }
-}
 
 interface DirectoryEntry {
   key: string;

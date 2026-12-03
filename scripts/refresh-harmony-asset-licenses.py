@@ -114,6 +114,8 @@ def font_licenses():
 
 def main():
     packages = diagram_packages()
+    # The native mention picker reuses the mobile pronunciation dictionary.
+    packages.add(('pinyin-pro', manifest('pinyin-pro')['version']))
     # These are paths copied out of an icon set, not the entire native RN package.
     icons = [('lucide-react-native', '0.468.0'), ('simple-icons', '16.27.0')]
     with ThreadPoolExecutor(max_workers=6) as pool:

@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -1865,6 +1865,52 @@ function roomMessage(n, authorId, minutes, content) {
     authorId, author: { kind: 'bot', name: 'Writer' }, content: content || [{ type: 'text', text: 'turn ' + n }] };
 }
 
+// Integration tier. Drive the picker and the final composer identity resolution with the same draft.
+// An unfiltered roster and an append-only insertion used to select the wrong namesake mid-sentence.
+test('room mention picker groups eligible members, filters at the caret and keeps the selected identity', async () => {
+  const app = await roomFixture('mention-picker', () => { throw new Error('Picker must be local'); });
+  const { RoomMentionPicker } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#mention-picker');
+  const member = (id, title, kind, extra = {}) => ({ id, title, kind, avatar: title[0], ...extra });
+  const profile = { allowAll: true, allowBots: true, assistantEnabled: true, members: [
+    member('admin', '小林', 'human', { role: 'admin' }), member('visitor', '阿明', 'human'),
+    member('other', 'Cindy', 'bot'), member('mine', '小林', 'bot', { owned: true }),
+    member('owner', '张文', 'human', { role: 'owner' }), member('group', 'Cindy', 'bot', { assistant: true }),
+    member('missing', 'Unavailable', 'bot', { status: 'missing' }),
+  ] };
+  app.state.cloudProfile = profile;
+  const picker = new RoomMentionPicker(profile, 'zh-CN');
+  const options = picker.options('');
+  assert.deepEqual(options.map(row => [row.id, row.hint, row.divider]), [
+    ['@bots', '仅伙伴', false], ['group', '群伙伴', false], ['mine', '伙伴', false], ['other', '伙伴', false],
+    ['@all', '仅真人', true], ['owner', '群主', false], ['admin', '管理员', false], ['visitor', '', false],
+  ]);
+  assert.equal(picker.options(''), options);
+  assert.deepEqual(picker.options('zw').map(row => row.id), ['owner']);
+  assert.deepEqual(picker.options('xiaolin').map(row => row.id), ['mine', 'admin']);
+  assert.deepEqual(picker.options('zzqacindy847191'), []);
+  assert.equal(picker.query('mail@example.org', 6), null);
+  assert.equal(picker.query('QA @小林 tail', 7), null);
+  const draft = 'QA ＠xl tail';
+  const caret = draft.indexOf(' tail');
+  assert.deepEqual(picker.query(draft, caret), { start: 3, query: 'xl' });
+  const row = picker.options('xl').find(row => row.id === 'admin');
+  assert.equal(row.member.id, 'admin');
+  const next = picker.pick(draft, caret, row, []);
+  assert.deepEqual([next.text, next.caret], ['QA @小林 tail', 7]);
+  assert.deepEqual(app.roomMentionIds(next.text, next.tracked), ['admin']);
+  assert.throws(() => app.roomMentionIds(next.text, []), /小林/);
+  const first = picker.pick('@ tail', 1, row, []);
+  const second = picker.pick(first.text + ' @', first.text.length + 2, picker.options('xl')[0], first.tracked);
+  assert.deepEqual(app.roomMentionIds(second.text, second.tracked), ['admin', 'mine']);
+  assert.deepEqual(app.roomEditedMentions(second.text, second.text.slice(4), second.tracked, 0, 4).map(token => token.botId), ['mine']);
+  const restricted = new RoomMentionPicker({ ...profile, assistantEnabled: false, allowAll: false, allowBots: false }, 'en');
+  assert.deepEqual(restricted.options('Cindy').map(row => row.id), ['other']);
+  assert.ok(restricted.options('').every(row => row.member));
+  assert.deepEqual(app.roomMentionIds('@所有伙伴 @所有人', []), ['@all', '@bots']);
+  assert.deepEqual(app.roomMentionIds('@所有人 ', picker.pick('@', 1, options.find(row => row.id === '@all'), []).tracked), ['@all']);
+  assert.deepEqual(new RoomMentionPicker({ ...profile, members: [] }, 'en').options(''), []);
+});
+
 // Integration: the old cold-start path withheld every row behind one slow snapshot.
 // Open a directory-only row mid-refresh; a newer membership denial must beat the pending snapshot.
 test('cold home shows authorized companions before group details and honors revocation while opening one', async t => {
@@ -2053,7 +2099,7 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   await assert.rejects(app.roomFile(rows[0].id, media));
   const peers = app.state.cloudProfile.members;
   peers.push({ id: roomUuid(806), title: 'Ed' }, { id: roomUuid(807), title: 'Editor' });
-  assert.deepEqual(app.roomMentionIds('@Editor', []), []);
+  assert.throws(() => app.roomMentionIds('@Editor', []), /Editor/);
   const picked = [{ botId: bot, label: 'Editor', start: 0 }];
   assert.deepEqual(app.roomMentionIds('@Editor', picked), [bot]);
   assert.deepEqual(app.roomMentionIds('@Edith', []), []);

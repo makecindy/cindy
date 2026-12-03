@@ -13,7 +13,7 @@ export struct GroupProfilePage {
   load: (member: Companion, visible: () => boolean) => Promise<string> = async () => '';
   retry: () => void = () => {};
 
-  private source = new MemberListSource();
+  private source = new MemberListSource<GroupMember>();
   @State private matchCount: number = 0;
 
   workspace?:Workspace;

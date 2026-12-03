@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-harmony",
-  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/9c73f0f16cf87aa528b190a38868ca1b6a66f5ad6d35f9d9fd93d7345969aa7a",
+  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/77332c2526ea8d80bed90082754175d017cb4c605e62d2a31c5b36bd3deae5d5",
   "creationInfo": {
-    "created": "2026-11-30T04:53:32Z",
+    "created": "2026-12-02T13:35:02Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -1238,6 +1238,23 @@
       ]
     },
     {
+      "name": "pinyin-pro",
+      "SPDXID": "SPDXRef-Package-01d3652e4685d328",
+      "versionInfo": "3.29.5",
+      "downloadLocation": "https://registry.npmjs.org/pinyin-pro/-/pinyin-pro-3.29.5.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/pinyin-pro@3.29.5"
+        }
+      ]
+    },
+    {
       "name": "points-on-curve",
       "SPDXID": "SPDXRef-Package-a5a1a9789c9c9fa8",
       "versionInfo": "0.2.0",
@@ -1783,6 +1800,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-307d65578d80bee4"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-01d3652e4685d328"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

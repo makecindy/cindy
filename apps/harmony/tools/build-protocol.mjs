@@ -18,12 +18,16 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
   const connection = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8')).avatarConnection;
   const session = JSON.parse(readFileSync(resolve(directory, 'session.json'), 'utf8'));
+  const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection,
+    mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
+      allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
+      owner: group.settings.roles.owner, admin: group.settings.roles.admin },
     unread: plugins.unread, usageWaiting: devices.usageWaiting, usageUpdateDesktop: devices.usageUpdateDesktop,
     localScope: devices.usageOnlyDevice, allScope: devices.presentation.home.allComputers,
     today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
@@ -104,7 +108,7 @@ const bundle = await build({
       export { readSentPastedTextRanges, readSentSlashCommandRanges } from './apps/mobile/src/session/sentMessageAtoms.ts';
       export { boundAgentReferenceText, readAgentInputReferences } from './packages/maker-shared/src/agentInputProjection.ts';
       export { collectBotMessageTimeGroups, formatBotMessageGroupTime } from './packages/maker-shared/src/botTimeline.ts';
-      export { resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
+      export { ambiguousBotGroupMentionLabels, findBotGroupMentionQuery, insertBotGroupMention, resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
       export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
       export { resolveHomeAvatarConnection } from './apps/mobile/src/session/homeAvatarConnection.ts';
       export const managementMessages = ${JSON.stringify(managementMessages)};
@@ -116,6 +120,12 @@ const bundle = await build({
       export { isSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
       export { hasBotGroupCollection, botGroupMemberLinks, botGroupResourceRef, botGroupChatDataFromResource, BOT_GROUP_CLIENT_PRIMITIVES } from './apps/mobile/src/session/botGroupRemote.ts';
       export { createConversationListState } from './packages/maker-shared/src/chatConversationList.ts';
+      // Initialize the pronunciation dictionary on the first filtered search, outside app startup.
+      export function createRoomMemberSearch(members) {
+        return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
+      }
+      export { chatGroupMentionRoster, chatGroupOwnerName, sortBotGroupMentionCandidates, botGroupMentionOptions, isActiveBotGroupMember } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { BOT_GROUP_ASSISTANT_AVATAR } from './packages/maker-shared/src/botGroupChat.ts';
       export { botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupThreadShareCard } from './packages/maker-shared/src/botGroupChat.ts';
       export { HomeDeviceSyncLimiter } from './apps/mobile/src/session/homeDeviceSync.ts';

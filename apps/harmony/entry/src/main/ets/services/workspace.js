@@ -1,7 +1,8 @@
+import { roomMentionRoster } from './roomMentions';
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
 import { resolveHomeAvatarConnection } from './protocol.generated';
-import { HomeManagement } from './homeManagement';
+import { HomeManagement, managementText } from './homeManagement';
 import { GuestTasks } from './guestTasks';
 import { isMobilePlatform, serializeAtResource, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
@@ -27,7 +28,7 @@ import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -1083,22 +1084,24 @@ export class Workspace {
       await this.flushDraft();
     }
   }
-  roomMentionInput(tracked) {
-    const members = (this.state.cloudProfile?.members || []).map(member => ({ botId: member.id, name: member.title }));
-    // Broadcasts are explicit picked tokens, just like members. Keeping their ranges lets edits remove them.
+  roomMentionIds(text, tracked) {
+    if (!/[@＠]/.test(text)) return [];
     const group = this.state.cloudProfile;
-    for (const token of tracked) {
-      if ((token.botId === '@all' && group?.allowAll) || (token.botId === '@bots' && group?.allowBots)) {
-        members.push({ botId: token.botId, name: token.label });
-      }
-    }
-    return { members, tracked, allLabels: [] };
+    const input = { members: roomMentionRoster(group), tracked,
+      allLabels: [managementText(this.locale, 'mentions.all')], allBotLabels: [managementText(this.locale, 'mentions.allBots'), 'bots'] };
+    const [name] = ambiguousBotGroupMentionLabels(text, input);
+    if (name) throw new Error(managementText(this.locale, 'mentions.ambiguous', { name }));
+    const resolved = resolveBotGroupMentions(text, input);
+    // Keep the same audience markers as picked broadcasts and retried room drafts.
+    const ids = new Set(resolved.botIds);
+    if (resolved.all) ids.add('@all');
+    if (resolved.allBots) ids.add('@bots');
+    return [...ids];
   }
-  roomMentionIds(text, tracked) { return resolveBotGroupMentions(text, this.roomMentionInput(tracked)).botIds; }
-  roomEditedMentions(previous, text, tracked) {
+  roomEditedMentions(previous, text, tracked, editStart, editEnd) {
     if (!tracked.length) return tracked;
     // Editing only shifts or removes picked ranges. Resolve against current members when sending.
-    return retainBotGroupTrackedMentions(previous, text, { tracked, members: [], allLabels: [] });
+    return retainBotGroupTrackedMentions(previous, text, { tracked, members: [], allLabels: [], editStart, editEnd });
   }
   saveRoomDraft(key, thread, draft) {
     const room = this.companions?.open;

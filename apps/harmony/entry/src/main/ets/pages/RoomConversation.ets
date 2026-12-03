@@ -1,6 +1,8 @@
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { JumpToBottomButton, IconAction, PillAction } from './Controls';
+import { AfterEditorLayout } from './AfterEditorLayout';
+import { RoomMentionPicker, RoomMentionOption } from '../services/roomMentions';
 import { MemberListSource } from './MemberListSource';
 import { HistorySource } from './HistorySource';
 import { MessageScrollPosition } from './MessageScroll';
@@ -17,7 +19,7 @@ export struct RoomConversation {
   @StorageProp('userBubbleFill') private bubbleFill: string = '';
   @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
 
-  @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
+  @StorageProp('interfaceLocale') @Watch('membersChanged') private interfaceLocale: string = 'zh-CN';
   workspace?: Workspace;
   @Prop buddy: Companion;
   @Prop @Watch('rowsChanged') rows: Item[] = [];
@@ -38,7 +40,8 @@ export struct RoomConversation {
   @State private tracked: TrackedMention[] = [];
   @State private files: Attachment[] = [];
   @State private quote: string = '';
-  @State private choosing: boolean = false;
+  @State private mentionHeight: number = 0;
+  @State private mentionsOpen: boolean = false;
   @State private targets: Item[] = [];
   @State private pickingHost: boolean = false;
   @State private busy: boolean = false;
@@ -46,7 +49,14 @@ export struct RoomConversation {
   private active: boolean = true;
   private scroll: Scroller = new Scroller();
   private history: HistorySource = new HistorySource();
-  private mentionMembers: MemberListSource = new MemberListSource();
+  private mentionMembers = new MemberListSource<RoomMentionOption>();
+  private picker?: RoomMentionPicker;
+  private pickerQuery?: string;
+  private displayedOptions?: RoomMentionOption[];
+  private input = new TextAreaController();
+  private inputFocused: boolean = false;
+  private selectionStart: number = 0;
+  private selectionEnd: number = 0;
   private restoringSend: boolean = false;
   private lastMessage: Item | undefined = undefined;
   @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
@@ -71,9 +81,39 @@ export struct RoomConversation {
     if (this.pending) {
       this.text = this.pending.text; this.tracked = this.pending.tracked || []; this.files = this.pending.files; this.quote = this.pending.quoteId;
     }
+    this.refreshMentions();
   }
   private membersChanged(): void {
-    this.mentionMembers.replace(this.profile?.members || []);
+    this.picker = undefined;
+    this.pickerQuery = undefined;
+    this.refreshMentions();
+  }
+  private refreshMentions(): void {
+    if (!this.inputFocused || this.pending?.signature || !/[@＠]/.test(this.text)) {
+      this.mentionsOpen = false; this.pickerQuery = undefined;
+      return;
+    }
+    if (!this.picker) this.picker = new RoomMentionPicker(this.profile, this.interfaceLocale);
+    const query = this.picker.query(this.text, this.selectionEnd)?.query;
+    if (query === undefined) { this.mentionsOpen = false; this.pickerQuery = undefined; return; }
+    if (query === this.pickerQuery) return;
+    this.pickerQuery = query;
+    const options = this.picker.options(query);
+    this.mentionsOpen = options.length > 0;
+    if (!this.mentionsOpen || this.displayedOptions === options) return;
+    this.displayedOptions = options;
+    this.mentionMembers.replace(options);
+    const divider = options.length < 5 && options.some((row: RoomMentionOption) => row.divider);
+    this.mentionHeight = Math.min(220, options.length * 44 + (divider ? 17 : 0));
+  }
+  private inputChanged(value: string): void {
+    if (value === this.text) return;
+    this.tracked = this.workspace!.roomEditedMentions(this.text, value, this.tracked, this.selectionStart, this.selectionEnd);
+    this.selectionEnd = Math.max(0, Math.min(value.length, this.selectionEnd + value.length - this.text.length));
+    this.selectionStart = this.selectionEnd;
+    this.text = value;
+    this.refreshMentions();
+    this.remember();
   }
   aboutToAppear(): void { this.active = true; this.membersChanged(); this.restorePending(); this.rowsChanged(); }
   aboutToDisappear(): void { this.active = false; }
@@ -111,15 +151,21 @@ export struct RoomConversation {
       if (this.active) { this.files = [...this.files, file]; this.remember(); }
     });
   }
-  private mention(id: string, label: string): void {
-    const prefix = this.text.endsWith('@') ? this.text.slice(0,-1) : this.text && !/\s$/.test(this.text) ? this.text+' ' : this.text;
-    this.tracked = [...this.tracked,{start:prefix.length,botId:id,label}];
-    this.text = prefix+'@'+label+' '; this.remember(); this.choosing=false; this.focusInput();
+  private mention(row: RoomMentionOption): void {
+    const next = this.picker?.pick(this.text, this.selectionEnd, row, this.tracked);
+    if (!next) return;
+    this.text = next.text; this.tracked = next.tracked;
+    this.selectionStart = next.caret; this.selectionEnd = next.caret;
+    this.refreshMentions();
+    this.remember(); this.focusInput();
+    this.getUIContext().postFrameCallback(new AfterEditorLayout(() => {
+      if (this.active && this.inputFocused && this.text === next.text) this.input.caretPosition(next.caret);
+    }));
   }
   private async send(): Promise<void> {
     const mentions = this.pending?.signature ? this.pending.mentionIds : this.workspace!.roomMentionIds(this.text, this.tracked);
     await this.workspace!.sendRoom(this.text, mentions, this.files, this.quote);
-    if (this.active) { this.text = ''; this.tracked = []; this.files = []; this.quote = ''; this.choosing = false; this.remember(); this.historyPosition.pin(); this.scroll.scrollEdge(Edge.Bottom); }
+    if (this.active) { this.text = ''; this.tracked = []; this.files = []; this.quote = ''; this.refreshMentions(); this.remember(); this.historyPosition.pin(); this.scroll.scrollEdge(Edge.Bottom); }
   }
   private async chooseTarget(): Promise<void> {
     const devices = await this.workspace!.roomTargets();
@@ -249,23 +295,49 @@ export struct RoomConversation {
     }
   }
   @Builder
+  mentionOption(option: RoomMentionOption) {
+    Column() {
+      if (option.divider) {
+        Divider().strokeWidth(0.5).color($r('app.color.line')).margin({ left: 12, right: 12, top: 8, bottom: 8 })
+      }
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          if (option.member) {
+            CompanionAvatar({ row: option.member, portraitSize: 24,
+              load: (m: Companion, visible: () => boolean) => this.workspace!.companionAvatar(m, visible) })
+          } else {
+            Stack() { SymbolGlyph($r('sys.symbol.person_2')).fontSize(16).fontColor([$r('app.color.muted')]) }
+              .width(24).height(24).borderRadius(12).backgroundColor($r('app.color.chip'))
+          }
+          Text(option.label).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          if (option.hint) {
+            Text(option.hint).fontSize(12 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1)
+          }
+        }.width('100%').padding({ left: 12, right: 12 })
+      }.width('100%').height(44).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+        .id('room-mention-opt-' + option.id).accessibilityText(option.hint ? option.label + ', ' + option.hint : option.label)
+        .focusOnTouch(false).onClick(() => this.mention(option))
+    }.width('100%')
+  }
+  @Builder
+  mentionMenu() {
+    Column() {
+      List() {
+        LazyForEach(this.mentionMembers, (option: RoomMentionOption) => {
+          ListItem() { this.mentionOption(option) }
+        }, (option: RoomMentionOption) => JSON.stringify([option.id, option.label, option.hint, option.divider,
+          option.member ? companionPortraitKey(option.member) : '']))
+      }.width('100%').height(this.mentionHeight).scrollBar(BarState.Auto)
+    }.id('room-mention-menu').width('100%').padding({ top: 4, bottom: 4 })
+      .backgroundColor($r('app.color.panel')).border({ width: 0.5, color: $r('app.color.line'), radius: 16 }).clip(true)
+      .visibility(this.mentionsOpen ? Visibility.Visible : Visibility.None)
+  }
+  @Builder
   composer() {
     Column({ space: 4 }) {
       if (this.pending?.signature) { Text($r('app.string.room_send_uncertain')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')) }
-      if (this.choosing) {
-        List() {
-          if (this.profile?.allowAll) {
-            ListItem() { Button($r('app.string.room_all')).onClick(() => this.mention('@all', this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.room_all').id))) }
-          }
-          if (this.profile?.allowBots) {
-            ListItem() { Button($r('app.string.room_all_bots')).onClick(() => this.mention('@bots', this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.room_all_bots').id))) }
-          }
-          LazyForEach(this.mentionMembers, (m: GroupMember) => {
-            ListItem() { Button(m.title).fontSize(16 * this.uiScale).width('100%').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
-              .onClick(() => this.mention(m.id, m.title)) }
-          }, (m: GroupMember) => JSON.stringify([m.id, m.title]))
-        }.height(130)
-      }
+      if (this.mentionHeight > 0) { this.mentionMenu() }
       if (this.quote) {
         Button('↩  ' + (this.rows.find((r: Item) => r.id === this.quote)?.title || '') + '  ×').fontSize(16 * this.messageScale).enabled(!this.pending?.signature).width('100%').height(40)
           .fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip')).onClick(() => { this.quote = ''; this.remember(); })
@@ -278,16 +350,15 @@ export struct RoomConversation {
           Button('+').enabled(!this.pending?.signature).id('room-picker').width(44).height(44).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
             .accessibilityText($r('app.string.add_file')).bindMenu(this.attachments)
         }
-        Button('@').enabled(!this.pending?.signature).id('room-mention').width(44).height(44).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
-          .accessibilityText($r('app.string.room_mention')).onClick(() => { this.choosing = !this.choosing; })
-        TextArea({ text: this.text, placeholder: $r('app.string.message') }).fontSize(16 * this.messageScale).enabled(!this.pending?.signature).id('room-input').layoutWeight(1).maxLines(5)
-          .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).onChange((value: string) => {
-            if (this.text === value) return;
-            this.tracked = this.workspace!.roomEditedMentions(this.text, value, this.tracked);
-            this.text = value;
-            if (/(^|\s)@$/.test(value)) this.choosing = true;
-            this.remember();
+        TextArea({ text: this.text, placeholder: $r('app.string.message'), controller: this.input })
+          .fontSize(16 * this.messageScale).enabled(!this.pending?.signature).id('room-input').layoutWeight(1).maxLines(5)
+          .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
+          .onFocus(() => { this.inputFocused = true; this.refreshMentions(); })
+          .onBlur(() => { this.inputFocused = false; this.refreshMentions(); })
+          .onTextSelectionChange((start: number, end: number) => {
+            this.selectionStart = start; this.selectionEnd = end; this.refreshMentions();
           })
+          .onChange((value: string) => this.inputChanged(value))
         IconAction({ icon: $r('sys.symbol.arrow_up'), label: $r('app.string.send'), controlId: 'room-send',
           available: this.connected && (!!this.text.trim() || this.files.length > 0), onTap: () => this.run(() => this.send()) })
       }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(22)

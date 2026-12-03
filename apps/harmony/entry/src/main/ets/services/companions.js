@@ -270,7 +270,10 @@ export class Companions {
       const title = member.name;
       const portrait = member.avatarUrl || member.avatar;
       return { ...portraitFields(title), ...(buddy || {}), ...(portrait ? portraitFields(title, portrait) : {}),
-        id: member.botId, key: JSON.stringify([room.key, member.botId]), host: room.host, title, role: member.role };
+        id: member.botId, key: JSON.stringify([room.key, member.botId]), host: room.host, title, role: member.role,
+        kind: member.actorKind, owned: member.isOwned, assistant: member.assistant, status: member.status,
+        displayName: member.displayName, nickname: member.nickname, ownerName: member.ownerName,
+        orgName: member.orgName, showOrgName: member.showOrgName };
     });
     return { ...detail, members };
   }

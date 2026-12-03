@@ -16,8 +16,9 @@ export interface Row { todos?: TodoStep[]; reactions?:RoomReaction[]; prLabel?:s
 export interface CreationHost { id:string; bot:boolean; group:boolean }
 export interface Companion { mentioned?:boolean; badge?:string; phase?:string; unreadHint?:boolean; updated?:number; external?:boolean; unread?:number; active?:boolean; failed?:boolean; group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
 export interface WorktreeChoice {baseRepo:string; sourceBranch:string; branches:string[]}
-export interface GroupMember extends Companion { role?: string }
-export interface GroupProfile { managerRole?:string; managerId?:string; self?:string; allowAll?:boolean; allowBots?:boolean; writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
+export interface GroupMember extends Companion { role?: string; kind?: string; owned?: boolean; assistant?: boolean; status?: string;
+  displayName?: string; nickname?: string; ownerName?: string; orgName?: string; showOrgName?: boolean }
+export interface GroupProfile { assistantEnabled?: boolean; managerRole?:string; managerId?:string; self?:string; allowAll?:boolean; allowBots?:boolean; writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
 export interface PreferenceOption extends Row { brand?: PickerBrand; sectionBrand?: PickerBrand; provider?: string; model?: string; activeSource?: boolean; effortNames?: Record<string, string>; supportsFast?: boolean }
 export interface Choice { label: string; detail: string; selected: boolean }
 export interface Question { key: string; valid?: boolean; label: string; multi: boolean; free: boolean; value: string; options: Choice[] }
@@ -108,7 +109,7 @@ export class Workspace {
   forkMessage(task: string, id: string): Promise<void>;
   quoteCompanion(id: string): void;
   roomMentionIds(text: string, tracked: TrackedMention[]): string[];
-  roomEditedMentions(previous: string, text: string, tracked: TrackedMention[]): TrackedMention[];
+  roomEditedMentions(previous: string, text: string, tracked: TrackedMention[], start?: number, end?: number): TrackedMention[];
   saveRoomDraft(key: string, thread: string, draft: RoomPending): void;
   groupChoices(member?:string):string[];
   groupInvitation():Promise<string>;
