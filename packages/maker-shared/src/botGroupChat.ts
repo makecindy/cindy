@@ -493,6 +493,8 @@ export function mergeBotGroupServerThreadHeadPage(
     newlyFollowedRootIds?: ReadonlySet<string>;
     /** Force pagination reset (e.g. active server search where edits can add/remove matches below head). */
     resetPagination?: boolean;
+    /** Mention-read state changed since the previous page was loaded; reset pagination when older pages hold unread mentions. */
+    mentionReadChanged?: boolean;
   },
 ): {
   items: BotGroupThreadSummary[];
@@ -511,6 +513,15 @@ export function mergeBotGroupServerThreadHeadPage(
     };
   }
   const freshIds = new Set(fresh.threads.map(item => item.rootId));
+  if (options?.mentionReadChanged && previous.olderItems.some(item => item.unread.mentioned)) {
+    return {
+      items: [...fresh.threads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
+  }
   if (options?.newlyFollowedRootIds?.size) {
     const freshIdsLower = new Set(fresh.threads.map(item => item.rootId.toLowerCase()));
     const prevIdsLower = new Set(previous.items.map(item => item.rootId.toLowerCase()));
@@ -624,14 +635,10 @@ interface ParsedThreadReadState {
   following: boolean;
 }
 
-function parseThreadReadSignature(signature: string | undefined): {
-  byRoot: Map<string, ParsedThreadReadState>;
-  mentionReadIds: Set<string>;
-} | null {
+function parseThreadReadSignature(signature: string | undefined): Map<string, ParsedThreadReadState> | null {
   if (!signature) return null;
   const hashIdx = signature.indexOf('#');
   const readPart = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
-  const mentionPart = hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
   const byRoot = new Map<string, ParsedThreadReadState>();
   if (readPart) {
     for (const entry of readPart.split('|')) {
@@ -649,9 +656,14 @@ function parseThreadReadSignature(signature: string | undefined): {
       else byRoot.set(rootKey, { readSeq: seq > prev.readSeq ? seq : prev.readSeq, following: prev.following || following });
     }
   }
-  const mentionReadIds = new Set(mentionPart ? mentionPart.split(',').filter(Boolean) : []);
-  if (byRoot.size === 0 && mentionReadIds.size === 0) return null;
-  return { byRoot, mentionReadIds };
+  return byRoot.size > 0 ? byRoot : null;
+}
+
+/** Mention-read suffix (`#id1,id2`) from `threadReadSignature`, or empty string when absent. */
+export function botGroupMentionReadSignature(signature: string | undefined): string {
+  if (!signature) return '';
+  const hashIdx = signature.indexOf('#');
+  return hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
 }
 
 /** Lowercased thread root IDs currently marked `following: true` in `threadReadSignature`. */
@@ -659,7 +671,7 @@ export function botGroupFollowedRootIds(signature: string | undefined): Set<stri
   const parsed = parseThreadReadSignature(signature);
   const followed = new Set<string>();
   if (!parsed) return followed;
-  for (const [rootKey, state] of parsed.byRoot) {
+  for (const [rootKey, state] of parsed) {
     if (state.following) followed.add(rootKey);
   }
   return followed;
@@ -668,7 +680,6 @@ export function botGroupFollowedRootIds(signature: string | undefined): Set<stri
 function reconcileUnreadWithReads(
   item: BotGroupThreadSummary,
   read: ParsedThreadReadState | undefined,
-  mentionReadIds: ReadonlySet<string> | undefined,
 ): BotGroupThreadUnread {
   if (item.unread.count === 0 && !item.unread.mentioned) return item.unread;
   if (read !== undefined) {
@@ -680,9 +691,6 @@ function reconcileUnreadWithReads(
     if (itemLastSeq !== null && read.readSeq >= itemLastSeq) {
       return { count: 0, mentioned: false };
     }
-  }
-  if (item.unread.mentioned && item.lastMention?.messageId && mentionReadIds?.has(item.lastMention.messageId)) {
-    return { ...item.unread, mentioned: false };
   }
   return item.unread;
 }
@@ -706,8 +714,8 @@ export function mergeBotGroupLiveThreadOverlay(
   const seen = new Set<string>();
   const merged = serverItems.map(item => {
     seen.add(item.rootId);
-    const read = parsedReads?.byRoot.get(item.rootId.toLowerCase());
-    const reconciledUnread = reconcileUnreadWithReads(item, read, parsedReads?.mentionReadIds);
+    const read = parsedReads?.get(item.rootId.toLowerCase());
+    const reconciledUnread = reconcileUnreadWithReads(item, read);
     const localFollow = followOverrides?.get(item.rootId);
     const reconciledFollowing = localFollow !== undefined
       ? localFollow

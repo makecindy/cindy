@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import {
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
+  botGroupMentionReadSignature,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupThreadSummary,
@@ -28,6 +29,7 @@ import { CompanionSheet } from './CompanionSheet';
 import { FileBrowserSegmentedControl, type FileBrowserSegmentOption } from './FileBrowserSegmentedControl';
 
 const key = (name: string) => `groupChat.thread.${name}`;
+const MAX_RATE_LIMIT_LIVE_RETRIES = 2;
 
 function formatCompactTime(at: number, t: (k: string, o?: Record<string, unknown>) => string): string {
   if (!at) return '';
@@ -197,6 +199,7 @@ export function BotGroupThreadListSheet({
   const pendingLiveRefreshRef = useRef(false);
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rateLimitUntilRef = useRef(0);
+  const rateLimitRetriesRef = useRef(0);
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const visibleRef = useRef(visible);
@@ -233,6 +236,7 @@ export function BotGroupThreadListSheet({
     threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
   );
   const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
+  const syncedMentionReadSigRef = useRef(botGroupMentionReadSignature(threadReadSignature));
 
   const clearScheduledLiveTimers = useCallback(() => {
     if (liveRefreshTimerRef.current) {
@@ -247,6 +251,7 @@ export function BotGroupThreadListSheet({
 
   const scheduleAfterRateLimit = useCallback(() => {
     if (!activeVisibleRef.current || !pendingLiveRefreshRef.current) return;
+    if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
     const remaining = rateLimitUntilRef.current - Date.now();
     if (remaining <= 0) {
       if (!headInFlightRef.current) {
@@ -259,6 +264,7 @@ export function BotGroupThreadListSheet({
     rateLimitTimerRef.current = setTimeout(() => {
       rateLimitTimerRef.current = null;
       if (!activeVisibleRef.current || !pendingLiveRefreshRef.current || headInFlightRef.current) return;
+      if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
       if (Date.now() < rateLimitUntilRef.current) {
         scheduleAfterRateLimit();
         return;
@@ -289,12 +295,16 @@ export function BotGroupThreadListSheet({
       pendingQueryRef.current = true;
       return;
     }
+    const mentionReadSigSnapshot = botGroupMentionReadSignature(threadReadSignature);
+    const mentionReadChanged = mode === 'live' && mentionReadSigSnapshot !== syncedMentionReadSigRef.current;
     if (mode === 'query') {
       pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
       pendingNewlyFollowedIdsRef.current.clear();
       prevFollowedIdsRef.current = threadReadSignature !== undefined
         ? botGroupFollowedRootIds(threadReadSignature)
         : null;
+      syncedMentionReadSigRef.current = mentionReadSigSnapshot;
       headControllerRef.current?.abort();
       loadMoreControllerRef.current?.abort();
       loadMoreControllerRef.current = null;
@@ -329,6 +339,7 @@ export function BotGroupThreadListSheet({
       .then(result => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         headInFlightRef.current = false;
+        rateLimitRetriesRef.current = 0;
         if (headControllerRef.current === controller) headControllerRef.current = null;
         if (!debouncedQuery) {
           pageCacheRef.current.delete(cacheKey);
@@ -340,6 +351,7 @@ export function BotGroupThreadListSheet({
           }
         }
         if (mode === 'live') {
+          syncedMentionReadSigRef.current = mentionReadSigSnapshot;
           if (newlyFollowedSnapshot) {
             for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
           }
@@ -347,16 +359,16 @@ export function BotGroupThreadListSheet({
             loadMoreControllerRef.current?.abort();
             loadMoreControllerRef.current = null;
           }
+          const mergeOptions = debouncedQuery
+            ? { resetPagination: true }
+            : (newlyFollowedSnapshot || mentionReadChanged)
+              ? {
+                  ...(newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : {}),
+                  ...(mentionReadChanged ? { mentionReadChanged: true } : {}),
+                }
+              : undefined;
           setServerState(previous => {
-            const merged = mergeBotGroupServerThreadHeadPage(
-              previous,
-              result,
-              debouncedQuery
-                ? { resetPagination: true }
-                : newlyFollowedSnapshot
-                  ? { newlyFollowedRootIds: newlyFollowedSnapshot }
-                  : undefined,
-            );
+            const merged = mergeBotGroupServerThreadHeadPage(previous, result, mergeOptions);
             if (merged.paginationReset) {
               loadMoreTokenRef.current += 1;
               loadMoreControllerRef.current?.abort();
@@ -396,7 +408,10 @@ export function BotGroupThreadListSheet({
         const deadline = chatRateLimitDeadline(error);
         if (deadline !== undefined) {
           rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, deadline);
-          if (mode === 'live') pendingLiveRefreshRef.current = true;
+          if (mode === 'live' || pendingLiveRefreshRef.current) {
+            rateLimitRetriesRef.current += 1;
+            pendingLiveRefreshRef.current = true;
+          }
         }
         setServerState(previous => (mode === 'live' && previous.items.length > 0
           ? previous
@@ -437,6 +452,7 @@ export function BotGroupThreadListSheet({
       prevFollowedIdsRef.current = threadReadSignature !== undefined
         ? botGroupFollowedRootIds(threadReadSignature)
         : null;
+      syncedMentionReadSigRef.current = botGroupMentionReadSignature(threadReadSignature);
       return;
     }
     if (threadReadSignature !== undefined) {
@@ -450,6 +466,7 @@ export function BotGroupThreadListSheet({
     }
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
+    rateLimitRetriesRef.current = 0;
     if (!activeVisibleRef.current || headInFlightRef.current) {
       pendingLiveRefreshRef.current = true;
       return;
@@ -489,6 +506,7 @@ export function BotGroupThreadListSheet({
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
       pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
       setServerState(previous => (previous.refreshing || previous.loadingMore
         ? { ...previous, refreshing: false, loadingMore: false }
         : previous));
@@ -507,6 +525,7 @@ export function BotGroupThreadListSheet({
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
       pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
     };
   }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, listThreads, reloadNonce, serverIndexEnabled, visible]);
 

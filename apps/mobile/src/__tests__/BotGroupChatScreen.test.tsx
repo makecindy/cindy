@@ -5408,6 +5408,101 @@ it('resets active mobile search pagination on live updates so newly matching his
   }
 });
 
+// Unit, PR #15099 Codex P2 (preserve earlier unread mentions after single-message read + bound mobile 429 live retries):
+// Existing mobile tests checked single 429 recovery and full-thread read, not partial mention-read or repeated 429 loops.
+// Minimal failing input: unfollowed row with lastMention in mentionReadIds while server unread.mentioned=true; 3+ consecutive 429s.
+it('preserves earlier unread mobile thread mentions and caps automatic 429 live retries', async () => {
+  const now = Date.now();
+  const serverRow = {
+    rootId: 'root-mob-mention',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Mobile unfollowed multi-mention',
+    rootCreatedAt: now - 10_000,
+    replyCount: 3,
+    following: false,
+    participated: false,
+    mentionedMe: true,
+    lastMention: { messageId: 'm-mob-latest', authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+    unread: { count: 1, mentioned: true, latest: 50 },
+    lastReplySeq: '50',
+    lastReply: { authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+  };
+  const liveRow = { ...serverRow, unread: { count: 0, mentioned: false } };
+
+  let rateLimitMode = false;
+  const listThreads = vi.fn().mockImplementation(() => {
+    if (rateLimitMode) {
+      return Promise.reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 60_000 }));
+    }
+    return Promise.resolve({ threads: [serverRow], hasMore: false, nextBefore: null });
+  });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  h.appState = 'active';
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threadReadSignature: '#m-mob-latest',
+    threads: [liveRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.root-mob-mention')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.mentioned');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+
+  vi.useFakeTimers();
+  try {
+    rateLimitMode = true;
+    const callsBefore429 = listThreads.mock.calls.length;
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-mob-latest',
+        threads: [{ ...liveRow, replyCount: 4 }],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+    expect(listThreads.mock.calls.length).toBe(callsBefore429 + 3);
+
+    // Fresh live invalidation resets retry budget and fetches once.
+    rateLimitMode = false;
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-mob-latest',
+        threads: [{ ...liveRow, replyCount: 5 }],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(listThreads.mock.calls.length).toBe(callsBefore429 + 4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();

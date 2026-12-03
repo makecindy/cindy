@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils';
 import {
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
+  botGroupMentionReadSignature,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupMemberView,
@@ -48,6 +49,7 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
+const MAX_RATE_LIMIT_LIVE_RETRIES = 2;
 
 function toPrIdentity(ref: BotGroupThreadCodeRef): PrIdentity {
   return {
@@ -387,6 +389,7 @@ export function ChatThreadListPanel({
   const pendingQueryRef = useRef(false);
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rateLimitUntilRef = useRef(0);
+  const rateLimitRetriesRef = useRef(0);
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
   const liveInvalidationKey = useMemo(
@@ -398,6 +401,7 @@ export function ChatThreadListPanel({
     threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
   );
   const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
+  const syncedMentionReadSigRef = useRef(botGroupMentionReadSignature(threadReadSignature));
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -416,6 +420,7 @@ export function ChatThreadListPanel({
 
   const scheduleAfterRateLimit = useCallback(() => {
     if (!mountedRef.current || !windowShownRef.current || !pendingLiveRefreshRef.current) return;
+    if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
     const remaining = rateLimitUntilRef.current - Date.now();
     if (remaining <= 0) {
       if (!headInFlightRef.current) {
@@ -428,6 +433,7 @@ export function ChatThreadListPanel({
     rateLimitTimerRef.current = setTimeout(() => {
       rateLimitTimerRef.current = null;
       if (!mountedRef.current || !windowShownRef.current || !pendingLiveRefreshRef.current) return;
+      if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
       if (headInFlightRef.current) return;
       if (Date.now() < rateLimitUntilRef.current) {
         scheduleAfterRateLimit();
@@ -470,14 +476,18 @@ export function ChatThreadListPanel({
     const newlyFollowedSnapshot = mode === 'live' && filter === 'mine' && pendingNewlyFollowedIdsRef.current.size > 0
       ? new Set(pendingNewlyFollowedIdsRef.current)
       : undefined;
+    const mentionReadSigSnapshot = botGroupMentionReadSignature(threadReadSignatureRef.current);
+    const mentionReadChanged = mode === 'live' && mentionReadSigSnapshot !== syncedMentionReadSigRef.current;
     const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
     const keyForCache = serverThreadPageCacheKey(groupId, historyRevision, filter);
     if (mode === 'query') {
       pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
       pendingNewlyFollowedIdsRef.current.clear();
       prevFollowedIdsRef.current = threadReadSignatureRef.current !== undefined
         ? botGroupFollowedRootIds(threadReadSignatureRef.current)
         : null;
+      syncedMentionReadSigRef.current = mentionReadSigSnapshot;
       if (pageCache) {
         const roomPrefix = `${groupId}:`;
         for (const existingKey of [...pageCache.keys()]) {
@@ -507,12 +517,16 @@ export function ChatThreadListPanel({
             : result.errorCode === 'RATE_LIMITED' ? Date.now() + 5_000 : undefined;
           if (retryDeadline !== undefined) {
             rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, retryDeadline);
-            if (mode === 'live') pendingLiveRefreshRef.current = true;
+            if (mode === 'live' || pendingLiveRefreshRef.current) {
+              rateLimitRetriesRef.current += 1;
+              pendingLiveRefreshRef.current = true;
+            }
           }
           setServerState(previous => (mode === 'live' && previous.items.length > 0
             ? previous
             : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
         } else {
+          rateLimitRetriesRef.current = 0;
           if (!debouncedQuery && pageCache) {
             pageCache.delete(keyForCache);
             pageCache.set(keyForCache, { threads: result.threads, hasMore: result.hasMore, nextBefore: result.nextBefore });
@@ -523,19 +537,20 @@ export function ChatThreadListPanel({
             }
           }
           if (mode === 'live') {
+            syncedMentionReadSigRef.current = mentionReadSigSnapshot;
             if (newlyFollowedSnapshot) {
               for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
             }
+            const mergeOptions = debouncedQuery
+              ? { resetPagination: true }
+              : (newlyFollowedSnapshot || mentionReadChanged)
+                ? {
+                    ...(newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : {}),
+                    ...(mentionReadChanged ? { mentionReadChanged: true } : {}),
+                  }
+                : undefined;
             setServerState(previous => {
-              const merged = mergeBotGroupServerThreadHeadPage(
-                previous,
-                result,
-                debouncedQuery
-                  ? { resetPagination: true }
-                  : newlyFollowedSnapshot
-                    ? { newlyFollowedRootIds: newlyFollowedSnapshot }
-                    : undefined,
-              );
+              const merged = mergeBotGroupServerThreadHeadPage(previous, result, mergeOptions);
               if (merged.paginationReset) loadMoreTokenRef.current += 1;
               return {
                 ...previous,
@@ -613,6 +628,7 @@ export function ChatThreadListPanel({
     }
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
+    rateLimitRetriesRef.current = 0;
     if (!windowShownRef.current || headInFlightRef.current) {
       pendingLiveRefreshRef.current = true;
       return;
@@ -652,6 +668,7 @@ export function ChatThreadListPanel({
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
       pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
     };
   }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
 

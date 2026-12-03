@@ -8596,6 +8596,105 @@ describe('sidebar topic reply navigation', () => {
     }
   });
 
+  // Unit, PR #15099 Codex P2 (preserve earlier unread mentions after single-message markMentionsRead + bound 429 live retries):
+  // Existing tests only checked full-thread read clearing and single 429 recovery, not partial mention-read or repeated 429s.
+  // Minimal failing input: unfollowed thread with mentionReadIds containing lastMention + live window missing older mention; 3+ consecutive 429s.
+  it('preserves earlier unread thread mentions after single-mention read and caps automatic 429 live retries', async () => {
+    const idMention = '80000000-0000-4000-8000-0000000000e1';
+    const now = Date.now();
+    const serverMentionRow = {
+      rootId: idMention,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: 'Unfollowed multi-mention topic',
+      rootCreatedAt: now - 10_000,
+      replyCount: 3,
+      following: false,
+      participated: false,
+      mentionedMe: true,
+      lastMention: { messageId: 'm-latest-mention', authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+      unread: { count: 1, mentioned: true, latest: 50 },
+      lastReplySeq: '50',
+      lastReply: { authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+    };
+    const liveRowWithoutOlderMention = {
+      ...serverMentionRow,
+      unread: { count: 0, mentioned: false },
+    };
+
+    let rateLimitMode = false;
+    const listThreads = vi.fn().mockImplementation(() => {
+      if (rateLimitMode) {
+        return Promise.resolve({ ok: false, errorCode: 'RATE_LIMITED', retryAt: Date.now() + 60_000 });
+      }
+      return Promise.resolve({ ok: true, threads: [serverMentionRow], hasMore: false, nextBefore: null });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: '#m-latest-mention',
+      threads: [liveRowWithoutOlderMention],
+    });
+    mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Unfollowed multi-mention topic');
+
+    // 1) Marking only lastMention read must NOT clear authoritative server unread.mentioned when an earlier mention remains unread.
+    expect(within(panel).getByText('bots.groupChat.server.thread.mentionedYou')).toBeTruthy();
+    expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();
+
+    // 2) Continuous 429s during live refresh must stop after bounded automatic retries instead of polling forever.
+    vi.useFakeTimers();
+    try {
+      rateLimitMode = true;
+      const callsBefore429 = listThreads.mock.calls.length;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-latest-mention',
+        threads: [{ ...liveRowWithoutOlderMention, replyCount: 4 }],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      // Initial live attempt (1) + 2 automatic retries (at +60s and +120s) = 3 calls, then stop.
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      }
+      expect(listThreads.mock.calls.length).toBe(callsBefore429 + 3);
+
+      // A new live notification restores the retry budget and triggers a fresh attempt once cooldown allows.
+      rateLimitMode = false;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-latest-mention',
+        threads: [{ ...liveRowWithoutOlderMention, replyCount: 5 }],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(listThreads.mock.calls.length).toBe(callsBefore429 + 4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {
