@@ -523,6 +523,66 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it.each(["", `# Result\n${"x".repeat(3390)}`])("keeps angle-bracketed media links atomic after %s", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const link = `[video](<https://example.com/watch(foo)?q=${"q".repeat(200)}>)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + link, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.some((chunk) => chunk.includes(link))).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("")).toBe(prefix + link);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([
+    ["- item\n", "- "], ["- item\n  ", "- "], ["2. item\n   ", "2. "],
+    ["- outer\n  + inner\n    ", "- + "], ["> - item\n>   ", "> - "],
+    ["- > item\n  > ", "- > "],
+  ])("reopens long list continuation after %s", async (prefix, continuation) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + "x".repeat(8000), terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.length).toBeGreaterThan(2);
+      expect(chunks.slice(1).every((chunk) => chunk.trimStart().startsWith(continuation + "x"))).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/[^x]/g, "")).toBe("x".repeat(8000));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([["- ", "  ", "- "], ["> - ", ">   ", "> - "], ["- > ", "  > ", "- > "]])("budgets a fresh list continuation after %s", async (opening, continuation, canonical) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${opening}${"a".repeat(2000)}\n${continuation}${"b".repeat(3500)}`, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks[0]).toBe(opening + "a".repeat(2000));
+      expect(chunks.slice(1).every((chunk) => chunk.trimStart().startsWith(canonical + "b"))).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(3500));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["> intro\n", "> > intro\n", "> > intro\n> ", "> - intro\n"])("reopens a long lazy quote after %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -594,7 +654,7 @@ describe("DingTalkIM", () => {
       const chunks = fetcher.mock.calls
         .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
         .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
-      expect(chunks).toEqual([`> - **${"a".repeat(2000)}**`, `\n> **${"b".repeat(2000)}**`]);
+      expect(chunks).toEqual([`> - **${"a".repeat(2000)}**`, `\n> - **${"b".repeat(2000)}**`]);
     } finally {
       await im.dispose();
     }
@@ -649,7 +709,7 @@ describe("DingTalkIM", () => {
       const chunks = fetcher.mock.calls
         .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
         .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
-      expect(chunks).toEqual([`> - **${"a".repeat(2000)}**`, `\n>   **${"b".repeat(2000)}**`]);
+      expect(chunks).toEqual([`> - **${"a".repeat(2000)}**`, `\n> - **${"b".repeat(2000)}**`]);
     } finally {
       await im.dispose();
     }
