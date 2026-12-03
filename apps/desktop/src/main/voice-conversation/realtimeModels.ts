@@ -33,7 +33,7 @@ export type RealtimeConnection = {
   headers: Record<string, string>;
   protocol: RealtimeProtocol;
   diagnostics?: {
-    provider: 'xd' | 'openai' | 'dashscope' | 'zhipu' | 'custom';
+    provider: 'xd' | 'openai' | 'dashscope' | 'zhipu' | 'google' | 'custom';
     requestedModel: string;
     credentialSource: 'gateway' | 'byok';
   };
@@ -43,7 +43,8 @@ const OFFICIAL_REALTIME_PROVIDERS = {
   'openai-realtime': 'openai',
   'qwen-audio-realtime': 'dashscope',
   'glm-realtime': 'zhipu',
-} as const;
+  'gemini-live': 'google',
+} as const satisfies Record<RealtimeProtocol, NonNullable<RealtimeConnection['diagnostics']>['provider']>;
 
 // Only checked-in IDs can reach the log, including GLM Flash which is verified
 // through the provider discovery flow rather than the bundled model registry.

@@ -620,6 +620,7 @@ it('resolves BYOK Google Gemini Live models over official endpoints with x-goog-
     url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
     headers: { 'x-goog-api-key': 'google-byok-secret' },
     protocol: 'gemini-live',
+    diagnostics: { provider: 'google', requestedModel: 'custom', credentialSource: 'byok' },
   });
   expect(conn.headers).not.toHaveProperty('authorization');
 
