@@ -3377,6 +3377,7 @@ struct AgentIslandQuotaDetails: View {
                 .foregroundStyle(.white.opacity(0.46))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .opacity(item.stale ? 0.55 : 1)
             }
             Spacer(minLength: 4)
             Text(item.resetLabel ?? "")
@@ -3386,6 +3387,7 @@ struct AgentIslandQuotaDetails: View {
               .minimumScaleFactor(0.85)
               .truncationMode(.middle)
               .layoutPriority(1)
+              .opacity(item.stale ? 0.55 : 1)
           }
           .frame(height: agentIslandQuotaDetailRowHeight)
         }

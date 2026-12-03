@@ -2145,6 +2145,37 @@ it('parses bullet and pipe pool separators and retains reset metadata on reserve
   expect(reserveItem?.periodLevels).toBeUndefined();
 });
 
+it('isolates windows by explicit models scope and shows reading age instead of stale reset times', () => {
+  const scopedPlugin = codex('plugin-models', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 80, resetsAtMs: NOW + HOUR, models: ['model-a'] },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 30, resetsAtMs: NOW + DAY, models: ['model-b'] },
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 99, resetsAtMs: NOW + HOUR, models: [] },
+    ],
+  });
+  const staleRemote = codex('remote-codex', 25, {
+    device: { id: 'mac-mini', name: 'Mac mini' },
+    lastSeenAtMs: NOW - 2 * HOUR,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 10, resetsAtMs: NOW + 3 * HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 25, resetsAtMs: NOW + 4 * DAY },
+    ],
+  });
+  const data = input([scopedPlugin, staleRemote]);
+  const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+
+  // model-b weekly is primary; model-a's 5h window and empty-models window must not pair with it.
+  expect(items.find(({ id }) => id === 'plugin-models')?.text).toBe('–/70%');
+
+  // Offline remote reading keeps its reading age instead of presenting a stale future reset date.
+  const staleItem = items.find(({ id }) => id === 'remote-codex');
+  expect(staleItem).toMatchObject({ text: '90/75%', stale: true });
+  expect(staleItem?.resetLabel).toMatch(/^Updated /);
+  expect(staleItem?.resetLabel).not.toMatch(/resets/i);
+});
+
 it.each([
   [51, 'white'], [50, 'normal'], [31, 'normal'], [30, 'warn'], [11, 'warn'], [10, 'error'],
 ] as const)('uses the four island colors at %d%% remaining', (remaining, level) => {

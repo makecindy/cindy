@@ -81,41 +81,66 @@ function windowGroupId(window: MenubarWindowInput): string | null {
   return groupName ? groupName.toLowerCase() : null;
 }
 
+function windowModelScopeKey(window: MenubarWindowInput): string {
+  if (window.models === undefined) return '';
+  return [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join('\0');
+}
+
+function primaryWindow(windows: MenubarWindowInput[]): MenubarWindowInput | undefined {
+  const weekly = windows.filter((window) =>
+    window.kind === 'week' || pluginQuotaWindowKind({ ...window, label: windowRawLabel(window) }) === 'week',
+  );
+  const pool = weekly.length > 0 ? weekly : windows;
+  return [...pool].sort((a, b) =>
+    b.usedPercent - a.usedPercent
+    || (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity),
+  )[0];
+}
+
 /**
- * Selects live non-scoped windows belonging to one model group for a subscription account.
- * Multi-pool plugin accounts follow `MenubarDetail.defaultGroupId` (which carries any shared
- * menu-bar model-group preference from #14447) instead of hardcoding a model family, falling
- * back to the menu bar's primary window group so 5-hour and weekly readings never mix groups.
+ * Selects live non-scoped windows belonging to one model group and model scope for a subscription
+ * account. Multi-pool plugin accounts follow `MenubarDetail.defaultGroupId` (which carries any
+ * shared menu-bar model-group preference from #14447) instead of hardcoding a model family, and
+ * windows with distinct explicit `models` scopes are narrowed to one scope so 5-hour and weekly
+ * readings never mix different model pools.
  */
 function selectSubscriptionGroupWindows(
   source: MenubarSubscriptionInput,
   preferredGroupId: string | undefined,
   nowMs: number,
 ): MenubarWindowInput[] {
-  const nonScoped = source.windows.filter((window) => window.kind !== 'scoped');
+  const nonScoped = source.windows.filter((window) =>
+    window.kind !== 'scoped'
+    && (window.models === undefined || window.models.length > 0),
+  );
   const live = nonScoped.filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs);
   if (live.length === 0) return [];
 
+  let scoped = live;
   const allGroupIds = new Set(nonScoped.map(windowGroupId).filter((id): id is string => id !== null));
   if (allGroupIds.size >= 2) {
     const preferred = preferredGroupId?.trim().toLowerCase();
     if (preferred && allGroupIds.has(preferred)) {
-      return live.filter((window) => windowGroupId(window) === preferred);
-    }
-    const weekly = live.filter((window) =>
-      window.kind === 'week' || pluginQuotaWindowKind({ ...window, label: windowRawLabel(window) }) === 'week',
-    );
-    const pool = weekly.length > 0 ? weekly : live;
-    const primary = [...pool].sort((a, b) =>
-      b.usedPercent - a.usedPercent
-      || (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity),
-    )[0];
-    const primaryGroupId = primary ? windowGroupId(primary) : null;
-    if (primaryGroupId) {
-      return live.filter((window) => windowGroupId(window) === primaryGroupId);
+      scoped = live.filter((window) => windowGroupId(window) === preferred);
+    } else {
+      const primary = primaryWindow(live);
+      const primaryGroupId = primary ? windowGroupId(primary) : null;
+      if (primaryGroupId) {
+        scoped = live.filter((window) => windowGroupId(window) === primaryGroupId);
+      }
     }
   }
-  return live;
+  if (scoped.length === 0) return [];
+
+  const modelScopes = new Set(scoped.map(windowModelScopeKey));
+  if (modelScopes.size >= 2) {
+    const primary = primaryWindow(scoped);
+    if (primary) {
+      const targetScope = windowModelScopeKey(primary);
+      scoped = scoped.filter((window) => windowModelScopeKey(window) === targetScope);
+    }
+  }
+  return scoped;
 }
 
 /**
@@ -171,14 +196,17 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     const reset = (shortLimit ?? weeklyLimit)?.resetsAtMs;
     const periodLabel = labels[shortLimit ? 0 : 1];
     const resetTitle = input.t('fact.windowResets', { window: periodLabel });
-    const resetLabel = `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
+    const resetLabel = cell.stale
+      ? (cell.when ? input.t('fact.updatedAgo', { ago: cell.when }) : undefined)
+      : `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
+    const accessibilityLabel = [item.accessibilityLabel, detailText, resetLabel].filter(Boolean).join('. ');
 
     if (cell.reserve) {
       return {
         ...item,
         accountLabel: cell.name,
-        resetLabel,
-        accessibilityLabel: `${item.accessibilityLabel}. ${detailText}. ${resetLabel}`,
+        ...(resetLabel ? { resetLabel } : {}),
+        accessibilityLabel,
       };
     }
 
@@ -190,8 +218,8 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
       level: item.lowest && item.compactText ? item.level : level(Math.min(fiveHours ?? 100, week ?? 100)),
       periodLevels,
       accountLabel: cell.name,
-      resetLabel,
-      accessibilityLabel: `${item.accessibilityLabel}. ${detailText}. ${resetLabel}`,
+      ...(resetLabel ? { resetLabel } : {}),
+      accessibilityLabel,
       width: getAgentIslandQuotaChipWidth(text),
       textWidth: getAgentIslandQuotaTextWidth(item.compactText ?? text),
     };
