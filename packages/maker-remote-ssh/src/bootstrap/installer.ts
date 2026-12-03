@@ -45,6 +45,8 @@ export interface ProbeResult {
   /** agent binary exists, runs, returned a `--version` string. */
   installed: boolean;
   installedVersion: string | null;
+  /** 识别自登录-shell PATH 的用户自装(mise/nvm/包管理器),而非 Cindy 托管目录(#14881)。 */
+  fromPath: boolean;
   installDir: string;
   binaryPath: string | null;
   /** Terminal-failure message if probe gave up. */
@@ -97,6 +99,15 @@ if [ -x "$BIN_PATH" ]; then
   # "10.83.0" 误匹配 "0.83.0" 的子串陷阱 —— R3 验证)。
   V_LAST="${'$'}{V##* }"
   [ "$V_LAST" = "$PI_VERSION" ] || [ "$V_LAST" = "v$PI_VERSION" ] && { printf 'READY %s\n' "$V"; exit 0; }
+fi
+# 终端安装识别(#14881):仅当完全无托管 pi 时才按登录-shell PATH 找用户自装;
+# 托管二进制在场但版本不符时仍 NOT_INSTALLED,交给升级路径。
+if [ ! -x "$BIN_PATH" ] && [ ! -f "$INSTALL_DIR/.installed-pi" ]; then
+  PATH_BIN="$(command -v pi 2>/dev/null || true)"
+  if [ -n "$PATH_BIN" ]; then
+    V="$("$PATH_BIN" --version 2>/dev/null | head -1 || true)"
+    if [ -n "$V" ]; then printf 'PATH_READY %s %s\n' "$PATH_BIN" "$V"; exit 0; fi
+  fi
 fi
 printf 'NOT_INSTALLED\n'; exit 0
 `;
@@ -230,6 +241,18 @@ if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
       printf 'READY %s\n' "$V"
       exit 0
     fi
+  fi
+fi
+# 终端安装识别(#14881):仅当**完全没有托管安装**时才按登录-shell PATH 找用户自装
+# (mise/nvm/包管理器)。托管 sentinel 在场但版本/布局不符时仍报 NOT_INSTALLED,
+# 让升级路径接管,不得用终端版本顶替托管 pin。
+HAS_MANAGED=0
+[ -f "$SENTINEL" ] && HAS_MANAGED=1
+if [ "$HAS_MANAGED" = "0" ]; then
+  PATH_BIN="$(command -v "$BIN_NAME" 2>/dev/null || true)"
+  if [ -n "$PATH_BIN" ]; then
+    V="$("$PATH_BIN" --version 2>/dev/null | head -1 || true)"
+    if [ -n "$V" ]; then printf 'PATH_READY %s %s\n' "$PATH_BIN" "$V"; exit 0; fi
   fi
 fi
 printf 'NOT_INSTALLED\n'; exit 0
@@ -595,6 +618,7 @@ function blankState(agentKind: RemoteAgentKind): ProbeResult {
     nodeVersion: null,
     installed: false,
     installedVersion: null,
+    fromPath: false,
     installDir: '',
     binaryPath: null,
     error: null,
@@ -644,6 +668,14 @@ function parseProbeLine(line: string, state: ProbeResult, kind: RemoteAgentKind)
   } else if (line.startsWith('READY ')) {
     state.installed = true;
     state.installedVersion = line.slice('READY '.length).trim();
+  } else if (line.startsWith('PATH_READY ')) {
+    // 用户自装(#14881):binaryPath 取 PATH 命中值,版本不做 pin 比较(用户自己的版本)。
+    const rest = line.slice('PATH_READY '.length).trim();
+    const sp = rest.indexOf(' ');
+    state.binaryPath = sp === -1 ? rest : rest.slice(0, sp);
+    state.installedVersion = sp === -1 ? null : rest.slice(sp + 1).trim();
+    state.installed = true;
+    state.fromPath = true;
   } else if (line.startsWith('NOT_INSTALLED')) {
     state.installed = false;
   } else if (line.startsWith('ERROR ')) {
