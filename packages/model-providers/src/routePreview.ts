@@ -37,6 +37,10 @@ export interface ProviderDirectoryEntry {
   connected?: boolean;
   /** 供应商被整体停用：一律不进候选。 */
   suspended?: boolean;
+  /** 已并入别的供应商：只为旧路线解析保留，不是可派发的目标。 */
+  subscriptionPoolAlias?: true;
+  /** 已从目录移除：只用于重新添加连接。 */
+  removed?: boolean;
   models?: Readonly<Record<string, readonly ProviderModelEntry[] | undefined>>;
   /** 引擎级开关；被关闭的路线不进候选。 */
   routing?: Readonly<Record<string, { disabled?: boolean } | undefined>>;
@@ -78,7 +82,12 @@ export function candidatesFromProviders(
 
   for (const provider of providers) {
     if (provider.connected === false || provider.suspended === true) continue;
+    // 合并别名与已移除的条目只为旧路线解析保留，不能当新派单的目标。
+    if (provider.subscriptionPoolAlias === true || provider.removed === true) continue;
     for (const [engine, models] of Object.entries(provider.models ?? {})) {
+      // 声明了路由表却没有这个运行时 → 这条路线跑不起来；完全没有路由表（旧数据/测试桩）
+      // 时不据此判断，留给可用性字段说话。
+      if (provider.routing !== undefined && provider.routing[engine] === undefined) continue;
       if (provider.routing?.[engine]?.disabled === true) continue;
       for (const model of models ?? []) {
         if (model.disabled === true || model.availability === 'requires_payment') continue;
@@ -123,7 +132,9 @@ function catalogFrom(
 
 // 英文关键词一律加词边界：`rust` 不能匹配 `trust`，`class` 不能匹配 `classical`。
 const CODE_HINTS = /代码|函数|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\b/i;
-const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|摘要|纪要|文档|表格|报告|公告|合同|邮件|字段|summary|summarize|extract|group|document|todo|minutes|spreadsheet|report/i;
+// 英文只认**动作**：`group`、`report`、`minutes` 这些也能当普通名词出现在提问里
+// （"a group of neurons"、"why is my report late"），所以不拿裸名词当判据。
+const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|摘要|纪要|文档|表格|报告|公告|合同|邮件|字段|\bsummari[sz]e\b|\bsummary of\b|\bextract\b|\bgroup (?:by|into)\b|\bbreak .* into\b|\bturn .* into\b|\bmeeting minutes\b/i;
 
 /**
  * 从用户原话猜任务类型（中文、英文都要认）。

@@ -43,6 +43,16 @@ describe('候选摊平', () => {
     expect(candidates).toEqual([]);
   });
 
+  it('合并别名、已移除的供应商、没有该运行时的供应商都不进候选', () => {
+    const models = { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['max'] }] };
+    const { candidates } = candidatesFromProviders([
+      { id: 'alias', connected: true, subscriptionPoolAlias: true, models },
+      { id: 'gone', connected: true, removed: true, models },
+      { id: 'no-runtime', connected: true, routing: { codex: {} }, models },
+    ], 'code');
+    expect(candidates).toEqual([]);
+  });
+
   it('需要付费开通的条目不当可执行路线', () => {
     const { candidates } = candidatesFromProviders([
       { id: 'p', connected: true, models: { pi: [{ id: 'locked', efforts: ['high'], availability: 'requires_payment' }] } },
@@ -176,5 +186,6 @@ describe('任务分类', () => {
     // 英文关键词要卡词边界：trust / classical 不是代码任务
     expect(inferTaskType('Why trust is hard to rebuild')).toBe('qa');
     expect(inferTaskType('An essay about classical music')).toBe('qa');
+    expect(inferTaskType('How does a group of neurons communicate')).toBe('qa');
   });
 });
