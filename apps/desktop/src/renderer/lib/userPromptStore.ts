@@ -11,7 +11,9 @@
  *
  * 跨进程：localStorage 仅 renderer 可达，main 进程的 maker-host 拿不到。
  * Agent 注入走「renderer 启 session 时透传 userPrompt 到 IPC」 ——
- * 跟 model/effort 完全同模式，main 不需要知道 storage 实现。
+ * 跟 model/effort 完全同模式，main 不需要知道 storage 实现。保存路径：值变化
+ * 时经 userPromptRuntime.mutated 通知 main 退役本机存量普通运行时（各 harness
+ * 把 userPrompt 烤进进程启动参数，运行中无法热改）。
  */
 
 const STORAGE_KEY_PREFIX = 'userPrompt.value';
@@ -59,10 +61,18 @@ export function getUserPrompt(): string {
 
 /** 同步写 —— 落盘 + 通知本 tab 内所有 subscriber（storage 事件本身不会触发当前 tab）。 */
 export function setUserPrompt(next: string): void {
+  let stored = false;
+  const previous = getUserPrompt();
   try {
     localStorage.setItem(storageKey(), next);
+    stored = true;
   } catch {
     // localStorage 不可用 —— 忽略，调用方应自行处理 UI 反馈。
+  }
+  if (stored && next !== previous) {
+    // 值确实变了才通知 main 退役存量普通运行时；通知丢失只影响生效及时性
+    // （下一次发送本来就携带最新值），UI 不等待这个往返。
+    void window.electronAPI?.userPromptRuntime?.mutated().catch(() => {});
   }
   subscribers.forEach((cb) => cb(next));
 }

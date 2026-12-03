@@ -2259,8 +2259,8 @@ export interface StartSessionOptions {
    * 拼接顺序最末（优先级最高），覆盖 engine 与 host 段。空串 / undefined 跳过。
    *
    * 来源：renderer 的 lib/userPromptStore（本地 localStorage，不上服务器）。
-   * 每次 startSession 由 ChatInput 透传当前最新值，达成「实时跟随」语义 ——
-   * 用户改 prompt 后，下一次新 session 立即生效，老 session 维持启动时快照。
+   * 每次 startSession 透传当前最新值；desktop 保存自定义提示词时会退役本机
+   * 存量普通运行时，下一次发送即以新值惰建并凭原生 resume 保留历史。
    */
   userPrompt?: string;
   /**

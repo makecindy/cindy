@@ -22,6 +22,7 @@ import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolPr
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
+import { invalidateLocalUserPromptRuntimes } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
@@ -58,6 +59,7 @@ import { callPluginAttachmentProvider, callPluginAttachmentTool } from '../mcp-a
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import { removeRefById } from '../cindy-media/ledger.js';
 import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
+import { USER_PROMPT_MUTATED } from '../../shared/userPromptRuntime.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
@@ -7603,6 +7605,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 结构宽松校验:顶层是 object,值再交给消费方按字段读(脏数据不至于崩,缺字段回落默认)。
     setProviderModelMemoryCache(payload as ProviderModelMemorySnapshot);
     broadcastNewMakerDraftChanged();
+  });
+
+  // 自定义提示词保存 → 退役本机存量普通运行时（忙者回合结束后退役，见
+  // maker-host/user-prompt-runtime-invalidation.ts）。冷会话不处理：发送请求
+  // 自带最新值（sessionRequest.userPrompt）。云端实例的保存走各实例自己的窗口。
+  ipcMain.handle(USER_PROMPT_MUTATED, async (event) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    // 账号边界切换中的过期通知直接丢弃，避免旧账号的保存退役新账号刚起的运行时。
+    if (isAppSessionBoundaryPending()) return { requested: 0, deferred: 0, failed: 0 };
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    return {
+      requested: result.requestedSessionIds.length,
+      deferred: result.deferredSessionIds.length,
+      failed: result.failedSessionIds.length,
+    };
   });
 
   // ── 元能力 ─────────────────────────────────────────────────────────────
