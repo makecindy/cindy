@@ -496,6 +496,7 @@ export function sessionCreateToRow(
       typeof body?.title === 'string' && body.title.trim().length > 0
         ? body.title.trim()
         : DEFAULT_DRAFT_SESSION_TITLE,
+    titleSource: 'default',
     workingDir: normalizeWorkingDirForStorage(body?.workingDir),
     projectDir: normalizeWorkingDirForStorage(body?.projectDir),
     workspaceKind: body?.workspaceKind ?? 'project',

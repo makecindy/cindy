@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
@@ -24,6 +25,7 @@ vi.mock('../client/current.js', () => ({
 }));
 
 import { autoRenameSessionTitleInDrizzle } from '../autoRenameSessionTitle';
+import { sessionCreateToRow } from '../mapper';
 import { getSessionFsSnapshot } from '../sessionFsSnapshot';
 
 // 测试价值：验证宿主级自动改名守门（autoRenameSessionTitleInDrizzle）的原子 SQL 行为与
@@ -106,7 +108,8 @@ describe('autoRenameSessionTitleInDrizzle and unified getSessionFsSnapshot', () 
   }
 
   it('renames an active, untagged, non-user-customized session and persists title_source=auto', async () => {
-    insertSession({ id: 's-ok', title: 'Draft Title', title_source: null });
+    await drizzleDb.insert(sessions).values(sessionCreateToRow('s-ok', { title: 'Draft Title' }, 1));
+    expect(sqlite.prepare('SELECT title_source FROM sessions WHERE id = ?').get('s-ok')).toEqual({ title_source: 'default' });
     const res = await autoRenameSessionTitleInDrizzle(drizzleDb, 's-ok', '  PR #42   Fix   Bug  ');
     expect(res).toMatchObject({
       ok: true,
@@ -119,6 +122,29 @@ describe('autoRenameSessionTitleInDrizzle and unified getSessionFsSnapshot', () 
       title_source: string | null;
     };
     expect(row).toEqual({ title: 'PR #42 Fix Bug', title_source: 'auto' });
+    expect(await autoRenameSessionTitleInDrizzle(drizzleDb, 's-ok', 'PR #42 Updated')).toMatchObject({
+      title: 'PR #42 Updated',
+      skipped: false,
+    });
+  });
+
+  it('preserves a manually renamed title that predates title_source', async () => {
+    sqlite.exec('ALTER TABLE sessions DROP COLUMN title_source');
+    sqlite.prepare("INSERT INTO sessions (id, title, status) VALUES ('s-legacy', 'Original Title', 'active')").run();
+    sqlite.prepare("UPDATE sessions SET title = 'Legacy Custom Title' WHERE id = 's-legacy'").run();
+    sqlite.exec(readFileSync(new URL('../../../../drizzle/0171_session_title_source.sql', import.meta.url), 'utf8'));
+
+    expect(await autoRenameSessionTitleInDrizzle(drizzleDb, 's-legacy', 'PR #42 Fix Bug')).toEqual({
+      ok: true,
+      sessionId: 's-legacy',
+      title: 'Legacy Custom Title',
+      skipped: true,
+      skipReason: 'user_customized',
+    });
+    expect(sqlite.prepare('SELECT title, title_source FROM sessions WHERE id = ?').get('s-legacy')).toEqual({
+      title: 'Legacy Custom Title',
+      title_source: null,
+    });
   });
 
   it('skips auto-rename when the session has an active tag without overwriting the title', async () => {

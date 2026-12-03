@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient.js';
 import { sessions, sessionTaskTags, taskTags } from './schema.js';
 
@@ -52,7 +52,7 @@ export type AutoRenameSessionTitleCoreResult =
  *
  * 使用单条 SQLite 条件 UPDATE 原子守门，不依赖调用方提前查标签或标题来源：
  * - 非活跃任务（已归档/已删除）跳过；
- * - 标题已由用户手动修改（`title_source = 'user'`）跳过；
+ * - 标题已由用户手动修改，或标题来源未知（例如升级前已有的任务），跳过；
  * - 任务已打有效标签（`session_task_tags` JOIN `task_tags`）跳过。
  * 通过守门后写入 `title_source = 'auto'`，不触发用户改名标记。
  */
@@ -70,7 +70,7 @@ export async function autoRenameSessionTitleInDrizzle(
       and(
         eq(sessions.id, sessionId),
         eq(sessions.status, 'active'),
-        or(isNull(sessions.titleSource), ne(sessions.titleSource, 'user')),
+        inArray(sessions.titleSource, ['default', 'auto']),
         sql`NOT EXISTS (SELECT 1 FROM session_task_tags st INNER JOIN task_tags t ON t.id = st.tag_id WHERE st.session_id = ${sessions.id})`,
       ),
     )
@@ -109,7 +109,7 @@ export async function autoRenameSessionTitleInDrizzle(
   if (existing.status !== 'active') {
     return { ok: true, sessionId: existing.id, title: existing.title, skipped: true, skipReason: 'not_active' };
   }
-  if (existing.titleSource === 'user') {
+  if (existing.titleSource !== 'default' && existing.titleSource !== 'auto') {
     return { ok: true, sessionId: existing.id, title: existing.title, skipped: true, skipReason: 'user_customized' };
   }
   const [tagRow] = await db

@@ -68,7 +68,7 @@
 
 凡跨多个插件/Skill 共同依赖的产品规则，由宿主统一守门，不再要求各插件重复兜底：
 
-1. **任务自动改名守门**：`sessions` 表持久化 `title_source`（`'default' | 'auto' | 'user'`）；`set_current_session_title` 支持 `mode: 'explicit' | 'auto'`。当 `mode === 'auto'` 时由宿主原子校验：若任务已归档/删除、标题已由用户手动修改（`title_source === 'user'`）、或已打有效标签，直接安全跳过并返回结构化 `skipped: true, skip_reason`。
+1. **任务自动改名守门**：`sessions` 表持久化 `title_source`（`'default' | 'auto' | 'user'`）；`set_current_session_title` 支持 `mode: 'explicit' | 'auto'`。宿主只在任务活跃、未打有效标签且标题来源明确为 `'default'` 或 `'auto'` 时原子改名，否则返回 `skipped: true, skip_reason`。新建任务的初始标题记为 `'default'`；历史、导入等来源不明的标题保留 `NULL`，不回填，也按用户标题保护（`user_customized`）。
 2. **定时任务插件归属元数据（`cindy_scheduler`）**：原生支持宿主盖章的 `ownerPlugin`、`externalKey`（幂等防重）、受限 `metadata` 与 `expectedRevision`（CAS），消灭在 `prompt` 中埋暗号和 20 字段 diff。
 3. **附件与媒体自描述（`AttachmentDescriptor`）**：交接附件统一附带宿主探测的 `mime`、`ext`、`size`，消灭盲探扩展名与插件自写文件头嗅探。
 4. **插件存储原子写与并发控制**：`cindy.fs` / `storage` 补齐 `writeAtomic` 与 `expectedRevision`（CAS）。
