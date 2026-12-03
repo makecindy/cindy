@@ -33,7 +33,7 @@ const {
   routingState,
 } = vi.hoisted(() => ({
   // 智能路由的配置：默认还没读到(与没有 modelGroups 接口时一样)，个别用例改它。
-  routingState: { loaded: false, loadFailed: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
+  routingState: { useReal: false, loaded: false, loadFailed: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
   wizardSpy: vi.fn(),
   wizardPropsSpy: vi.fn(),
   providersState: { providers: [] as unknown[], order: [] as string[] },
@@ -176,10 +176,16 @@ vi.mock('@/components/settings/OllamaProviderDetail', () => ({ OllamaProviderDet
 
 // Other computers of this account; empty unless a test opts in (the real list needs device-link presence).
 const controllableDevices = vi.hoisted(() => ({ value: [] as Array<{ deviceId: string; name: string; platform: string | null }> }));
-vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>(),
-  useModelGroups: () => routingState,
-}));
+vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>();
+  return {
+    ...real,
+    useModelGroups: (enabled = true, options?: Parameters<typeof real.useModelGroups>[1]) => {
+      const result = real.useModelGroups(routingState.useReal && enabled, options);
+      return routingState.useReal ? result : routingState;
+    },
+  };
+});
 
 vi.mock('@/hooks/useControllableDevices', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/useControllableDevices')>(),
@@ -224,6 +230,7 @@ function renderAt(search: string) {
 }
 
 beforeEach(() => {
+  routingState.useReal = false;
   routingState.loaded = false;
   routingState.loadFailed = false;
   routingState.config = { routes: [] };
@@ -1955,6 +1962,28 @@ describe('opening the providers page on Smart routing', () => {
     expect(hidden.onRoutingChange).not.toHaveBeenCalledWith(true);
     expect(onlyHidden.onRoutingChange).not.toHaveBeenCalledWith(true);
     expect(targeted.onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('waits for Smart routing again after a failed read and opens it when the next read succeeds', async () => {
+    routingState.useReal = true;
+    const config = { routes: [], sourceRoutes: [ROUTE] };
+    const retry = Promise.withResolvers<typeof config>();
+    const getRoutes = vi.fn().mockRejectedValueOnce(new Error('routes unavailable')).mockReturnValue(retry.promise);
+    Object.assign(window.electronAPI, { modelGroups: { get: getRoutes } });
+
+    const first = renderPage('?tab=providers');
+    const firstList = screen.getByTestId('provider-list-scroll');
+    await waitFor(() => expect(firstList.querySelector('[aria-current="true"]')).not.toBeNull());
+    expect(first.onRoutingChange).not.toHaveBeenCalled();
+    first.view.unmount();
+
+    const second = renderPage('?tab=providers');
+    expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
+    expect(screen.getByTestId('provider-list-scroll').querySelector('[aria-current="true"]')).toBeNull();
+    await act(async () => retry.resolve(config));
+    expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
+    expect(second.onRoutingChange).toHaveBeenCalledWith(true);
+    expect(getRoutes).toHaveBeenCalledTimes(2);
   });
 
   it('leaves the user where they are when they acted before the routes were read', async () => {

@@ -50,9 +50,7 @@ const log = createLogger('model-groups');
  * 上一个账号迟到的读取或排队中的保存也不落到新账号上。
  */
 let cached: { owner: string | null; config: ModelGroupsConfig; visible: ModelGroupsConfig } | null = null;
-let loading: { owner: string | null; promise: Promise<void> } | null = null;
-let loadFailedOwner: string | null = null;
-let stateVersion = 0;
+let loading: { owner: string | null; promise: Promise<void | 'failed'> } | null = null;
 let saving: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
 
@@ -61,20 +59,14 @@ const currentConfig = (): ModelGroupsConfig => (cached && cached.owner === owner
 /** 选择器等所有使用方看到的：不含用户隐藏的自动路由。只有设置页读全部(要能把隐藏的找回来)。 */
 const currentVisible = (): ModelGroupsConfig => (cached && cached.owner === ownerNow() ? cached.visible : MODEL_GROUPS_DEFAULTS);
 
-function notifyListeners(): void {
-  stateVersion += 1;
+function publish(owner: string | null, next: ModelGroupsConfig): void {
+  if (owner !== ownerNow()) return;
+  const hidden = next.routes.some((route) => route.hidden);
+  cached = { owner, config: next, visible: hidden ? { ...next, routes: next.routes.filter((route) => !route.hidden) } : next };
   for (const listener of listeners) listener();
 }
 
-function publish(owner: string | null, next: ModelGroupsConfig): void {
-  if (owner !== ownerNow()) return;
-  loadFailedOwner = null;
-  const hidden = next.routes.some((route) => route.hidden);
-  cached = { owner, config: next, visible: hidden ? { ...next, routes: next.routes.filter((route) => !route.hidden) } : next };
-  notifyListeners();
-}
-
-export function refreshModelGroups(): Promise<void> {
+export function refreshModelGroups(): Promise<void | 'failed'> {
   const owner = ownerNow();
   if (loading?.owner === owner) return loading.promise;
   const pendingSave = saving;
@@ -95,12 +87,9 @@ export function refreshModelGroups(): Promise<void> {
     saving = reload.catch(() => undefined);
     await reload;
   })
-    .catch((err: unknown) => {
+    .catch((err: unknown): 'failed' => {
       log.warn('model groups unavailable', err);
-      if (owner === ownerNow() && cached?.owner !== owner && loadFailedOwner !== owner) {
-        loadFailedOwner = owner;
-        notifyListeners();
-      }
+      return 'failed';
     })
     .finally(() => { if (loading?.promise === promise) loading = null; });
   loading = { owner, promise };
@@ -155,14 +144,22 @@ export function useModelGroups(
   enabled = true,
   options: { includeHidden?: boolean } = {},
 ): { config: ModelGroupsConfig; loaded: boolean; loadFailed: boolean } {
-  useSyncExternalStore(
+  const config = useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    () => stateVersion,
-    () => 0,
+    options.includeHidden ? currentConfig : currentVisible,
+    () => MODEL_GROUPS_DEFAULTS,
   );
+  const [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
-    if (!enabled) return undefined;
-    void refreshModelGroups();
+    if (!enabled) {
+      setLoadFailed(false);
+      return undefined;
+    }
+    const owner = ownerNow();
+    let active = true;
+    void refreshModelGroups().then((result) => {
+      if (active && result === 'failed' && owner === ownerNow() && cached?.owner !== owner) setLoadFailed(true);
+    });
     // 供应商路由是按已连接的供应商合成和展开的：供应商连上、断开或模型目录变了就重新读一次(本机进程间调用)。
     // 桥接还没有这个接口的窗口(与读取失败一样)照常工作，只是不跟着刷新。
     const maker = (window.electronAPI as typeof window.electronAPI | undefined)?.maker;
@@ -179,18 +176,18 @@ export function useModelGroups(
       }
     });
     return () => {
+      active = false;
       if (typeof offProviders === 'function') offProviders();
       if (typeof offEngines === 'function') offEngines();
       if (typeof offShares === 'function') offShares();
       if (typeof offShareCatalog === 'function') offShareCatalog();
     };
   }, [enabled]);
-  const owner = ownerNow();
-  const config = options.includeHidden ? currentConfig() : currentVisible();
+  const loaded = cached?.owner === ownerNow();
   return {
     config: enabled ? config : MODEL_GROUPS_DEFAULTS,
-    loaded: cached?.owner === owner,
-    loadFailed: cached?.owner !== owner && loadFailedOwner === owner,
+    loaded,
+    loadFailed: enabled && !loaded && loadFailed,
   };
 }
 
