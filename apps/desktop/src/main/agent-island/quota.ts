@@ -6,6 +6,10 @@
  * usage again. It holds the overview only while the island is switched on.
  */
 
+import {
+  effectivePluginWindowMinutes, parsePluginQuotaWindowLabel, pluginQuotaWindowKind,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
 
 import {
@@ -14,8 +18,9 @@ import {
   type AgentIslandQuotaItem,
 } from '../../shared/agentIsland.js';
 import type { MenubarView } from '../../shared/menubarQuota.js';
-import { MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
-import type { QuotaOverviewService } from '../quota-overview/service.js';
+import { ANTIGRAVITY_LOGO, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
+import { buildMenubarView, type MenubarBuildInput } from '../menubar/snapshot.js';
+import type { QuotaOverviewBuild, QuotaOverviewService } from '../quota-overview/service.js';
 import type { AgentIslandService } from './service.js';
 
 /** The menu bar helper draws the Cindy mark from a sentinel; the island gets the real SVG. */
@@ -63,17 +68,96 @@ export function buildAgentIslandQuota(view: MenubarView | null): AgentIslandQuot
   return items;
 }
 
+/** Show the 5-hour and weekly windows in that order for each Antigravity or Codex account. */
+export function buildAgentIslandQuotaForOverview(view: MenubarView, input: MenubarBuildInput): AgentIslandQuotaItem[] {
+  if (view.gate) return [];
+  const readingsByAccount = new Map<string, {
+    text: string;
+    detail: string;
+    resetLabel: string;
+    periodLevels: NonNullable<AgentIslandQuotaItem['periodLevels']>;
+    level: AgentIslandQuotaItem['level'];
+  }>();
+  const resetFormat = new Intl.DateTimeFormat(input.locale, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const level = (remaining: number | null) => {
+    const severity = quotaLevelFromRemaining(remaining ?? 100);
+    return severity === 'crit' ? 'error' : severity;
+  };
+  const periodLevel = (remaining: number | null) => (remaining ?? 100) > 50 ? 'white' as const : level(remaining);
+  const sources = input.sources.map((source) => {
+    if (source.kind !== 'subscription') return source;
+    const codex = source.family === 'codex';
+    const antigravity = source.family === 'plugin' && source.logoSvg === ANTIGRAVITY_LOGO;
+    if (!codex && !antigravity) return source;
+
+    const windows = source.windows.filter((window) => {
+      if (window.resetsAtMs !== null && window.resetsAtMs <= input.nowMs) return false;
+      const pool = parsePluginQuotaWindowLabel(window.label ?? '').groupName;
+      return codex || /^Gemini(?: models)?$/i.test(pool ?? '');
+    });
+    const limit = (period: typeof windows) => [...period].sort((a, b) =>
+      b.usedPercent - a.usedPercent ||
+      (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity))[0];
+    const percent = (window: (typeof windows)[number] | undefined) =>
+      window ? Math.max(0, Math.min(100, Math.round(100 - window.usedPercent))) : null;
+    const short = windows.filter((window) => effectivePluginWindowMinutes({ ...window, label: window.label ?? '' }) === 300);
+    const weekly = windows.filter((window) => pluginQuotaWindowKind({ ...window, label: window.label ?? '' }) === 'week');
+    const shortLimit = limit(short);
+    const weeklyLimit = limit(weekly);
+    const fiveHours = percent(shortLimit);
+    const week = percent(weeklyLimit);
+    if (fiveHours === null && week === null) {
+      return codex ? source : { ...source, windows: [], balances: [] };
+    }
+
+    const text = `${fiveHours ?? '–'}/${week ?? '–'}%`;
+    const labels = [input.t('window.session', { hours: 5 }), input.t('window.week')];
+    const detail = [fiveHours, week].map((value, index) =>
+      `${labels[index]} ${value === null ? '–' : `${value}%`}`).join(' · ');
+    const reset = (shortLimit ?? weeklyLimit)?.resetsAtMs;
+    const periodLabel = labels[shortLimit ? 0 : 1];
+    const resetTitle = input.t('fact.windowResets', { window: periodLabel });
+    const resetLabel = `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
+    readingsByAccount.set(source.id, {
+      text, detail, resetLabel,
+      periodLevels: { fiveHours: periodLevel(fiveHours), week: periodLevel(week) },
+      level: level(Math.min(fiveHours ?? 100, week ?? 100)),
+    });
+    return { ...source, windows: [...short, ...weekly] };
+  });
+  const projected = buildMenubarView({ ...input, sources });
+  const accountLabels = new Map(projected.sources.map((cell) => [cell.id, cell.name]));
+  return buildAgentIslandQuota(projected).map((item) => {
+    const reading = readingsByAccount.get(item.id);
+    if (!reading) return item;
+    return {
+      ...item,
+      text: reading.text,
+      level: reading.level,
+      periodLevels: reading.periodLevels,
+      accountLabel: accountLabels.get(item.id),
+      resetLabel: reading.resetLabel,
+      accessibilityLabel: `${item.accessibilityLabel}. ${reading.detail}. ${reading.resetLabel}`,
+      ...(item.lowest ? { compactText: reading.text } : {}),
+      width: getAgentIslandQuotaChipWidth(reading.text),
+      textWidth: getAgentIslandQuotaTextWidth(reading.text),
+    };
+  });
+}
+
 /** Feeds the island from the overview while the island is on; returns the stop function. */
 export function startAgentIslandQuota(island: AgentIslandService, overview: QuotaOverviewService): () => void {
   let release: (() => void) | null = null;
   let unsubscribe: (() => void) | null = null;
-  const publish = (view: MenubarView | null) => island.setQuota(buildAgentIslandQuota(view));
+  const publish = (build: QuotaOverviewBuild | null) => {
+    island.setQuota(build ? buildAgentIslandQuotaForOverview(build.view, build.input) : []);
+  };
   const sync = (enabled: boolean) => {
     if (enabled && !release) {
       // Subscribed first, so the first build after acquiring reaches the island.
-      unsubscribe = overview.subscribe((build) => publish(build.view));
+      unsubscribe = overview.subscribe(publish);
       release = overview.acquire();
-      publish(overview.latest()?.view ?? null);
+      publish(overview.latest());
     } else if (!enabled && release) {
       release();
       unsubscribe?.();
