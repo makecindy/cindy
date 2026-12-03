@@ -167,12 +167,18 @@ export async function authorizeSharedTaskExecutor(
     // A restarted M can lose its transport while G still considers the peer
     // ready. Reconfirm only this peer after its fresh grant, before native IDs
     // or task contents are sent. Preserve the share's existing regional relay.
-    await probeSharedTask('executor', async () => {
-      if (isCrossRegionProviderShareTarget(target)) await renewCrossRegionProviderShareLink(target);
-      else await openRemoteLink(target);
-    }, requireCurrentLink, signal);
-    requireCurrentLink();
-    const caps = await probeSharedTask('capability', () => RemoteAgentRunClient.caps(remoteAgentInvoker(target, remoteBackgroundInvoke)), requireCurrentLink, signal);
+    const releaseProbe = trackActiveSharedTaskProbe(target);
+    let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
+    try {
+      await probeSharedTask('executor', async () => {
+        if (isCrossRegionProviderShareTarget(target)) await renewCrossRegionProviderShareLink(target);
+        else await openRemoteLink(target);
+      }, requireCurrentLink, signal);
+      requireCurrentLink();
+      caps = await probeSharedTask('capability', () => RemoteAgentRunClient.caps(remoteAgentInvoker(target, remoteBackgroundInvoke)), requireCurrentLink, signal);
+    } finally {
+      releaseProbe();
+    }
     requireCurrentLink();
     if (!caps.directGuestExecution || !caps.agents.some(agent => agent.kind === agentKind && agent.available)) {
       throw sharedTaskRecoveryError('capability', 'unsupported');
@@ -229,13 +235,15 @@ export async function authorizeSharedTaskHistory(
     } catch (error) {
       signal?.throwIfAborted();
       // After an M restart the scoped handshake can fail before caps/open
-      // can report a missing task grant. Ask O for a real replacement, pinned
-      // to the same M, then require M's fresh handshake and caps. A timeout
-      // alone grants nothing; explicit denials and offline verdicts propagate.
+      // can report a missing task grant (either via timeout/breaker or fast
+      // LINK_NOT_OPEN when M closes the unleased link-open with 'user'). Ask O
+      // for a real replacement, pinned to the same M, then require M's fresh
+      // handshake and caps. Local close bumps openLinkCloseEpochs so
+      // retained.current() rejects it; explicit denials and offline propagate.
       const code = (error as { code?: unknown })?.code;
       const peer = parseProviderSharePeer(retained.target);
       if (!retained.current() || !peer || peer.role !== 'host'
-        || !['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE'].includes(String(code))) {
+        || !['TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'].includes(String(code))) {
         if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
         throw sharedTaskRecoveryError('capability', sharedTaskFailureReason(error), error);
       }
@@ -279,6 +287,20 @@ export async function authorizeSharedTaskHistory(
 }
 
 const liveTargets = new Map<string, { target: string; authorized(): boolean }>();
+const activeTargetProbes = new Map<string, number>();
+
+/** Track an in-flight direct executor open/caps probe while an O-issued lease is being confirmed. */
+export function trackActiveSharedTaskProbe(target: string): () => void {
+  activeTargetProbes.set(target, (activeTargetProbes.get(target) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (activeTargetProbes.get(target) ?? 1) - 1;
+    if (remaining <= 0) activeTargetProbes.delete(target);
+    else activeTargetProbes.set(target, remaining);
+  };
+}
 
 /** A live handle owns this entry; late close cannot clear a replacement handle. */
 export function trackLiveSharedTaskTarget(sessionId: string, ownerRoute: string, target: string, authorized: () => boolean): () => void {
@@ -292,4 +314,20 @@ export function trackLiveSharedTaskTarget(sessionId: string, ownerRoute: string,
 export function liveSharedTaskTarget(sessionId: string, ownerRoute: string): string | null {
   const entry = liveTargets.get(JSON.stringify([ownerRoute, sessionId]));
   return entry?.authorized() ? entry.target : null;
+}
+
+/** Whether any live direct task, unexpired retained authorization, or in-flight recovery probe targets this executor. */
+export function hasActiveSharedTaskTarget(target: string): boolean {
+  if ((activeTargetProbes.get(target) ?? 0) > 0) return true;
+  for (const entry of liveTargets.values()) {
+    if (entry.target === target && entry.authorized()) return true;
+  }
+  for (const [key, entry] of retainedTasks) {
+    if (!entry.current()) {
+      retainedTasks.delete(key);
+      continue;
+    }
+    if (entry.target === target) return true;
+  }
+  return false;
 }

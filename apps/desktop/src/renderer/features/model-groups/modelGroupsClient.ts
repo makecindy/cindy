@@ -1,3 +1,4 @@
+import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 /**
  * 模型组在界面这一侧的读写：设置页改完后，选择器不用重开就能看到；新任务发出前把选中的一项解析成具体模型，
  * 并在第一条消息下方写一行用了谁、为什么。配置的事实源在主进程(main/model-groups)。
@@ -9,7 +10,12 @@ import type { ProviderView } from '@cindy/model-providers';
 
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import type { PluginModelRouteNote } from '@/lib/ccAgent.types';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
@@ -23,6 +29,8 @@ import {
   modelGroupSourceLabel,
   type ModelGroupLocationName,
 } from '../../../shared/modelGroupRouteNoteText';
+import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 import {
   MODEL_GROUPS_DEFAULTS,
@@ -34,6 +42,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
+  type ModelGroupSourceRoute,
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
 } from '../../../shared/modelGroups';
@@ -45,48 +54,157 @@ const log = createLogger('model-groups');
  * 缓存按账号分开：换账号只重新挂载页面，这个模块还在。上一个账号的配置不给新账号看，
  * 上一个账号迟到的读取或排队中的保存也不落到新账号上。
  */
-let cached: { owner: string | null; config: ModelGroupsConfig; visible: ModelGroupsConfig } | null = null;
-let loading: { owner: string | null; promise: Promise<void> } | null = null;
+let cached: {
+  owner: string | null;
+  generation: number;
+  config: ModelGroupsConfig;
+  visible: ModelGroupsConfig;
+} | null = null;
+let loading: {
+  owner: string | null;
+  generation: number;
+  watchEpoch: number;
+  promise: Promise<void>;
+  explicitDirty: boolean;
+  pushDirty: boolean;
+} | null = null;
 let saving: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
+let activeWatchers = 0;
+let watchEpoch = 0;
+let detachSharedWatch: (() => void) | null = null;
 
-const ownerNow = (): string | null => getDataOwnerGeneration().dataOwnerId;
-const currentConfig = (): ModelGroupsConfig => (cached && cached.owner === ownerNow() ? cached.config : MODEL_GROUPS_DEFAULTS);
+const isCachedCurrent = (): boolean =>
+  !!cached && isDataOwnerGenerationCurrent({ dataOwnerId: cached.owner, generation: cached.generation });
+const currentConfig = (): ModelGroupsConfig => (isCachedCurrent() ? cached!.config : MODEL_GROUPS_DEFAULTS);
 /** 选择器等所有使用方看到的：不含用户隐藏的自动路由。只有设置页读全部(要能把隐藏的找回来)。 */
-const currentVisible = (): ModelGroupsConfig => (cached && cached.owner === ownerNow() ? cached.visible : MODEL_GROUPS_DEFAULTS);
+const currentVisible = (): ModelGroupsConfig => (isCachedCurrent() ? cached!.visible : MODEL_GROUPS_DEFAULTS);
 
-function publish(owner: string | null, next: ModelGroupsConfig): void {
-  if (owner !== ownerNow()) return;
+function publish(owner: string | null, generation: number, next: ModelGroupsConfig): void {
+  if (!isDataOwnerGenerationCurrent({ dataOwnerId: owner, generation })) return;
   const hidden = next.routes.some((route) => route.hidden);
-  cached = { owner, config: next, visible: hidden ? { ...next, routes: next.routes.filter((route) => !route.hidden) } : next };
+  cached = {
+    owner,
+    generation,
+    config: next,
+    visible: hidden ? { ...next, routes: next.routes.filter((route) => !route.hidden) } : next,
+  };
   for (const listener of listeners) listener();
 }
 
-export function refreshModelGroups(): Promise<void> {
-  const owner = ownerNow();
-  if (loading?.owner === owner) return loading.promise;
-  const pendingSave = saving;
-  // 读不到(含桥接还没有这个接口)只记日志：选择器照常显示其余内容，不让挂载它的页面报错。
-  const promise = pendingSave.then(async () => {
-    if (owner !== ownerNow()) return;
-    const next = await window.electronAPI.modelGroups.get();
-    if (owner !== ownerNow()) return;
-    if (pendingSave === saving) {
-      publish(owner, next);
-      return;
+function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<void> {
+  const { dataOwnerId: owner, generation } = getDataOwnerGeneration();
+  const isCurrent = () => isDataOwnerGenerationCurrent({ dataOwnerId: owner, generation });
+  if (loading && loading.owner === owner && loading.generation === generation) {
+    if (reason === 'explicit') {
+      loading.explicitDirty = true;
+    } else if (reason === 'push') {
+      loading.pushDirty = true;
+    } else if (loading.watchEpoch !== watchEpoch) {
+      // 最后一个订阅者离开期间监听已拆下，可能漏过广播；新订阅者重连时标记补读一次最新快照。
+      loading.explicitDirty = true;
+      loading.watchEpoch = watchEpoch;
     }
-    // 保存与这次读取交错时，待已排队的编辑完成后合并补读一次；随后提交的编辑复用同一队列。
-    const reload = saving.then(async () => {
-      if (owner !== ownerNow()) return;
-      publish(owner, await window.electronAPI.modelGroups.get());
-    });
-    saving = reload.catch(() => undefined);
-    await reload;
-  })
-    .catch((err: unknown) => log.warn('model groups unavailable', err))
-    .finally(() => { if (loading?.promise === promise) loading = null; });
-  loading = { owner, promise };
+    return loading.promise;
+  }
+  const state = {
+    owner,
+    generation,
+    watchEpoch,
+    promise: Promise.resolve(),
+    explicitDirty: false,
+    pushDirty: false,
+  };
+  // 读不到(含桥接还没有这个接口)只记日志：选择器照常显示其余内容，不让挂载它的页面报错；
+  // 在途读取期间又收到结构变更推送或显式重读时，合并补读一次最新快照，且在 try/finally 内与循环退出同同步阶段清空 loading。
+  const promise = (async () => {
+    try {
+      while (true) {
+        try {
+          const pendingSave = saving;
+          await pendingSave;
+          if (!isCurrent()) return;
+          state.explicitDirty = false;
+          state.pushDirty = false;
+          const next = await window.electronAPI.modelGroups.get();
+          if (!isCurrent()) return;
+          if (pendingSave === saving) {
+            publish(owner, generation, next);
+          } else {
+            // 保存与这次读取交错时，待已排队的编辑完成后合并补读一次；随后提交的编辑复用同一队列。
+            const reload = saving.then(async () => {
+              if (!isCurrent()) return;
+              state.explicitDirty = false;
+              state.pushDirty = false;
+              const latest = await window.electronAPI.modelGroups.get();
+              publish(owner, generation, latest);
+            });
+            saving = reload.catch(() => undefined);
+            await reload;
+          }
+        } catch (err: unknown) {
+          log.warn('model groups unavailable', err);
+        }
+        const shouldRepeat = isCurrent() && (state.explicitDirty || (state.pushDirty && activeWatchers > 0));
+        if (!shouldRepeat) break;
+      }
+    } finally {
+      if (loading === state) loading = null;
+    }
+  })();
+  state.promise = promise;
+  loading = state;
   return promise;
+}
+
+export function refreshModelGroups(): Promise<void> {
+  return runModelGroupsRefresh('explicit');
+}
+
+function retainModelGroupsSubscription(): () => void {
+  activeWatchers += 1;
+  if (activeWatchers === 1) {
+    watchEpoch += 1;
+    // 供应商路由是按已连接的供应商合成和展开的：整个窗口共用一份订阅，同一广播只触发一次失效，最后一个使用者卸载时统一解绑。
+    const api = (typeof window !== 'undefined' ? window.electronAPI : undefined) as typeof window.electronAPI | undefined;
+    const maker = api?.maker;
+    const notifyPush = () => {
+      if (activeWatchers > 0) void runModelGroupsRefresh('push');
+    };
+    const offProviders = maker?.onProvidersChanged?.(notifyPush);
+    const offEngines = maker?.onPluginEnginesChanged?.(notifyPush);
+    // 本机插件引擎账号池暂停、恢复、登录或移出时主进程已先刷新目录；忽略额度和并发计数推送及非插件订阅池事件，只重读插件账号池结构变化。
+    const offAccounts = api?.subscriptionAccounts?.onChanged?.((event) => {
+      const payload = event as { providerId?: unknown; change?: unknown } | undefined;
+      if (!payload?.change && typeof payload?.providerId === 'string' && pluginEngineKeyFromProviderId(payload.providerId)) {
+        notifyPush();
+      }
+    });
+    const offShares = api?.providerShare?.onReceivedChanged?.(notifyPush);
+    const offShareCatalog = api?.deviceLink?.onRemotePush?.((push) => {
+      if (push.channel === 'maker:provider:changed' && push.deviceId.startsWith('share:')) {
+        notifyPush();
+      }
+    });
+    detachSharedWatch = () => {
+      if (typeof offProviders === 'function') offProviders();
+      if (typeof offEngines === 'function') offEngines();
+      if (typeof offAccounts === 'function') offAccounts();
+      if (typeof offShares === 'function') offShares();
+      if (typeof offShareCatalog === 'function') offShareCatalog();
+    };
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeWatchers = Math.max(0, activeWatchers - 1);
+    if (activeWatchers === 0) {
+      const detach = detachSharedWatch;
+      detachSharedWatch = null;
+      detach?.();
+    }
+  };
 }
 
 /**
@@ -94,35 +212,75 @@ export function refreshModelGroups(): Promise<void> {
  * 后一次不会用旧的一份把前一次盖掉。
  */
 export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<ModelGroupsConfig> {
-  const owner = ownerNow();
+  const { dataOwnerId: owner, generation } = getDataOwnerGeneration();
   const run = saving.then(async () => {
-    if (owner !== ownerNow() || cached?.owner !== owner) throw new Error('model groups are not loaded for this account');
+    if (
+      !isDataOwnerGenerationCurrent({ dataOwnerId: owner, generation })
+      || !cached
+      || cached.owner !== owner
+      || cached.generation !== generation
+    ) {
+      throw new Error('model groups are not loaded for this account');
+    }
     const next = change(cached.config);
     if (next === cached.config) return cached.config;
     const saved = await window.electronAPI.modelGroups.set(next);
-    publish(owner, saved);
+    publish(owner, generation, saved);
     return saved;
   });
   saving = run.catch(() => undefined);
   return run;
 }
 
-/** 当前账号的模型组；每次挂载重新读一次，覆盖换账号和别的窗口里的修改。 */
+/**
+ * 这个本机供应商的账号此刻是不是按账号进了一条没隐藏的合并路由(每个账号是路由里的一个来源)：是就返回那条路由。
+ * 这时经路由开的任务用哪个账号、谁先谁后由路由定，供应商自己的选法与账号先后管不到它们。
+ */
+export function accountsRouteOf(config: ModelGroupsConfig, providerId: string): ModelGroupSourceRoute | null {
+  return (config.sourceRoutes ?? []).find((route) => !route.hidden && route.sources.some((source) =>
+    !source.off && !source.agentDeviceId && !!source.accountId && source.providerId === providerId)) ?? null;
+}
+
+/** 智能路由里有没有路由：用户自己排的，或没隐藏的合并路由(自动合成的、自己建的)。打开模型供应商页时据此决定先落在哪。 */
+export function hasSmartRoutes(config: ModelGroupsConfig): boolean {
+  return config.routes.some((route) => !route.parent) || (config.sourceRoutes ?? []).some((route) => !route.hidden);
+}
+
+/** 供应商页用：这个供应商的账号现在归哪条路由管(见 accountsRouteOf)；不归路由管时为 null。 */
+export function useAccountsRoute(providerId: string | null | undefined): ModelGroupSourceRoute | null {
+  const { config } = useModelGroups(!!providerId);
+  return useMemo(() => (providerId ? accountsRouteOf(config, providerId) : null), [config, providerId]);
+}
+
+/** 当前账号的模型组；每次挂载或账号代次变化重新读一次，覆盖换账号、同账号修复和别的窗口里的修改。 */
 export function useModelGroups(enabled = true, options: { includeHidden?: boolean } = {}): { config: ModelGroupsConfig; loaded: boolean } {
+  const ownerState = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
   const config = useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    (listener) => {
+      listeners.add(listener);
+      const offOwner = subscribeDataOwnerGeneration(listener);
+      return () => {
+        listeners.delete(listener);
+        offOwner();
+      };
+    },
     options.includeHidden ? currentConfig : currentVisible,
     () => MODEL_GROUPS_DEFAULTS,
   );
   useEffect(() => {
     if (!enabled) return undefined;
-    void refreshModelGroups();
-    // 供应商路由是按已连接的供应商合成和展开的：供应商连上、断开或模型目录变了就重新读一次(本机进程间调用)。
-    // 桥接还没有这个接口的窗口(与读取失败一样)照常工作，只是不跟着刷新。
-    const unsubscribe = (window.electronAPI as typeof window.electronAPI | undefined)?.maker?.onProvidersChanged?.(() => { void refreshModelGroups(); });
-    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
-  }, [enabled]);
-  return { config: enabled ? config : MODEL_GROUPS_DEFAULTS, loaded: cached?.owner === ownerNow() };
+    const release = retainModelGroupsSubscription();
+    void runModelGroupsRefresh('join');
+    return release;
+  }, [enabled, ownerState.dataOwnerId, ownerState.generation]);
+  return {
+    config: enabled ? config : MODEL_GROUPS_DEFAULTS,
+    loaded: !!cached && cached.owner === ownerState.dataOwnerId && cached.generation === ownerState.generation,
+  };
 }
 
 export async function resolveModelGroup(
@@ -130,12 +288,13 @@ export async function resolveModelGroup(
   context?: ModelGroupResolveRequest['context'],
   /** 显式指定位置过滤；省略则按路由自身候选(含跨位置)。 */
   location?: ModelGroupResolveRequest['location'],
-  options?: { sshHostId?: string },
+  options?: { sshHostId?: string; existingSession?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     return await window.electronAPI.modelGroups.resolve({
       selection,
       ...(context ? { context } : {}),
+      ...(options?.existingSession ? { existingSession: true as const } : {}),
       ...(location ? { location } : {}),
       ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
     });
@@ -169,12 +328,12 @@ export async function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
+  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
 ): Promise<void> {
   const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
     !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
-  if (result && 'outcome' in result) commitModelGroupDecision(result);
   if (!route) return;
-  await window.electronAPI.modelGroups.bindSession({
+  const binding: ModelGroupBindSessionResult = await window.electronAPI.modelGroups.bindSession({
     sessionId,
     selection,
     route: {
@@ -183,7 +342,25 @@ export async function bindModelGroupSession(
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
+    ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+    ...(options.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
   }).catch((err: unknown) => log.warn('model group session binding failed', err));
+  if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
+}
+
+export async function stageSessionModelGroup(
+  sessionId: string,
+  selection: ModelGroupSelection,
+  deferSelection: ModelGroupDeferredChoice,
+): Promise<boolean> {
+  try {
+    const response = await window.electronAPI.modelGroups.bindSession({
+      sessionId, selection, deferSelection,
+    });
+    return response?.deferred === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function unbindModelGroupSession(sessionId: string): Promise<boolean> {
@@ -237,6 +414,8 @@ export interface ModelGroupCandidateNames {
   sourceName: string;
   /** 来源连同运行位置：modelGroupSourceLabel。 */
   sourceLabel: string;
+  /** 来源不在这台电脑上时它在哪(那台电脑的名字、谁的分享)；在本机时没有。要把位置单独写一行的地方用(智能路由的关系图)。 */
+  location?: string;
   /** 在它所在位置的目录里找到了这个供应商。 */
   known: boolean;
   /** 供应商已连接、模型在目录里；不在本机的还要求那里允许远程调用。那边的目录还在读时按已连接。 */
@@ -252,6 +431,7 @@ export function useModelGroupCandidateNames(
 ): (candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => ModelGroupCandidateNames {
   const { t } = useTranslation();
   const { providers } = useProviders();
+  const { received: receivedShares } = useProviderShareReceived();
   const locationName = useModelGroupLocationName();
   const remoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind !== 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const remoteIds = useMemo(() => (remoteKey ? remoteKey.split('\n') : []), [remoteKey]);
@@ -265,9 +445,13 @@ export function useModelGroupCandidateNames(
     if (candidate.agentKind === 'acp') {
       const exactEngine = pluginEngines.findEngine(candidate.providerId, candidate.agentDeviceId);
       const anyEngine = exactEngine ?? pluginEngines.engines.find((item) => item.providerId === candidate.providerId) ?? null;
+      const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
+      const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
       const sourceName = exactEngine?.name
-        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId ? fallback.sourceName : anyEngine?.name ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
+        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+          ? fallback.sourceName
+          : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
       const modelName = candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL
         ? t('newChat.pluginEngines.defaultModel')
         : modelEntry?.displayName ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);
@@ -280,6 +464,7 @@ export function useModelGroupCandidateNames(
         modelName,
         sourceName,
         sourceLabel: modelGroupSourceLabel({ sourceName, agentDeviceId: candidate.agentDeviceId }, locationName, t),
+        ...(candidate.agentDeviceId ? { location: locationName(candidate.agentDeviceId) } : {}),
         known: !!exactEngine,
         connected: !!exactEngine && !exactEngine.suspended && exactEngine.availability.state !== 'unavailable' && modelAllowed,
       };
@@ -306,10 +491,11 @@ export function useModelGroupCandidateNames(
         ? fallback.modelName : knownModel?.name ?? fallback?.modelName ?? candidate.model),
       sourceName,
       sourceLabel: modelGroupSourceLabel({ sourceName, agentDeviceId: candidate.agentDeviceId }, locationName, t),
+      ...(candidate.agentDeviceId ? { location: locationName(candidate.agentDeviceId) } : {}),
       known: !!provider,
       connected: catalog?.loading === true || (!!provider?.connected && !provider.suspended && !!model),
     };
-  }, [catalogs, locationName, pluginEngines, providers, t]);
+  }, [catalogs, locationName, pluginEngines, providers, receivedShares, t]);
 }
 
 /**
@@ -323,20 +509,24 @@ export function useModelGroupSwitchOffer(
   modelKey: string,
   /** 远程控制另一台电脑上的任务时传那台的 deviceId；本机任务省略/null。 */
   deviceId?: string | null,
+  /** 这次错误是供应商组整组拒绝(见 ModelGroupSwitchOfferHint)。 */
+  providerGroupExhausted = false,
 ): ModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<{ key: string; value: ModelGroupSwitchOffer } | null>(null);
-  const key = enabled && sessionId ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}` : null;
+  const key = enabled && sessionId
+    ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}\u0000${providerGroupExhausted ? 1 : 0}` : null;
   useEffect(() => {
     if (!key || !sessionId) return;
     let cancelled = false;
+    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
     const request = deviceId
-      ? getDeviceModelGroupSwitchOffer(deviceId, sessionId)
-      : window.electronAPI.modelGroups.switchOffer({ sessionId });
+      ? getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
+      : window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
     request
       .then((value) => { if (!cancelled) setOffer(value ? { key, value } : null); })
       .catch((err: unknown) => log.warn('model group switch offer unavailable', err));
     return () => { cancelled = true; };
-  }, [key, sessionId, deviceId]);
+  }, [key, sessionId, deviceId, providerGroupExhausted]);
   return offer && offer.key === key ? offer.value : null;
 }
 
@@ -345,11 +535,13 @@ export async function isModelGroupSwitchOfferCurrent(
   sessionId: string,
   offer: ModelGroupSwitchOffer,
   deviceId?: string | null,
+  providerGroupExhausted = false,
 ): Promise<boolean> {
   try {
+    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
     const latest = deviceId
-      ? await getDeviceModelGroupSwitchOffer(deviceId, sessionId)
-      : await window.electronAPI.modelGroups.switchOffer({ sessionId });
+      ? await getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
+      : await window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
     return !!latest && latest.agentKind === offer.agentKind && latest.providerId === offer.providerId && latest.model === offer.model
       && (latest.agentDeviceId ?? null) === (offer.agentDeviceId ?? null)
       && latest.selection.type === offer.selection.type && latest.selection.id === offer.selection.id;

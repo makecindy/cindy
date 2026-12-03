@@ -31,6 +31,7 @@ async function stopBackground() {
   background = null;
 }
 async function attachFromShortLivedLauncher() {
+  const startedAt = performance.now();
   const options = { profile, command: releaseDir
     ? path.join(releaseDir, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath,
     args: releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
@@ -46,11 +47,25 @@ async function attachFromShortLivedLauncher() {
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
-  const [code] = await once(child, 'exit');
-  assert.equal(code, 0, stderr);
+  const [code, signal] = await once(child, 'exit');
+  assert.equal(code, 0, `${stderr || '(no stderr)'} (${formatExitContext(code, signal, performance.now() - startedAt)})`);
   return JSON.parse(stdout);
 }
+const LIFECYCLE_TIMEOUT_MS = 180_000;
+const timings = new Map();
+let stageStarted;
+let timedOut = false;
+function beginStage(name) {
+  if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
+  stageStarted = { name, time: performance.now() };
+}
+function formatExitContext(code, signal, elapsedMs) {
+  const stage = stageStarted?.name ?? 'unknown';
+  const timeoutNote = timedOut ? `, script deadline ${LIFECYCLE_TIMEOUT_MS}ms exceeded` : '';
+  return `stage=${stage}, elapsed=${Math.round(elapsedMs)}ms, code=${code}, signal=${signal}${timeoutNote}`;
+}
 function launch() {
+  const startedAt = performance.now();
   const child = spawn(releaseDir ? path.join(releaseDir, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath,
     releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
       : ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'], {
@@ -63,19 +78,15 @@ function launch() {
     child.stdout.on('data', chunk => { output += chunk; if (output.includes('cindy-host listening on ')) resolve(); });
     child.stderr.on('data', chunk => { output += chunk; });
     child.once('error', reject);
-    child.once('exit', () => reject(new Error(`Host exited before listening: ${output}`)));
+    child.once('exit', (code, signal) => reject(new Error(
+      `Host exited before listening (${formatExitContext(code, signal, performance.now() - startedAt)}): ${output || '(no output)'}`,
+    )));
   });
   listening.catch(() => undefined);
   return { child, exit, listening };
 }
-const LIFECYCLE_TIMEOUT_MS = 180_000;
-const timings = new Map();
-let stageStarted;
-function beginStage(name) {
-  if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
-  stageStarted = { name, time: performance.now() };
-}
 const deadline = setTimeout(() => {
+  timedOut = true;
   for (const child of children) child.kill('SIGTERM');
 }, LIFECYCLE_TIMEOUT_MS);
 try {
@@ -128,6 +139,7 @@ try {
   clearTimeout(deadline);
   if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
   for (const [stage, ms] of timings) console.log(`lifecycle ${stage}: ${Math.round(ms)} ms`);
+  if (timedOut) console.error(`lifecycle timed out after ${LIFECYCLE_TIMEOUT_MS} ms`);
   const remaining = [...children];
   const exits = remaining.map(child => child.exitCode !== null || child.signalCode !== null
     ? Promise.resolve() : once(child, 'exit'));

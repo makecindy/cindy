@@ -346,6 +346,9 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       const previous = new Map(this.state.items.map((item) => [item.key, item]));
       items = items.map((item) => {
         const cached = previous.get(item.key);
+        // Retained pages already share the view's references. Only compare the
+        // bodies of items returned as new objects.
+        if (cached === item) return item;
         return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
       });
       const stableItems = items.length === this.state.items.length

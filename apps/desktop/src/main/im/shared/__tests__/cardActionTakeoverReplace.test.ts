@@ -118,6 +118,10 @@ vi.mock('../../../maker-ipc/register', () => ({
   getPendingCredentialSwitchTarget: mocks.getPendingCredentialSwitchTarget,
   withSendToSessionLock: mocks.withSendToSessionLock,
 }));
+vi.mock('../../../maker-ipc/sendToSessionLock', async original => ({
+  ...(await original<typeof import('../../../maker-ipc/sendToSessionLock')>()),
+  withSendToSessionLock: mocks.withSendToSessionLock,
+}));
 vi.mock('../../../maker-ipc/sessionRuntimeControl', () => ({
   cancelPendingSessionRuntimeMutation: mocks.cancelPendingSessionRuntimeMutation,
 }));
@@ -131,6 +135,21 @@ vi.mock('../pendingInteractions', () => ({
 
 import { ui as slackUi } from './threadUiFixture';
 import { readSessionTitle } from '../controlProjects';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../../maker-host/model-route-guard-live';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  getTaskDefaults: () => mocks.getDesktopCcPrefs() ?? undefined,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  sessionControl: control,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
+  createSession: options => getMaker().createSession(options),
+});
+
 import { createCardActionHandler } from '../cardActionHandler';
 import { resolvePending } from '../pendingInteractions';
 import {

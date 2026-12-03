@@ -44,6 +44,7 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
 vi.mock('../../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-a', ...parts),
   activeOwnerScopeKey: () => h.ownerKey,
   isAppSessionBoundaryPending: () => false,
 }));
@@ -782,6 +783,19 @@ describe('bot im connection runtime', () => {
     expect(listBotImConnections()[0]?.botContextId).toBe('777');
     expect(h.sent.some((item) => item.channel === 'botImConnection:changed')).toBe(true);
     expect(__testing.instances.size).toBe(1);
+  });
+
+  it('skips a queued add whose caller became stale before it ran', async () => {
+    await expect(
+      addBotImConnection(
+        { botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' },
+        { shouldProceed: () => false },
+      ),
+    ).rejects.toThrow(/CANCELLED/);
+    // 没有记录、没有实例、也没有把凭证交给传输层。
+    expect(created).toHaveLength(0);
+    expect(listBotImConnections()).toHaveLength(0);
+    expect(__testing.instances.size).toBe(0);
   });
 
   it('rolls the whole connection back when the transport cannot connect', async () => {

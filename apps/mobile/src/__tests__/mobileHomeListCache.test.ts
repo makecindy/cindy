@@ -392,6 +392,28 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(false);
   });
 
+  // Unit, #14359: clearing storage while a row removal holds an old snapshot must win.
+  it('keeps storage empty when a clear overlaps removal of a missing session', async () => {
+    const { removeMissingHomeSession, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    await cacheHomeListSnapshot(USER_ID, [makeSession('missing', 'a'), makeSession('private', 'a')]);
+    let resume!: () => void;
+    const reading = new Promise<void>(started => {
+      vi.mocked(storage.getItem).mockImplementationOnce(key => new Promise(resolve => {
+        const snapshot = store.get(key) ?? null;
+        resume = () => resolve(snapshot);
+        started();
+      }));
+    });
+    const removal = removeMissingHomeSession(USER_ID, 'a', 'missing', () => true);
+    await reading;
+    const clear = clearCachedHomeListSnapshot();
+    await Promise.resolve();
+    resume();
+    await Promise.all([removal, clear]);
+    expect(store.size).toBe(0);
+  });
+
   it('scopes the cache per user: another account never reads a previous account snapshot', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
@@ -550,6 +572,26 @@ describe('cached Home display order', () => {
       const restored = await getCachedHomeListState(USER_ID);
       expect(restored.devices[0].sessions[0].id).toBe('s1');
       expect(restored.displayOrder).toBeNull();
+    }
+  });
+
+  it('skips redundant AsyncStorage writes when snapshot content is unchanged across calls', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const { cacheHomeListSnapshot, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    const setItemSpy = vi.spyOn(AsyncStorage, 'setItem');
+    try {
+      const sessions = [makeSession('s1', 'dev-a', { title: 'Same' })];
+      await cacheHomeListSnapshot(USER_ID, sessions);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Identical content (even at a later timestamp) does not rewrite AsyncStorage.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Same' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Changed content writes immediately.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Updated' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      setItemSpy.mockRestore();
     }
   });
 });

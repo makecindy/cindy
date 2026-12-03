@@ -328,6 +328,56 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       {
         id: 'xd',
         name: 'Cindy AI',
+        audioModels: [],
+      } as unknown as Catalog['providers'][number],
+    ],
+  };
+  const aliasOnly = await call('realtime-models');
+  expect(aliasOnly).toEqual([
+    expect.objectContaining({
+      id: 'cindy/realtime',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
+    expect.objectContaining({
+      id: 'cindy/realtime-pro',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
+  ]);
+  const aliasSelection = {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+  };
+  await call('set-realtime-preference', 'buddy', aliasSelection);
+  expect(await call('preference', 'buddy')).toMatchObject({
+    selection: null,
+    realtimeSelection: aliasSelection,
+  });
+  const proSelection = {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime-pro',
+    protocol: 'openai-realtime',
+    voice: 'cedar',
+  };
+  await call('set-realtime-preference', 'buddy', proSelection);
+  expect(await call('preference', 'buddy')).toMatchObject({
+    selection: null,
+    realtimeSelection: proSelection,
+  });
+
+  h.catalog = {
+    ...BUNDLED_CATALOG,
+    providers: [
+      {
+        id: 'xd',
+        name: 'Cindy AI',
         audioModels: [
           { id: 'gpt-realtime-mini', name: 'GPT Realtime Mini', mode: 'realtime', availability: 'available' },
           { id: 'qwen3-asr-flash-realtime', name: 'ASR', mode: 'realtime', availability: 'available' },
@@ -337,6 +387,18 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
   };
   const listed = await call('realtime-models');
   expect(listed).toEqual([
+    expect.objectContaining({
+      id: 'cindy/realtime',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
+    expect.objectContaining({
+      id: 'cindy/realtime-pro',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
     expect.objectContaining({
       id: 'gpt-realtime-mini',
       providerId: 'xd',
@@ -364,7 +426,7 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
     call('set-realtime-preference', 'buddy', { ...gatewaySelection, protocol: 'qwen-audio-realtime' }),
   ).rejects.toThrow();
   await expect(
-    call('realtime-custom-voices', { providerId: 'xd', modelId: 'gpt-realtime-mini' }, 'req-1'),
+    call('realtime-custom-voices', { providerId: 'xd', modelId: 'cindy/realtime' }, 'req-1'),
   ).rejects.toThrow();
 });
 

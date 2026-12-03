@@ -157,6 +157,18 @@ const AUTOMATION_FLAGS = /--(remote-debugging-(port|pipe)|enable-automation|head
 
 const bundleTail = (bundleId: string): string => bundleId.slice(bundleId.lastIndexOf('.') + 1).toLowerCase();
 
+const windowRef = (window: NativeWindowList['apps'][number]['windows'][number]): HandoffTarget['window'] => ({
+  index: window.index,
+  title: window.title,
+  ...(window.windowId !== undefined ? { windowId: window.windowId } : {}),
+});
+
+/** Identity when available; legacy helpers can only compare their title/index pair. */
+const sameWindowIdentity = (a: HandoffTarget['window'], b: HandoffTarget['window']): boolean =>
+  a.windowId !== undefined || b.windowId !== undefined
+    ? a.windowId !== undefined && a.windowId === b.windowId
+    : a.index === b.index && a.title === b.title;
+
 /**
  * The window a handoff works on: by pid, else by app name or bundle id, else
  * the frontmost app; never Cindy itself. Shared with the request-time check so
@@ -199,7 +211,7 @@ export function resolveHandoffTarget(list: NativeWindowList, spec: HandoffTarget
     ?? app.windows[0];
   if (!window) return null;
   return {
-    pid: app.pid, app: app.app, bundleId: app.bundleId, window: { index: window.index, title: window.title },
+    pid: app.pid, app: app.app, bundleId: app.bundleId, window: windowRef(window),
     ...(window.minimized ? { minimized: true } : {}),
   };
 }
@@ -915,9 +927,24 @@ export class InputHandoffSession {
       const windows = await driver.windows().catch(() => null);
       if (!windows || !current()) return;
       const mine = windows.apps.find((entry) => entry.pid === target.pid);
-      const window = mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
-        ?? mine?.windows.find((w) => w.title === target.window.title);
-      const otherFocused = windows.frontmost === target.pid && mine?.windows.some((w) => w.focused && !w.minimized && w !== window);
+      if (mine?.controlDenied) {
+        this.end('failed', 'failure', 'permission');
+        return;
+      }
+      const matches = target.window.windowId !== undefined
+        ? mine?.windows.filter((w) => w.windowId === target.window.windowId) ?? []
+        : [];
+      // A temporarily unidentifiable AX window may still be the bound window.
+      if (matches.length > 1 || (target.window.windowId !== undefined && matches.length === 0 &&
+          mine?.windows.some((w) => w.windowId === undefined))) return;
+      // A same-app popup does not replace the known scan window just by taking focus.
+      if (matches[0] && (!matches[0].focused || matches[0].minimized)) return;
+      const window = target.window.windowId !== undefined
+        ? (matches.length === 1 && matches[0].title === target.window.title ? matches[0] : undefined)
+        : mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
+          ?? mine?.windows.find((w) => w.title === target.window.title);
+      const otherFocused = !matches.length && windows.frontmost === target.pid &&
+        mine?.windows.some((w) => w.focused && !w.minimized && w !== window);
       if (!window || otherFocused) {
         // The window closed, changed its title, or a new one of the same app took over. Whatever
         // other app happens to be in front is not followed: it says nothing about this sign-in.
@@ -927,6 +954,20 @@ export class InputHandoffSession {
           return;
         }
         if (follow === 'ended') {
+          if (!mine) {
+            const all = await driver.windows({ background: true, targetPid: target.pid }).catch(() => null);
+            if (!all || !current()) return;
+            const hidden = all.apps.find((app) => app.pid === target.pid);
+            if (hidden?.controlDenied) {
+              this.end('failed', 'failure', 'permission');
+              return;
+            }
+            // A known different hidden window cannot keep the bound QR window alive.
+            const boundId = target.window.windowId;
+            if (hidden?.windows.some((window) =>
+              boundId === undefined || window.windowId === undefined || window.windowId === boundId,
+            )) return;
+          }
           this.submissions++;
           this.end('succeeded', 'detected');
           return;
@@ -938,21 +979,25 @@ export class InputHandoffSession {
           : AUTOMATION_FLAGS.test(await driver.commandLine(follow.pid).catch(() => ''));
         if (!current()) return;
         // A title that changed while the code still shows (a counter, a tab badge) is not a sign-in.
-        const frame = windows.apps.find((entry) => entry.pid === follow.pid)?.windows
-          .find((w) => w.index === follow.window.index && w.title === follow.window.title)?.frame;
-        const still = frame && frame.length === 4 ? await driver.qr(follow, frame).catch(() => null) : null;
+        const nextWindow = windows.apps.find((entry) => entry.pid === follow.pid)?.windows
+          .find((w) => sameWindowIdentity(w, follow.window));
+        const frame = nextWindow?.frame;
+        if (windows.frontmost !== follow.pid || nextWindow?.minimized || !nextWindow?.focused || frame?.length !== 4) return;
+        const still = await driver.qr(follow, frame).catch(() => ({ error: 'unavailable' as const }));
         if (!current()) {
           if (still && !('error' in still)) still.capture.jpeg.fill(0);
           return;
         }
+        // A failed look says nothing about whether the code disappeared: keep waiting.
+        if (still && 'error' in still) return;
         this.target = follow;
         this.agentControlled = agentControlled;
-        const stillQr = still && !('error' in still) ? qrContent(still.text) : null;
-        if (still && !('error' in still) && stillQr) {
+        const stillQr = still ? qrContent(still.text) : null;
+        if (still && stillQr) {
           this.showFoundQr(still, stillQr);
           return;
         }
-        if (still && !('error' in still)) still.capture.jpeg.fill(0);
+        if (still) still.capture.jpeg.fill(0);
         await this.qrLeft(true, current);
         return;
       }
@@ -1192,16 +1237,27 @@ export class InputHandoffSession {
       else if (all ? !entry || entry.windows.length === 0 : !(await driver.commandLine(target.pid).catch(() => 'unknown'))) this.noteWindowGone();
       return;
     }
-    const known = mine.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
-      ?? mine.windows.find((w) => w.title === target.window.title);
-    const window = known ?? this.renamedWindow(mine.windows, previous.apps.find((app) => app.pid === target.pid)?.windows);
+    const identity = target.window.windowId;
+    const matches = identity !== undefined ? mine.windows.filter((w) => w.windowId === identity) : [];
+    // A title, index or frame may be reused after a real close. Once identity is known,
+    // only that identity can continue the handoff; do not fall back when it disappears.
+    const known = identity !== undefined ? (matches.length === 1 ? matches[0] : undefined)
+      : mine.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
+        ?? mine.windows.find((w) => w.title === target.window.title);
+    const window = known ?? (identity === undefined
+      ? this.renamedWindow(mine.windows, previous.apps.find((app) => app.pid === target.pid)?.windows)
+      : undefined);
     if (!window) {
-      if (list.frontmost === target.pid) this.noteWindowGone();
+      if (identity !== undefined && (matches.length > 1 || mine.windows.some((w) => w.windowId === undefined))) {
+        this.windowGoneReads = 0;
+      } else if (list.frontmost === target.pid) {
+        this.noteWindowGone();
+      }
       return;
     }
     this.windowGoneReads = 0;
     if (window.minimized) return;
-    if (!known) this.target = { ...target, window: { index: window.index, title: window.title } };
+    this.target = { ...target, window: windowRef(window) };
     const read = await this.read().catch(() => null);
     if (!read || read.pageMissing || !this.watching()) return;
     // Not telling whose a hidden code field is now is no evidence of anything: the card stays as it is.
@@ -1369,8 +1425,12 @@ export class InputHandoffSession {
       if (restored && !step && this.target) {
         const pid = this.target.pid;
         const list = await this.options.driver.windows().catch(() => null);
-        const window = list?.apps.find((app) => app.pid === pid)?.windows.find((w) => w.focused && !w.minimized);
-        if (window) this.target = { ...this.target, window: { index: window.index, title: window.title } };
+        const identity = this.target.window.windowId;
+        const windows = list?.apps.find((app) => app.pid === pid)?.windows ?? [];
+        const matches = identity !== undefined ? windows.filter((w) => w.windowId === identity) : [];
+        const window = identity !== undefined ? (matches.length === 1 ? matches[0] : undefined)
+          : windows.find((w) => w.focused && !w.minimized);
+        if (window) this.target = { ...this.target, window: windowRef(window) };
       }
     }
   }
@@ -1379,7 +1439,7 @@ export class InputHandoffSession {
     if (!this.target) return null;
     const raw = await this.options.driver.snapshot(this.target.pid, this.target.window);
     if ('error' in raw) return null;
-    this.target = { ...this.target, window: { index: raw.window.index, title: raw.window.title } };
+    this.target = { ...this.target, window: { ...this.target.window, index: raw.window.index, title: raw.window.title } };
     this.unreadablePage = null;
     let step: ExtractedStep;
     this.unsureRead = null;
@@ -1519,7 +1579,7 @@ export class InputHandoffSession {
         const kept = (this.step.hiddenFields ?? []).filter((key) => valid.has(key));
         this.step.hiddenFields = kept.length ? kept : undefined;
       }
-      result = await this.options.driver.act({ ...request, ref: matches[0].ref, window: { index: fresh.window.index, title: fresh.window.title } });
+      result = await this.options.driver.act({ ...request, ref: matches[0].ref, window: { ...request.window, index: fresh.window.index, title: fresh.window.title } });
     }
     return 'ok' in result && result.ok === true;
   }
@@ -1651,7 +1711,7 @@ export class InputHandoffSession {
         }
         if (follow === 'ended') return 'ended';
         if (follow && (follow.pid !== this.target?.pid || follow.window.index !== this.target?.window.index ||
-            follow.window.title !== this.target?.window.title)) {
+            follow.window.title !== this.target?.window.title || follow.window.windowId !== this.target?.window.windowId)) {
           await this.useTarget(follow);
           last = null;
           stableReads = 0;
@@ -1682,9 +1742,12 @@ export class InputHandoffSession {
     const app = (pid: number) => list.apps.find((entry) => entry.pid === pid);
     const mine = app(current.pid);
     if (mine?.controlDenied) return 'permission';
-    const toTarget = (entry: NativeWindowList['apps'][number], window: NativeWindowList['apps'][number]['windows'][number]): HandoffTarget => ({
-      pid: entry.pid, app: entry.app, bundleId: entry.bundleId, window: { index: window.index, title: window.title },
-    });
+    const toTarget = (entry: NativeWindowList['apps'][number], window: NativeWindowList['apps'][number]['windows'][number]): HandoffTarget | null => {
+      // Submitting may open a next window, but must not turn an uncertain native
+      // association into a title-only target after identity was already established.
+      if (current.window.windowId !== undefined && window.windowId === undefined) return null;
+      return { pid: entry.pid, app: entry.app, bundleId: entry.bundleId, window: windowRef(window) };
+    };
     // Another app came to the front (for example the browser for an authorization page). While the
     // form still asks the owner for something, only a window that just opened or changed counts:
     // someone switching to an app they already had open is not where the sign-in went.
@@ -1695,8 +1758,11 @@ export class InputHandoffSession {
         .some((w) => w.index === window.index && w.title === window.title);
       if (front && window && !(currentAsks && unchanged)) return toTarget(front, window);
     }
-    const sameWindow = mine?.windows.find((w) => w.index === current.window.index && w.title === current.window.title)
-      ?? mine?.windows.find((w) => w.title === current.window.title);
+    const matches = mine?.windows.filter((w) => sameWindowIdentity(w, current.window)) ?? [];
+    if (current.window.windowId !== undefined && (matches.length > 1 ||
+        (!matches.length && mine?.windows.some((w) => w.windowId === undefined)))) return null;
+    const sameWindow = current.window.windowId !== undefined ? (matches.length === 1 ? matches[0] : undefined)
+      : matches[0] ?? mine?.windows.find((w) => w.title === current.window.title);
     // A new window in the same app took focus (dialogs, popups, sign-in windows).
     const focused = mine?.windows.find((w) => w.focused && !w.minimized);
     if (focused && focused !== sameWindow) {
@@ -1704,7 +1770,9 @@ export class InputHandoffSession {
         .some((w) => w.title === focused.title && w.index === focused.index);
       if (!existedBefore || !sameWindow) return toTarget(mine!, focused);
     }
-    if (sameWindow) return null;
+    // QR polling also uses this to refresh a renamed or reindexed native window.
+    if (sameWindow) return sameWindow.title !== current.window.title || sameWindow.index !== current.window.index
+      ? toTarget(mine!, sameWindow) : null;
     // The window closed.
     if (hints?.windowClosed && this.initial && current.pid === this.initial.pid &&
         current.window.title === this.initial.window.title) return 'ended';

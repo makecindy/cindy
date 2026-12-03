@@ -1203,6 +1203,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const live = deps.getLiveSession(sessionId);
     const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
     if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) return false;
+    // A cold session with no native id has no native history left to hand off; repeated
+    // pre-send probes before bootstrap must not append duplicate context rebuild cards.
+    if (!sessionRow.sdkSessionId && !runtime) return false;
     const accountHandoff = await deps.needsNativeSessionHandoff?.(sessionId, sessionRow) ?? false;
     if (!sessionRow.sdkSessionId && !accountHandoff) return false;
     // All companion lanes use the ordinary Session recovery boundary. Healthy

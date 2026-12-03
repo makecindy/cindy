@@ -126,7 +126,7 @@ function normalizeConfig(raw: unknown): PluginTaskConfig {
   if ((r.agentDeviceId === null || isPluginTaskAgentDeviceId(r.agentDeviceId)) && cfg.agentKind && cfg.model && cfg.providerId) {
     cfg.agentDeviceId = r.agentDeviceId;
   }
-  if (typeof r.modelGroup === 'string' && r.modelGroup.trim().length > 0 && r.modelGroup.length <= 128 && cfg.agentKind !== 'acp') {
+  if (typeof r.modelGroup === 'string' && r.modelGroup.trim().length > 0 && r.modelGroup.length <= 128) {
     cfg.modelGroup = r.modelGroup.trim();
   }
   if (

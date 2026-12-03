@@ -176,7 +176,7 @@ function platformLabel(platform: string | null): string {
  * Desktop promotion surface for the regional Cindy mobile download page.
  * The QR card is a bare code: no brand edge, no border, no shadow and no
  * pointer tilt — the only brand artwork left in the dialog is the header icon
- * (DESIGN.md §15.7). Its only motion is the linked ↔ onboarding size tween.
+ * (docs/design-rules/exceptions/brand-surfaces.md). Its only motion is the linked ↔ onboarding size tween.
  */
 export function MobileDownloadDialog({
   open,
@@ -566,15 +566,20 @@ export function MobileDownloadDialog({
                         !hasLinkedMobile && 'max-w-[260px]',
                       )}
                     >
+                      {/* 已连过设备时码同样是登录码：说清楚扫码能直接登录，而不是只能下载。 */}
                       {hasLinkedMobile
-                        ? t('sidebar.mobileDownload.scanAnother')
+                        ? loginQrPayload
+                          ? t('sidebar.mobileDownload.scanAnotherToLogin')
+                          : t('sidebar.mobileDownload.scanAnother')
                         : loginQrPayload
                           ? t('sidebar.mobileDownload.scanToLogin')
                           : t('sidebar.mobileDownload.scanToOpen')}
                     </p>
                     {hasLinkedMobile ? (
                       <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
-                        {t('sidebar.mobileDownload.scanAnotherHint')}
+                        {loginQrPayload
+                          ? t('sidebar.mobileDownload.scanToLogin')
+                          : t('sidebar.mobileDownload.scanAnotherHint')}
                       </p>
                     ) : null}
                     {handoffExpired ? (

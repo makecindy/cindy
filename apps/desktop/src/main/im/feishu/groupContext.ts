@@ -210,6 +210,8 @@ export async function buildFeishuGroupContext(args: {
   reservedMessages?: number;
   reservedImages?: number;
   reservedFiles?: number;
+  /** Host runtimes do not expose the desktop-only group history MCP. */
+  historyMediaToolsAvailable?: boolean;
   deps: FeishuGroupContextDeps;
 }): Promise<FeishuGroupContextResult | null> {
   const { lane, triggerMessageId, deps } = args;
@@ -377,7 +379,7 @@ export async function buildFeishuGroupContext(args: {
     formatImHistoryTimeNote() +
     '\n\n';
   return {
-    prefix: buildPrefix(renderLines(true), missingHistoryImage
+    prefix: buildPrefix(renderLines(true), missingHistoryImage && args.historyMediaToolsAvailable !== false
       ? '用户问到未提供的图片时，可用 cindy_group_history 的 get_images 按原消息号尝试读取。'
       : ''),
     displayPrefix: buildPrefix(renderLines(false)),

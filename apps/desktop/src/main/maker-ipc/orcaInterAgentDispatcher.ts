@@ -68,6 +68,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   workerId?: string;
   /** Persisted by the remote report owner before handoff; never taken from tool arguments. */
   reportClientId?: string;
+  /** Nonterminal host notice. Retain it under its stable ID while the assignment is current. */
+  queueNoticeIfCurrent?: () => boolean;
   /** 宿主盖章：仅系统兜底回报可进入 Lead 队列合批；主动回报/派单不设置。 */
   autoBridge?: true;
   /** 发送方显式选择；缺省排队。steer 只在目标正在运行时插进当前 turn。 */
@@ -115,7 +117,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
       ok: true;
       targetSessionId: string;
       agentKind: EngineKind;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued';
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       /** create + useWorktree 专用回传;dispatcher 恒走 jump(必传 targetSessionId),不消费。 */
@@ -138,6 +140,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'LEAD_NOT_SUPPORTED'
         // create + useWorktree 专用;dispatcher 恒走 jump,不会收到,仅为镜像 register.ts 联合形状。
         | 'WORKTREE_UNAVAILABLE'
+        | 'DELIVERY_UNKNOWN'
         | 'INTERNAL';
       message: string;
     };
@@ -153,6 +156,7 @@ export interface OrcaInterAgentSendToSessionInternalParams {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   origin?: AgentInputQueuedMessage['origin'];
+  userMessage?: UserMessage;
 }
 
 /** 校验后的图片附件; host 注入的 validateImageAttachments 产出, dispatcher 只消费。 */
@@ -182,6 +186,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
   directWorkerRecovery?: {
     getInputAbortSignal(sessionId: string): AbortSignal;
+    /** Tags host-only routing metadata (e.g. smart-routing auto-switch mode) on a direct Worker's createOpts. */
+    tagDirectWorkerCreateOpts?(sessionId: string, createOpts: AgentInputCreateOpts): Promise<void>;
     rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void;
   };
   getSessionRowSnapshot: (sessionId: string) => Promise<OrcaInterAgentSessionRowSnapshot | null>;
@@ -189,6 +195,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   /** A newly promoted runtime must finish the current turn and hydrate before accepting a report. */
   needsOrcaRuntimeRefresh?(sessionId: string): boolean;
   /** Apply a deferred route while the per-session send lock is held. */
+  hasSavedModelChoice?: (sessionId: string) => Promise<boolean>;
   applyPendingAgentSwitch?: (sessionId: string) => Promise<void>;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
   peekPendingHandoff?: (sessionId: string) => Promise<string | null>;
@@ -231,7 +238,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     meta: TSessionMeta,
   ) => Promise<AgentInputCreateOpts>;
   /** Queue-owned callbacks settle with the item, even if its admission receipt later fails. */
-  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void) => void | Promise<void>;
+  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
   /** Restore first, then synchronously reserve the item at the live queue head. */
   reserveNextQueuedMessage: (
     sessionId: string,
@@ -239,6 +246,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     onReserved?: () => void,
     beforeReserve?: () => Promise<void>,
   ) => Promise<boolean>;
+  /** The Node runtime owns every turn through its send transaction (including live targets). */
+  useHostSendTransaction?: boolean;
   sendToSessionInternal: (
     params: OrcaInterAgentSendToSessionInternalParams,
   ) => Promise<OrcaInterAgentSendToSessionInternalResult>;
@@ -446,9 +455,16 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       await params.onAccepted?.();
       if (recovery && runtime && generation !== undefined && signal && !signal.aborted) {
         const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta);
+        const [agentMessageText, origin] = await Promise.all([
+          buildAgentMessageText(),
+          resolveOrigin(),
+          recovery.tagDirectWorkerCreateOpts?.(params.targetSessionId, createOpts).catch(() => {}),
+        ]);
+        if (signal.aborted || deps.getLiveSession(params.targetSessionId) !== runtime
+          || runtime.getTurnGeneration?.() !== generation) return;
         const item = buildQueuedOrcaInterAgentMessage({
-          clientId, agentMessageText: await buildAgentMessageText(), persistedContent,
-          origin: await resolveOrigin(), createOpts, files: imageFiles,
+          clientId, agentMessageText, persistedContent,
+          origin, createOpts, files: imageFiles,
         });
         revokeDirectReceipt = recovery.rememberDirectWorkerInput(runtime, generation, item, signal);
       }
@@ -519,7 +535,12 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       let queueOwnsAccepted = false;
       try {
         deliveryAttempt.started = true;
-        await deps.enqueueQueuedMessage(params.targetSessionId, queued, () => { queueOwnsAccepted = true; });
+        const onQueueOwned = () => { queueOwnsAccepted = true; };
+        if (params.queueNoticeIfCurrent) {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
+        } else {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned);
+        }
       } catch (error) {
         if (!queueOwnsAccepted) releaseAccepted?.();
         throw error;
@@ -540,6 +561,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...dispatchReceipt,
       };
     };
+
+    if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
 
     // 插话只由发送方显式选择（delivery=steer），且只对正在运行的目标尝试；空闲目标照常直发。
     const liveTurn = deps.getLiveSession(params.targetSessionId);
@@ -643,6 +666,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
+          ...(deps.useHostSendTransaction ? { userMessage: await agentMessageTextWithImages() } : {}),
         });
         if (result.ok) {
           if (result.wakeKind === 'queued') {
@@ -675,6 +699,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             targetLastUserSendAt: result.targetLastUserSendAt,
           };
         }
+        if (deps.useHostSendTransaction && result.errorCode === 'BUSY') {
+          // The adapter only returns BUSY for a refusal before the message write.
+          return enqueueQueuedMessage('orca inter-agent message queued after SESSION_RUNNING race');
+        }
+        if (result.errorCode === 'DELIVERY_UNKNOWN') {
+          // Once the Host starts the input write, the target's completion may
+          // already be in flight. Keep the accepted Worker state for its report.
+          if (acceptedDidRun) await runAcceptedCallback(params.onAcceptedCommit, params.targetSessionId, clientId, log);
+          return { ok: false, dispatchOutcome: {
+            kind: 'host-send', accepted: false, code: 'DELIVERY_UNKNOWN', message: result.message,
+            source: params.meta.source, context: params.meta.context,
+          } };
+        }
         return failureResult({
           ...createHostSendFailure(result.errorCode === 'BUSY' ? 'SESSION_RUNNING' : 'SEND_FAILED', result.message),
           source: params.meta.source,
@@ -684,6 +721,11 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       const dispatchLive = async (): Promise<DispatchOrcaInterAgentMessageResult | null> => {
         if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
           return enqueueQueuedMessage('orca report queued after input boundary changed');
+        }
+        // User choices belong to the next new turn. Queue the original input under the
+        // send lock so normal preparation restores the choice before opening a runtime.
+        if (await deps.hasSavedModelChoice?.(params.targetSessionId)) {
+          return enqueueQueuedMessage('orca input queued for pending model selection');
         }
         // Orca delivery bypasses the ordinary renderer send transaction. Apply
         // the same deferred route boundary before reading the live session.
@@ -763,6 +805,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
         return failureResult(result.dispatchOutcome, result.reportRejected);
       };
+      if (deps.useHostSendTransaction) return await sendToInternal();
       const liveResult = deps.withSendToSessionLock
         ? await deps.withSendToSessionLock(params.targetSessionId, dispatchLive)
         : await dispatchLive();

@@ -185,6 +185,10 @@ const routinesRemoved = async (): Promise<never> =>
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Routines are no longer available for buddies; use project automations');
 const KINDS: readonly Kind[] = ['skill', 'mcp', 'toolset'];
 
+export function createBotImDiscoveryOps(listAdoptable: BotSettingsOpsDeps['channels']['im']['listAdoptable']) {
+  return { 'channels.im.listAdoptable': async () => listAdoptable() };
+}
+
 export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Record<BotSettingsOp, BotSettingsOpHandler>> {
   return {
     ...(deps.projectRepository ? {
@@ -326,7 +330,7 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       if (typeof call.args.sessionId !== 'string' || !LANE_SESSION_ID.test(call.args.sessionId)) fail('sessionId is invalid');
       return deps.channels.im.resetLane(id, call.args.sessionId as string);
     },
-    'channels.im.listAdoptable': async () => deps.channels.im.listAdoptable(),
+    ...createBotImDiscoveryOps(() => deps.channels.im.listAdoptable()),
     'channels.im.adopt': async call => {
       const channel = BOT_IM_CHANNELS.find((item) => item === call.args.channel) ?? fail('channel is invalid');
       const result = await deps.channels.im.adopt({ botId: botOf(call), channel });

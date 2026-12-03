@@ -44,6 +44,11 @@ adds an agent switch between the role row and the first-task box (see Fallbacks 
   it cannot be clicked. The container border takes `--text-secondary` only while the textarea has
   focus. There are no separate Model or Permission field labels; the permission keeps its label as
   the accessible context.
+- **Default Worker permission.** The permission menu shows the task computer’s default mode and
+  offers “Restore default” when an explicit choice can be cleared. Returning to Full access uses
+  the shared Full access confirmation. The same option appears in the phone’s permission menu
+  when the task computer supports it. When the phone is clearing an existing explicit Full access
+  setting, it skips the duplicate confirmation if the task computer can recheck that setting.
 - **Model picker.** The trigger opens the composer's full model picker: provider sources, smart
   routes (model groups) and, for a task on this computer, plugin engines. A chosen smart route
   shows its name with the route mark on the trigger. A chosen plugin engine limits the permission
@@ -57,9 +62,9 @@ adds an agent switch between the role row and the first-task box (see Fallbacks 
   no usable model for the agent, a red line under the first-task box says so. Neither appears
   while a smart route or plugin engine is selected.
 - **More Settings.** Project and execution device sit in a frameless text disclosure that reuses
-  the Provider dialog disclosure treatment ([provider-settings-ui.md](./provider-settings-ui.md):
-  left chevron, 13px/500 section title color, minimum 32px hit height, pill focus ring, 20px
-  indent). While collapsed, the row shows the current values in tertiary text. It opens by itself
+  the [Provider dialog disclosure](./provider-settings-ui.md#provider-dialog-disclosures) treatment
+  as registered there (chevron, title, hit height, focus ring and indent). While collapsed, the
+  row shows the current values in tertiary text. It opens by itself
   when a field inside needs the user (project directory missing or unreadable, invalid folder on
   another computer) and cannot be collapsed while that lasts. The expanded state is not remembered
   between openings. Inside, the project field picks the project, shows the repository and branch

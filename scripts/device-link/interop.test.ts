@@ -1,4 +1,6 @@
 import { encodeInvokeResultTransfer } from '../../packages/device-link/src/invokeTransfer';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '../../packages/device-link/src/providerGroup';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '../../packages/device-link/src/orcaWorkerRoles';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
@@ -14,6 +16,10 @@ import { nodeRelayAuthCrypto } from "../../packages/device-link/src/nodeRelayCry
 import { RelayFrameAuthenticator } from "../../packages/device-link/src/selfHostedRelayAuth";
 import { PLUGIN_SYNC_CHANNEL } from "../../packages/device-link/src/pluginSyncProtocol";
 import { SSH_ACCESS_ANNOUNCE_CHANNEL, SSH_ACCESS_CHANNEL, SSH_ACCESS_EXAMPLES, parseSshAccessStatus } from "../../packages/device-link/src/sshAccess";
+import {
+  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+  COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL,
+} from "../../packages/device-link/src/companionCloud";
 import { deflateRawBase64Sync, inflateRawBase64TextBounded } from "../../packages/device-link/src/nodeCompression";
 import {
   createClient,
@@ -166,6 +172,40 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       { timeout: 10_000 },
     );
     expect(controller.client.getSelfDeviceId()).not.toBe(hostId);
+    // A new controller can probe a legacy Host through the signed relay.
+    // The legacy refusal is explicit and does not break later invokes.
+    const legacyPreference = await controller.client.invoke(hostId, {
+      channel: ORCA_WORKER_PERMISSION_PREFERENCE, args: [],
+    });
+    expect(legacyPreference).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    // The new business channel still uses the existing signed push envelope.
+    const catalogPushes: unknown[] = [];
+    const stopCatalogPushes = controller.client.onFrame(frame => {
+      const payload = frame.payload as { channel?: string } | undefined;
+      if (frame.kind === 'push' && frame.src === hostId &&
+        (payload?.channel === PROVIDER_GROUP_CHANGED_CHANNEL || payload?.channel === 'maker:model-catalog:changed')) {
+        catalogPushes.push(payload);
+      }
+    });
+    try {
+      const channels = [PROVIDER_GROUP_CHANGED_CHANNEL, 'maker:model-catalog:changed'];
+      for (const channel of channels) host.client.sendPush(controller.client.getSelfDeviceId()!, channel, {});
+      await vi.waitFor(() => expect(catalogPushes).toEqual(channels.map(channel => ({ channel, payload: {} }))));
+    } finally { stopCatalogPushes(); }
+    // The signed self-hosted relay must pass both companion capability versions
+    // and the existing Home command arguments and business results unchanged.
+    const moves = [
+      { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [], result: { companionCloud: 2, companionCloudReceive: 4 } },
+      { channel: COMPANION_CLOUD_TARGETS_CHANNEL, args: [], result: [{ deviceId: 'fixture-desktop', name: 'Fixture desktop', online: true }] },
+      { channel: COMPANION_CLOUD_HAND_OVER_CHANNEL, args: ['fixture', 'fixture-desktop', { whenBusy: 'wait' }], result: { ok: false, code: 'BUSY' } },
+      { channel: COMPANION_CLOUD_FLUSH_CHANNEL, args: ['fixture'], result: { ok: true } },
+      { channel: COMPANION_CLOUD_MERGE_CHANNEL, args: ['fixture', ['old-copy']], result: { ok: false, code: 'HOME_OUTDATED' } },
+    ];
+    for (const { channel, args, result } of moves) {
+      await expect(controller.client.invoke(hostId, { channel, args })).resolves.toEqual({ ok: true, result });
+      expect(data.received.some(frame => frame.kind === 'invoke' &&
+        JSON.stringify(frame.payload) === JSON.stringify({ channel, args }))).toBe(true);
+    }
     // The SSH access invoke and its reply cross the relay untouched (no relay change for the new channel).
     const sshStatus = await controller.client.invoke(hostId, { channel: SSH_ACCESS_CHANNEL, args: [{ action: "status" }] });
     expect(sshStatus.ok && parseSshAccessStatus(sshStatus.result)).toEqual(SSH_ACCESS_EXAMPLES.status.valid[0].expected);

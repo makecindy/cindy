@@ -1,6 +1,38 @@
-import { asyncQuestionReplyDisplayText, isAsyncQuestionReplyClientId } from './interaction.js';
-import { syntheticTriggerKind } from './syntheticTrigger.js';
+import { asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from './interaction.js';
+import { isRemoteExecBackgroundWakeupClientId, syntheticTriggerKind } from './syntheticTrigger.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+
+/**
+ * Whether a queued input item should stay hidden from user-facing queue bubbles
+ * and panels (answered async question already shown on its card, or internal
+ * `cindy_exec` background-command exit wakeup).
+ */
+export function isHiddenPendingQueueClientId(clientId: unknown): boolean {
+  return isAnsweredAsyncQuestionClientId(clientId) || isRemoteExecBackgroundWakeupClientId(clientId);
+}
+
+/**
+ * Map a visible-queue insertion target index back to the corresponding insertion
+ * index in the full `pendingQueue` (preserving the relative position of hidden
+ * items that are not rendered in the UI).
+ */
+export function mapVisibleQueueTargetIndex(
+  fullQueue: readonly { clientId: string }[],
+  visibleQueue: readonly { clientId: string }[],
+  visibleTargetIndex: number,
+): number {
+  if (visibleTargetIndex < 0) return 0;
+  if (visibleTargetIndex >= visibleQueue.length) {
+    const lastVisibleId = visibleQueue[visibleQueue.length - 1]?.clientId;
+    const lastRawIndex = lastVisibleId
+      ? fullQueue.findIndex((item) => item.clientId === lastVisibleId)
+      : -1;
+    return lastRawIndex >= 0 ? lastRawIndex + 1 : fullQueue.length;
+  }
+  const anchorId = visibleQueue[visibleTargetIndex]?.clientId;
+  const rawIndex = anchorId ? fullQueue.findIndex((item) => item.clientId === anchorId) : -1;
+  return rawIndex >= 0 ? rawIndex : fullQueue.length;
+}
 
 export interface QueueProjectionLike {
   error: string | null;
@@ -65,7 +97,9 @@ export function buildQueuePanelSummary(
   collapsedVisibleRows = 3,
   localizer?: PresentationLocalizer,
 ): QueuePanelSummary {
-  const queueCount = projection.pendingQueue.length;
+  const queueCount = projection.pendingQueue.filter(
+    (item) => !isHiddenPendingQueueClientId((item as { clientId?: unknown } | null)?.clientId),
+  ).length;
   const expanded = projection.queueExpanded || queueCount <= collapsedVisibleRows;
   const visibleCount = expanded ? queueCount : Math.max(0, collapsedVisibleRows);
   const hiddenCount = Math.max(0, queueCount - visibleCount);

@@ -18,7 +18,7 @@ import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { createLogger } from '../../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile.js';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage.js';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
 const log = createLogger('im/personal-channels');
 const VERSION = 1;

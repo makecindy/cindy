@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   botListSubtitle,
+  botListSubtitleText,
   botListTimestampAt,
   formatBotListTimestamp,
   formatBotUnreadBadge,
@@ -57,6 +58,47 @@ describe('Bots list subtitle fallback chain', () => {
       text: '',
     });
     expect(botListSubtitle({})).toEqual({ kind: 'placeholder', text: '' });
+  });
+});
+
+/**
+ * 伙伴侧栏与伙伴岛的第二行只该有两种内容:真实文案,或「开始对话」兑底。
+ *
+ * 测试价值
+ * - 生产入口与可观察结果:`botListSubtitleText` 是 TeammatesSection 的本机/远程/多设备三支与
+ *   `useCompanionIslandChats` 共用的取值;它返回什么,用户就在侧栏行和伙伴岛卡片上看到什么。
+ * - Bug 依据:远程行曾直接写 `bot.preview || bot.description || t(...)`,纯空白或零宽字符串是
+ *   truthy,会原样渲染成一条空行(2026-11 用户反馈;同机数据里预览有 140 字,不是取数问题)。
+ * - 现有覆盖缺口:旧用例只测 `lastMessagePreview` 的 trim,没有覆盖远程 `preview` 字段、
+ *   零宽字符,以及「属性缺失」这三条同样会渲染空行的输入。
+ * - 最小失败输入:`{ preview: '\u200B' }` —— 修复前返回 `{ kind: 'message', text: '\u200B' }`,界面空白。
+ * - tier:unit;纯函数,无 DOM。单独运行本文件约 0.4s。
+ */
+describe('Bots list subtitle sources across computers', () => {
+  it('reads the remote roster preview and collapses it to one line', () => {
+    expect(
+      botListSubtitle({ preview: '  Remote\n reply  ', description: 'Remote steward' }),
+    ).toEqual({ kind: 'message', text: 'Remote reply' });
+  });
+
+  it.each([
+    ['blank preview', { preview: '   ', description: '' }],
+    ['blank description', { preview: '', description: ' \n\t ' }],
+    ['zero-width preview', { preview: '\u200B\u200B', description: 'PR steward' }],
+    ['zero-width description', { preview: '', description: '\uFEFF' }],
+    ['missing preview field', { description: '' }],
+    ['nothing at all', {}],
+  ])('never resolves a %s to a blank line', (_label, source) => {
+    const text = botListSubtitleText(source as Parameters<typeof botListSubtitleText>[0], 'Start chat');
+    expect(text).not.toMatch(/^[\s\u200B-\u200D\u2060\uFEFF]*$/);
+  });
+
+  it('descends the same chain: message, description, start-chat prompt', () => {
+    expect(botListSubtitleText({ preview: ' Remote reply ' }, 'Start chat')).toBe('Remote reply');
+    expect(botListSubtitleText({ description: 'Delivery steward' }, 'Start chat')).toBe('Delivery steward');
+    expect(botListSubtitleText({ preview: '   ', description: '   ' }, 'Start chat')).toBe('Start chat');
+    expect(botListSubtitleText({ lastMessagePreview: '\u200B', description: 'Delivery steward' }, 'Start chat'))
+      .toBe('Delivery steward');
   });
 });
 

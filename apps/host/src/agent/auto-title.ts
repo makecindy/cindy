@@ -175,6 +175,11 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
   core.setUserMessageScreeningProbe(() => deps.hasEnabledUserMessageHookGhost());
 
   return {
+    createdTaskTitleWriter: {
+      refine: core.refineCreatedTaskTitle,
+      mayRefine: core.mayRefineTaskTitle,
+      persistInitial: core.persistInitialTaskTitle,
+    },
     markManuallyRenamed(sessionId: string): void {
       core.markSessionManuallyRenamed(sessionId, getCurrentDbClientSnapshot());
     },

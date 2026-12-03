@@ -18,7 +18,8 @@ import type { ConfirmOptions, ConfirmWithCheckboxOptions } from '@/components/ui
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { countDirtyWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
+import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
+import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { emitRefresh } from '@/lib/sessionsBus';
 import { toast } from '@/lib/toast';
@@ -160,14 +161,16 @@ export function useSessionGroupArchive({
         const receipt = await invokeProject({ operation: 'apply', sessionId: id });
         if (receipt === 'updated' && isDataOwnerGenerationCurrent(owner)) {
           const nextStatus = action === 'archive' ? 'archived' : 'active';
-          if (deviceId) remoteProjectsStore.applyPatch(deviceId, id, { status: nextStatus });
-          else {
+          if (deviceId) {
+            remoteProjectsStore.applyPatch(deviceId, id, { status: nextStatus });
+          } else {
             patchLocal(id, { status: nextStatus });
             if (nextStatus === 'archived') {
               makerChatStore.closeSessionQuery(id);
               makerChatStore.purgeSession(id);
             }
           }
+          if (nextStatus === 'archived') invalidateSessionScrollBookmark(id, deviceId);
         }
         return receipt as ProjectArchiveReceipt;
       };
@@ -332,7 +335,7 @@ export function useSessionGroupArchive({
           return;
         }
       } else {
-        const dirtyCount = await countDirtyWorktreesForRemoval(
+        const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(
           deviceId ? projectEligible.filter((member) => member.hasWorktree) : candidates,
         );
         const summary = skipNotes.length
@@ -344,7 +347,13 @@ export function useSessionGroupArchive({
         const dirtyWarning = dirtyCount > 0
           ? t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', { count: dirtyCount })
           : '';
-        const description = [summary, dirtyWarning, scheduleWarning].filter(Boolean).join(' ');
+        const gitOperationWarning = gitOperationCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning', { count: gitOperationCount })
+          : '';
+        const unverifiedWarning = unverifiedCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmArchive.unverifiedWorktreeWarning', { count: unverifiedCount })
+          : '';
+        const description = [summary, dirtyWarning, gitOperationWarning, unverifiedWarning, scheduleWarning].filter(Boolean).join(' ');
         if (!isDataOwnerGenerationCurrent(owner)) return;
         const ok = await confirmDialog({
           title:
@@ -410,6 +419,7 @@ export function useSessionGroupArchive({
           // 写入后同步各状态桶，再清理该任务的运行视图；未发送草稿保留到恢复。
           patchLocal(s.id, { status: 'archived', pinnedAt: null });
           makerChatStore.purgeSession(s.id);
+          invalidateSessionScrollBookmark(s.id);
         } catch (err) {
           log.error('[archive all]', err);
           failed.push(s.id);

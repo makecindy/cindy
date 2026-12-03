@@ -92,6 +92,7 @@ describe('Pi native plugin hook opt-in', () => {
       process: { env: { CINDY_PI_TOOL_LIFECYCLE: points } },
       pi: { on }, guestToolGate: guest, currentPermissionState: permission,
       JSON: { stringify, parse: JSON.parse },
+      retainBridgeOriginal: () => undefined,
     });
     expect(on.mock.calls.map(([event]) => event)).toEqual(events);
     expect(stringify).not.toHaveBeenCalled();
@@ -115,6 +116,7 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
     process: { env: { CINDY_PI_TOOL_LIFECYCLE: 'call' } }, guestToolGate: null,
     currentPermissionState: () => ({ reviewOnly: false }),
     pi: { on: (_event: string, handler: typeof callback) => { callback = handler; } },
+    retainBridgeOriginal: () => undefined,
   });
   const input: Record<string, unknown> = { path: '/fixture/safe.txt' };
   const prototype = Object.getPrototypeOf(input);
@@ -150,6 +152,38 @@ describe('Pi MCP request lifecycle', () => {
     });
     await vi.advanceTimersByTimeAsync(elapsed);
     await result;
+  });
+
+  // #14295, unit: connectServer used to blame an unsent tools/list when
+  // notifications/initialized consumed the remaining startup budget.
+  it.each([30, 50])('handles a stalled initialized notification with a %ims startup budget', async startupTimeoutMs => {
+    vi.useFakeTimers();
+    const methods: string[] = [];
+    const h = gatewayWithFetch(async (_url, options) => {
+      const { method } = JSON.parse(String(options?.body));
+      methods.push(method);
+      if (method === 'initialize') await new Promise(resolve => setTimeout(resolve, 10));
+      if (method === 'notifications/initialized') {
+        return new Promise<Response>((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(new Error('fixture-secret')));
+        });
+      }
+      return Response.json({ result: {} });
+    });
+    const connection = h.connect({
+      name: 'custom_fixture', url: 'https://example.test/mcp',
+      remote: { startupTimeoutMs, requestTimeoutMs: 25 },
+    });
+    const exhausted = startupTimeoutMs === 30;
+    const result = exhausted
+      ? expect(connection).rejects.toMatchObject({
+        message: 'startup timed out during notifications/initialized after 30ms (startup budget 30ms, request limit 25ms)',
+      })
+      : expect(connection).resolves.toMatchObject({ tools: [] });
+    await Promise.all([result, vi.advanceTimersByTimeAsync(startupTimeoutMs)]);
+    expect(methods).toEqual(exhausted
+      ? ['initialize', 'notifications/initialized']
+      : ['initialize', 'notifications/initialized', 'tools/list']);
   });
 
   // #10691: the registered gateway and real approval hook must reject missing

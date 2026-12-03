@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "調整",
+    "chooseToAdjust": "選擇要調整的模型",
+    "useModel": "使用模型",
+    "otherModels": "其他模型（{{count}}）",
     "title": "模型",
     "permissionTitle": "權限",
     "searchAccessibility": "搜尋模型",
@@ -110,23 +114,43 @@
     "quotaResetSoon": "即將重設",
     "quotaResetIn": "{{duration}}後重設",
     "quotaAverageHint": "每週配額 · 各帳號等權平均",
-    "quotaResetHint": "依目前使用速度，重設時可能仍有餘量：24 小時內為黃色，6 小時內為紅色。"
+    "quotaResetHint": "依目前使用速度，重設時可能仍有餘量：24 小時內為黃色，6 小時內為紅色。",
+    "mixed": {
+      "current": "正在使用",
+      "sources": "全部來源",
+      "expiringShort": "快過期",
+      "expiringTitle_one": "{{count}} 份配額快過期，還沒用完",
+      "expiringTitle_other": "{{count}} 份配額快過期，還沒用完",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置後不保留，趁現在多用。",
+      "memberNote": "{{name}}：{{note}}",
+      "off": "沒在用",
+      "unreadable": "讀不到餘額"
+    },
+    "brandTabs": "依廠商篩選"
   },
   "modelGroups": {
     "title": "模型組",
+    "routing": "智慧路由",
     "sourceCount_one": "{{count}} 個來源",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
-      "expiring": "快作廢的先用",
-      "order": "按順序",
+      "expiring": "自動",
+      "order": "按順序用",
       "rotate": "輪流",
       "cheapest": "最省錢",
-      "drain": "用完再換",
-      "headroom": "餘量最多的先用",
-      "weighted": "按權重"
+      "drain": "用完一個再換",
+      "headroom": "剩得最多的先用",
+      "weighted": "按比例分配"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已在這個路由裡停用",
+      "unavailable": "沒有連線，或這個模型現在不可選",
+      "limited": "配額用完了",
+      "tight": "5 小時配額快滿了，先不用",
+      "noVision": "訊息裡有圖片，它看不了圖",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
       "order": "排在最前面的可用來源",
@@ -140,7 +164,7 @@
       "drainNext": "上一個來源用完或用不了，換到它",
       "headroom": "剩餘配額最多",
       "headroomQuota": "還剩 {{left}}% 配額，比其他來源都多",
-      "weighted": "按權重這次分到它",
+      "weighted": "按比例這次分到它",
       "exceptionImage": "訊息裡有圖片，只在能看圖的來源裡選",
       "exceptionImageFallback": "訊息裡有圖片，但沒有能看圖的來源，照常選",
       "exceptionHours": "這個時段改走「{{name}}」",
@@ -155,10 +179,15 @@
     "picker": {
       "switched": "「{{name}}」把這個任務換成了 {{model}}",
       "switchUnavailable": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。",
+      "selectedRouteUnavailable": "所選路由暫時沒有可用來源，訊息未傳送。",
       "chooseUnavailable": "「{{name}}」裡現在沒有能用的來源，沒有選它。",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
-      "detached": "已解除智慧路由託管，保留目前模型"
+      "detached": "已解除智慧路由託管，保留目前模型",
+      "autoTab": "自動",
+      "routeDefault": "路由預設",
+      "taskEffortHint": "僅對目前任務生效，路由「{{name}}」預設不變",
+      "draftEffortHint": "僅對這個新任務生效，路由「{{name}}」預設不變"
     },
     "anotherDevice": "另一台電腦",
     "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 個來源）",

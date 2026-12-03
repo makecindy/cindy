@@ -1,6 +1,8 @@
 # 容器形变动效
 
 > 迁自 `DESIGN.md` §14.4，规范效力不变。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
+> **读取时机**：改动输入框工具栏浮层的展开收起动效或工具栏分档之前
+> **适用路径**：`apps/desktop/src/renderer/components/ui/morph-popover.tsx`
 
 #### Exception category: container transform (chip lifts off and grows)
 

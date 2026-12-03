@@ -37,7 +37,7 @@ vi.mock('@/hooks/useSwallowActivationClickSettings', () => ({
   useSwallowActivationClickSettings: () => ({ enabled: false, setEnabled: vi.fn() }),
 }));
 
-function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
+function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32', hostOwned = false) {
   const getLoginItem = vi.fn(async (): Promise<LoginItemState> => ({
     available: true,
     enabled: false,
@@ -56,6 +56,7 @@ function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
     configurable: true,
     value: {
       platform,
+      hostSettings: { hostOwned },
       windowBehavior: {
         getLoginItem,
         setLoginItem,
@@ -100,7 +101,7 @@ describe('WindowBehaviorSection login startup', () => {
     }
   });
 
-  it.each(['win32', 'darwin'] as const)(
+  it.each(['win32', 'darwin', 'linux'] as const)(
     'starts off on %s and saves explicit on/off choices',
     async (platform) => {
       const api = installWindowBehaviorApi(platform);
@@ -118,12 +119,26 @@ describe('WindowBehaviorSection login startup', () => {
     },
   );
 
-  it('does not expose or query login startup on Linux', async () => {
-    const api = installWindowBehaviorApi('linux');
+  it('does not expose or query login startup on a managed Linux cloud instance', async () => {
+    const api = installWindowBehaviorApi('linux', true);
     render(<WindowBehaviorSection />);
     expect(screen.queryByRole('switch', { name: label })).toBeNull();
     expect(api.getLoginItem).not.toHaveBeenCalled();
     await act(async () => {});
+  });
+
+  // Review: an unrecognized Linux install must say why the switch is disabled.
+  it('explains a disabled switch when the Linux installation cannot start at login', async () => {
+    const api = installWindowBehaviorApi('linux');
+    api.getLoginItem.mockResolvedValue({
+      available: false,
+      unavailableReason: 'installation',
+      enabled: false,
+      requiresApproval: false,
+    });
+    render(<WindowBehaviorSection />);
+    expect(await screen.findByText('settings.windowBehavior.loginItem.installation')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: label }).hasAttribute('disabled')).toBe(true);
   });
 
   it('keeps the development-build control disabled without an installation hint', async () => {
@@ -238,6 +253,16 @@ describe('WindowBehaviorSection close behavior', () => {
 
     await waitFor(() => expect(api.setLinuxCloseBehavior).toHaveBeenCalledWith('quit'));
     expect(api.setWindowsCloseBehavior).not.toHaveBeenCalled();
+
+    // Regression (Linux parity): swallowActivationClick row must render on Linux
+    // with its searchable ID and without the macOS restart note. Tier: unit (jsdom).
+    const swallowControl = document
+      .getElementById(windowBehaviorSettings.swallowActivationClickLabel.targetId)
+      ?.querySelector('[role="switch"]');
+    expect(swallowControl?.getAttribute('data-setting-id')).toBe(
+      windowBehaviorSettings.swallowActivationClickLabel.id,
+    );
+    expect(screen.queryByText('settings.windowBehavior.macRestartNote')).toBeNull();
   });
 
   it('keeps tray and quit on Windows', async () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
+import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 
 const provider = {
   id: 'deepseek',
@@ -40,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setDataOwnerGeneration(null);
   vi.useRealTimers();
 });
 
@@ -165,6 +167,49 @@ it('reads OpenCode Go quota from the selected computer on its own allowlisted ch
   expect(invoke).toHaveBeenCalledWith('mac-a', 'maker:usage:opencode-go', [{ providerId: 'opencode-go', agent: 'codex', forceRefresh: false }]);
   expect(fetchUsage).not.toHaveBeenCalled();
 });
+
+// #13984 P3, unit/jsdom: a structural push must replace the remote snapshot,
+// including while a read for the same mounted account is pending.
+it.each(['provider-group:changed', 'maker:provider:changed'])(
+  'reloads remote quota once for a burst of %s notifications from the current host',
+  async channel => {
+    setDataOwnerGeneration('usage-owner', 5);
+    const currentStamp = { dataOwnerId: 'usage-owner', ownerGeneration: 5 };
+    type Listener = (push: { deviceId: string; channel: string }, stamp: unknown) => void;
+    const subscribers = new Set<Listener>();
+    const send = (deviceId: string, stamp: unknown) => {
+      for (const receive of [...subscribers]) receive({ deviceId, channel }, stamp);
+    };
+    let finish!: (value: ProviderAccountUsageResult) => void;
+    const fresh = { status: 'unavailable', error: 'auth' } as const;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(fresh);
+    Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush: (fn: Listener) => {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    } } });
+    const remoteProvider = { ...opencodeGoProvider, routing: {}, opencodeGoUsageAgents: ['codex'] } as unknown as ProviderView;
+    const hook = renderHook(() => useProviderAccountUsage(remoteProvider, 'codex', 'usage-host', { live: true }));
+    await act(async () => {});
+    await act(async () => {
+      send('other-host', currentStamp);
+      send('usage-host', { ...currentStamp, ownerGeneration: 4 });
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      send('usage-host', currentStamp);
+      send('usage-host', currentStamp);
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.result).toEqual(fresh);
+    await act(async () => finish(opencodeGoReady));
+    expect(hook.result.current.result).toEqual(fresh);
+    setDataOwnerGeneration('next-owner', 6);
+    await act(async () => send('usage-host', currentStamp));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  },
+);
 
 // Unit r4480935567: pooling automatic live reads must not change explicit
 // refresh's existing newer-request-wins behavior for a mounted observer.

@@ -277,7 +277,7 @@ describe('StreamingMarkdownChunk', () => {
 });
 
 /**
- * 流式标题 id 的回归（DESIGN.md §14.4 Stream pacing；不变量见 streamingHeadingIds.ts）。
+ * 流式标题 id 的回归（docs/design-rules/chat-surfaces.md「Stream pacing」；不变量见 streamingHeadingIds.ts）。
  *
  * 测试价值
  * - 生产入口与可观察结果：真实 MarkdownRenderer，流式（分片解析）与终版（整篇解析）

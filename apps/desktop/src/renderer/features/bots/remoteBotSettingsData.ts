@@ -173,7 +173,8 @@ export function parseRemoteBotSettings(
     panels.push({
       id: block.id,
       title: isText(block.title) ? block.title : (action?.label ?? block.id),
-      text: block.fallbackMarkdown,
+      text: block.id === 'project-automations' && string(data.plainText, 64_000)
+        ? data.plainText : block.fallbackMarkdown,
       action,
       values,
       // Normalized like the local config: bad entries dropped, sizes bounded.

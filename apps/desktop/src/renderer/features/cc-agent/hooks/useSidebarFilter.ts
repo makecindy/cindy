@@ -45,6 +45,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { parsePluginSessionFilter, type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import type { TaskBotIdentity } from '@/features/bots/botFollowScopes';
@@ -74,6 +75,7 @@ import {
   loadGroupBy,
   loadGroupDialogue,
   loadGroupAutomation,
+  loadGroupPlugin,
   loadGroupDevice,
   loadLastActivity,
   loadSortBy,
@@ -92,6 +94,7 @@ import {
   persistGroupBy,
   persistGroupDialogue,
   persistGroupAutomation,
+  persistGroupPlugin,
   persistGroupDevice,
   persistLastActivity,
   persistSortBy,
@@ -145,6 +148,9 @@ export interface UseSidebarFilterReturn {
   hideTaskCreated: boolean;
   setHideTaskCreated: (hide: boolean) => void;
   creatorOptions: readonly TaskBotIdentity[];
+  pluginSources?: PluginSessionFilter;
+  pluginSourceOptions?: readonly PluginSessionSource[];
+  setPluginSources?(next: PluginSessionFilter): void;
   toggleCreator: (key: string) => void;
   setCreatorsAll: () => void;
   setCreatorsNone: () => void;
@@ -166,6 +172,7 @@ export interface UseSidebarFilterReturn {
   groupDialogue: boolean;
   /** 「自动化归为一组」开关:true = 自动化运行的任务收进「自动化」组;默认 true。 */
   groupAutomation: boolean;
+  groupPlugin: boolean;
   /** 「按设备分组」开关(E 期):默认 true;有可选远程设备（含断线缓存）时可见/生效。 */
   groupDevice: boolean;
   /** Sidebar 主列表任务排序。默认 'recency'。 */
@@ -204,6 +211,7 @@ export interface UseSidebarFilterReturn {
   setGroupDialogue: (groupDialogue: boolean) => void;
   /** 设置「自动化归为一组」，持久化到 localStorage。 */
   setGroupAutomation: (groupAutomation: boolean) => void;
+  setGroupPlugin: (groupPlugin: boolean) => void;
   /** 设置「按设备分组」，持久化到 localStorage。 */
   setGroupDevice: (groupDevice: boolean) => void;
   /** 设置主列表任务排序，持久化到 localStorage。 */
@@ -274,10 +282,31 @@ export function useSidebarFilterGc(
   }, [mode, activeProjectKeys, gc]);
 }
 
+function loadPluginSources(key: string): PluginSessionFilter {
+  try {
+    return parsePluginSessionFilter(JSON.parse(localStorage.getItem(key) ?? 'null'));
+  } catch { return 'all'; }
+}
+
+export function useSidebarPluginSources(ownerId: string | null) {
+  const { mode } = useTaskListMode();
+  const pluginSourceKey = JSON.stringify(['cc-agent.sidebar.filter.pluginSources', ownerId, mode]);
+  const [pluginFilterState, setPluginFilterState] = useState<{ key: string; value: PluginSessionFilter }>();
+  const pluginSources = useMemo(() => pluginFilterState?.key === pluginSourceKey
+    ? pluginFilterState.value : loadPluginSources(pluginSourceKey), [pluginSourceKey, pluginFilterState]);
+  const setPluginSources = useCallback((value: PluginSessionFilter) => {
+    setPluginFilterState({ key: pluginSourceKey, value });
+    try { localStorage.setItem(pluginSourceKey, JSON.stringify(value)); }
+    catch { /* The in-memory selection remains usable. */ }
+  }, [pluginSourceKey]);
+  return useMemo(() => ({ pluginSources, setPluginSources }), [pluginSources, setPluginSources]);
+}
+
 export function useSidebarFilter(
   hiddenProjectKeys: ReadonlySet<string>,
   initialSnapshot: SidebarSettingsSnapshot,
   creatorOptions: readonly TaskBotIdentity[] = [],
+  pluginSourceControls?: ReturnType<typeof useSidebarPluginSources>,
 ): UseSidebarFilterReturn & {
   /** Saved inbox scope, even while the regular task list is shown. */
   inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideTaskCreated'>;
@@ -294,6 +323,8 @@ export function useSidebarFilter(
     persistHideTaskCreated(hide, mode);
   }, [mode, setHideTaskCreatedState]);
   const ownerId = initialSnapshot.dataOwnerId;
+  const pluginSources = pluginSourceControls?.pluginSources ?? 'all';
+  const setPluginSources = pluginSourceControls?.setPluginSources;
   const ownerStamp = useMemo<DataOwnerPushStamp>(
     () => ({
       dataOwnerId: initialSnapshot.dataOwnerId,
@@ -333,6 +364,7 @@ export function useSidebarFilter(
   const [groupBy, setGroupByState] = useState<FilterGroupBy>(() => loadGroupBy());
   const [groupDialogue, setGroupDialogueState] = useState<boolean>(() => loadGroupDialogue());
   const [groupAutomation, setGroupAutomationState] = useState<boolean>(() => loadGroupAutomation());
+  const [groupPlugin, setGroupPluginState] = useState(loadGroupPlugin);
   const [groupDevice, setGroupDeviceState] = useState<boolean>(() => loadGroupDevice());
   const [sortBy, setSortByState] = useState<FilterSortBy>(() => {
     migrateLegacyManualSort();
@@ -640,6 +672,11 @@ export function useSidebarFilter(
     persistGroupAutomation(next);
   }, []);
 
+  const setGroupPlugin = useCallback((next: boolean) => {
+    setGroupPluginState(next);
+    persistGroupPlugin(next);
+  }, []);
+
   const setGroupDevice = useCallback((next: boolean) => {
     setGroupDeviceState(next);
     persistGroupDevice(next);
@@ -656,6 +693,7 @@ export function useSidebarFilter(
   }, []);
 
   const resetContentFilters = useCallback(() => {
+    setPluginSources?.('all');
     setProjectsState((prev) => {
       if (prev === 'all') return prev;
       persistProjects('all', ownerId, mode);
@@ -671,7 +709,7 @@ export function useSidebarFilter(
     persistVendor('all', mode);
     setLastActivityState('all');
     persistLastActivity('all', mode);
-  }, [ownerId, mode, setCreators, setProjectsState, setVendorState, setLastActivityState]);
+  }, [ownerId, mode, setCreators, setProjectsState, setVendorState, setLastActivityState, setPluginSources]);
 
   const setManualProjectOrder = useCallback(
     (order: readonly string[], activeWorkingDirs: readonly string[]) => {
@@ -748,7 +786,7 @@ export function useSidebarFilter(
   );
 
   const isSessionContentFiltered =
-    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideTaskCreated;
+    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideTaskCreated || pluginSources !== 'all';
 
   const isFilterActive = isSessionContentFiltered || groupBy !== 'project' || sortBy !== 'recency';
 
@@ -773,6 +811,8 @@ export function useSidebarFilter(
     setHideTaskCreated,
     creators,
     creatorOptions,
+    pluginSources,
+    setPluginSources,
     toggleCreator,
     setCreatorsAll,
     setCreatorsNone,
@@ -786,6 +826,7 @@ export function useSidebarFilter(
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupPlugin,
     groupDevice,
     sortBy,
     pinnedSortBy,
@@ -803,6 +844,7 @@ export function useSidebarFilter(
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupPlugin,
     setGroupDevice,
     setSortBy,
     setPinnedSortBy,

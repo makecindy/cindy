@@ -26,6 +26,7 @@ import type {
   TgMessageOrigin,
   TgUser,
 } from './api.js';
+import { fetchTelegramDownload } from './api.js';
 import { audioVideoMimeOf, classifyInboundAttachment } from '../inboundKind.js';
 import { encodeMessageId } from './codec.js';
 import { telegramMessageText, telegramReplyText } from './messageText.js';
@@ -802,9 +803,7 @@ export async function fetchTelegramFileBytes(
       AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
     );
     if (!file.file_path || (file.file_size ?? 0) > MAX_INBOUND_FILE_BYTES) return null;
-    const res = await fetch(ctx.api.fileUrl(file.file_path), {
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
+    const res = await fetchTelegramDownload(ctx.api, file.file_path, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS));
     if (!res.ok) return null;
     if (!res.body) return null;
     const chunks: Uint8Array[] = [];

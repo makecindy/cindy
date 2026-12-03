@@ -126,6 +126,10 @@ export interface WorkGroupBlockProps {
   fitHeader?: boolean;
   journal?: boolean;
   journalTitle?: ReactNode | ((elapsed: ReactNode) => ReactNode);
+  /** Journal only: opens by itself while streaming. A group gives this to one run at a time. */
+  autoExpand?: boolean;
+  /** Journal only: nothing inside to read (another member's teammate), so a plain status line. */
+  expandable?: boolean;
 }
 
 function ToolActivityRow({ activity, pluginUi }: { activity: ProjectedToolActivity; pluginUi: WorkGroupBlockProps['pluginUi'] }) {
@@ -362,11 +366,11 @@ export function WorkGroupBlock(props: WorkGroupBlockProps) {
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
 /** One turn contains ordered work segments separated by unchanged public prose. */
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi }: WorkGroupBlockProps) {
+function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
-  const expanded = manual.expanded ? memory.expanded : isStreaming;
+  const expanded = expandable && (manual.expanded ? memory.expanded : isStreaming && autoExpand);
   const flattened = useMemo(() => {
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
@@ -399,6 +403,12 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
+    <div className="flex min-h-8 w-fit max-w-full items-center gap-2 py-1 text-left text-14 text-[var(--text-secondary)]">
+      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming ? <Spinner size={14} /> : <Layers size={14} />}</span>
+      <span className="min-w-0 break-words">{title}</span>
+    </div>
+  </div>;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
@@ -457,8 +467,10 @@ export function TeammateWorkSegment({ blockId, childItems, active = false, onIns
   const tools = childItems.filter(child => child.kind === 'tools');
   const icon = active && (summary.running || !summary.toolCount) ? <Spinner size={14} />
     : summary.toolCount ? <Terminal size={14} /> : <Sparkles size={14} />;
+  // 折叠态单行截断后原文不可见，悬停用原生 title 提示完整摘要（同文件思考行的做法）。
+  const collapsed = tools.length > 0 && !memory.expanded;
   const content = <><span aria-hidden className="inline-flex w-4 shrink-0 items-center justify-center">{icon}</span>
-    <span className={cn('min-w-0', tools.length && !memory.expanded ? 'truncate' : 'break-words')}>{title}</span></>;
+    <span className={cn('min-w-0', collapsed ? 'truncate' : 'break-words')} title={collapsed ? title : undefined}>{title}</span></>;
   return <div className="min-w-0" data-teammate-segment="">
     {tools.length ? <button type="button" aria-expanded={memory.expanded} data-scroll-disclosure-header=""
       onClick={() => { memory.setExpanded(value => !value); (onInspect ?? inspectParent)?.(); }}

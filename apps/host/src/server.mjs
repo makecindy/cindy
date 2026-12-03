@@ -164,7 +164,7 @@ export function createHostServer(input) {
         return;
       }
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
-        || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+        || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
         if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
           // Why, when the Host can say it (coexistence plan A: its start was refused because a desktop
@@ -190,6 +190,70 @@ export function createHostServer(input) {
         if (body.instanceId !== deps.instanceId || !deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
         if (!deps.remoteControl || logoutFlight || deps.isOwnerReady?.() === false) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
         send(response, 200, await deps.remoteControl(body.action, body));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/telegram') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.telegramControl) { send(response, 404, { error: 'not_found' }); return; }
+        // This is the local CLI entry. A paired browser and Device Link have
+        // no credential write operation.
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_telegram_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.telegramControl(body)); } catch (error) {
+          // Only fixed codes leave this credential ingress.
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'telegram_request_failed' });
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/feishu') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.feishuControl) { send(response, 404, { error: 'not_found' }); return; }
+        // App secrets enter only through the local CLI. Never accept a browser origin.
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_feishu_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.feishuControl(body)); } catch (error) {
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'feishu_request_failed' });
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/discord') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.discordControl) { send(response, 404, { error: 'not_found' }); return; }
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_discord_request' }); return;
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          send(response, 400, { error: 'invalid_discord_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.discordControl(body)); } catch (error) {
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'discord_request_failed' });
+        }
         return;
       }
       if (request.method === 'POST' && url.pathname === '/control/stop') {
@@ -355,9 +419,13 @@ export function createHostServer(input) {
         }
         const health = await deps.probe();
         // Plugin identities are local diagnostics. Browser pairing does not grant this read.
-        const legacyPluginApprovals = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token)
-          ? deps.legacyPluginApprovals?.() : undefined;
-        send(response, 200, legacyPluginApprovals === undefined ? health : { ...health, legacyPluginApprovals });
+        const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
+        const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
+        send(response, 200, { ...health,
+          ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
+          ...(pluginChromium === undefined ? {} : { pluginChromium }),
+        });
         return;
       }
 
@@ -466,12 +534,12 @@ export function createHostServer(input) {
 }
 
 /** Bound request memory before parsing; aborted requests must not hang forever. */
-async function readJson(request) {
+async function readJson(request, limit = 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1024 * 1024) throw new Error('request too large');
+    if (size > limit) throw new Error('request too large');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');

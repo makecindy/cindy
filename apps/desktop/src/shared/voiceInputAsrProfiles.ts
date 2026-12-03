@@ -66,7 +66,8 @@ export const LITELLM_VOLCENGINE_SAUC_ASR_RESOURCE_ID = 'volc.seedasr.sauc.durati
 export const LITELLM_VOLCENGINE_SAUC_ASR_PCM_SAMPLE_RATE = 16_000;
 export const LITELLM_TRANSCRIPTION_MODEL = 'elevenlabs/scribe_v2';
 export const CUSTOM_REALTIME_ASR_DISPLAY_MODEL = 'Custom realtime ASR';
-export const LOCAL_SHERPA_ONNX_ASR_MODEL = 'local-sherpa-onnx';
+/** Display/usage model id of the on-device recognizer Cindy downloads (SenseVoice-Small). */
+export const LOCAL_SHERPA_ONNX_ASR_MODEL = 'sensevoice-small-int8';
 
 export const DEFAULT_VOICE_INPUT_PROVIDER_KIND = 'litellm-volcengine-sauc-asr';
 
@@ -198,14 +199,16 @@ export const VOICE_INPUT_ASR_PROFILES = {
     missingCredentialMessage: 'API key is required for LiteLLM voice input.',
     errorFallbackMessage: 'XD LiteLLM batch transcription failed.',
   },
+  // Offline voice input. Not a user-selectable service: settings turn it on as
+  // a fallback (or always), and it never appears in the service lists.
   'local-sherpa-onnx': {
     id: 'local-sherpa-onnx',
     model: LOCAL_SHERPA_ONNX_ASR_MODEL,
     auth: 'local',
     settingsTab: 'providers',
     mode: 'local-offline',
-    missingCredentialMessage: 'Select a local sherpa-onnx ASR model folder to enable offline voice input.',
-    errorFallbackMessage: 'Local offline speech recognition failed.',
+    missingCredentialMessage: 'The offline voice model is not downloaded yet.',
+    errorFallbackMessage: 'Offline speech recognition failed.',
   },
 } as const satisfies Record<string, VoiceInputAsrProfile>;
 
@@ -236,6 +239,11 @@ export function isVoiceInputProviderKind(value: string): value is VoiceInputProv
   return value in VOICE_INPUT_ASR_PROFILES;
 }
 
+/** Offline recognition is driven by its own settings, never chosen as a service. */
+export function isUserSelectableVoiceInputProvider(provider: VoiceInputProviderKind): boolean {
+  return getVoiceInputAsrProfile(provider).mode !== 'local-offline';
+}
+
 const VOICE_INPUT_PROVIDER_ALIASES: Record<string, VoiceInputProviderKind> = {
   '': DEFAULT_VOICE_INPUT_PROVIDER_KIND,
   xd: DEFAULT_VOICE_INPUT_PROVIDER_KIND,
@@ -264,15 +272,12 @@ const VOICE_INPUT_PROVIDER_ALIASES: Record<string, VoiceInputProviderKind> = {
   custom: 'custom-realtime-asr',
   'custom-realtime': 'custom-realtime-asr',
   'custom-realtime-asr': 'custom-realtime-asr',
-  local: 'local-sherpa-onnx',
-  offline: 'local-sherpa-onnx',
-  'sherpa-onnx': 'local-sherpa-onnx',
-  'local-sherpa-onnx': 'local-sherpa-onnx',
 };
 
 export function resolveVoiceInputProviderKindAlias(value: string): VoiceInputProviderKind | null {
   const normalized = value.trim().toLowerCase();
-  return VOICE_INPUT_PROVIDER_ALIASES[normalized] ?? (isVoiceInputProviderKind(normalized) ? normalized : null);
+  const resolved = VOICE_INPUT_PROVIDER_ALIASES[normalized] ?? (isVoiceInputProviderKind(normalized) ? normalized : null);
+  return resolved && isUserSelectableVoiceInputProvider(resolved) ? resolved : null;
 }
 
 export function estimateVoiceInputAsrCostUsd(provider: VoiceInputProviderKind, audioMs: number): number {

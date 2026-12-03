@@ -19,7 +19,6 @@ import {
 } from '../device-link/providerShareGuest.js';
 import { getProviderShareHostLoadedSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { createLogger } from '../logger.js';
-import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { pruneProviderGroupBindings } from './bindings.desktop.js';
 import { pruneRemovedShareMembers, recordShareHosts } from './removedShares.js';
 import { createProviderGroupReshare, type ProviderGroupReshare } from './reshare.js';
@@ -70,9 +69,14 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     invoke,
     changed: () => {
       if (!isCurrent()) return;
+      let changed = false;
       for (const [providerId, config] of Object.entries(listProviderGroups())) {
-        if (config.members.some((member) => member.kind === 'share')) broadcastChanged(providerId);
+        if (config.members.some((member) => member.kind === 'share')) {
+          broadcastChanged(providerId);
+          changed = true;
+        }
       }
+      if (changed) tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, {});
     },
     now: () => Date.now(),
     log,
@@ -96,8 +100,7 @@ let pruning: Promise<void> | null = null;
 
 function groupChanged(providerId: string): void {
   broadcastChanged(providerId);
-  // 同账号其他电脑的模型列表按本机目录里的组摘要收起组内电脑：组变化后让它们重读目录。
-  tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+  tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, { refreshProviders: true });
 }
 
 function pruneSoon(): void {

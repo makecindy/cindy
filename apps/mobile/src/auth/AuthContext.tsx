@@ -127,6 +127,8 @@ import { unregisterPushTokenBestEffort } from '@/notifications/pushNotifications
 import { unregisterActivityPush } from '@/widgets/agentActivityPush';
 import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
+import { clearMobileMarkdownDocumentCache } from '@/session/messageMarkdown';
+import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
@@ -931,9 +933,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
+      clearPluginResultCardCache().catch(() => undefined),
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
   }, []);
 
@@ -1794,14 +1798,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!initialized) return;
     if (!user?.id) { void clearTapdbUser(); return; }
-    const bind = () => { void setTapdbUser(user.tapdbChargeAlias, user.tapdbUsageAlias); };
+    const bind = () => { void setTapdbUser(user.tapdbUsageAlias); };
     if (AppState.currentState === 'active') bind();
     else void clearTapdbUser();
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') bind();
     });
     return () => foreground.remove();
-  }, [initialized, user?.id, user?.tapdbChargeAlias, user?.tapdbUsageAlias]);
+  }, [initialized, user?.id, user?.tapdbUsageAlias]);
 
   useEffect(() => {
     if (!initialized) return;
@@ -1830,7 +1834,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // 「没删干净」不再等于「下个账号能读到上个账号的词条并发给润色模型」。
   useEffect(() => {
     setMobileVoiceDictionaryAccountScope(user?.id ?? '');
-  }, [user?.id]);
+    if (user?.id) void hydratePluginResultCardCache(accountGeneration, user.id);
+  }, [accountGeneration, user?.id]);
 
   const completeOAuthCallback = useCallback(
     async (
@@ -3245,8 +3250,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await clearCachedHomeListSnapshot().catch(() => undefined);
     await clearAllMobileOfflineInboxIntents().catch(() => undefined);
     await clearHomeSessionPrCache().catch(() => undefined);
+    await clearPluginResultCardCache().catch(() => undefined);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
     await clearCanaryChannel().catch(() => undefined);
     // 使用统计的同意记录也随登出清除。手机端没有游客模式:登出后 NavigationGate 会

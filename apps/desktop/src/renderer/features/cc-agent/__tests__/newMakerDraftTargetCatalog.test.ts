@@ -31,7 +31,7 @@ import {
   type RemoteDraftDefaults,
 } from '../deviceLinkDraftDefaults';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
-import { isCloudDeviceId } from '@/features/cloud-settings/cloudDeviceId';
+import { isCloudDeviceId } from '@cindy/device-link';
 import { rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
 
 // Run the real async project-selection and target-transition callbacks. Only their

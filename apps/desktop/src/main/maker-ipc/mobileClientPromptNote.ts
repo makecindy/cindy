@@ -28,13 +28,13 @@ import {
  * ── 与代码职责的分界(§2 能用代码保证的不甩给 prompt) ────────────────────
  * 「产出物在手机上打不开」已经由代码解决:手机端能渲染 HTML 并把同目录资源取回来。
  * 所以这里**不写**「不要给本地路径」——路径在手机上是可点可渲染的,那样写会和已有
- * 能力打架。prompt 只承担代码补不了的那半:让模型在**生成时**就倾向自包含单文件。
+ * 能力打架。手机说明只补一句「路径要配结论」(见 MOBILE_PATH_PREFERENCE 为何不再写自包含单文件)。
  *
  * 设备来源只用于归属展示与这段说明,**不是**任何信任 / 权限判据。
  */
 
 /**
- * 手机的产出偏好(固定文本)。
+ * 旧版手机说明里的产出偏好(固定文本),只给没有设备信息的旧队列项用,保持原样。
  *
  * 措辞约束:
  *  - 用「优先」而不是「必须」:用户明确要多文件产物时不该被这条挡住;
@@ -45,6 +45,14 @@ const MOBILE_OUTPUT_PREFERENCE =
   + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
   + '用户明确要求多文件时照常产出。'
   + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+
+/**
+ * 手机说明里设备事实之后的那句。2026-11-30 起只保留「路径要配结论」:原先那句「产出 HTML 等
+ * 可预览成品时优先做成自包含单文件」实测会把本该在对话里用组件画的界面(看板、商品页)
+ * 推成另交一个 HTML 文件;同目录资源手机端已能取回,这句的收益不抵误导。界面怎么排,由模型
+ * 看设备事实自己定(回答说明里让它先适配用户此刻所在的设备)。
+ */
+const MOBILE_PATH_PREFERENCE = '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
 
 /**
  * 旧版手机说明:只在队列项带 `fromMobileClient` 却没有设备信息时使用(老崩溃快照、
@@ -64,7 +72,7 @@ export function buildMobileClientPromptNote(): string {
 /**
  * 本轮发给模型的 `[客户端说明]`;本机输入(无设备来源、也不是旧手机标记)返回 null。
  *
- *  - 有设备来源:`buildClientDeviceNote`(首句同样声明「不是用户消息」),手机再接产出偏好;
+ *  - 有设备来源:`buildClientDeviceNote`(首句同样声明「不是用户消息」),手机再接「路径要配结论」;
  *    另一台电脑只说设备事实。
  *  - 只有旧 `fromMobileClient` 标记:沿用旧版手机说明。
  *
@@ -78,7 +86,7 @@ export function buildClientEnvironmentNote(params: {
 }): string | null {
   if (params.device) {
     const deviceNote = buildClientDeviceNote(params.device, params.host);
-    return params.device.platform === 'mobile' ? `${deviceNote}${MOBILE_OUTPUT_PREFERENCE}` : deviceNote;
+    return params.device.platform === 'mobile' ? `${deviceNote}${MOBILE_PATH_PREFERENCE}` : deviceNote;
   }
   return params.legacyMobile ? buildMobileClientPromptNote() : null;
 }

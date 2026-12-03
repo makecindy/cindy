@@ -36,11 +36,14 @@ void mountPage({
     });
     const settings = {
       ...resolveAutomaticImSettings(IM_DEFAULT_SETTINGS, [provider])!,
-      automaticModel: true,
+      // data.fixedModel: 机器人默认固定了模型(不是自动选择), 模型格下出现「使用自动选择」。
+      automaticModel: !ctx.data.fixedModel,
       isCustomized: false,
       customizedKeys: [],
       defaults: IM_DEFAULT_SETTINGS,
     };
+    // 伙伴名单(botStore 的 useBotProfiles 被替换成读这里); 不写时用 ui-page.mjs 里的两位伙伴。
+    if (ctx.data.buddies) (globalThis as { __imBotFixtureBuddies?: unknown }).__imBotFixtureBuddies = ctx.data.buddies;
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
     // 侧栏里的本机项目; data.telegramProject 是 Telegram 选中的项目目录(null = 对话)。
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];
@@ -56,6 +59,11 @@ void mountPage({
       members: false, membersPaused: false, ...extra,
     });
     let chats = [
+      // 私聊固定第一行(主进程总会带上), 单独设了模型。
+      chat('@dm', '', {
+        kind: 'dm', name: null,
+        route: { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai', agentDeviceId: null, effort: 'medium' },
+      }),
       chat('-1001', '产品讨论组', {
         project: { token: projectToken, name: 'demo-shop', available: true, config: { route: null, permissionMode: 'auto' } },
         members: true,

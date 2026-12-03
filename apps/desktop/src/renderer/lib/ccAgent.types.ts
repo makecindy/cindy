@@ -380,6 +380,9 @@ export interface CcMeta {
 export type AgentMeta = CcMeta;
 
 export interface Session {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageHoverText?: string | null;
+  pluginPageActivityPhase?: import('@cindy/plugin-protocol').PluginPageActivityPhase;
   tags?: import('@cindy/maker-shared').TaskTag[];
   id: string;
   userId: string;
@@ -409,8 +412,8 @@ export interface Session {
   fastMode: boolean | 'ultrafast';
   /** Host-only temporary route; absent on older Desktop/device-link peers. */
   runtimeGeneration?: number;
-  runtimeBaseline?: SessionRuntimeProfileProjection;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeBaseline?: SessionRuntimeProfileProjection | null;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
   runtimeLastRouteChange?: {

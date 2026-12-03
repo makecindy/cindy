@@ -127,6 +127,13 @@ export class PluginLiveScreenViews {
     this.link = link;
   }
 
+  hasActiveViewsFor(instance: string): boolean {
+    for (const view of this.views.values()) {
+      if (view.instance === instance) return true;
+    }
+    return false;
+  }
+
   /** The app window that receives pictures; it registers itself once mounted. */
   setHost(sender: WebContents): void {
     if (this.host === sender) return;

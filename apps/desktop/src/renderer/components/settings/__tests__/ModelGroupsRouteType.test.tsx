@@ -37,7 +37,6 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
   ProviderMark: () => null,
   ModelSelector: () => null,
   // Route-type tests exercise the surrounding form with the candidate picker closed.
-  ModelSelectorPopover: ({ trigger }: { trigger: React.ReactElement }) => trigger,
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: [] }) }));
 vi.mock('@/hooks/useDevicesProviders', () => ({ useDevicesProviders: () => new Map() }));
@@ -239,6 +238,30 @@ describe('ModelGroupsSection route type selector', () => {
       strategy: 'weighted',
       sources: [],
     }]);
+  });
+
+  // 2026-11-29 用户裁决：智能路由每个来源可单独配推理强度，默认跟随路由。真实设置页入口：来源行的下拉选一档
+  // 存到这个来源上，再选「跟随路由」去掉。旧版来源行没有这项。tier: unit(jsdom 真组件，内存保存)。
+  it('saves a per-source effort and returns it to following the route', async () => {
+    Element.prototype.scrollIntoView ??= () => undefined;
+    h.config = {
+      routes: [{
+        id: 'r-src', name: 'Sources', strategy: 'order', effort: 'high',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5' }],
+      }],
+    };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-src');
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const pick = async (label: string) => {
+      fireEvent.click(within(detail).getByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort · / }));
+      fireEvent.click((await screen.findAllByRole('option')).find((option) => option.textContent === label)!);
+    };
+    await pick('effortLevels.low');
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).toMatchObject({ effort: 'low' }));
+    expect(h.config.routes[0]!.effort).toBe('high');
+    await pick('modelGroups.settings.sourceEffortFollow');
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.effort).toBeUndefined());
   });
 
   it('switches a user provider route back to a model route via keyboard arrow and confirmation', async () => {

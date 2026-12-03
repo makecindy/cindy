@@ -208,14 +208,19 @@ describe('native mobile task preferences', () => {
     const saved = await h.service.update('plugin', 'installed-1',
       { expectedRevision: before.revision, model: acp }, () => {});
     expect(saved.config).toEqual({ ...acp, permissionMode: 'plan' });
+    // Smart route previewing to a plugin engine keeps modelGroup alongside the acp fallback.
+    // tier: unit, regression (2026-11-29).
+    const grouped = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: saved.revision, model: { ...acp, modelGroup: 'dashen' } }, () => {});
+    expect(grouped.config).toEqual({ ...acp, modelGroup: 'dashen', permissionMode: 'plan' });
     await expect(h.service.update('plugin', 'installed-1',
-      { expectedRevision: saved.revision, model: { ...acp, fastMode: true } }, () => {}))
+      { expectedRevision: grouped.revision, model: { ...acp, fastMode: true } }, () => {}))
       .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
     await expect(h.service.update('plugin', 'installed-1',
-      { expectedRevision: saved.revision, model: { ...acp, providerId: 'openai' } }, () => {}))
+      { expectedRevision: grouped.revision, model: { ...acp, providerId: 'openai' } }, () => {}))
       .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
     await expect(h.service.update('plugin', 'installed-1',
-      { expectedRevision: saved.revision, model: { ...acp, model: 'missing-model' } }, () => {}))
+      { expectedRevision: grouped.revision, model: { ...acp, model: 'missing-model' } }, () => {}))
       .rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
   });
 });

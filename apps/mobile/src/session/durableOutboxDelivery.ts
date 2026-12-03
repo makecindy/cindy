@@ -21,7 +21,6 @@ export type DeliveryProjection = InputProjection &
   InputDeliveryProjection & {
     clearBoundaryMs?: number | null;
     queueSnapshot?: { dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
-    withdrawnQueueClientIds?: string[];
     continuationInFlightClientId?: string | null;
   };
 export type OutboxSessionPolicy = 'deliver' | 'discard' | 'wait';
@@ -55,7 +54,9 @@ export interface DurableOutboxDeliveryDeps {
   /** Recheck resource ownership before recording that an external write has started. */
   validateResource?(record: DurableOutboxRecord, ref: NonNullable<DurableOutboxRecord["resourceRef"]>): Promise<void>;
   onHandedOff?(record: DurableOutboxRecord): void;
-  cancel(record: DurableOutboxRecord): Promise<boolean>;
+  cancel(record: DurableOutboxRecord, unsentGeneration?: string): Promise<boolean>;
+  /** A live view can trigger a read for a locally unconfirmed input. */
+  retainedInView?(record: DurableOutboxRecord): boolean;
   history(record: DurableOutboxRecord, fresh?: boolean): Promise<boolean>;
   /** Positive, in-memory user row for this task and original client ID. Never treats absence as a miss. */
   observedHistory?(record: DurableOutboxRecord): boolean;
@@ -172,6 +173,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       attempts.delete(id(record));
       requireProjection.delete(id(record));
     };
+    const settleRetained = async (projection: DeliveryProjection) => {
+      const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);
+      if (!retained || !current(record)) return false;
+      // The host has the original body and attachments. Leave a single failed
+      // row in the timeline and release the phone's outbox slot.
+      const cancelled = record.cancelRequested && await deps.cancel(record, retained.generation);
+      await deps.accepted?.(record);
+      await finish(cancelled === true);
+      return true;
+    };
     const finishHistory = async (alreadyCached = false) => {
       if (!current(record)) return;
       trace("send history confirmed", {
@@ -227,10 +238,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const confirmMissing = async () => {
       confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
       if (await confirmHistory(true) !== 'missing' || !confirmationIsCurrent()) return;
+      const apply = deps.bindProjection(record);
       const projection = await deps.projection(record, true);
       if (confirmationIsCurrent() && projection?.sessionId === record.item.sessionId
-        && Array.isArray(projection.pendingQueue) && !projectionContainsInput(projection, record.item.clientId)) {
-        return projection;
+        && Array.isArray(projection.pendingQueue)) {
+        if (projection.unsentInputs?.some(({ item }) => item.clientId === record.item.clientId)) {
+          apply(projection);
+          await settleRetained(projection);
+        } else if (!projectionContainsInput(projection, record.item.clientId)) return projection;
       }
     };
     try {
@@ -274,7 +289,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         record = reconciled;
       }
       stage('draftHandoff');
-      if (record.historyConfirmation === 'unconfirmed') {
+      if (record.historyConfirmation === 'unconfirmed' && !deps.retainedInView?.(record)) {
         // An uncertain write must never be replayed by the background runner.
         // A later history push may nevertheless prove that the original ID was
         // accepted. Persist the history view when possible; otherwise mark
@@ -373,6 +388,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (!current(record)) return;
       applyFetchedProjection?.(projection);
       stage('projection');
+      if (projection.unsentInputs?.length && await settleRetained(projection)) return;
+      if (record.historyConfirmation === 'unconfirmed') return;
       const receipt = projection.deliveryReceipts?.find(
         (r) => r.clientId === record.item.clientId,
       );

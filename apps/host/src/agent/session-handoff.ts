@@ -7,14 +7,17 @@ import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/ma
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { deleteUnsentSessionRow } from '../../../desktop/src/main/localDb/provisionalSessions.js';
 import { listProjects, resolveSessionProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/handoffWorkingDir.js';
-import { prepareHandoffWorktree } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
+import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
+import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
-import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -30,21 +33,28 @@ import { holdError } from './profile-hold.js';
 import type { createInputQueue } from './input-queue.mjs';
 import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 
+const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
+
 export function createHostSessionHandoff(ports: {
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
+  provisioning?: HandoffProvisioningService;
   readProviders(): Promise<ProviderView[]>;
   agents(): readonly AgentKind[];
   hasCindyAiApiKey(): boolean;
   isSelfDeviceId(id: string): boolean;
+  captureCompanionDelivery?(botId: string): Promise<(() => void) | null>;
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
+  sessionControl?: ReturnType<typeof createHostSessionControl>;
+  hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
+    const ownerScope = activeOwnerScopeKey();
     const generation = ports.input.profileHoldGeneration();
     return () => {
-      if (!owner || getCurrentDbClientSnapshot() !== owner || isAppSessionBoundaryPending())
+      if (!owner || getCurrentDbClientSnapshot() !== owner || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending())
         throwIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
       if (write) {
         const held = ports.input.profileHoldReason();
@@ -55,26 +65,44 @@ export function createHostSessionHandoff(ports: {
     };
   }
 
-  async function validateSendTarget(id: string, assertOwner: () => void): Promise<SessionHandoffSendResult> {
-    assertOwner();
+  async function readSendTarget(id: string) {
     const [target] = await getDbClient().drizzle.select({
       row: sessions,
       buddyStatus: botProfiles.status,
       buddyHiddenAt: botProfiles.hiddenAt,
       buddyRole: botSessionLinks.role,
+      buddyId: botSessionLinks.botId,
+      buddyArchivedAt: botSessionLinks.archivedAt,
     }).from(sessions)
       .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
       .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
       .where(eq(sessions.id, id)).limit(1);
+    return target;
+  }
+
+  const canonicalBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>) =>
+    target && target.row.source === 'bot' && target.row.status === 'active' && target.row.hiddenAt == null &&
+      target.buddyRole === 'canonical' && target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
+      isBotVisibleRemotely({ status: target.buddyStatus, hiddenAt: target.buddyHiddenAt })
+      ? target.buddyId : null;
+
+  async function validateSendTarget(id: string, assertOwner: () => void, companion:
+    { id: string; assertCurrent: () => void } | null): Promise<SessionHandoffSendResult> {
+    assertOwner();
+    const target = await readSendTarget(id);
     assertOwner();
     const notFound = { ok: false as const, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
     if (!target || target.row.hiddenAt != null) return notFound;
-    const { row, buddyStatus, buddyHiddenAt, buddyRole } = target;
+    const { row, buddyStatus, buddyHiddenAt, buddyRole, buddyId } = target;
+    const canDeliver = !!companion && canonicalBuddyId(target) === companion.id;
     if (row.source === 'bot' || buddyRole != null) {
       if (buddyRole === 'group' || !buddyStatus ||
           !isBotVisibleRemotely({ status: buddyStatus, hiddenAt: buddyHiddenAt })) return notFound;
-      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
-        message: uiText('bots.groupChat.errors.lifecycleUnavailable', 'The current server or computer does not support this action yet.') };
+      if (!canDeliver) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: uiText('bots.groupChat.errors.lifecycleUnavailable', 'The current server or computer does not support this action yet.') };
+      }
+      companion.assertCurrent();
     }
     if (row.status === 'archived' || row.status === 'deleted')
       return { ok: false, errorCode: row.status === 'archived' ? 'ARCHIVED' : 'DELETED', message: 'Session is no longer active' };
@@ -82,17 +110,18 @@ export function createHostSessionHandoff(ports: {
     if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'The target engine is not supported on this Host' };
     try {
-      assertHostTaskExecutionSupported(row);
+      assertHostTaskExecutionSupported({ ...row, botId: buddyId }, false, canDeliver);
       ports.assertProviderExecutionSupported(id, row.providerId);
     } catch (error) {
       if (!isIpcError(error) && !(error instanceof Error && error.message.startsWith('[UNSUPPORTED_CAPABILITY]'))) throw error;
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: (error as Error).message };
     }
+    ports.provisioning?.enforceLockIfBlocked(id);
     return { ok: true, agentKind, wakeKind: 'queued', targetTitle: row.title,
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
 
-  async function send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult> {
+  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void): Promise<SessionHandoffSendResult> {
     const { targetSessionId: id, clientId, message, taskActionDeliveryGuard: guard } = params;
     const assertOwner = captureOwner(true);
     if (!clientId || !guard)
@@ -101,14 +130,33 @@ export function createHostSessionHandoff(ports: {
     try {
       assertOwner();
       await withSessionPermissionChange(id, async () => undefined);
+      let companion: { id: string; assertCurrent: () => void } | null = null;
+      if (ports.captureCompanionDelivery) {
+        const buddyId = canonicalBuddyId(await readSendTarget(id));
+        assertOwner();
+        if (buddyId) {
+          let assertCurrent: (() => void) | null;
+          try {
+            // Complete the server read before the queue takes the task's route lock.
+            assertCurrent = await ports.captureCompanionDelivery(buddyId);
+          } catch {
+            throwIpcError('PRECONDITION_FAILED', 'Companion home could not be verified before delivery');
+          }
+          assertOwner();
+          if (assertCurrent) companion = { id: buddyId, assertCurrent };
+        }
+      }
       return await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
-        validateTarget: () => validateSendTarget(id, assertOwner),
+        onFirstGroupInputAccepted,
+        companion: companion !== null,
+        validateTarget: () => validateSendTarget(id, assertOwner, companion),
         taskActionDeliveryGuard: Object.assign(async () => {
           assertOwner();
           await guard();
           assertOwner();
-        }, { onSettled: guard.onSettled }),
+          companion?.assertCurrent();
+        }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected }),
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
     } catch (error) {
@@ -123,6 +171,49 @@ export function createHostSessionHandoff(ports: {
           message: uiText('ipcError.PRECONDITION_FAILED', 'This action isn’t available in the current state.') };
       }
       throw error;
+    }
+  }
+
+  async function sendFirstGroupTaskInput(
+    params: SessionHandoffSendParams,
+    onAccepted: () => void,
+  ): Promise<SessionHandoffSendResult> {
+    const guard = params.taskActionDeliveryGuard;
+    if (!params.clientId || !guard) return send(params);
+    let accepted = false;
+    const settled = Promise.withResolvers<'settled' | 'recorded-not-dispatched' | 'timed-out'>();
+    const result = await send({
+      ...params,
+      taskActionDeliveryGuard: Object.assign(() => guard(), {
+        async onSettled() {
+          try { await guard.onSettled?.(); }
+          finally { settled.resolve('settled'); }
+        },
+        onRecordedDispatchRejected() { settled.resolve('recorded-not-dispatched'); },
+      }),
+    }, () => {
+      accepted = true;
+      onAccepted();
+    });
+    if (!result.ok) return result;
+    // Queue admission is earlier than the child's final authorization check.
+    // Keep the parent's tool call open until this input is dispatched or discarded.
+    const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
+    timeout.unref();
+    try {
+      const outcome = await settled.promise;
+      if (outcome === 'timed-out') {
+        return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
+          message: 'Delivery could not be confirmed. Check the target history and queue before trying again.' };
+      }
+      if (outcome === 'recorded-not-dispatched') {
+        return { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+          message: 'The task was created and its first input was recorded, but the model did not receive it. Check the existing task before retrying.' };
+      }
+      return accepted ? result : { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+        message: 'The task was created, but its first input was discarded before it was recorded.' };
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -177,6 +268,31 @@ export function createHostSessionHandoff(ports: {
     discardWorktree: (id, path, assertOwner) => ports.worktree.discardPrecreatedWorktree(id, path, {
       canRemove: async () => { assertOwner(); return true; },
     }),
+    ...(ports.provisioning ? {
+      preflightWorktree: async (directory: string) => {
+        const res = await resolveHandoffBaseRepo(
+          { getForSession, listAll, detectCwd: ports.worktree.detect },
+          undefined,
+          directory,
+        );
+        return res.baseRepo !== null
+          ? { ok: true as const, baseRepo: res.baseRepo }
+          : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
+      },
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }: { sessionId: string; baseRepo: string; workingDir: string }) => {
+        const outcome = await ports.provisioning!.beginProvisioning({
+          sessionId,
+          baseRepo,
+          workingDir,
+        });
+        if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
+        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message };
+        return { state: 'provisioning' as const };
+      },
+      rollbackUnsentSession: async (id: string) => {
+        await deleteUnsentSessionRow(id);
+      },
+    } : {}),
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
@@ -185,7 +301,10 @@ export function createHostSessionHandoff(ports: {
     broadcastCreated: ports.broadcastCreated,
   });
   return {
-    send, create, listProjects,
+    send, sendFirstGroupTaskInput, create, listProjects,
+    ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
+    ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),
+    ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();
       assertOwner();
@@ -197,12 +316,9 @@ export function createHostSessionHandoff(ports: {
       if (request.agent === 'acp') {
         return { agentDeviceId: null, pluginEngines: pluginEngineDescriptors() };
       }
-      const agents = request.agent ? [request.agent] : available;
       const pluginEngines = !request.agent ? pluginEngineDescriptors() : [];
-      return { agentDeviceId: null, ...Object.fromEntries(agents.map(agent => [
-        agent === 'claude-code' ? 'claude_code' : agent,
-        available.includes(agent) ? deviceAvailableModels(views, agent) : [],
-      ])), ...(pluginEngines.length ? { pluginEngines } : {}) };
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
+        ...(pluginEngines.length ? { pluginEngines } : {}) };
     },
   };
 }

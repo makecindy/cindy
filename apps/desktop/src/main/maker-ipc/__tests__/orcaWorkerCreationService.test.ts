@@ -546,10 +546,50 @@ it('boots a Worker with the selected group route and leaves the first dispatch r
     leadSessionId: 'lead-1', role: 'developer', label: 'developer-1',
     agent: 'codex', model: 'gpt-5.5', effort: 'low', modelGroup: 'coding',
   });
-  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'high' } });
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'high', modelGroup: 'coding' } });
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
     id: WORKER_SESSION_ID, agentKind: 'claude-code', model: 'claude-sonnet-4-6', modelGroupStart: 'group-receipt',
   }));
+});
+
+// 2026-12-01 回归：MCP create_worker 只传 model_group（不传 concrete agent，useCreationPrefs: true）时，
+// 须绕过手工创建偏好校验直接走 modelGroupStart、尊重显式 effort，并在模型组无可用候选时 fail-closed 返回 PROVIDER_ROUTE_UNAVAILABLE。
+// 生产入口：createOrcaWorkerCreationService.createWorker；最小输入：无创建偏好的 modelGroup 创建；tier: unit。
+it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit effort, and fails closed when unavailable', async () => {
+  const prepare = vi.fn()
+    .mockResolvedValueOnce({
+      token: 'mg-token-1',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    })
+    .mockResolvedValueOnce({ token: 'mg-empty-token' });
+  const { deps } = createDeps({
+    getCreationSelection: vi.fn(() => null),
+    modelGroupStart: { prepare },
+  });
+  const service = createOrcaWorkerCreationService(deps);
+
+  const ok = await service.createWorker({
+    leadSessionId: 'lead-1',
+    role: 'developer',
+    label: 'mg-dev',
+    modelGroup: 'coding',
+    effort: 'medium',
+    useCreationPrefs: true,
+  });
+  expect(ok).toMatchObject({
+    ok: true,
+    resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium', modelGroup: 'coding' },
+  });
+  expect(deps.getCreationSelection).not.toHaveBeenCalled();
+
+  const unavailable = await service.createWorker({
+    leadSessionId: 'lead-1',
+    role: 'reviewer',
+    label: 'mg-rev',
+    modelGroup: 'coding',
+    useCreationPrefs: true,
+  });
+  expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
 });
 
 function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
@@ -780,6 +820,22 @@ describe('plugin engine Worker', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining('plugin engine') });
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
+  });
+
+  // #13225: the Worker stays in the Lead's workspace, with only its engine running elsewhere.
+  it('starts with the explicitly selected plugin source without looking up a local namesake', async () => {
+    const admit = admitted();
+    const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
+      providerId: PROVIDER, model: 'dsh-pro', agentDeviceId: 'model-computer',
+    });
+    expect(result).toMatchObject({ ok: true, workerSessionId: WORKER_SESSION_ID });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', providerId: PROVIDER, model: 'dsh-pro',
+      workingDir: 'C:\\repo', agentDeviceId: 'model-computer',
+    }));
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'model-computer' }));
   });
 
   it('reports the plugin refusal (turned off or removed) and creates nothing', async () => {

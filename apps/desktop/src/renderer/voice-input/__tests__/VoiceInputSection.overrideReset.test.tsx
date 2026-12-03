@@ -20,6 +20,7 @@ vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: Reac
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('../../components/settings/VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: () => null }));
+vi.mock('../../components/settings/VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: () => null }));
 const serviceModel = vi.hoisted(() => ({ current: {
   ready: false, selection: null, asrProfiles: [],
 } as Record<string, unknown> }));
@@ -201,21 +202,5 @@ describe('VoiceInputSection credential recovery', () => {
     expect(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.manageProviders' })).toBeTruthy();
   });
 
-  it.each([
-    ['local-asr-model-missing', 'localAsrModelMissing'],
-    ['local-asr-unsupported', 'localAsrUnsupported'],
-  ])('keeps %s recovery on the voice page', async (failureReason, message) => {
-    serviceModel.current = {
-      ready: true, asrProfiles: [],
-      selection: { serviceMode: 'byok', asrProvider: 'local-sherpa-onnx' },
-      readiness: { ok: false, provider: 'local-sherpa-onnx', failureReason },
-      localAsrStatus: { supported: failureReason !== 'local-asr-unsupported', ready: false },
-    };
-    await act(async () => { render(<MemoryRouter><VoiceInputSection /></MemoryRouter>); });
-    expect(screen.getByText(`settings.voiceInput.serviceSource.credentialError.${message}`)).toBeTruthy();
-    expect(screen.getByText('settings.voiceInput.serviceSource.localAsr.notice')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.localAsr.chooseFolder' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'settings.voiceInput.serviceSource.manageProviders' })).toBeNull();
-  });
 
 });

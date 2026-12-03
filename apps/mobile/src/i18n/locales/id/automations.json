@@ -1,0 +1,194 @@
+{
+  "title": "Otomasi",
+  "create": "Baru",
+  "computer": "Komputer",
+  "allComputers": "Semua komputer",
+  "offline": "Luring",
+  "searchPlaceholder": "Cari otomasi",
+  "partialLoadError": "Tidak dapat memuat otomasi dari {{devices}}.",
+  "projectManagedHint": "Dikelola oleh konfigurasi proyek repositori ini. Edit di file proyek pada komputer kamu.",
+  "a11y": {
+    "chooseComputer": "Filter berdasarkan komputer",
+    "toggleSchedule": "Aktifkan atau nonaktifkan otomasi {{name}}",
+    "clearSearch": "Hapus pencarian"
+  },
+  "filters": {
+    "all": "Semua",
+    "active": "Aktif",
+    "paused": "Dijeda"
+  },
+  "actions": {
+    "runNow": "Jalankan sekarang",
+    "pause": "Jeda",
+    "resume": "Lanjutkan",
+    "edit": "Edit",
+    "delete": "Hapus",
+    "cancel": "Batal",
+    "retry": "Coba lagi",
+    "markAllRead": "Tandai semua sudah dibaca"
+  },
+  "delete": {
+    "title": "Hapus {{name}}?"
+  },
+  "empty": {
+    "noComputerTitle": "Tidak ada komputer yang terhubung",
+    "noComputerCopy": "Hubungkan komputer dengan kontrol jarak jauh yang diaktifkan untuk mengelola otomasinya.",
+    "connectComputer": "Kelola komputer",
+    "offlineTitle": "Komputer sedang luring",
+    "offlineCopy": "Hubungkan komputer ke internet untuk melihat dan mengelola otomasinya.",
+    "noneTitle": "Belum ada otomasi",
+    "noneCopy": "Buat otomasi terjadwal atau sesuai permintaan untuk menjalankan Tugas secara otomatis di komputer kamu.",
+    "filteredTitle": "Tidak ada otomasi yang cocok",
+    "filteredCopy": "Coba sesuaikan pencarian atau filter kamu.",
+    "clearFilters": "Hapus filter"
+  },
+  "detail": {
+    "selectPrompt": "Pilih otomasi untuk melihat detail dan riwayat eksekusi.",
+    "linkedTask": "Tugas terkait",
+    "configuration": "Konfigurasi",
+    "runs": "Eksekusi terbaru",
+    "noRuns": "Belum ada eksekusi.",
+    "unread": "Baru",
+    "expandPrompt": "Tampilkan instruksi lengkap",
+    "collapsePrompt": "Tampilkan lebih sedikit",
+    "loadMoreRuns": "Muat lebih banyak eksekusi",
+    "loadConfigError": "Tidak dapat memuat pengaturan otomasi lengkap. Coba lagi."
+  },
+  "form": {
+    "createTitle": "Otomasi baru",
+    "editTitle": "Edit otomasi",
+    "computer": "Komputer",
+    "basics": "Detail",
+    "name": "Nama",
+    "namePlaceholder": "Mis. pemeriksaan PR pagi",
+    "prompt": "Instruksi",
+    "promptPlaceholder": "Jelaskan apa yang harus dilakukan otomasi",
+    "scriptModeHint": "Otomasi ini menjalankan skrip yang dikonfigurasi di komputer kamu. Instruksi bersifat opsional.",
+    "schedule": "Jadwal",
+    "presets": {
+      "daily": "Harian",
+      "weekdays": "Hari kerja",
+      "interval": "Interval",
+      "manual": "Manual",
+      "custom": "Kustom"
+    },
+    "time": "Waktu (24 jam)",
+    "intervalChip": "{{count}}m",
+    "intervalMinutes": "Setiap N menit",
+    "cron": "Ekspresi cron",
+    "timezone": "Zona waktu",
+    "manualHint": "Hanya berjalan saat dipicu secara manual.",
+    "workspace": "Ruang kerja",
+    "workspaceDialogue": "Dialog",
+    "workspaceProject": "Folder proyek",
+    "workingDir": "Jalur folder di komputer",
+    "workingDirPlaceholder": "/jalur/ke/proyek",
+    "options": "Perilaku",
+    "persistentSession": "Gunakan kembali Tugas yang sama",
+    "silentWhenIdle": "Tetap senyap saat tidak ada perubahan",
+    "optionsHint": "Menggunakan kembali Tugas mempertahankan riwayat antar eksekusi. Mode senyap tidak mengirim notifikasi saat tidak ada tindakan yang diperlukan.",
+    "save": "Simpan perubahan",
+    "create": "Buat Otomasi",
+    "saving": "Menyimpan…",
+    "selectComputerRequired": "Pilih komputer yang online terlebih dahulu.",
+    "invalidTime": "Masukkan waktu yang valid dalam format HH:MM.",
+    "selectTime": "Jalankan pada",
+    "selectInterval": "Ulangi setiap",
+    "hourLabel": "{{value}} jam",
+    "minuteLabel": "{{value}} menit",
+    "intervalHourChip": "{{count}} jam"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "Tidak ada Tugas yang dibuat oleh Otomasi ini.",
+      "sessions": "Otomasi ini membuat {{count}} Tugas. Tugas yang ada akan tetap disimpan.",
+      "withInflight": "{{sessions}} {{count}} eksekusi masih berlangsung."
+    },
+    "duration": {
+      "days": "{{count}}h",
+      "hours": "{{count}}j",
+      "minutes": "{{count}}m",
+      "minutesSeconds": "{{minutes}}m {{seconds}}d",
+      "seconds": "{{count}} dtk"
+    },
+    "pause": {
+      "title": "Jeda {{name}}?",
+      "detail": "{{count}} eksekusi sedang aktif. Menjeda akan menghentikannya dan mencegah pemicu berikutnya.",
+      "preview": "Eksekusi aktif: {{count}}"
+    },
+    "relative": {
+      "justNow": "baru saja",
+      "minutesAgo": "{{count}} mnt lalu",
+      "hoursAgo": "{{count}} jam lalu",
+      "daysAgo": "{{count}} hari lalu"
+    },
+    "run": {
+      "canRestart": "Bisa dijalankan ulang",
+      "delete": "Hapus",
+      "duration": "Berjalan selama {{duration}}",
+      "durationUnknown": "Durasi tidak diketahui",
+      "markRead": "Tandai sudah dibaca",
+      "noSession": "Tidak ada Tugas yang dibuat",
+      "open": "Buka",
+      "restart": "Jalankan ulang",
+      "runningFor": "Sedang berjalan selama {{duration}}",
+      "session": "Tugas {{id}}",
+      "unknownTime": "Waktu tidak diketahui",
+      "status": {
+        "running": "Sedang berjalan",
+        "success": "Berhasil",
+        "failed": "Gagal",
+        "aborted": "Dibatalkan",
+        "interrupted": "Terhenti",
+        "skipped": "Dilewati"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "Dialog",
+      "every": "Setiap {{duration}}",
+      "imminent": "Jatuh tempo sekarang",
+      "lastRun": "Terakhir {{relative}}",
+      "manual": "Manual",
+      "nextRun": "Dalam {{duration}}",
+      "noDirectory": "Tidak ada folder",
+      "once": "Sekali",
+      "paused": "Dijeda",
+      "recurring": "Terjadwal",
+      "waitingFirstRun": "Menunggu eksekusi pertama",
+      "webhook": "Webhook",
+      "status": {
+        "active": "Aktif",
+        "paused": "Dijeda",
+        "expired": "Selesai"
+      },
+      "session": {
+        "bound": "Tugas tertaut",
+        "boundWithId": "Tertaut ke {{id}}",
+        "fresh": "Tugas baru",
+        "persistent": "Tugas persisten",
+        "persistentDetail": "Menggunakan kembali satu Tugas setelah eksekusi pertama",
+        "persistentWithId": "Persisten {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "Pilih Tugas tertaut.",
+      "cron": "Masukkan ekspresi cron.",
+      "effort": "Tingkat upaya harus salah satu dari: {{values}}.",
+      "intervalPositiveInteger": "Masukkan jumlah menit dalam bilangan bulat.",
+      "intervalUnsupported": "Pilih interval menit yang didukung.",
+      "name": "Masukkan nama.",
+      "preRunHookTimeout": "Batas waktu pemeriksaan harus berupa bilangan bulat positif dalam milidetik.",
+      "prompt": "Masukkan instruksi.",
+      "templateParameter": "Masukkan nilai templat: {{label}}",
+      "timezone": "Masukkan zona waktu.",
+      "workingDir": "Masukkan jalur folder proyek."
+    }
+  },
+  "syncingDevices": "Menyinkronkan {{devices}}…",
+  "loadMoreItems": "Menampilkan {{shown}} dari {{total}} · Muat lebih banyak",
+  "computerStatus": {
+    "syncing": "Menyinkronkan…",
+    "failed": "Gagal memuat",
+    "count": "{{count}} otomasi"
+  }
+}

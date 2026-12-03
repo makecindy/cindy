@@ -162,6 +162,37 @@ describe('ordinary Claude idle runtime release', () => {
     f.watcher.stop(); expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(120_000); expect(f.deps.close).toHaveBeenCalledOnce();
   });
+
+  // Regression: unanswered pending async questions previously reset state.since on every scan and
+  // pinned idle CLI subprocesses indefinitely. Pending questions must only extend the idle cap
+  // to Math.max(base * 4, 120)m without resetting state.since, while answer_in_flight stays blocked.
+  // Entry: createClaudeIdleReleaseWatcher; tier: unit.
+  it('releases idle sessions with pending async questions after the bounded cap while keeping answer_in_flight protected', async () => {
+    const f = fixture();
+    vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-pending', question: 'Still waiting?', status: 'pending' }],
+    });
+    await f.watcher.scanNow();
+    // Repeated scans before 120m must preserve the session AND not reset state.since.
+    f.advance(30); await f.watcher.scanNow();
+    f.advance(60); await f.watcher.scanNow();
+    f.advance(29); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    // At 120m total idle (30 + 60 + 29 + 1), the bounded cap triggers release.
+    f.advance(1); await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.watcher.stop();
+
+    // answer_in_flight actively delivering a user answer must never be reclaimed past 120m.
+    const inFlight = fixture();
+    vi.mocked(inFlight.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-flight', question: 'Answering', status: 'answer_in_flight' }],
+    });
+    await inFlight.watcher.scanNow();
+    inFlight.advance(180); await inFlight.watcher.scanNow();
+    expect(inFlight.deps.close).not.toHaveBeenCalled();
+    inFlight.watcher.stop();
+  });
 });
 
 

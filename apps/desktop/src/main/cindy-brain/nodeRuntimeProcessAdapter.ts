@@ -64,7 +64,9 @@ return env;
 export function adaptPluginNodeProcess(
   child: PluginNodeProcess,
   isChild: boolean,
-  probeProcess: (pid: number, signal: 0) => unknown = process.kill,
+  probeProcess: (pid: number, signal: 0) => unknown = (pid, signal) => process.kill(pid, signal),
+  signalProcess: (pid: number, signal: NodeJS.Signals) => unknown = (pid, signal) => process.kill(pid, signal),
+  platform?: NodeJS.Platform,
 ): NodeWorkerProcess {
   const stdout = child.stdout;
   const stderr = child.stderr;
@@ -241,12 +243,27 @@ export function adaptPluginNodeProcess(
       if (exited) return false;
       destroyed = true;
       killed = true;
-      if (signal === 'SIGKILL' && child.pid !== undefined) {
+      const pid = readNativePid();
+      // Electron 的 utilityProcess.kill() 在 macOS/POSIX 上会同步等待子进程退出，
+      // 阻塞主线程事件循环；stopAndWait 依次停多个进程时会被串行拖过超时线。
+      // POSIX 侧直接用 process.kill 发信号（0ms 非阻塞、多进程并行收尾），
+      // Windows 侧常规停止仍走 child.kill()，SIGKILL 走直接强杀。
+      const activePlatform = platform ?? process.platform;
+      const targetSignal: NodeJS.Signals | null =
+        signal === 'SIGKILL'
+          ? 'SIGKILL'
+          : activePlatform !== 'win32'
+            ? (signal ?? 'SIGTERM')
+            : null;
+      if (targetSignal !== null && pid !== undefined) {
         try {
-          process.kill(child.pid, 'SIGKILL');
+          signalProcess(pid, targetSignal);
           return true;
-        } catch {
-          // 已退出或平台不支持时落回 utilityProcess 自带的终止。
+        } catch (error) {
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'ESRCH') {
+            return false;
+          }
+          // 权限拒绝或平台不支持时落回 utilityProcess 自带的终止。
         }
       }
       return child.kill();

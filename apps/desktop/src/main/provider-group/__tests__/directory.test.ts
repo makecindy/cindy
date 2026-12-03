@@ -83,6 +83,32 @@ function deps(overrides: Partial<ProviderGroupDirectoryDeps> = {}): ProviderGrou
 }
 
 describe('listCandidates', () => {
+  it('offers a pooled provider once on an own computer and preserves explicit shares of merged connections', async () => {
+    const pool = view('openai', 'OpenAI', { auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true });
+    const aliases = ['old-1', 'old-2'].map(id => ({
+      ...pool, id, subscriptionPoolAlias: true as const, subscriptionPoolTarget: pool.id,
+    }));
+    const independent = { ...pool, id: 'independent' };
+    const received = share('s1', { providerId: aliases[0].id });
+    const directory = createProviderGroupDirectory(deps({
+      listLocalProviders: async () => [pool],
+      listDevices: async () => [device('mini')],
+      listReceivedShares: () => [received],
+      readDeviceProviders: id => readDeviceProviderViews(async () => ({ ok: true, result: {
+        providers: id === 'mini' ? [pool, ...aliases, independent] : [aliases[0]],
+      } }), id, { groupMember: true }),
+    }));
+    const config: ProviderGroupConfig = {
+      strategy: 'expiring', autoSwitch: true,
+      members: [{ key: 'device:mini:openai', kind: 'device', agentDeviceId: 'mini', providerId: pool.id, limit: 4, weight: 1, paused: false }],
+    };
+    expect((await directory.listCandidates(pool.id, config)).map(c => [c.key, c.blocked])).toEqual([
+      ['device:mini:openai', 'member'],
+      ['device:mini:independent', undefined],
+      ['share:s1:old-1', undefined],
+    ]);
+  });
+
   // Unit regression for provider-groups.md §3: use the real authorized catalog reader,
   // directory, config serializer and router. Existing native:claude fixtures hid the bug.
   // Minimum failure: two openai-sub connections on one host, with no auth.native field.

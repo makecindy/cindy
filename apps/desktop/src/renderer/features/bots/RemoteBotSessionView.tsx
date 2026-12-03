@@ -2,13 +2,14 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { Button } from '@/components/ui/button';
 import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceGetRequest } from '@cindy/device-link';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useParams, type NavigateProps } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { Spinner } from '@/components/ui/spinner';
+import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
 import { markRemoteBotRead, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
@@ -26,6 +27,12 @@ const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView
 export const CLOUD_HOME_GRACE_MS = 15_000;
 const ROSTER_WAIT_MS = 30_000;
 
+// A moved companion can redirect before its session gate ever mounts.
+function RemoteHomeRedirect(props: NavigateProps) {
+  useBotPluginFocusedSession(null);
+  return <Navigate {...props} />;
+}
+
 /** Verify companion identity with its host; pinned task links never adopt a replacement chat. */
 export function RemoteBotSessionView() {
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
@@ -38,7 +45,7 @@ export function RemoteBotSessionView() {
   // Local arrival still uses the gate's profile-failure / completed-restore path;
   // a cloud home on this computer alone does not prove its local copy is ready.
   if (!requestedSessionId && deviceId && botId && home && home !== deviceId && home !== cloud.selfDeviceId) {
-    return <Navigate to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+    return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
   }
   return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
 }
@@ -138,7 +145,16 @@ function RemoteBotSessionGate() {
     })().catch((error: unknown) => {
       if (!disposed && isDataOwnerGenerationCurrent(owner)) {
         const code = (error as { code?: string })?.code;
-        const denied = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED', 'AUTH_REQUIRED'];
+        const denied = [
+          'NOT_FOUND',
+          'FORBIDDEN',
+          'PERMISSION_DENIED',
+          'ACCESS_REVOKED',
+          'DEVICE_REVOKED',
+          'AUTH_REQUIRED',
+          'REMOTE_DISABLED',
+          'DEVICE_LINK_REMOTE_DISABLED',
+        ];
         if (denied.includes(code ?? '') || denied.some(value => String(error).includes(`[${value}]`))) setReady(null);
         setFailed(true);
       }
@@ -195,20 +211,28 @@ function RemoteBotSessionGate() {
     return () => window.clearTimeout(timer);
   }, [waitingForRoster, retry]);
   const showFailure = failed || (waitingForRoster && rosterTimedOut);
-  if (requestedSessionId && deviceId && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId)) {
+  const redirectToTask = requestedSessionId && deviceId
+    && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId);
+  const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
+    && !recoveryHere && !cloud.demotedBotIds.includes(botId!) && profileLoadState === 'ready';
+  const offlineActor = !requestedSessionId && (recoveryHere || recoveryHydrationPending) ? homeActor : cloudActor;
+  const showOffline = offlineActor && deviceId && botId && (recoveryHere || recoveryHydrationPending
+    || (homeAway && !connecting && (homeOffline || controlOff) && (!liveChat || homeAwayLong)));
+  const readOnly = !bot?.online || validatedSessionId !== bot.sessionId || failed;
+  useBotPluginFocusedSession(liveChat && !readOnly && !redirectToTask && !redirectToLocal && !showOffline
+    ? ready.sessionId : null);
+
+  if (redirectToTask) {
     const query = new URLSearchParams(location.search);
     query.set('device', deviceId);
     return <Navigate to={`${standardSessionRoute(requestedSessionId)}?${query}`} state={location.state} replace />;
   }
-  if (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
-    && !recoveryHere && !cloud.demotedBotIds.includes(botId!) && profileLoadState === 'ready') {
+  if (redirectToLocal) {
     return <Navigate to={`/bots/${encodeURIComponent(botId!)}`} replace />;
   }
-  const offlineActor = !requestedSessionId && (recoveryHere || recoveryHydrationPending) ? homeActor : cloudActor;
   // Its main computer is offline (or never reachable here): read the cloud conversation
   // and offer to continue on this computer instead of a stale read-only mirror.
-  if (offlineActor && deviceId && botId && (recoveryHere || recoveryHydrationPending
-    || (homeAway && !connecting && (homeOffline || controlOff) && (!liveChat || homeAwayLong)))) {
+  if (showOffline) {
     return (
       <Suspense fallback={<main className="flex h-full items-center justify-center bg-[var(--surface)]"><Spinner size={18} /></main>}>
       <CloudCompanionOfflineView
@@ -233,7 +257,7 @@ function RemoteBotSessionGate() {
         routeOwner
         botIdentity={identity!}
         onBotReadThrough={acknowledge}
-        readOnly={!bot.online || validatedSessionId !== bot.sessionId || failed}
+        readOnly={readOnly}
       />
     );
   }

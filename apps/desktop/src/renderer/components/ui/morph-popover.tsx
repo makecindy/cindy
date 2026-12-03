@@ -41,10 +41,9 @@ import { cn } from '@/lib/utils';
  *   面板容器,关闭后焦点归还 trigger。composer 工具条可另传 restoreFocusTarget:
  *   仅指针关闭(选完模型 / 点空白)在收合一开始就把焦点送回输入框;Esc 等键盘关闭
  *   仍回 trigger(§14.2)。其它控件已接走焦点时仍不抢。
- * - Esc 分层:面板内嵌套的 Radix 浮层(role=dialog,如模型行 effort 子面板)
- *   开着时先让内层关。必须挂 capture —— keydown 是 discrete 事件,Radix 的
- *   capture 处理器关层后 React 同步 flush DOM 移除,bubble 阶段已看不到 dialog;
- *   本监听注册早于内层,capture 同阶段按注册序先跑,此时 dialog 必在。
+ * - Esc 分层:先关嵌套的 Radix dialog 或当前聚焦的 Radix 菜单。必须挂 capture:
+ *   Radix 关闭内层后 React 可能同步移除 DOM，bubble 阶段已无法识别。
+ *   如果 Radix 先处理了 Escape，则以 defaultPrevented 为准。
  *
  * 职责边界:本组件只管几何形变与开合语义;面板内容的 role(listbox/menu)、
  * 行高亮、i18n 全部由调用方提供。业务不进这里。
@@ -666,7 +665,9 @@ export function MorphPopover({
       if (e.key !== 'Escape') return;
       pointerInteractionRef.current = false;
       // 分层关闭(必须 capture,原因见文件头注释)
-      if (document.querySelector('[data-radix-popper-content-wrapper] [role="dialog"]')) return;
+      if (e.defaultPrevented || document.querySelector('[data-radix-popper-content-wrapper] [role="dialog"]')) return;
+      if (e.target instanceof Element &&
+          e.target.closest('[data-radix-popper-content-wrapper] [role="menu"][data-state="open"]')) return;
       // Esc 时焦点仍在面板内,收合分支的 shouldRestoreFocus 会据此归还 trigger(§14.2)
       requestClose();
     };

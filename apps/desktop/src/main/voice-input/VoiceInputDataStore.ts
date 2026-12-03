@@ -15,7 +15,6 @@ import {
   renameTerm,
   replaceTermAliases,
   termKeyFromMaterializedId,
-  unsuppressTerm,
   type DictationDictionaryLearningAction,
   type MaterializedDictionary,
 } from '@cindy/voice-input-core';
@@ -118,6 +117,13 @@ export class VoiceInputDataStore {
     return this.getSnapshot().settings;
   }
 
+  /** Keyboard dispatch must not load or clone the dictation history. */
+  getLoadedShortcut(): VoiceInputSettings['shortcut'] {
+    if (!this.state || this.stateOwnerId !== getActiveAppSession().dataOwnerId) return null;
+    const shortcut = this.state.settings.shortcut;
+    return shortcut ? { ...shortcut, modifiers: { ...shortcut.modifiers } } : null;
+  }
+
   getHistory(limit?: number): VoiceInputHistoryEntry[] {
     const history = this.load().history;
     return cloneHistory(typeof limit === 'number' ? history.slice(0, Math.max(0, limit)) : history);
@@ -133,6 +139,14 @@ export class VoiceInputDataStore {
       });
     }
     return cloneHistory(compacted);
+  }
+
+  private readonly settingsListeners = new Set<(before: VoiceInputSettings, after: VoiceInputSettings) => void>();
+
+  /** Runs after every settings write with the effective values before and after it. */
+  onSettingsUpdated(listener: (before: VoiceInputSettings, after: VoiceInputSettings) => void): () => void {
+    this.settingsListeners.add(listener);
+    return () => this.settingsListeners.delete(listener);
   }
 
   updateSettings(patch: unknown): VoiceInputSettings {
@@ -157,6 +171,13 @@ export class VoiceInputDataStore {
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
     }
+    for (const listener of this.settingsListeners) {
+      try {
+        listener(current.settings, nextSettings);
+      } catch {
+        // A listener failure must not undo or fail a saved setting.
+      }
+    }
     return cloneSettings(nextSettings);
   }
 
@@ -177,7 +198,7 @@ export class VoiceInputDataStore {
     );
   }
 
-  /** CSV / JSON 导入:整批按手动词条认领（可选保留别名）,单条失败不影响其余。 */
+  /** CSV 导入与手机端新增:整批按手动词条认领（可带别名）,单条失败不影响其余。 */
   importManualDictionaryEntries(
     entries: Array<string | { text: string; aliases?: string[] }>,
   ): VoiceInputSettings {
@@ -251,25 +272,6 @@ export class VoiceInputDataStore {
     return this.applyDictionaryMutation((current, clock) =>
       deleteTerms(current, clock, { termKeys: [termKey], nowMs: Date.now(), suppressAutomatic: true }),
     );
-  }
-
-  restoreSuppressedDictionaryTerm(
-    text: string,
-    options?: { addToDictionary?: boolean },
-  ): VoiceInputSettings {
-    const termKey = dictionaryTermKey(text);
-    if (!termKey) return cloneSettings(this.load().settings);
-    return this.applyDictionaryMutation((current, clock) => {
-      const nowMs = Date.now();
-      const restored = unsuppressTerm(current, clock, { termKey, nowMs });
-      if (!options?.addToDictionary) return restored;
-      const added = addManualEntry(restored.state, restored.clock, { text, nowMs });
-      return {
-        state: added.state,
-        clock: added.clock,
-        changed: restored.changed || added.changed,
-      };
-    });
   }
 
   renameDictionaryEntry(entryId: string, nextText: string): VoiceInputSettings {
@@ -904,27 +906,18 @@ export function registerVoiceInputDataStoreIpc(): void {
     }
   });
 
-  ipcMain.handle('voice-input:dictionary:import-entries', (event, entries: unknown): VoiceInputSettings => {
+  ipcMain.handle('voice-input:dictionary:import-entries', (event, texts: unknown): VoiceInputSettings => {
     try {
       assertTrustedAppRendererEvent(event);
-      // renderer 直连时可以绕开导入 UI 的容量裁决,这里必须自己兜底。三重上限
+      // renderer 直连时可以绕开 CSV UI 的容量裁决,这里必须自己兜底。三重上限
       // 缺一不可:只限入参条数的话,对着已经装满的词典再灌 1000 条照样能撑爆
-      // sidecar,而超长单条或超大别名列表也能用少量条目做到同一件事。
-      const list: Array<string | { text: string; aliases?: string[] }> = [];
-      if (Array.isArray(entries)) {
-        for (const item of entries) {
-          if (typeof item === 'string') {
-            list.push(item.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS));
-          } else if (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string') {
-            const candidate = item as { text: string; aliases?: unknown };
-            list.push({
-              text: candidate.text.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS),
-              aliases: sanitizeLearningAliases(candidate.aliases),
-            });
-          }
-          if (list.length >= MAX_VOICE_INPUT_DICTIONARY_ENTRIES) break;
-        }
-      }
+      // sidecar,而超长单条也能用少量条目做到同一件事。
+      const list = Array.isArray(texts)
+        ? texts
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS))
+            .slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES)
+        : [];
       return voiceInputDataStore.importManualDictionaryEntries(list);
     } catch (error) {
       throwVoiceInputDataStoreIpcError(error);
@@ -950,29 +943,6 @@ export function registerVoiceInputDataStoreIpc(): void {
       throwVoiceInputDataStoreIpcError(error);
     }
   });
-
-  ipcMain.handle(
-    'voice-input:dictionary:restore-suppressed',
-    (event, payload: { text?: unknown; addToDictionary?: unknown } | unknown): VoiceInputSettings => {
-      try {
-        assertTrustedAppRendererEvent(event);
-        const rawText = typeof payload === 'string'
-          ? payload
-          : (payload && typeof payload === 'object' && typeof (payload as { text?: unknown }).text === 'string'
-            ? (payload as { text: string }).text
-            : '');
-        const addToDictionary = Boolean(
-          payload && typeof payload === 'object' && (payload as { addToDictionary?: unknown }).addToDictionary === true,
-        );
-        return voiceInputDataStore.restoreSuppressedDictionaryTerm(
-          rawText.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS),
-          { addToDictionary },
-        );
-      } catch (error) {
-        throwVoiceInputDataStoreIpcError(error);
-      }
-    },
-  );
 
   ipcMain.handle(
     'voice-input:dictionary:rename-entry',

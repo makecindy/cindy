@@ -41,13 +41,13 @@ DS-11 按2026-09-15用户复核意见修订，Cindy亮暗逐项对照与未验�
 | [`exceptions/layout.md`](./exceptions/layout.md) | 间距与内容形状例外：写死的间距值、内容和自带形状元素的圆角（原 §5） | 例外登记，规范效力相同 |
 | [`exceptions/motion.md`](./exceptions/motion.md) | 动效例外：认可的动效类别与循环动效（原 §14.4 登记段） | 例外登记，规范效力相同 |
 | [`exceptions/brand-surfaces.md`](./exceptions/brand-surfaces.md) | 品牌界面：品牌图像、字标与吉祥物能出现在哪里（原 §15.7） | 例外登记，规范效力相同 |
-| [`design-governance.md`](./design-governance.md) | 设计系统治理合同：管道与记账（§1.1）、四种真相边界、Token 层级与现行 §10 三档的映射、兼容红线、工具单选、两级证据合同、PR 风险分类、治理接线纪律、待裁决登记、存量门禁处置表、实施路线图、已知边界（§13） | **治理正本**（管流程；视觉规则仍以 `DESIGN.md` 为准） |
+| [`design-governance.md`](./design-governance.md) | 设计系统治理合同：管道与记账（§1.1）、四种真相边界、Token 层级与现行 §10 三档的映射、兼容红线、工具单选、两级证据合同、PR 风险分类、治理接线纪律、待裁决登记、存量门禁处置表、实施路线图、已知边界（§13） | **治理正本**（管流程；视觉规则以 `DESIGN.md` 及其专题文件、例外登记为准，关系见 [design-governance §2](./design-governance.md#2-四种真相与职责边界)） |
 | [`design-inventory.md`](./design-inventory.md) | Cindy Desktop / Mobile 生产可达 UI 台账：GENERATED 登记事实（稳定 ID / 平台 / 标题 / 入口 / 路由覆盖）+ 人工迁移状态；组件、样式来源与 Token / 裸值统计不入库 | **台账正本**（schema 见 [`design-governance.md`](./design-governance.md) §2.1；生成 `pnpm design:inventory`，校验 `pnpm check:design-inventory`，统计报告 `pnpm design:inventory:report`） |
 | [`desktop-bot-list-status.md`](./desktop-bot-list-status.md) | Desktop 伙伴与群列表状态、未读提示、时间保留和收起头像选中态 | 平台补充（由 DESIGN §2 Thinking Orange / Bot Unread Badge 与 §5 伙伴列表指针授权） |
 | [`ios-native-design.md`](./ios-native-design.md) | iOS 导航、原生面板与分组、玻璃材质、任务详情、紧凑搜索及触控验收；附当前迁移审查 | 平台补充（由 DESIGN Mobile 节授权） |
 | [Token README](../../packages/design-tokens/README.md) | Desktop DTCG 生产生成、维护/回退、实际接管与保留项，Mobile 待新方案共同确认 | **Token 合同入口**（构建期接管 Desktop，运行时只读生成子集） |
 | [`token-decision-table.md`](./token-decision-table.md) | 登录链路色值 / 尺寸 → token 决策记录（新增 / 复用 / 豁免的判定理由 + 各 wave 增补台账） | 决策记录（数值以 `packages/design-tokens`（DTCG）与 `cindyDecisionData.ts` 为准，登录链路规则见 `login-flow.md §16.1`） |
-| [`design-decision-log.md`](./design-decision-log.md) | 全局设计决策史台账：被推翻的方案、勘误过程、backlog（已收录原 `DESIGN.md §13` G1–G4 归档与 §15 决策史全量） | 决策台账（只增不改；与 `DESIGN.md` 冲突时以 `DESIGN.md` 为准） |
+| [`design-decision-log.md`](./design-decision-log.md) | 全局设计决策史台账：被推翻的方案、勘误过程、backlog（已收录原 `DESIGN.md §13` G1–G4 归档与 §15 决策史全量） | 决策台账（只增不改；与 `DESIGN.md` 及其专题文件、例外登记冲突时以它们为准，关系见 [design-governance §2](./design-governance.md#2-四种真相与职责边界)） |
 | [`desktop-bot-delegation-status.md`](./desktop-bot-delegation-status.md) | 桌面 Bot 与群委派卡片状态裁决（2026-11-03）：状态色、呼吸动效与范围；2026-11-08 起伙伴旧任务卡只读 | Desktop 裁决记录 |
 | [`README.md`](./README.md) | 本目录使用规则 | 说明 |
 | [`gamepad-silhouette-authoring.md`](./gamepad-silhouette-authoring.md) | 设置页手柄线稿交稿约定：画板网格、长弧画法、外壳/按键分家、热区与按下填充；附 Xbox Series 现稿 | 作者交稿约定 |

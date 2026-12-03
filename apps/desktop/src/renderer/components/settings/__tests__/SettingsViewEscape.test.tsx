@@ -57,6 +57,7 @@ const { Stub, voicePage, slowSection } = vi.hoisted(() => ({
   slowSection: { promise: null as Promise<void> | null, attempts: 0 },
 }));
 vi.mock('../VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: Stub }));
+vi.mock('../VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: Stub }));
 vi.mock('../UserProfileCard', () => ({ UserProfileCard: Stub }));
 vi.mock('../VoiceInputSection', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../VoiceInputSection')>();
