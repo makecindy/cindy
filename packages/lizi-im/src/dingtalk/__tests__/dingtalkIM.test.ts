@@ -407,6 +407,64 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it.each([
+    ["~~~", "- - > - ", "    >   "],
+    ["```", "- - > - ", "    >   "],
+    ["~~~", "- - > 100. > - ", "    >      >   "],
+  ])("preserves a physical recursive quote/list %s fence in %s", async (marker, opener, continuation) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const code = `# Result\n${opener}${marker}\n${continuation}![inside](url)\n${continuation}${marker}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${code}\n![outside](url)`, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`${code}\n!\\[outside](url)`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([
+    ["inline opener", "- - > - ~~~"],
+    ["continuation opener", "- - > - paragraph\n    >     ~~~"],
+  ])("honors recursive list padding for a %s", async (_name, opener) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const code = `# Result\n${opener}\n    >   ![inside](url)\n    >     ~~~`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${code}\n    >   ![outside](url)`, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`${code}\n    >   !\\[outside](url)`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("retains a shallower quoted-list fence after the deeper fence exits", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const code = "# Result\n- - > - > - ~~~\n    >   >   ![deep](url)\n    >   ~~~\n    >   ![inside](url)";
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${code}\n    > ![outside](url)`, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`${code}\n    > !\\[outside](url)`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["HTTPS", "HtTp"])("recognizes case-insensitive %s link schemes", async (scheme) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

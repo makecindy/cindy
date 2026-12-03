@@ -1465,6 +1465,18 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     // after it for block classification. List ancestry is ordered by depth.
     return Math.max(quoteLength, lists[low - 1]?.indent ?? 0);
   };
+  const quotedListBase = (line: string, start: number, depth: number): { base: number; depth: number } => {
+    let base = start;
+    for (;;) {
+      const quote = line.slice(base).match(/^(?: {0,3}>[ \t]?)+/)?.[0];
+      if (!quote) return { base, depth };
+      base += quote.length;
+      depth += quote.replace(/[^>]/g, "").length;
+      // A matched quote can expose another list, then another quote beyond
+      // that list's padding (including wide ordered markers).
+      base = listIndentForLine(base + (line.slice(base).match(/^[ \t]*/)?.[0].length ?? 0), base, depth);
+    }
+  };
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const lineText = expandMarkdownTabs(line[0]);
@@ -1472,47 +1484,47 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     let quoteDepth = quote.replace(/[^>]/g, "").length;
     let content = lineText.slice(quote.length).replace(/\r?\n$/, "");
     const indent = quote.length + (content.match(/^[ \t]*/)?.[0].length ?? 0);
+    const base = listIndentForLine(indent, quote.length, quoteDepth);
+    const physical = quotedListBase(lineText, base, quoteDepth);
+    const contentColumn = physical.base + (lineText.slice(physical.base).match(/^[ \t]*/)?.[0].length ?? 0);
     if (fence) {
-      const base = listIndentForLine(indent, quote.length, quoteDepth);
-      const nestedQuote = lineText.slice(base).match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-      const depth = quoteDepth + nestedQuote.replace(/[^>]/g, "").length;
-      if (depth < fence.quoteDepth || (fence.listIndent > 0 && content.trim() && indent < fence.listIndent)) {
+      if (physical.depth < fence.quoteDepth || (fence.listIndent > 0 && content.trim() && contentColumn < fence.listIndent)) {
         code.push({ start: fence.start, end: line.index, block: true });
         fence = undefined;
         previous = undefined;
         boundaries.add(line.index - 1);
-        while (lists.length && lists[lists.length - 1].indent > indent) lists.pop();
+        while (lists.length && lists[lists.length - 1].indent > contentColumn) lists.pop();
       } else {
         // Fence bodies do not introduce any new list containers.
-        const closer = lineText.slice(base + nestedQuote.length).replace(/\r?\n$/, "")
+        const closer = lineText.slice(physical.base).replace(/\r?\n$/, "")
           .match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
-        if (closer && depth === fence.quoteDepth && closer[1][0] === fence.marker &&
+        if (closer && physical.depth === fence.quoteDepth && closer[1][0] === fence.marker &&
           closer[1].length >= fence.length && !closer[2].trim()) {
           code.push({ start: fence.start, end: line.index + line[0].length, block: true });
           fence = undefined;
           // The next line follows a completed block, not a paragraph.
-          previous = { content: "", quoteDepth: depth, indentedCode: false };
+          previous = { content: "", quoteDepth: physical.depth, indentedCode: false };
         }
         continue;
       }
     }
     if (previous && content.trim() && (!previous.content.trim() ||
       startsBlock(previous.content) || startsBlock(content))) {
-      while (lists.length && lists[lists.length - 1].indent > indent) lists.pop();
+      while (lists.length && lists[lists.length - 1].indent > contentColumn) lists.pop();
     }
     // List continuation indentation is a container, not an indented code
     // block. Keep all nesting levels so a four-space nested heading is seen.
-    let containerIndent = listIndentForLine(indent, quote.length, quoteDepth);
+    let containerIndent = base;
     content = content.slice(containerIndent - quote.length);
     let startsList = false;
     let hasContainers = quote.length > 0;
     for (;;) {
-      const nestedQuote = content.match(/^(?: {0,3}>[ \t]?)+/)?.[0];
-      if (nestedQuote) {
+      const nested = quotedListBase(lineText, containerIndent, quoteDepth);
+      if (nested.depth > quoteDepth) {
         hasContainers = true;
-        containerIndent += nestedQuote.length;
-        quoteDepth += nestedQuote.replace(/[^>]/g, "").length;
-        content = content.slice(nestedQuote.length);
+        content = content.slice(nested.base - containerIndent);
+        containerIndent = nested.base;
+        quoteDepth = nested.depth;
       }
       const item = markdownListPrefix(content);
       if (!item) break;
@@ -1549,14 +1561,10 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       lazyQuote = "> ".repeat(previous.quoteDepth - quoteDepth);
       quoteDepth = previous.quoteDepth;
     }
-    if (previous && quoteDepth !== previous.quoteDepth && !startsList) {
-      if (quoteDepth < previous.quoteDepth) {
-        // Exiting a child quote does not exit its still-matched outer list.
-        while (lists.length && lists[lists.length - 1].quoteDepth > quoteDepth) lists.pop();
-      } else {
-        lists = [];
-      }
-    }
+    if (previous && quoteDepth > previous.quoteDepth && !startsList) lists = [];
+    // Apply this after lazy depth is resolved, including when a fence exit
+    // cleared the previous paragraph. Keep only still-matched quote parents.
+    while (lists.length && lists[lists.length - 1].quoteDepth > quoteDepth) lists.pop();
     const indentedCode = /^ {4}/.test(content) && (!previous || previous.indentedCode ||
       !previous.content.trim() || startsBlock(previous.content) || quoteDepth !== previous.quoteDepth);
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
