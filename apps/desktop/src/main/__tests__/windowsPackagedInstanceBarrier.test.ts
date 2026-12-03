@@ -233,6 +233,11 @@ public static class CindyBarrierWindowFixture {
         });
         stopWaitingForSetup();
         expect(ownerPid).toBe(fixture.pid);
+        // The occupied path must report the native PID without a general JSON
+        // serializer's first-use initialization inside the 15s probe budget.
+        // The absent-window smoke never reaches that dependency. Keep the real
+        // Unicode window, mutex and P/Invoke calls; fail only the serializer.
+        helperFault.scriptPrefix = 'function ConvertTo-Json { throw "serializer unavailable during native probe" }';
         const options = { userDataDir, programName, timeoutMs: 1_000 };
         await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
           `legacy packaged instance ${ownerPid} is using shared userData`,
@@ -247,6 +252,7 @@ public static class CindyBarrierWindowFixture {
           `legacy packaged instance ${ownerPid} is using shared userData`,
         );
       } finally {
+        helperFault.scriptPrefix = '';
         stopWaitingForSetup();
         if (!fixture.stdin.destroyed) fixture.stdin.end('\n');
         await __testing.waitForExit(fixture);

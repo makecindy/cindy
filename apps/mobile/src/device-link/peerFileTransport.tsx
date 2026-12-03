@@ -86,6 +86,43 @@ window.filePeerMessage=async function(m){
 window.ReactNativeWebView.postMessage(JSON.stringify({type:'ready'}));
 </script>`;
 
+const BASE64_ENCODE_SLICE_BYTES = 8192;
+const BASE64_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/**
+ * 分片将二进制块编码为 Base64，避免对 1 MiB 块执行百万次逐字节字符串拼接。
+ * 8 KiB 分片安全避开 Hermes / JSC 的参数栈上限。
+ */
+export function encodePeerAttachmentChunkBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  if (typeof btoa === "function") {
+    const parts: string[] = [];
+    for (let offset = 0; offset < bytes.length; offset += BASE64_ENCODE_SLICE_BYTES) {
+      parts.push(
+        String.fromCharCode(
+          ...bytes.subarray(offset, offset + BASE64_ENCODE_SLICE_BYTES),
+        ),
+      );
+    }
+    return btoa(parts.join(""));
+  }
+  const parts: string[] = [];
+  for (let index = 0; index < bytes.length; index += 3) {
+    const b0 = bytes[index]!;
+    const b1 = index + 1 < bytes.length ? bytes[index + 1]! : 0;
+    const b2 = index + 2 < bytes.length ? bytes[index + 2]! : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    parts.push(
+      BASE64_ALPHABET[(triple >> 18) & 63]! +
+        BASE64_ALPHABET[(triple >> 12) & 63]! +
+        (index + 1 < bytes.length ? BASE64_ALPHABET[(triple >> 6) & 63]! : "=") +
+        (index + 2 < bytes.length ? BASE64_ALPHABET[triple & 63]! : "="),
+    );
+  }
+  return parts.join("");
+}
+
 /** A trusted data-only WebView; user preview documents never receive this bridge. */
 export function PeerFileTransport() {
   const auth = useAuth(),
@@ -939,9 +976,7 @@ export function PeerFileTransport() {
                   const bytes = await handle!.readBytes(length);
                   if (bytes.length !== length)
                     throw new Error("FILE_PEER_CHANGED");
-                  let binary = "";
-                  for (const byte of bytes) binary += String.fromCharCode(byte);
-                  return btoa(binary);
+                  return encodePeerAttachmentChunkBase64(bytes);
                 },
                 async (request, timeoutMs) => {
                   check();

@@ -19,6 +19,7 @@ import { LocaleProvider, useLocale } from '@/hooks/useLocale';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CloudInstanceAccessProvider } from '@/features/cloud-settings/CloudInstanceAccess';
 import { PluginReviewUpdatesProvider } from '@/contexts/PluginReviewUpdatesContext';
+import { TeamPublishProgressProvider } from '@/contexts/TeamPublishProgressContext';
 import { AppShellCoverProvider, useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { LoginHandoffProvider } from '@/contexts/LoginHandoffContext';
 import { EnvCheckProvider, EnvCheckGuard } from '@/contexts/EnvCheckContext';
@@ -29,7 +30,11 @@ import { SplashScreen } from '@/components/splash/SplashScreen';
 import { LoginFirstLaunchLightGateBridge } from '@/components/login/LoginFirstLaunchLightGateBridge';
 import { LoginBrandStage } from '@/components/login/LoginBrandStage';
 import { StartupLogSupport } from '@/components/log-support/StartupLogSupport';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  getSecondaryWindowAssignment,
+  isPrewarmedSecondaryWindowQuery,
+  isSecondaryWindow,
+} from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { schedulePluginCatalogPrewarm } from '@/features/plugin/lib/prewarmPluginCatalog';
 import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
@@ -72,7 +77,9 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  getDraftPermissionPreference,
   applyAppDefaultModelSelection,
+  appDefaultModelRouteForDraft,
   applyPluginEngineDraftRoute,
   subscribeDraft,
   setEffortForModel,
@@ -165,7 +172,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   window.electronAPI.syncDesktopCcPrefs({
     model: cc.model,
     effort: cc.effort,
-    permissionMode: cc.permissionMode,
+    permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     // /ctr 新建会话需要与模型配套的供应商路由；缺省会走隐式路由落到官方网关，
     // 用户供应商专有的模型（如 deepseek-v4-pro）会被网关 400 拒绝。
@@ -175,36 +182,32 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。故
   // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
   // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
-  const selected = draft.lastByVendor[draft.vendor];
   window.electronAPI.syncNewMakerDraft({
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-    selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedRoute: {
-      ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
-      harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-      providerId: selected.providerId ?? null,
-      model: selected.model,
-      effort: selected.effort ?? '',
-      fastMode: (draft.fastModeByModel[selected.model] ?? false),
-    },
+    selectedPluginEngine: draft.pluginEngine && draft.newChatDefaultPermissionMode
+      ? { ...draft.pluginEngine, permissionMode: draft.newChatDefaultPermissionMode }
+      : draft.pluginEngine ?? undefined,
+    selectedModelGroup: draft.modelGroup ?? undefined,
+    permissionMode: getDraftPermissionPreference(draft),
+    selectedRoute: appDefaultModelRouteForDraft(draft),
     lastByVendor: {
       cc: {
         model: draft.lastByVendor.cc.model,
         effort: draft.lastByVendor.cc.effort,
-        permissionMode: draft.lastByVendor.cc.permissionMode,
+        permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.cc.permissionMode,
         providerId: draft.lastByVendor.cc.providerId ?? null,
       },
       codex: {
         model: draft.lastByVendor.codex.model,
         effort: draft.lastByVendor.codex.effort,
-        permissionMode: draft.lastByVendor.codex.permissionMode,
+        permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.codex.permissionMode,
         providerId: draft.lastByVendor.codex.providerId ?? null,
       },
       pi: {
         model: draft.lastByVendor.pi.model,
         effort: draft.lastByVendor.pi.effort,
-        permissionMode: draft.lastByVendor.pi.permissionMode,
+        permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.pi.permissionMode,
         providerId: draft.lastByVendor.pi.providerId ?? null,
       },
     },
@@ -243,7 +246,11 @@ function MakerBootstrap() {
 
   useEffect(() => {
     const stopCatalogRecovery = startLocalCatalogRecovery();
-    makerChatStore.syncActiveTurnsFromMain();
+    // The warm boot gate reads live turns on assignment. Before assignment
+    // the hidden renderer misses terminal events, so keep its store unseeded.
+    if (!isPrewarmedSecondaryWindowQuery() && !getSecondaryWindowAssignment()) {
+      makerChatStore.syncActiveTurnsFromMain();
+    }
     // main 先提交 active catalog + capabilities 再广播；renderer 收到任一目录/鉴权变化后
     // 联合重拉 providers 与两份 capabilities，整组成功且代际最新时才切换。
     const refresh = () => {
@@ -527,6 +534,7 @@ export function App() {
                 <AuthProvider>
                   <HostConnectionNotice />
                   <PluginReviewUpdatesProvider>
+                  <TeamPublishProgressProvider>
                   <AppShellCoverProvider>
                     <WorktreeProvider>
                       <PrRefsProvider>
@@ -572,6 +580,7 @@ export function App() {
                       </PrRefsProvider>
                     </WorktreeProvider>
                   </AppShellCoverProvider>
+                  </TeamPublishProgressProvider>
                   </PluginReviewUpdatesProvider>
                 </AuthProvider>
               </EnvCheckProvider>

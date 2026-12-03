@@ -208,6 +208,11 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
    `AcpAccountError`（消息用 Cindy 稳定码 `[SUBSCRIPTION_ACCOUNT_LIMITED]` / `[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]`，并立即结束这个入口进程，让账号池能换下一个账号），
    运行中的分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`。既有 `-32000` 仍按需要重新登录处理；
    不认识的 `kind` 按普通错误处理；旧 Cindy 忽略 `data`。插件给的 `resetsAt` 是普通任务等重置后自动继续的唯一时间来源，不解析插件错误原文。
+   例外（2026-12-02，Slack 用户反馈）：agy 对没有产品许可的 Google 账号不报 JSON-RPC 错误，而是以 `end_turn` 回一句
+   「⚠ You do not have a valid license of this product. … (#3501)」（Google 的 `SUBSCRIPTION_REQUIRED`，2026-09 起上游反复出现）。
+   回合只含这句锚定警告（以 ⚠ 开头、`(#3501)` 结尾）时，maker-core 改按账号失败结束：reason `acp-auth-required`，消息
+   `The Google account has no valid license for this product.`；账号池照常冷却并改派，电脑和手机按这条消息说明管理员分配许可或个人账号更新后重新登录，
+   仍保留「重新登录」入口。引用这句警告的普通回答不受影响；旧客户端按 `acp-auth-required` 显示通用的重新登录文案。
 5. **拿出的单独供应商**：`providerId` 为 `acp-plugin:<插件实例>:<引擎 id>~<8 位小写字母数字>`。引擎 id 不含 `~`，maker-core
    `acpHarnessKeyFromProviderId` 与新版注册表据此拆出引擎；旧端按引擎键查不到而判为不可用，不会落到其他引擎或账号。
    `maker:list-plugin-engines` 把它列为一项：`key` 为 `<引擎键>~<后缀>`，追加可选 `accountProviderOf`（所属引擎键），沿用引擎的模型与模式，
@@ -490,6 +495,13 @@ ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.ci
 - **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
 - **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。
 
+## 子代理对话
+
+Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
+`subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
+`session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
+同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
 ## 远端插件引擎目录失效推送（`maker:plugin-engines:changed`，2026-11-30）
 
 此前插件执行引擎的新增、模型上报、账号登录完成、改名／停用／隐藏、模型开关或「允许被远程调用」变更仅向本机窗口广播完整列表 `maker:plugin-engines-changed`（含图标与仅本机设置页字段），不向同账号远端控制端推送失效信号，导致另一台电脑、手机、Web 控制端与 Orca Lead 需等待重新打开选择器或重连才感知变化。
@@ -503,3 +515,10 @@ ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.ci
   - 官方与自建中转：沿用既有 `push` 帧与 `sessions` topic，payload 为 `{}`，不改变 envelope、握手或中转路由协议，无需升级或修改 `packages/device-link-relay`。
 
 实现见 `packages/device-link/src/{topics,allowlist}.ts`、`apps/desktop/src/main/maker-ipc/{pluginEnginesIpc,register}.ts`、`apps/desktop/src/main/device-link/{dispatch,broadcastTapCore,orcaCatalogAuthority}.ts`、`apps/desktop/src/renderer/{hooks/usePluginEngines,hooks/useControlledModelLocations,features/device-link/useDeviceLinkRemoteProjects}.ts`、`apps/host/src/{plugins/plugin-engines,device-link}.ts` 与 `apps/mobile/src/{device-link/DeviceLinkContext,session/pluginEngines}.ts`。
+
+## 分享插件引擎的账号失效交接（2026-12-02）
+
+受邀方在直连分享的插件引擎（`agentKind = 'acp'`、`agentDeviceId = share:<id>`）上续接旧原生会话或向活跃会话派发／运行回合时，若分享方已移除、暂停、移至私密子供应商、模型不再提供、登出或耗尽该会话原绑定的账号槽位，但同一公开分享供应商下仍有健康替代账号，分享方执行端在 `startRun` 确认启动未生效（`AgentStartupStoppedError` / `AgentNotAuthenticatedError`）或活跃会话经 `deliverAccountFailure` 收到账号终态／发送前拒绝后只读干跑 `canSwitchHostedPluginEngineAccount`（绝不暴露账号身份、目录或私密子供应商，且不进入内置供应商组中转），沿既有 `state` 帧下发一次性 `providerGroupSwitch` 凭证；受邀方控制端凭该凭证经 `relocateForFreshStart(..., { sharedRelocation: true })` 或 `guestFailover` 持久化上下文交接摘要、清空旧 `sdkSessionId`，并在同一次发送／重试内携带 `groupSwitchToken` 无 `resumeSessionId` 重开全新会话，由执行端按公开分享供应商重选健康账号（同轮次受既有 10 分钟轮次上限约束，回合正常完成后重置）。
+
+- **旧端兼容**：不新增 channel、wire 字段、能力位或中转帧。新控制端仅在直连分享（`share:<id>`）的插件引擎 `open` 载荷携带既有可选 `acceptsGroupSwitch: true`（绝不携带 `groupAssigned`，自有电脑远程插件引擎继续省略两者），旧执行端忽略该字段并按原路径执行；旧控制端不发 `acceptsGroupSwitch: true`，新执行端不下发切换凭证，保持原错误与历史不变。官方与自建中转按既有 `maker:remote-agent:v1` 透传，无需同步修改。
+- **实现与回归**：`apps/desktop/src/main/plugin-engine-accounts/{runtime,agent}.ts`、`apps/desktop/src/main/remote-agent/host/{runHost,service}.ts`、`apps/desktop/src/main/remote-agent/controller/{service,startRemote}.ts`、`apps/desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts`；回归见 `plugin-engine-accounts/__tests__/runtime.test.ts`、`remote-agent/__tests__/roundtrip.test.ts` 与 `maker-ipc/__tests__/sessionAgentSwitchHandler.test.ts`。

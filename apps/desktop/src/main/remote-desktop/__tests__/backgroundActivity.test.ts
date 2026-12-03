@@ -47,7 +47,7 @@ describe('remote desktop state polling', () => {
           {
             remoteDesktop: { state: active, displayId: '1' },
             x11LocalCapture: false,
-            supportsPrivacyScreen: true,
+            supportsNativePrivacyScreen: () => true,
             liveSession,
             privacyRequested: false,
             controllerDirectory: { name: () => 'Mac' },

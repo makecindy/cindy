@@ -6200,6 +6200,56 @@ describe('Scheduler', () => {
     expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
   });
 
+  // 回归(插件多会话并发豁免):exemptRunIds 同时带入多个候选 runId 时,命中本
+  // schedule 的 caller run 豁免且可取回 closureFailure 回执,无关 runId 不干扰,
+  // 兄弟 run 照常 abort。
+  it('delete/pause with exemptRunIds exempts matching caller run and still aborts unexempt sibling runs', async () => {
+    const abortedRunIds: string[] = [];
+    const resolvers = new Map<string, (v: { sessionId: string }) => void>();
+    const receipt = {
+      errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const,
+      firedAt: Date.UTC(2026, 0, 1, 0, 0, 0),
+      laterRunSucceeded: true,
+    };
+    const local = makeHarness({
+      runnerImpl: (_s, ctx) =>
+        new Promise<{ sessionId: string }>((resolve, reject) => {
+          resolvers.set(ctx.runId, resolve);
+          ctx.onTurnActive?.(ctx.runId === local.fireCalls[0]?.ctx.runId ? 'sess-caller' : 'sess-sibling');
+          ctx.signal.addEventListener('abort', () => {
+            abortedRunIds.push(ctx.runId);
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        }),
+    });
+    local.storage.latestClosureFailure = vi.fn(async () => receipt);
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    const tickPromise = local.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 5));
+    const runNowPromise = local.scheduler.runNow(sch.id);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(2);
+    const callerRunId = local.fireCalls[0].ctx.runId;
+    const siblingRunId = local.fireCalls[1].ctx.runId;
+
+    const paused = await local.scheduler.pause(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] });
+    expect(paused.status).toBe('paused');
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
+
+    expect(await local.scheduler.delete(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] })).toEqual(receipt);
+    expect(local.storage.latestClosureFailure).toHaveBeenCalledWith(sch.id, 'sess-caller');
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(await local.storage.get(sch.id)).toBeNull();
+
+    resolvers.get(callerRunId)!({ sessionId: 'sess-caller' });
+    await Promise.allSettled([tickPromise, runNowPromise]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
+    expect(local.storage.runs.get(siblingRunId)?.status).toBe('aborted');
+    expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
+  });
+
   it('delete with an unrelated exemptRunId behaves like plain delete (all aborted)', async () => {
     const local = makeHarness({
       runnerImpl: (_s, ctx) =>
@@ -9731,11 +9781,17 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
     ['prCheck dns', { ...baseHook, prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
     ['generic stderr rate limit', { ...baseHook, stderr: 'API rate limit exceeded' }, true],
+    ['generic stderr truncated JSON', { ...baseHook, stderr: 'main-scan failed (status 1): unexpected end of JSON input' }, true],
+    ['generic stderr EAI_AGAIN', { ...baseHook, stderr: 'getaddrinfo EAI_AGAIN api.github.com' }, true],
+    ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
+    ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
     ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
     ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
     ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
     ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
     ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
+    ['ordinary auth error', { ...baseHook, stderr: 'HTTP 401 Unauthorized' }, false],
   ])('classifies %s as transient=%s', (_label, hook, expected) => {
     expect(isTransientPrecheckHookFailure(hook)).toBe(expected);
   });

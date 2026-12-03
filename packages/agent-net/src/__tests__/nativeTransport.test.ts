@@ -1,3 +1,4 @@
+import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
@@ -5,6 +6,24 @@ import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
 import type { PeerChannel } from '../types.js';
+
+it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
+  const local = generateIdentity('phone');
+  const engine: NativeEnginePort = {
+    command: async <T>(command: Record<string, unknown>) => (command.op === 'identity'
+      ? { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000, features: ['relay-udp-v2'] }
+      : command.op === 'poll' ? { packets: [], connections: [] } : undefined) as T,
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, { admit: () => true, admittedPeers: () => [], onIncoming() {},
+    relay: { deviceId: local.deviceId, udpCredentials: () => null,
+      uplink: { kind: 'agent-net', onDatagram() {}, send() {}, close() {} } },
+    webrtcRole: 'initiator', webrtcRuntime: { create: () => { throw new Error('unexpected WebRTC session'); } } });
+  try {
+    await transport.configureUdpServer('192.0.2.1:3478');
+    expect(transport.webrtcOverlay?.capabilityMessage().rtc ?? []).toEqual([]);
+  } finally { await transport.close(); }
+});
 
 // Unit at the production NativeTransport IO boundary: a poll is still initializing
 // an existing peer when another peer starts dialing. The old snapshot cannot
@@ -859,6 +878,96 @@ it.each([true, false])('reports the relay route, request timeouts and UDP traffi
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
+// P1-1 / unit: reading the topology of a newly direct peer used to send a measurement
+// packet. A UI sample must show the RTT and leave the transport's first standby probe intact.
+it('reads a newly direct route without probing the relay or consuming its route change', () => {
+  const measure = vi.fn();
+  const router = new PathRouter({
+    closed: () => false, path: () => 'direct', directAddress: () => null, activeRttMs: () => 18,
+    relayAddress: () => 'relay', measure, probe: vi.fn(), setPreferRelay: vi.fn(), writeControl: vi.fn(),
+  }, 1000);
+  expect(router.pathMetrics('passive').directRttMs).toBe(18);
+  expect(measure).not.toHaveBeenCalled();
+  router.pathMetrics();
+  expect(measure).toHaveBeenCalledExactlyOnceWith('relay');
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：设备管理通过 AgentNetSocket.peerSnapshot 读取当前路径的 RTT 和信号质量。
+ * - Bug 依据：PR #14689 的 P1 评审发现 WebRTC 接管后，卡片显示的仍是原生中转腿的延迟。
+ * - 现有覆盖缺口：PathRouter 的被动读取测试只覆盖原生 UDP。设备卡片的测试直接注入已计算的 RTT。
+ * - 最小失败输入：一个原生中转腿的 180 ms 样本和同一对端 WebRTC 的 24 ms 样本。
+ * - tier：unit，真实 NativeTransport 和 AgentNetSocket，原生引擎与 WebRTC 测量输入用替身。
+ * - 实测耗时：该文件单独运行 1.51 秒（Vitest）。
+ */
+it('reports the active carrier RTT in the passive native peer snapshot', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native'), remote = generateIdentity('remote');
+  const { root, bootstrap } = createPrivateNetwork('carrier RTT', local);
+  const certificate = issueCertificate(root, {
+    networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+  });
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [{ certificate, name: 'Remote', online: false, remoteControlEnabled: true, capabilities: [] }],
+    delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const measure = vi.fn();
+  let nextStream = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      let result: unknown;
+      if (command.op === 'identity') result = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: null, features: ['path-routing'] };
+      if (command.op === 'poll') result = { packets: [], connections: [{ id: 1, established: true,
+        dead: false, closedByPeer: false, unacked: false, remoteKey: remote.transportKey, path: { link: 1 },
+        events: [], data: [], rttUs: 180_000, sent: 0, received: 0, rotations: 0 }] };
+      if (command.op === 'openStream') result = ++nextStream;
+      if (command.op === 'write') result = Buffer.from(command.data as string, 'base64url').length;
+      if (command.op === 'measure') measure();
+      return result as T;
+    },
+    async destroy() {},
+  };
+  let socket: AgentNetSocket | undefined, transport: NativeTransport | undefined;
+  try {
+    socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: local, connect: async () => uplink },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: { verifyCertificate, async createTransport(options) {
+        transport = await NativeTransport.create(engine, { ...options,
+          webrtcRuntime: { create: () => { throw new Error('Unexpected RTC negotiation'); } },
+        }, undefined, true);
+        return transport;
+      } },
+    });
+    await vi.advanceTimersByTimeAsync(8);
+    const overlay = transport!.webrtcOverlay!;
+    const route = vi.spyOn(overlay, 'webrtcRoute');
+    const rtt = vi.spyOn(overlay, 'rttMs');
+    vi.spyOn(overlay, 'isActive').mockImplementation(() => overlay.webrtcRoute(remote.deviceId) !== null);
+    const snapshot = () => socket!.peerSnapshot(remote.deviceId, 'passive');
+    expect(snapshot()).toMatchObject({ path: 'relay', rttMs: 180, usesSharedRelay: true });
+    route.mockReturnValue('direct');
+    rtt.mockReturnValue(24);
+    expect(snapshot()).toMatchObject({ path: 'direct', directTransport: 'webrtc', rttMs: 24 });
+    route.mockReturnValue('turn');
+    rtt.mockReturnValue(67);
+    expect(snapshot()).toMatchObject({ path: 'relay', peerRelayVia: 'webrtc', rttMs: 67, usesSharedRelay: false });
+    for (const activeRoute of ['direct', 'turn'] as const) {
+      route.mockReturnValue(activeRoute);
+      rtt.mockReturnValue(null);
+      expect(snapshot()?.rttMs).toBeNull();
+    }
+    route.mockReturnValue(null);
+    expect(snapshot()).toMatchObject({ path: 'relay', rttMs: 180, usesSharedRelay: true });
+    expect(measure).not.toHaveBeenCalled();
+  } finally {
+    socket?.close();
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
 /** 测试价值
  * - 生产入口与可观察结果：经中转时 NativeChannel 在控制流上告诉对方自己到中转走 UDP 还是 WebSocket（`{"relayVia":…}`），
  *   变了再说一次；对方说的进 `pathMetrics().peerRelayVia`，远程连接拓扑据此在经中转的线上写对方那一段。
@@ -1098,6 +1207,255 @@ it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged on
       { address: '192.168.1.5', port: 41001 },
     ]);
     expect(portChanges).toEqual([{ port: 41001, reason: 'udp-blackhole' }]);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`NativeTransport.networkChanged()` 与 `applyPoll()` 的 `udpRebind`（换网与黑洞重绑）
+ *   必须清掉旧端口的 NAT-PMP/UPnP 候选，并以新绑定的本地 UDP 端口刷新 `portMapper`；当 `migrate` 处于冷却未重绑时
+ *   仍按当前端口刷新网关映射。
+ * - Bug 依据：2026-12-01 实机日志（Mac Studio `20:35:29` `rebound UDP socket (reason=network-changed)` 后
+ *   `portPreserving=true -> false`、`candidates=public:1 -> public:2` 且手机 4G/5G 无法再直连），根因为
+ *   `networkChanged()` 在 `migrate` 之前用旧端口刷 `portMapper`，而 `udpRebind` 收到新端口后漏清 `portMapped` 且漏刷 `portMapper`。
+ * - 现有覆盖缺口：已有 `udpRebind` 用例未挂载 `createPortMap`，`portMap.test.ts` 的引擎桩未开启 `udp-rebind`。
+ * - 最小失败输入：1 个启用 `udp-rebind` + `createPortMap` 的 `NativeTransport`，初始端口 40000 已完成 NAT-PMP，
+ *   随后触发 `networkChanged()` 重绑至 41001，再经历无 `networkChanged()` 的黑洞重绑至 42002。
+ * - tier：unit，内存引擎桩 + 假计时器；< 50ms。 */
+it('clears stale NAT-PMP mapping and refreshes portMapper with the rebound port on migrate and auto-rebind', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('native-portmap-rebind'), remote = generateIdentity('remote-portmap-rebind');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let nextStream = 0;
+  let udpPort = 40000;
+  let mapped: Array<{ address: string; port: number }> = [{ address: '203.0.113.1', port: 40000 }];
+  let stunObservations: Array<{ address: string; port: number }> = [
+    { address: '203.0.113.1', port: 40000 },
+    { address: '203.0.113.1', port: 40000 },
+  ];
+  let udpRebind: { gen: number; port: number; reason: string } | null = null;
+  let nextMigrateRebound = true;
+  let nextMigratePort = 41001;
+  let pushMapping!: (entry: { address: string; port: number; lifetimeSec: number; protocol: 'nat-pmp' | 'upnp' } | null) => void;
+  const refreshed: number[] = [];
+  const logs: Array<{ level: string; message: string }> = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return { deviceId: local.deviceId, transportKey: local.transportKey, udpPort, features: ['stun', 'path-routing', 'udp-rebind'] } as T;
+      }
+      if (command.op === 'openStream') return (++nextStream) as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'migrate') {
+        if (nextMigrateRebound) {
+          udpPort = nextMigratePort;
+          mapped = [];
+          stunObservations = [];
+          udpRebind = { gen: (udpRebind?.gen ?? 0) + 1, port: udpPort, reason: 'network-changed' };
+        }
+        return { udpPort, rebound: nextMigrateRebound } as T;
+      }
+      if (command.op === 'poll') {
+        return {
+          packets: [],
+          mapped,
+          stunObservations,
+          udpPort,
+          udpRebind,
+          connections: [{
+            id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+            remoteKey: remote.transportKey, path: { link: 1 }, events: [], data: [],
+            rttUs: 20_000, sent: 1, received: 1, rotations: 0,
+          }],
+        } as T;
+      }
+      return true as T;
+    },
+    async destroy() {},
+  };
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      onIncoming: () => undefined,
+      onLog: (level, message) => logs.push({ level, message }),
+      createPortMap: (onMapped) => {
+        pushMapping = onMapped;
+        return {
+          refresh(port) { refreshed.push(port); },
+          current() { return null; },
+          async close() {},
+        };
+      },
+    }, ['192.168.68.59'], true);
+    pushMapping({ address: '203.0.113.1', port: 40000, lifetimeSec: 3600, protocol: 'nat-pmp' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(refreshed).toEqual([40000]);
+    expect(transport.diagnostics()).toEqual({
+      natMapping: 'cone',
+      portPreserving: true,
+      stunResponses: 2,
+      portMapped: 'nat-pmp',
+      localCandidates: 1,
+      publicCandidates: 1,
+    });
+
+    // 1. Explicit networkChanged() rebounds 40000 -> 41001: must NOT renew 40000, must clear stale mapping and refresh 41001.
+    transport.networkChanged();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(refreshed).toEqual([40000, 41001]);
+    expect(transport.candidates()).toEqual([{ address: '192.168.68.59', port: 41001 }]);
+    expect(transport.diagnostics().portMapped).toBeNull();
+
+    // New NAT-PMP + STUN recover on 41001 -> back to single port-preserving public candidate.
+    pushMapping({ address: '203.0.113.1', port: 41001, lifetimeSec: 3600, protocol: 'nat-pmp' });
+    mapped = [{ address: '203.0.113.1', port: 41001 }];
+    stunObservations = [{ address: '203.0.113.1', port: 41001 }, { address: '203.0.113.1', port: 41001 }];
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toEqual([
+      { address: '203.0.113.1', port: 41001 },
+      { address: '192.168.68.59', port: 41001 },
+    ]);
+    expect(transport.diagnostics()).toEqual({
+      natMapping: 'cone',
+      portPreserving: true,
+      stunResponses: 2,
+      portMapped: 'nat-pmp',
+      localCandidates: 1,
+      publicCandidates: 1,
+    });
+
+    // 2. Cooldown networkChanged() without rebind (e.g. Wi-Fi A -> B keeping port 41001): still forces gateway refresh on 41001.
+    nextMigrateRebound = false;
+    transport.networkChanged();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(refreshed).toEqual([40000, 41001, 41001]);
+
+    // 3. Background udp-blackhole rebind (no networkChanged call) 41001 -> 42002: clears old NAT-PMP and refreshes 42002.
+    udpPort = 42002;
+    mapped = [];
+    stunObservations = [];
+    udpRebind = { gen: 2, port: 42002, reason: 'udp-blackhole' };
+    await vi.advanceTimersByTimeAsync(120);
+    expect(refreshed).toEqual([40000, 41001, 41001, 42002]);
+    expect(transport.candidates()).toEqual([{ address: '192.168.68.59', port: 42002 }]);
+    expect(logs.every((l) => !/\d+\.\d+\.\d+\.\d+/.test(l.message))).toBe(true);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`NativeTransport` 结合引擎上报的 `udpPortV6` 与本地网卡地址生成候选列表，
+ *   过滤链路本地/回环 IPv6、限制本地 IPv6 数量防止挤占前 4 个首轮探测槽位、按「公网 IPv4 → 公网 IPv6 → 内网 IPv4 → 内网 IPv6」排序，
+ *   且在 `udpRebind` 携带 `portV6` 时同步更新；同时验证 `PathRouter` 长期停留在中转时经 `onLog` 仅输出脱敏原因与计数（不泄露 IP/端口）。
+ * - 规则依据：2026-12-01 直连增强（IPv6 直连 + 脱敏中转原因诊断 + `log-upload-and-redaction.md` 零 IP/端口泄露）。
+ * - 现有覆盖缺口：此前无测试覆盖 `udpPortV6` 候选配对/上限/排序及 `staying on relay` 脱敏诊断。
+ * - 最小失败输入：含多个全局 IPv6、ULA、fe80 链路本地与 IPv4 的本机地址列表 + 停留在 relay 且探测无回包的通道。
+ * - tier：unit，内存引擎桩 + 假计时器；< 50ms。 */
+it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and emits sanitized stay-on-relay diagnostics', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-v6-diag'), remote = generateIdentity('remote-v6-diag');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let nextStream = 0;
+  let udpPort = 40000;
+  let udpPortV6: number | null = 40006;
+  let udpRebind: { gen: number; port: number; portV6: number | null; reason: string } | null = null;
+  let incomingData: Array<{ stream: number; data: string }> = [];
+  let openedControl = false;
+  const logs: Array<{ level: string; message: string }> = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return {
+          deviceId: local.deviceId, transportKey: local.transportKey, udpPort, udpPortV6,
+          features: ['stun', 'path-routing', 'udp-rebind', 'ipv6-udp'],
+        } as T;
+      }
+      if (command.op === 'openStream') return (++nextStream) as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'poll') {
+        const events = !openedControl ? [{ kind: 'open', stream: 99 }] : [];
+        openedControl = true;
+        const data = incomingData;
+        incomingData = [];
+        return {
+          packets: [],
+          mapped: [{ address: '203.0.113.1', port: 40000 }],
+          udpPort,
+          udpPortV6,
+          udpRebind,
+          connections: [{
+            id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+            remoteKey: remote.transportKey, path: { link: 1 }, events, data,
+            rttUs: 45_000, sent: 1, received: 1, rotations: 0,
+          }],
+        } as T;
+      }
+      return true as T;
+    },
+    async destroy() {},
+  };
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: '10e28030-5ffb-4cd2-8262-3b225e93ecaa' }],
+      relayIdOf: () => '10e28030-5ffb-4cd2-8262-3b225e93ecaa',
+      onIncoming: () => undefined,
+      onLog: (level, message) => logs.push({ level, message }),
+    }, [
+      '192.168.68.59',
+      'fe80::1',
+      '::1',
+      '2400:cb00:2048:1::1',
+      '2400:cb00:2048:1::2',
+      '2400:cb00:2048:1::3',
+      'fd7a:115c:a1e0::1',
+      'fd7a:115c:a1e0::2',
+    ], true);
+    await vi.advanceTimersByTimeAsync(100);
+    // Ordering: public IPv4 -> up to 2 global IPv6 -> private IPv4 -> 1 private ULA IPv6; fe80/::1 excluded.
+    expect(transport.candidates()).toEqual([
+      { address: '203.0.113.1', port: 40000 },
+      { address: '2400:cb00:2048:1::1', port: 40006 },
+      { address: '2400:cb00:2048:1::2', port: 40006 },
+      { address: '192.168.68.59', port: 40000 },
+      { address: 'fd7a:115c:a1e0::1', port: 40006 },
+    ]);
+
+    // Peer announces no candidates -> after 2 reprobe rounds (~20s) emits sanitized `no-peer-candidates` once.
+    await vi.advanceTimersByTimeAsync(21_000);
+    const noCandLogs = logs.filter((l) => l.message.includes('staying on relay'));
+    expect(noCandLogs).toHaveLength(1);
+    expect(noCandLogs[0].message).toContain('peer 10e28030 staying on relay');
+    expect(noCandLogs[0].message).toContain('reason=no-peer-candidates');
+    expect(noCandLogs[0].message).toContain('peerCandidates=public:0,local:0');
+
+    // Peer announces 1 public + 1 local candidate whose probes go unanswered -> emits `probes-unanswered` once, no raw IPs.
+    const controlLine = Buffer.concat([
+      Buffer.from([0x43]),
+      Buffer.from(`${JSON.stringify({ candidates: [{ address: '198.51.100.9', port: 50000 }, { address: '10.0.0.2', port: 50000 }] })}\n`),
+    ]).toString('base64url');
+    incomingData = [{ stream: 99, data: controlLine }];
+    await vi.advanceTimersByTimeAsync(21_000);
+    const unanswered = logs.filter((l) => l.message.includes('reason=probes-unanswered'));
+    expect(unanswered).toHaveLength(1);
+    expect(unanswered[0].message).toContain('peerCandidates=public:1,local:1');
+    expect(logs.every((l) => !/\d+\.\d+\.\d+\.\d+/.test(l.message) && !/2400:|fd7a:/.test(l.message))).toBe(true);
+
+    // udpRebind updates both v4 and v6 ports.
+    udpPort = 41001;
+    udpPortV6 = 41006;
+    udpRebind = { gen: 1, port: 41001, portV6: 41006, reason: 'network-changed' };
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toContainEqual({ address: '2400:cb00:2048:1::1', port: 41006 });
+    expect(transport.candidates()).toContainEqual({ address: '192.168.68.59', port: 41001 });
   } finally {
     await transport?.close();
     vi.useRealTimers();

@@ -7,6 +7,7 @@ import { pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermission
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
+import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-protocol';
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-protocol';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 import { activeGhostHarnesses, parseGhostHarnesses, type GhostHarnessDecl } from '@cindy/plugin-protocol';
@@ -415,7 +416,7 @@ export const GHOST_NODE_STDIO_B64_MAX_CHARS = 2 * 1024 * 1024;
 
 /** worker → 主机:代启/喂 stdin/收 stdin/杀进程。 */
 export type GhostNodeChildToHostMessage =
-  | (GhostPipeHostToolRequest & { reqId: string })
+  | (Omit<GhostPipeHostToolRequest, 'callId'> & { reqId: string; rpcId?: string })
   | { type: 'network-request'; reqId: string; request: Record<string, unknown> }
   | { type: 'authenticated-fetch'; reqId: string; rpcId: string; authorization: string; request: Record<string, unknown> }
   | { type: 'plugin-authorize'; reqId: string; rpcId: string; request: PluginAuthorizationRequest }
@@ -451,10 +452,16 @@ export function parseGhostNodeChildToHostMessage(raw: unknown): GhostNodeChildTo
     return { type: m.type, reqId: m.reqId, request: m.request as Record<string, unknown> };
   }
   if (m.type === 'host-tool-request') {
-    if (Object.keys(m).sort().join(',') !== 'args,reqId,server,tool,type' || !isChildId(m.reqId) ||
+    const keys = Object.keys(m).sort().join(',');
+    const hasRpcId = keys === 'args,reqId,rpcId,server,tool,type';
+    if ((!hasRpcId && keys !== 'args,reqId,server,tool,type') || !isChildId(m.reqId) ||
+      (hasRpcId && (typeof m.rpcId !== 'string' || !/^\d{1,16}$/.test(m.rpcId))) ||
       typeof m.server !== 'string' || typeof m.tool !== 'string' || !m.args || typeof m.args !== 'object' || Array.isArray(m.args)) return null;
     try { JSON.stringify(m.args); } catch { return null; }
-    return { type: m.type, reqId: m.reqId, server: m.server, tool: m.tool, args: m.args as Record<string, unknown> };
+    return {
+      type: m.type, reqId: m.reqId, server: m.server, tool: m.tool, args: m.args as Record<string, unknown>,
+      ...(hasRpcId ? { rpcId: m.rpcId as string } : {}),
+    };
   }
   if (m.type === 'authenticated-fetch') {
     if (!isChildId(m.reqId) || typeof m.rpcId !== 'string' || !/^\d{1,16}$/.test(m.rpcId)) return null;
@@ -802,7 +809,22 @@ export type GhostMessageHook = (typeof GHOST_MESSAGE_HOOKS)[number];
  * 新增节点 = 在本目录加一项 + 在 Host 对应流程按任务配置调用 screenControlPoint。
  */
 export const GHOST_CONTROL_POINT_FAILURE_ACTIONS = ['allow', 'skip', 'block'] as const;
-export type GhostControlPointFailureAction = (typeof GHOST_CONTROL_POINT_FAILURE_ACTIONS)[number];
+/**
+ * 只对纯优化类节点开放的第四档：插件超时或报错时按原始结果放行，而不是把已经跑完的
+ * 工具判为失败。它不是通用档位，`failureActions` 需逐点声明。
+ */
+export const GHOST_OPTIMIZING_FAILURE_ACTIONS = ['allow', 'skip-optimization', 'block'] as const;
+
+/**
+ * 出错处理档位的全集。新增一档只改这里（并入常量与联合类型），
+ * 分档开放仍由每个节点的 `failureActions` 决定——避免"值加了、类型没加"的分叉。
+ */
+export const GHOST_FAILURE_ACTIONS = [
+  ...GHOST_CONTROL_POINT_FAILURE_ACTIONS,
+  ...GHOST_OPTIMIZING_FAILURE_ACTIONS,
+] as const;
+export type GhostControlPointFailureAction = (typeof GHOST_FAILURE_ACTIONS)[number];
+export type GhostOptimizingFailureAction = (typeof GHOST_OPTIMIZING_FAILURE_ACTIONS)[number];
 
 export type GhostControlPointAction = 'allow' | 'skip' | 'block' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
 
@@ -866,7 +888,7 @@ export const GHOST_CONTROL_POINTS = {
   },
   'will-model-request': {
     actions: ['allow', 'route', 'transform', 'skip', 'block'],
-    failureActions: ['allow', 'skip', 'block'],
+    failureActions: ['allow', 'skip', 'block', 'skip-optimization'],
     defaultOnFailure: 'block',
     timeoutMs: 1_000,
     permissionKey: 'subscribe:hooks:model-request',
@@ -893,7 +915,14 @@ export const GHOST_CONTROL_POINTS = {
     labelKey: 'subscribeToolCall', detailKey: 'subscribeToolCallDetail',
   },
   'did-tool-result': {
-    actions: ['allow', 'block', 'tool'], failureActions: ['allow', 'block'],
+    actions: ['allow', 'block', 'tool'],
+    /**
+     * `skip-optimization`:这个节点只是纯优化(改写/补充工具结果),插件超时或报错时直接用
+     * 原始结果放行——工具本身已经跑完了,没有理由因为它改写不了而把已得的结果判失败。
+     * 默认仍是 `block`(插件自报的拒绝照旧生效)。只在本节点开放,其它控制点失错仍按
+     * 原三档处理。
+     */
+    failureActions: GHOST_OPTIMIZING_FAILURE_ACTIONS,
     defaultOnFailure: 'block', timeoutMs: 1_000, permissionKey: 'subscribe:hooks:tool-result',
     labelKey: 'subscribeToolResult', detailKey: 'subscribeToolResultDetail',
   },
@@ -945,7 +974,12 @@ export type GhostSubscribeHook = GhostMessageHook | GhostControlPointId;
 export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
+  /** 纯优化插件默认生效:安装确认通过后对本机所有任务生效,任务里显式选择时以任务为准。 */
+  defaultOn?: true;
 }
+
+/** 可以配合 `subscribe.defaultOn` 的节点:只改写请求或工具结果,失败时不影响任务继续。 */
+export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
 
 /* ── network 槽详单(docs/dev-rules/plugin-security-and-authoring.md)──────────────────────────────────
  * 意识自带服务:作者声明域名白名单 + 凭证需求,装入时钉死、确认框逐项展示。
@@ -1894,6 +1928,7 @@ export interface GhostManifest {
   mailReader?: import('@cindy/maker-shared/mail-message').MailReaderDeclaration;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
   tools?: GhostToolDecl[];
+  agentSettings?: GhostAgentSetting[];
   /** `@` 面板入口由已安装插件的 command 提供；不支持资源搜索字段。 */
   /**
    * Cindy 代办能力及范围。v2 清单里的旧字段名 model 在兼容校验层收入本字段。
@@ -2107,6 +2142,11 @@ export interface InstalledGhost {
    * knew the field never starts silently after an upgrade.
    */
   approvedHarnesses?: string[];
+  /**
+   * 安装或更新确认里同意过 `subscribe.defaultOn`(对本机所有任务生效)。旧 receipt 缺字段 = 未同意，
+   * 升级后不会静默生效。
+   */
+  approvedRuntimeDefaultOn?: boolean;
   /** File extensions granted by the host install or update confirmation. */
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -2459,6 +2499,39 @@ export function approvedGhostHarnesses(
   return declaredGhostHarnesses(ghost.manifest).filter((harness) => approved.has(harness.id));
 }
 
+/**
+ * 可作为默认生效的纯优化插件:已启用、整包安装批准有效、清单声明 `subscribe.defaultOn`，
+ * 且 receipt 明确同意过(旧 receipt 缺字段 = 未同意)。
+ */
+export function ghostRuntimeDefaultOn(
+  ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedRuntimeDefaultOn'>,
+): boolean {
+  return ghost.enabled && ghost.approval.state === 'approved' &&
+    ghost.manifest.subscribe?.defaultOn === true && ghost.approvedRuntimeDefaultOn === true;
+}
+
+export function isGhostRuntimeDefaultOnHook(hook: string): boolean {
+  return (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook);
+}
+
+/** 默认生效的插件及其中的优化节点,供派发在任务没有选择时回落;`pluginId` 与任务设置里的一致(身份函数由调用方传入,本模块不能引用 pluginIdentity)。 */
+export interface GhostRuntimeDefaultTarget {
+  pluginId: string;
+  points: string[];
+}
+
+export function runtimePluginDefaultTargets(
+  ghosts: readonly InstalledGhost[],
+  identity: (ghost: InstalledGhost) => string,
+): GhostRuntimeDefaultTarget[] {
+  return ghosts.filter(ghostRuntimeDefaultOn).map((ghost) => ({
+    pluginId: identity(ghost),
+    // 每个节点各自过启用与安装批准:声明了默认生效、但该节点没被批准的,不回落进去。
+    points: (ghost.manifest.subscribe?.hooks ?? []).filter((hook) =>
+      isGhostRuntimeDefaultOnHook(hook) && ghostControlPointActive(ghost, hook as GhostControlPointId)),
+  })).filter((target) => target.points.length > 0);
+}
+
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const items: GhostPermissionItem[] = [];
   items.push(...ghostHostUiPermissionItems(manifest));
@@ -2655,6 +2728,8 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   // labelArgs 取清单原值(不随界面语言变化,它进入权限指纹);ids 不展示,只让引擎集合
   // 本身(而不只是名称)参与指纹——批准事实按 id 记录,换 id 必须重新确认。
   const harnesses = declaredGhostHarnesses(manifest);
+  if (manifest.subscribe?.defaultOn) items.push({ key: 'runtime-default-on', kind: 'subscribe',
+    labelKey: 'runtimeDefaultOn', detailKey: 'runtimeDefaultOnDetail' });
   if (harnesses.length > 0) {
     items.unshift({
       key: 'harnesses',
@@ -3238,8 +3313,14 @@ function withoutUnapprovedControlPoints(installed: InstalledGhost): GhostManifes
   return { ...subscribe, hooks: hooks.length ? hooks : undefined };
 }
 
-/**
- * 声明了但用户从没确认过的执行引擎不算旧权限:Host 认识 `harnesses` 之前就写下的声明,
+/** 声明了 `subscribe.defaultOn` 但用户从没确认过,不算旧权限:下一次更新按新增权限复核。 */
+function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], installed: InstalledGhost): GhostManifest['subscribe'] {
+  if (!subscribe?.defaultOn || installed.approvedRuntimeDefaultOn === true) return subscribe;
+  const rest: GhostManifest['subscribe'] = { hooks: subscribe.hooks, topics: subscribe.topics };
+  return rest.hooks || rest.topics ? rest : undefined;
+}
+
+/** 声明了但用户从没确认过的执行引擎不算旧权限:Host 认识 `harnesses` 之前就写下的声明,
  * 下一次更新按新增权限复核,确认后才写入 `approvedHarnesses`。
  */
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
@@ -3277,7 +3358,7 @@ export function diffInstalledGhostPermissionItems(
         models: declaredGhostCindyModelActions(installed.manifest).filter(action => installed.approvedCindyModelActions?.includes(action)),
       } : undefined,
       // 仅旧控制节点沿用分项批准；任务运行时节点以已安装 manifest 为比较基线。
-      subscribe: withoutUnapprovedControlPoints(installed),
+      subscribe: withoutUnapprovedDefaultOn(withoutUnapprovedControlPoints(installed), installed),
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
@@ -6033,7 +6114,7 @@ function validateGhostManifestInput(
       return { ok: false, reason: '声明了 subscribe 订阅详单但 slots 未包含 "subscribe"' };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -6055,6 +6136,19 @@ function validateGhostManifestInput(
       }
       if (field === 'topics') subscribe.topics = list as GhostSubscribeTopic[];
       else subscribe.hooks = list as GhostSubscribeHook[];
+    }
+    if (subRaw.defaultOn !== undefined) {
+      const validDefaultOn = subRaw.defaultOn === true && !!subscribe.hooks?.length &&
+        subscribe.hooks.every((hook) => (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook));
+      if (validDefaultOn) {
+        subscribe.defaultOn = true;
+      } else if (!preserveHistoricalTasks && !preserveHistoricalParameterSize) {
+        // 新包严格拒装；已安装快照与历史记录只关闭默认生效能力，插件本身照旧可用。
+        return {
+          ok: false,
+          reason: 'subscribe.defaultOn 只能是 true，且 hooks 只能声明优化节点(will-model-request、did-tool-result)',
+        };
+      }
     }
     if (Object.keys(subscribe).length === 0) {
       return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
@@ -7259,6 +7353,9 @@ function validateGhostManifestInput(
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
       ...(tools !== undefined ? { tools } : {}),
+      ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
+        ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }
+        : {}),
       ...(raw.mail === true ? { mail: true as const } : {}),
       ...(mailReader ? { mailReader: { ...(raw.mailReader as Record<string, unknown>), ...mailReader } } : {}),
       ...(card !== undefined || prepared.v3BaseCard || slots.includes('card')
@@ -7509,6 +7606,8 @@ export interface GhostPipeHostToolRequest {
   server: string;
   tool: string;
   args: Record<string, unknown>;
+  /** 可选：发起该宿主请求的在途 tool-call 配对号（仅经宿主派发器核验，不授予 session 身份）。 */
+  callId?: string;
 }
 
 export type GhostPipeHostRequest =
@@ -9639,12 +9738,15 @@ export interface GhostRuntimePointData {
   route: GhostModelRoute;
   text?: string;
   attachmentCount?: number;
-  /** Pi selects the native model before serialization, then processes its payload. */
+  /** Pi selects the native model before serialization; Pi/Claude/Codex all expose `payload`. */
   phase?: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Present when oversized string fields in `request` were replaced by `__cindy_retained__:<token>` placeholders. */
+  retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
-export const GHOST_MODEL_REQUEST_MAX_CHARS = 1_048_576;
+/** Upper frame ceiling for `will-model-request` (`phase: 'payload'`); compaction still triggers above 1 MiB. */
+export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
 
 export interface GhostMemorySearchPointData {
   sessionId: string;
@@ -9674,7 +9776,7 @@ export interface GhostPickerModel {
 export type GhostControlPointResult =
   | { action: 'allow' }
   | {
-      action: 'skip' | 'block';
+      action: 'skip' | 'block' | 'skip-optimization';
       ghostId: string;
       ghostName: string;
       reason: string;

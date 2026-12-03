@@ -15,8 +15,8 @@ import {
   expandMergedSources,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
-  modelGroupEffortChain,
   modelGroupWeight,
+  resolveModelGroupCandidateEffort,
   type ModelGroupAppliedException,
   type ModelGroupCandidate,
   type ModelGroupResolveRequest,
@@ -53,6 +53,17 @@ export interface ModelGroupLocalAccountFact {
   payAsYouGo?: boolean;
 }
 
+export interface LocalPluginEngineProbeResult {
+  available: boolean;
+  pending?: boolean;
+  wait?: () => Promise<boolean>;
+}
+
+export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  scopedTo?: string | null;
+  models?: readonly string[];
+}
+
 export interface ModelGroupResolverDeps {
   billingUnavailable?(providerId: string): boolean;
   config(): ModelGroupsConfig;
@@ -78,7 +89,7 @@ export interface ModelGroupResolverDeps {
    * 各订阅来源当前的额度窗口，键是 modelGroupQuotaKey：本机的按供应商连接 ID，别的电脑上的再加那台的设备 id。
    * 本机连接的额度不会拿去给别的电脑上同 ID 的连接用。
    */
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>>;
   /**
    * 本机近 14 天用量画像（纯内存读，绝不上传）：
    * 正式选路时同步 0ms 返回；仅 dryRun（「试一下」）冷启动时允许短等预热。
@@ -92,7 +103,18 @@ export interface ModelGroupResolverDeps {
    * 本机多账号订阅池里单个账号此刻的事实（由拆平后的扁平候选使用）：
    * 是否可用（已登录、未暂停、支持此模型）以及给用户看的账号显示名。
    */
-  localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind): ModelGroupLocalAccountFact | null;
+  localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null;
+  /**
+   * Local plugin engine candidate availability (unflattened pool or specific flattened `accountId`),
+   * probing cold/expired account status on demand without letting slow lower-priority candidates stall
+   * an already-selectable higher-priority source.
+   */
+  localPluginEngineAvailable?(
+    providerId: string,
+    model: string,
+    accountId?: string,
+    options?: { mode?: 'cached' | 'budget' | 'wait' },
+  ): boolean | LocalPluginEngineProbeResult | Promise<boolean | LocalPluginEngineProbeResult>;
   /** Unqualified local sources use their own connection's current health. */
   localCandidateAvailable?(view: ProviderView, agent: AgentKind): boolean;
   /**
@@ -320,7 +342,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     dryRun = false,
     passiveQuota = false,
     continuingSourceKey?: string,
-  ): Promise<ModelGroupCandidateFacts[]> {
+  ) {
     const agents = deps.agents();
     // 推理强度逐个来源定(modelGroupEffortChain)：任务自己选的 → 来源的 → 路由的；供应商路由展开出来的路由最后看用户在
     // 模型行上选的。取选中模型支持的第一档，都不支持时不带。Fast 只有展开路由用用户选的。
@@ -353,6 +375,37 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const localPluginEngines = route.candidates.some((c) => c.agentKind === 'acp' && !c.agentDeviceId)
       ? (deps.pluginEngines?.() ?? [])
       : [];
+    const normalizePluginProbe = (
+      res: boolean | LocalPluginEngineProbeResult,
+    ): { available: boolean; pending: boolean; wait?: () => Promise<boolean> } => (
+      typeof res === 'boolean'
+        ? { available: res, pending: false }
+        : { available: res.available, pending: res.pending === true, ...(res.wait ? { wait: res.wait } : {}) }
+    );
+    const localPluginPoolCache = new Map<string, Promise<{ available: boolean; pending: boolean; wait?: () => Promise<boolean> }>>();
+    const checkLocalPluginEngine = (
+      providerId: string,
+      model: string,
+      accountId: string | undefined,
+      mode: 'cached' | 'budget' | 'wait',
+    ): Promise<{ available: boolean; pending: boolean; wait?: () => Promise<boolean> }> => {
+      if (!deps.localPluginEngineAvailable) {
+        const available = accountId ? (!deps.localAccount || deps.localAccount(providerId, accountId, model, 'acp')?.available === true) : true;
+        return Promise.resolve({ available, pending: false });
+      }
+      const cacheKey = `${providerId}\u0000${model}\u0000${accountId ?? ''}\u0000${mode}`;
+      const cached = localPluginPoolCache.get(cacheKey);
+      if (cached !== undefined) return cached;
+      const next = Promise.resolve(deps.localPluginEngineAvailable(providerId, model, accountId, { mode })).then(normalizePluginProbe);
+      localPluginPoolCache.set(cacheKey, next);
+      return next;
+    };
+    interface PendingLocalAcpEntry {
+      candidate: ModelGroupCandidate;
+      optimisticEffort: ReturnType<typeof resolveModelGroupCandidateEffort>;
+      buildFact: (available: boolean) => ModelGroupCandidateFacts;
+    }
+    const pendingLocalAcp = new Map<number, PendingLocalAcpEntry>();
     const locations = remote ? await remote.locations : null;
     const heldProviders = new Set<string>();
     if (context?.scheduled && !sshHostId && deps.billingUnavailable) {
@@ -362,7 +415,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     }
     // SSH 目录里的连接不代表本机同 ID 的来源，不能用本机任务给它算负载。
     const runningSourceCounts = usesStrategy(route, 'expiring') && !sshHostId ? deps.runningSourceCounts?.() : undefined;
-    return Promise.all(route.candidates.map(async (candidate) => {
+    const facts = await Promise.all(route.candidates.map(async (candidate, index) => {
       const { agentDeviceId } = candidate;
       const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
@@ -379,9 +432,17 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const engine = key && engineList ? engineList.find((item) => item.key === key) : undefined;
         const modelEntry = engine?.models.find((item) => item.id === candidate.model);
         const modelName = modelEntry?.displayName ?? candidate.model;
-        const sourceName = engine?.name ?? candidate.providerId;
-        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId))
-          ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+        const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
+          ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
+          : null;
+        const baseSourceName = engine?.name ?? candidate.providerId;
+        const sourceName = accountFact?.label && accountFact.label !== baseSourceName
+          ? `${baseSourceName} · ${accountFact.label}`
+          : baseSourceName;
+        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
+          ?.filter((window) => window.models !== undefined
+            ? window.models.includes(candidate.model)
+            : !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
           .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
         const locationAllowed = !agentDeviceId
           || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
@@ -396,23 +457,46 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
-        const effort = available
-          ? modelGroupEffortChain(route, candidate, context)
-            .find((value) => isPluginEngineEffort(value) && !!modelEntry?.efforts?.includes(value))
-          : undefined;
+        const baseEligible = !candidate.off && remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = detail?.imageInput === true;
-        return {
-          available,
-          ...(effort ? { effort } : {}),
-          modelName,
-          sourceName,
-          windows: windows && windows.length > 0 ? windows : null,
-          ...(needsPrice ? { price: null } : {}),
-          ...(running > 0 ? { running } : {}),
-          acceptsImage,
+        const buildFact = (available: boolean): ModelGroupCandidateFacts => {
+          const refreshedAccountFact = !agentDeviceId && candidate.accountId && deps.localAccount
+            ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
+            : accountFact;
+          const effectiveAccountFact = refreshedAccountFact ?? accountFact;
+          const finalSourceName = effectiveAccountFact?.label && effectiveAccountFact.label !== baseSourceName
+            ? `${baseSourceName} · ${effectiveAccountFact.label}`
+            : sourceName;
+          const sourceRunning = candidate.accountId
+            ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
+            : running;
+          const effort = available
+            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
+            : undefined;
+          return {
+            available,
+            ...(effort ? { effort } : {}),
+            modelName,
+            sourceName: finalSourceName,
+            windows: windows && windows.length > 0 ? windows : null,
+            ...(needsPrice ? { price: null } : {}),
+            ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
+            acceptsImage,
+          };
         };
+        if (!baseEligible) return buildFact(false);
+        if (agentDeviceId) return buildFact(!candidate.accountId);
+        const initialProbe = await checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, 'cached');
+        if (initialProbe.pending) {
+          pendingLocalAcp.set(index, {
+            candidate,
+            optimisticEffort: resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context),
+            buildFact,
+          });
+        }
+        return buildFact(initialProbe.available);
       }
       const agent = builtinAgentOf(candidate.agentKind);
       const remoteViews = agentDeviceId ? (await remote?.views.get(agentDeviceId)) ?? null : null;
@@ -473,9 +557,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       return {
         available,
         ...(() => {
+          const supportedEfforts = available
+            ? (model?.efforts ?? []).filter((value) =>
+                isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents),
+              )
+            : [];
           const effort = available
-            ? modelGroupEffortChain(route, candidate, context)
-              .find((value) => isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents))
+            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;
           return effort ? { effort } : {};
         })(),
@@ -497,6 +585,108 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         providerType: view?.subscriptionPool ?? view?.id ?? null,
       };
     }));
+
+    const settlePending = async (
+      pickOpts: Parameters<typeof pickModelGroupCandidate>[2],
+      options: {
+        skipBudgetWhenCurrentWins: boolean;
+        allowWaitBeyondBudget: boolean;
+        allowWaitOnHigherPriority: boolean;
+        continuingIdx?: number;
+      },
+    ): Promise<ModelGroupCandidateFacts[]> => {
+      if (pendingLocalAcp.size === 0) return facts;
+      const remaining = new Set<number>(pendingLocalAcp.keys());
+      const budgetWaits = new Map<number, () => Promise<boolean>>();
+      const optimisticFacts = (): ModelGroupCandidateFacts[] => facts.map((fact, idx) => {
+        if (!remaining.has(idx)) return fact;
+        const entry = pendingLocalAcp.get(idx);
+        return {
+          ...fact,
+          available: true,
+          ...(entry?.optimisticEffort ? { effort: entry.optimisticEffort } : {}),
+        };
+      });
+      const continuingIdx = options.continuingIdx ?? -1;
+      // Zero-RPC shortcut is strictly limited to `resolve()` on pure `order` routes (never `weighted`,
+      // `roundRobin`, `expiring`, `cheapest`, mixed sub-route strategies, or `candidateFacts` preflight
+      // where turn-routing replacement tiers prefer same-device candidates).
+      const pureOrderStrategy = route.strategy === 'order'
+        && !route.candidates.some((c) => !c.off && c.via && c.via.strategy !== 'order');
+      if (
+        options.skipBudgetWhenCurrentWins
+        && pureOrderStrategy
+        && (continuingIdx < 0 || !remaining.has(continuingIdx))
+      ) {
+        const actual = pickModelGroupCandidate(route, facts, pickOpts);
+        const optimisticPick = pickModelGroupCandidate(route, optimisticFacts(), pickOpts);
+        if (actual.index !== null && optimisticPick.index === actual.index) {
+          return facts;
+        }
+      }
+
+      await Promise.all([...remaining].map(async (idx) => {
+        const entry = pendingLocalAcp.get(idx)!;
+        const res = await checkLocalPluginEngine(
+          entry.candidate.providerId,
+          entry.candidate.model,
+          entry.candidate.accountId,
+          'budget',
+        );
+        facts[idx] = entry.buildFact(res.available);
+        if (!res.pending || res.available) {
+          remaining.delete(idx);
+        } else if (res.wait) {
+          budgetWaits.set(idx, res.wait);
+        }
+      }));
+
+      if (!options.allowWaitBeyondBudget || remaining.size === 0) return facts;
+
+      while (remaining.size > 0) {
+        let targets: number[];
+        if (continuingIdx >= 0 && remaining.has(continuingIdx)) {
+          targets = [continuingIdx];
+        } else {
+          const actual = pickModelGroupCandidate(route, facts, pickOpts);
+          const optimistic = pickModelGroupCandidate(route, optimisticFacts(), pickOpts);
+          const higherPriorityPending =
+            options.allowWaitOnHigherPriority
+            && optimistic.index !== null
+            && remaining.has(optimistic.index)
+            && (pureOrderStrategy || (actual.image === 'fallback' && optimistic.image === 'applied'));
+          if (actual.index === null && optimistic.index !== null) {
+            targets = [...remaining];
+          } else if (higherPriorityPending && optimistic.index !== null) {
+            targets = [optimistic.index];
+          } else {
+            break;
+          }
+        }
+        const settled = await Promise.race(
+          targets.map(async (idx) => {
+            const entry = pendingLocalAcp.get(idx)!;
+            const sharedWait = budgetWaits.get(idx);
+            const available = sharedWait
+              ? await sharedWait()
+              : (await checkLocalPluginEngine(
+                  entry.candidate.providerId,
+                  entry.candidate.model,
+                  entry.candidate.accountId,
+                  'wait',
+                )).available;
+            return { idx, available };
+          }),
+        );
+        const entry = pendingLocalAcp.get(settled.idx)!;
+        facts[settled.idx] = entry.buildFact(settled.available);
+        remaining.delete(settled.idx);
+        budgetWaits.delete(settled.idx);
+      }
+      return facts;
+    };
+
+    return { facts, settlePending };
   }
 
   async function resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult> {
@@ -522,7 +712,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const views = request.remoteInvocableOnly ? allViews.filter(view =>
       deps.remoteInvocable ? deps.remoteInvocable(view.id) : view.remoteInvocationEnabled === true,
     ) : allViews;
-    const [facts, usageProfile] = await Promise.all([
+    const [inspected, usageProfile] = await Promise.all([
       inspect(
         route,
         views,
@@ -540,11 +730,20 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const key = `${scope}\u0000${route.id}`;
     const last = lastPicked.get(key);
     const signature = route.strategy === 'weighted' ? weightSignature(target.route) : undefined;
-    const picked = pickModelGroupCandidate(route, facts, {
-      now, lastPickedKey: last?.sourceKey, lastPickedRowKey: last?.rowKey, needsImage,
+    const pickOpts = {
+      now,
+      lastPickedKey: last?.sourceKey,
+      lastPickedRowKey: last?.rowKey,
+      needsImage,
       weightCounters: signature === undefined ? undefined : countersFor(key, signature),
       usageProfile,
+    };
+    const facts = await inspected.settlePending(pickOpts, {
+      skipBudgetWhenCurrentWins: true,
+      allowWaitBeyondBudget: request.dryRun !== true && request.passiveQuota !== true,
+      allowWaitOnHigherPriority: true,
     });
+    const picked = pickModelGroupCandidate(route, facts, pickOpts);
     const exceptions: ModelGroupAppliedException[] = [
       ...via,
       ...(picked.image ? [{ type: picked.image === 'applied' ? 'image' as const : 'imageFallback' as const }] : []),
@@ -581,7 +780,30 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, false, options?.continuingSourceKey);
+    const inspected = await inspect(
+      route,
+      await deps.views(),
+      context,
+      options?.cachedQuota === true,
+      options?.remoteInvocableOnly === true,
+      options?.sshHostId,
+      false,
+      false,
+      options?.continuingSourceKey,
+    );
+    const needsImage = context?.hasImages === true && !!route.exceptions?.some((item) => item.when.type === 'image');
+    const continuingIdx = options?.continuingSourceKey
+      ? route.candidates.findIndex((candidate) => modelGroupCandidateKey(candidate) === options.continuingSourceKey)
+      : -1;
+    return inspected.settlePending(
+      { now: deps.now(), needsImage },
+      {
+        skipBudgetWhenCurrentWins: false,
+        allowWaitBeyondBudget: true,
+        allowWaitOnHigherPriority: false,
+        continuingIdx,
+      },
+    );
   }
 
   function dispose(): void {

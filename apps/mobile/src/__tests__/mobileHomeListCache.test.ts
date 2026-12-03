@@ -392,6 +392,28 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(false);
   });
 
+  // Unit, #14359: clearing storage while a row removal holds an old snapshot must win.
+  it('keeps storage empty when a clear overlaps removal of a missing session', async () => {
+    const { removeMissingHomeSession, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    await cacheHomeListSnapshot(USER_ID, [makeSession('missing', 'a'), makeSession('private', 'a')]);
+    let resume!: () => void;
+    const reading = new Promise<void>(started => {
+      vi.mocked(storage.getItem).mockImplementationOnce(key => new Promise(resolve => {
+        const snapshot = store.get(key) ?? null;
+        resume = () => resolve(snapshot);
+        started();
+      }));
+    });
+    const removal = removeMissingHomeSession(USER_ID, 'a', 'missing', () => true);
+    await reading;
+    const clear = clearCachedHomeListSnapshot();
+    await Promise.resolve();
+    resume();
+    await Promise.all([removal, clear]);
+    expect(store.size).toBe(0);
+  });
+
   it('scopes the cache per user: another account never reads a previous account snapshot', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 

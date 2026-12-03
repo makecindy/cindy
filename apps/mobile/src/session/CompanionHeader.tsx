@@ -46,7 +46,12 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   const router = useRouter();
   // A cloud companion is one teammate wherever it runs: name its main computer and offer to change it.
   const cloud = useCloudCompanionHome(true);
-  const homed = cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId);
+  const isCloudCompanion = Boolean(
+    cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id),
+  );
+  const homed = Boolean(
+    cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId),
+  );
   const [homeSheet, setHomeSheet] = useState(false);
   const [profile, setProfile] = useState(false);
   const [glance, setGlance] = useState(false);
@@ -86,6 +91,7 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
       onSwitchHome={() => setHomeSheet(true)} />
     <CompanionProfileSheet initialPage={initialPage} visible={profile} onClose={() => setProfile(false)} onClosed={() => { const action = pending.current; pending.current = null; action?.(); }}
       resource={resource} collectionId={resource.ref.collectionId} deviceId={deviceId} deviceName={deviceName} online={online}
+      isCloudCompanion={isCloudCompanion}
       beginDeletion={beginDeletion} onDeleted={() => navigation.returnHome()}
       onOpenSearch={() => afterProfile(onSearch)}
       {...(homed && online ? { onOpenHome: () => afterProfile(() => setHomeSheet(true)) } : {})} />

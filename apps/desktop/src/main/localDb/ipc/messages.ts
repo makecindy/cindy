@@ -5,6 +5,7 @@ import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleTo
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry } from '../messageMutations.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
+import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
 import { writeMessageRow } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 /**
@@ -1301,6 +1302,12 @@ export async function updateMessageContent(
   const row: MessageRow | undefined = updated
     ? (await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
   if (row && (!finalSnapshot || isCurrent())) {
+    // A completed Claude run no longer polls locally. Wake its open detail once
+    // the child's existing message has actually been updated on disk.
+    if (row.rewindAt === null && (row.agentKind === 'cc' || row.agentKind === null)
+      && typeof parseAgentMetaRecord(row.agentMeta)?.parentUuid === 'string') {
+      broadcastSubagentRunsInvalidated(sessionId, ownerScope);
+    }
     // 挂账钩子同样覆盖"先摘要 create、后全文 update"的 tool_result 顺序
     // (review P2:vendor 事件顺序一变,首现于 update 的 blob URL 若不在这里
     // 挂账就永久零引用);幂等,create 时已挂的 hasRef 跳过。

@@ -1,9 +1,11 @@
-import { assembleSystemPromptSections, TASK_SYSTEM_PROMPT, type EngineKind, type Maker } from '@cindy/maker-core';
+import { assembleSystemPromptSections, resolveAgentCredentialMode, TASK_SYSTEM_PROMPT, type EngineKind, type Maker } from '@cindy/maker-core';
 import { parseRuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { RuntimePluginControlError, type createRuntimePluginControl } from '../cindy-brain/runtimeControl.js';
 import { resolveGhostUserHookModel, withGhostUserHookModel } from '../cindy-brain/subscriptionGateway.js';
 import type { createRuntimePluginHost } from '../cindy-brain/runtimePluginHostCore.js';
-import { readRuntimePluginSettings, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { isAnthropicWireModel } from '../maker-host/claude-gateway-config.js';
+import { hasClaudeNativeLogin as defaultHasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
+import { readRuntimePluginSettings, readTaskRuntimePluginSettings, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -65,6 +67,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
 
 export function createPrepareTaskRuntimePluginTurn({
   maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, applyRoute, log,
+  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin,
 }: {
   maker: Pick<Maker, 'getSession'>;
   runtimePluginControl: ReturnType<typeof createRuntimePluginControl>;
@@ -72,10 +75,32 @@ export function createPrepareTaskRuntimePluginTurn({
   isPluginModelRouteAvailableNow: PluginHost['isPluginModelRouteAvailableNow'];
   applyRoute: Parameters<typeof createTaskRuntimePlugins>[0]['applyRoute'];
   log: Pick<MakerSendTransactionDeps['log'], 'info'>;
+  readClaudeApiKey?(): string | null;
+  hasClaudeNativeLogin?(): boolean;
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
-    requestSupported: sessionId => !maker.getSession(sessionId)?.remoteHostId,
+    requestSupported: async (sessionId, selected) => {
+      if (maker.getSession(sessionId)?.remoteHostId) return false;
+      if (selected.agentKind !== 'cc') return true;
+      // Local Claude Code sessions without an explicit providerId (coerced to 'xd' in readRoute)
+      // fall back to native CLI OAuth (direct Anthropic, bypassing the loopback proxy) when no
+      // gateway key is configured and a native Claude login serves the model.
+      const profiles = await readSessionRuntimeProfiles(sessionId);
+      const active = profiles?.pendingMutation?.profile ?? profiles?.effective;
+      if (active && !active.providerId) {
+        const implicitMode = resolveAgentCredentialMode({
+          agentKind: 'claude-code',
+          providerId: null,
+          model: active.model,
+        });
+        if (!implicitMode && !readClaudeApiKey?.() && hasClaudeNativeLogin()
+          && (!active.model || isAnthropicWireModel(active.model))) {
+          return false;
+        }
+      }
+      return true;
+    },
     readRoute: async sessionId => {
       const profiles = await readSessionRuntimeProfiles(sessionId);
       if (!profiles) throw new Error('Task runtime unavailable');
@@ -121,7 +146,7 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
       throwIpcError('NOT_FOUND', 'Task not found');
     }
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
-    if (value === undefined) return readRuntimePluginSettings(sessionId) ?? {};
+    if (value === undefined) return readTaskRuntimePluginSettings(sessionId) ?? {};
     await assertReviewSettingsUnlocked(sessionId);
     const settings = parseRuntimePluginSettings(value);
     if (!settings) throwIpcError('INVALID_PARAMS', 'Invalid runtime plugin settings');
@@ -131,8 +156,8 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
     await writeRuntimePluginSettings(sessionId, settings);
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
-    broadcastSessionPatched(sessionId, { runtimePluginsSelected: !!readRuntimePluginSettings(sessionId) });
-    return readRuntimePluginSettings(sessionId) ?? {};
+    broadcastSessionPatched(sessionId, { runtimePluginsSelected: !!readTaskRuntimePluginSettings(sessionId) });
+    return readTaskRuntimePluginSettings(sessionId) ?? {};
   };
 }
 

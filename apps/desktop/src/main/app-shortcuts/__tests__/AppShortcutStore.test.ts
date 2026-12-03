@@ -286,4 +286,34 @@ describe('AppShortcutStore', () => {
       expect.objectContaining({ code: 'KeyB', ctrl: true, meta: false }),
     );
   });
+
+  it('exports and merges portable shortcuts while keeping local overrides and dropping invalid or conflicting combos', async () => {
+    const onChanged = vi.fn();
+    const source = new AppShortcutStore({ getFilePath: () => path.join(dir, 'source.json'), platform: 'darwin' });
+    const target = new AppShortcutStore({ getFilePath: () => path.join(dir, 'target.json'), platform: 'darwin', onChanged });
+    expect(source.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
+    expect(source.setOverride('open-terminal', combo('KeyU', { meta: true }))).toBeNull();
+    expect(target.setOverride('toggle-sidebar', combo('KeyK', { meta: true, shift: true }))).toBeNull();
+    onChanged.mockClear();
+
+    const exported = source.portableSettings().readCustomized();
+    expect(exported).toEqual({
+      'toggle-sidebar': combo('KeyJ', { meta: true }),
+      'open-terminal': combo('KeyU', { meta: true }),
+    });
+
+    const written = await target.portableSettings().applyPatch(() => ({
+      ...exported,
+      // Conflicts with target's existing toggle-sidebar binding (Cmd+Shift+K)
+      'save-file': combo('KeyK', { meta: true, shift: true }),
+      // Invalid key
+      'unknown-shortcut': combo('KeyP', { meta: true }),
+    }));
+    expect(written).toBe(true);
+    expect(target.getOverrides()).toEqual({
+      'toggle-sidebar': combo('KeyK', { meta: true, shift: true }),
+      'open-terminal': combo('KeyU', { meta: true }),
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
 });

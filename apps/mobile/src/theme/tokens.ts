@@ -138,6 +138,13 @@ export interface ThemeColors {
   ctaText: string;
   /** 就绪 / 在线状态点(品牌 teal,语义不变) */
   statusReady: string;
+  statusConnecting: string;
+  statusOffline: string;
+  statusUnavailable: string;
+  toolRunning: string;
+  toolDone: string;
+  taskDone: string;
+  toolError: string;
   /**
    * 录音中状态指示红(#D91F37,与 statusError 同值、对齐桌面;区分「停止录音」与中性色的
    * 「停止任务」)。红色系分工:状态指示(点/波形)用 statusError / statusRecording;
@@ -482,6 +489,13 @@ export const lightColors: ThemeColors = {
   cta: '#0F0F0F',
   ctaText: '#FFFFFF',
   statusReady: '#19D2C1',
+  statusConnecting: '#4D4D4A',
+  statusOffline: '#CCCCC8',
+  statusUnavailable: '#858581',
+  toolRunning: '#686864',
+  toolDone: '#686864',
+  taskDone: '#0F0F0F',
+  toolError: '#0F0F0F',
   statusRecording: '#D91F37',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
@@ -583,6 +597,13 @@ export const darkColors: ThemeColors = {
   cta: '#EDEDED',
   ctaText: '#121212',
   statusReady: '#19D2C1',
+  statusConnecting: '#BDBDBD',
+  statusOffline: '#383838',
+  statusUnavailable: '#8A8A8A',
+  toolRunning: '#999999',
+  toolDone: '#999999',
+  taskDone: '#EDEDED',
+  toolError: '#EDEDED',
   statusRecording: '#D91F37',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
@@ -618,6 +639,43 @@ export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
 };
+
+const accessibleStatusInks = {
+  light: { positive: '#00689E', attention: '#865300', error: '#973966', awaiting: '#00685D' },
+  dark: { positive: '#56B4E9', attention: '#F0AD49', error: '#EC91BF', awaiting: '#8BD6CA' },
+} as const;
+
+function accessiblePalette(mode: ThemeMode): ThemeColors {
+  const { positive, attention, error, awaiting } = accessibleStatusInks[mode];
+  return {
+    ...palettes[mode],
+    statusReady: positive,
+    statusDone: positive,
+    statusAccent: attention,
+    warningFg: attention,
+    statusAwaiting: awaiting,
+    statusError: error,
+    statusRecording: error,
+    statusConnecting: attention,
+    statusOffline: error,
+    statusUnavailable: error,
+    toolRunning: attention,
+    toolDone: positive,
+    taskDone: positive,
+    toolError: error,
+  };
+}
+
+const accessiblePalettes = { light: accessiblePalette('light'), dark: accessiblePalette('dark') };
+
+export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean): ThemeColors {
+  return (colorBlindFriendly ? accessiblePalettes : palettes)[mode];
+}
+
+export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1.25 } as const;
+export type ReadingScale = keyof typeof READING_SCALE_VALUES;
+export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
+export const DEFAULT_READING_SCALE: ReadingScale = 'md';
 
 // —— 以下为主题无关(light / dark 一致)的不变量阶梯 ——
 

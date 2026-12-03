@@ -1,5 +1,6 @@
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
+import { getDeviceId } from '../authManager.js';
 import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
 import { createOfficialDeviceLinkApiFetch } from './deviceLinkApi.js';
 
@@ -11,6 +12,7 @@ export interface AutomationHostChoice {
   selected: boolean;
   isPrimary: boolean;
   deviceName: string | null;
+  deviceId?: string | null;
 }
 
 /** Bind all hops, including a 401 refresh and lease release, to the original signed-in account. */
@@ -35,7 +37,8 @@ export function pluginAutomationAccount(key: string, current: () => boolean = ()
     }
   }
   return {
-    read: () => request<AutomationHostChoice>(endpoint + '?key=' + encodeURIComponent(key)),
+    deviceId: getDeviceId(),
+    read: (signal?: AbortSignal) => request<AutomationHostChoice>(endpoint + '?key=' + encodeURIComponent(key), { signal }),
     select: (revision: number, useThisDevice: boolean) => request<AutomationHostChoice>(endpoint, {
       method: 'PUT', body: { key, revision, useThisDevice },
     }),

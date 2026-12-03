@@ -5,6 +5,7 @@
  * 最小失败输入：悬停 A/B，完成 A，再恢复 A；unit，替代行内容与外部 store。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', async (original) => ({
@@ -16,7 +17,8 @@ import { remoteProjectsStore, useRemoteUnreadScheduleRows } from '@/features/dev
 const following = vi.hoisted(() => new Set<Session>());
 const mockNavigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }) }));
+const owner = vi.hoisted(() => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => owner }));
 vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
 vi.mock('@/features/cc-agent/GithubAccountCard', () => ({ GithubAccountCard: () => null }));
@@ -34,8 +36,19 @@ vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { 
 const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
-import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
-import { useSessionSnooze } from '../SessionSnoozeAction';
+import {
+  markNextSessionDoneSilenced,
+  resetSilencedSessionDoneStoreForTests,
+  scheduleClearSilencedRun,
+} from '@/lib/silencedSessionDoneStore';
+import {
+  INBOX_DISPOSITION_TTL_MS,
+  markInboxDisposition,
+  resetInboxClearCelebrationForTest,
+  settleInboxDisposition,
+} from '../inboxClearCelebration';
+import { sessionRowKey } from '../sessionRowKey';
+import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
@@ -43,11 +56,59 @@ import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarG
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
 beforeEach(() => following.clear());
+// #14665 (unit): the strip-only test cannot observe the asynchronous gap on Inbox re-entry.
+it('retains the dismissed worktree group until a successful snapshot changes it or the owner changes', async () => {
+  const paused = ['one', 'two'].map((id) => ({
+    id, generation: '1', name: id, path: id, state: 'paused' as const, failures: 1, reason: 'storage' as const,
+  }));
+  let rows = paused;
+  const list = vi.fn(async () => rows);
+  const off = vi.fn();
+  const subscribe = vi.fn(() => off);
+  vi.stubGlobal('electronAPI', { worktreeRecycle: { list }, onWorktreeChanged: subscribe });
+  try {
+    const hook = renderHook(({ enabled }) => useEnvironmentHealthAlerts({ enabled, localSessions: [] }), {
+      initialProps: { enabled: true },
+    });
+    const alerts = () => hook.result.current.alerts;
+    const dismiss = () => act(() => hook.result.current.onDismiss(alerts()[0].fingerprint));
+    const refresh = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(alerts()).toHaveLength(1));
+    dismiss();
+    hook.rerender({ enabled: false });
+    expect(off).toHaveBeenCalledOnce();
+    await refresh();
+    expect(list).toHaveBeenCalledTimes(1);
+    let resolveList!: (value: typeof paused) => void;
+    list.mockImplementationOnce(() => new Promise((resolve) => { resolveList = resolve; }));
+    hook.rerender({ enabled: true });
+    expect(alerts()).toHaveLength(0);
+    await act(async () => resolveList([...paused].reverse()));
+    expect(alerts()).toHaveLength(0);
+    rows = [];
+    await refresh();
+    rows = paused;
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    dismiss();
+    rows = paused.map((row) => ({ ...row, generation: '2' }));
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    dismiss();
+    owner.dataOwnerGeneration++;
+    await act(async () => hook.rerender({ enabled: true }));
+    expect(alerts()).toHaveLength(1);
+  } finally {
+    owner.dataOwnerGeneration = 1;
+    vi.unstubAllGlobals();
+  }
+});
 afterEach(() => {
   cleanup();
   clearRemoteSessionActivity();
   remoteProjectsStore.clear();
   resetInboxClearCelebrationForTest();
+  resetSilencedSessionDoneStoreForTests();
 });
 
 function publishScheduleIndex(deviceId: string, index: ReadonlyMap<string, AutomationScheduleSessionInfo>) {
@@ -545,6 +606,26 @@ describe('clearing Pending', () => {
     expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
   });
 
+  // DESIGN.md §4, Greptile #4748354109: Enter on the focused close button only
+  // dismisses the picker. Existing snooze tests call the action directly (unit).
+  it('dismisses the keyboard snooze picker without writing a reminder', async () => {
+    const user = userEvent.setup();
+    const snooze = vi.fn(async () => {});
+    const onDismiss = vi.fn();
+    render(<SessionSnoozePickerDialog
+      session={task('a')}
+      action={{ snooze, saving: false }}
+      onCustom={vi.fn()}
+      onDismiss={onDismiss}
+    />);
+    const close = screen.getByRole('button', { name: 'common.dismiss' });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(close);
+    await user.keyboard('{Enter}');
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(snooze).not.toHaveBeenCalled();
+  });
+
   it('celebrates a snooze that empties Pending, but not a device switch', async () => {
     const a = task('a');
     const props = base([a]);
@@ -576,32 +657,134 @@ describe('clearing Pending', () => {
     expect(screen.queryByTestId('confetti')).toBeNull();
   });
 
-  it('stays quiet when a background move removed an earlier Pending task', async () => {
+  it('celebrates when an earlier Pending task moved in the background before the last task is completed', async () => {
     const a = task('a');
     const b = task('b');
     const props = base([a, b], async () => 'handled' as const);
     const view = render(<TaskInbox {...props} />);
     const backgroundContext = { ...props.priorityContext, runningSessionIds: new Set(['a']) };
     view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} />);
+    fireEvent.pointerDown(document.body, { clientX: 90, clientY: 180 });
     fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
     await act(async () => {});
     view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} sessions={[a, { ...b, status: 'archived' }]} />);
-    expect(screen.queryByTestId('confetti')).toBeNull();
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('90,180');
   });
 
-  it('celebrates after both Pending tasks are explicitly handled', async () => {
+  it('stays quiet when a background departure happens in the same clearing transition', async () => {
     const a = task('a');
     const b = task('b');
     const props = base([a, b], async () => 'handled' as const);
     const view = render(<TaskInbox {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
-    await act(async () => {});
-    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, b]} />);
-    expect(screen.queryByTestId('confetti')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
     await act(async () => {});
-    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, { ...b, status: 'archived' }]} />);
-    expect(screen.queryByTestId('confetti')).not.toBeNull();
+    view.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ ...props.priorityContext, runningSessionIds: new Set(['a']) }}
+        sessions={[a, { ...b, status: 'archived' }]}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates after both Pending tasks are explicitly handled more than 30s apart', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+      const a = task('a');
+      const b = task('b');
+      const props = base([a, b], async () => 'handled' as const);
+      const view = render(<TaskInbox {...props} />);
+      fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+      await act(async () => {});
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, b]} />);
+      expect(screen.queryByTestId('confetti')).toBeNull();
+
+      vi.advanceTimersByTime(INBOX_DISPOSITION_TTL_MS + 10_000);
+      fireEvent.pointerDown(document.body, { clientX: 75, clientY: 145 });
+      fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
+      await act(async () => {});
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, { ...b, status: 'archived' }]} />);
+      expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('75,145');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('celebrates external shortcut/header completions and stays quiet on hide-scope changes or active search', async () => {
+    const a = task('a');
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} celebrationScope="owner:local:hide=true" />);
+    // External keyboard completion (e.g. Cmd+E or SessionContentHeader) marks & settles directly.
+    fireEvent.keyDown(document.body, { key: 'e', metaKey: true });
+    const rowKey = sessionRowKey(a);
+    const attempt = markInboxDisposition(rowKey);
+    await act(async () => {
+      settleInboxDisposition(rowKey, attempt, true);
+    });
+    view.rerender(<TaskInbox {...props} celebrationScope="owner:local:hide=true" sessions={[{ ...a, status: 'archived' }]} />);
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
+
+    // Toggling a hide option (changing celebrationScope) that empties Pending must stay quiet.
+    cleanup();
+    const hidden = render(<TaskInbox {...base([task('h')])} celebrationScope="owner:local:hide=false" />);
+    hidden.rerender(<TaskInbox {...base([])} celebrationScope="owner:local:hide=true" />);
+    expect(hidden.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
+    expect(screen.queryByTestId('confetti')).toBeNull();
+
+    // Clearing while sidebar search overlay covers the inbox must stay quiet.
+    cleanup();
+    const searching = render(<TaskInbox {...base([a])} searchActive />);
+    const searchAttempt = markInboxDisposition(rowKey);
+    await act(async () => {
+      settleInboxDisposition(rowKey, searchAttempt, true);
+    });
+    searching.rerender(<TaskInbox {...base([{ ...a, status: 'archived' }])} searchActive />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates from the pinned Send button origin when a keyboard or mouse reply empties Pending', async () => {
+    const a = task('a');
+    const rowKey = sessionRowKey(a);
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} />);
+
+    // User submits with Enter: window keydown clears lastInputOrigin, but pinned sendOrigin survives.
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    const attempt = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    // Optimistic running moves the task from Pending -> Working before IPC resolves.
+    view.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
+
+    // Even if user moves pointer or presses another key before sendMessage resolves, origin stays on Send button.
+    fireEvent.pointerDown(document.body, { clientX: 50, clientY: 60 });
+    await act(async () => {
+      settleInboxDisposition(rowKey, attempt, true);
+    });
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('812,694');
+    view.unmount();
+
+    // Failed reply does not celebrate when the task later leaves in the background.
+    const failedView = render(<TaskInbox {...props} />);
+    const failed = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    await act(async () => {
+      settleInboxDisposition(rowKey, failed, false);
+    });
+    failedView.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
   });
 });
 
@@ -717,4 +900,101 @@ it('dismisses the automation alert box after clicking View and skips restarts, o
   } finally {
     (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
   }
+});
+
+it('keeps an in-flight local silenced per-round task out of Pending across start and quiet-archive settlement', () => {
+  const localQuiet = { id: 's-quiet', title: 'Silent Check', status: 'active' } as Session;
+  const remoteSameId = { id: 's-quiet', title: 'Remote Task', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const baseProps = {
+    attachedSessionIds: new Set<string>(),
+    notifications: new Set<string>(),
+    onSessionClick: () => {},
+    onAction: () => {},
+    onRename: () => {},
+    onTogglePin: () => {},
+    onScheduleAction: () => {},
+  };
+  const idsIn = (section: Element) => Array.from(
+    section.querySelectorAll('[data-testid="row"]'),
+    (row) => `${row.getAttribute('data-device') ?? 'local'}:${row.textContent}`,
+  );
+
+  // 1. Startup window: silenced run is bound before isRunning turns true.
+  act(() => markNextSessionDoneSilenced('run-quiet', localQuiet.id));
+  const view = render(
+    <TaskInbox
+      {...baseProps}
+      sessions={[localQuiet, remoteSameId]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  const [pending, working, , archived] = view.container.querySelectorAll('section');
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
+  // Remote task sharing the same id is unaffected by local silencedSessionDoneStore.
+  expect(idsIn(pending)).toEqual(['studio:s-quiet']);
+
+  // 2. Running, then done settles before status: 'archived' arrives: local task stays in Working (never flashes Pending).
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[localQuiet]}
+      priorityContext={{ runningSessionIds: new Set([localQuiet.id]), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set([localQuiet.id])}
+    />,
+  );
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
+  expect(idsIn(pending)).toEqual([]);
+
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[localQuiet]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
+  expect(idsIn(pending)).toEqual([]);
+
+  // 3. Quiet archive commits directly to Handled; terminal linger releases without any Pending flash or confetti.
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[{ ...localQuiet, status: 'archived' }]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  act(() => scheduleClearSilencedRun('run-quiet', 2000));
+  expect(idsIn(pending)).toEqual([]);
+  expect(idsIn(working)).toEqual([]);
+  expect(idsIn(archived)).toEqual(['local:s-quiet']);
+  expect(screen.queryByTestId('confetti')).toBeNull();
+
+  // 4. Waiting / attention still moves into Pending immediately even while a silenced run is in flight;
+  // and a silenced run kept active moves to Pending once terminal linger starts.
+  const keptQuiet = { id: 's-kept', title: 'Kept Quiet', status: 'active' } as Session;
+  act(() => markNextSessionDoneSilenced('run-kept', keptQuiet.id));
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[keptQuiet]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set([keptQuiet.id]) }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  expect(idsIn(pending)).toEqual(['local:s-kept']);
+
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[keptQuiet]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  expect(idsIn(working)).toEqual(['local:s-kept']);
+  act(() => scheduleClearSilencedRun('run-kept', 2000));
+  expect(idsIn(pending)).toEqual(['local:s-kept']);
 });

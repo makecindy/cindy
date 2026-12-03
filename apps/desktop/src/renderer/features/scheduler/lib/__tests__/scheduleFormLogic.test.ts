@@ -1397,4 +1397,25 @@ describe('plugin engine selection', () => {
     expect(scheduleEngineFormFields({ ...input, id: 's', status: 'active', createdAt: 1, updatedAt: 1,
       notify: { desktop: true, feishu: false } } as Schedule).pluginEngine).toBeNull();
   });
+
+  // 测试价值：验证桌面端编辑启用了 sessions.dispatch 的脚本自动化时保留其 modelGroup，
+  // 避免隐藏的模型区把经 MCP 配好的智能路由静默清空；依据 model-groups.md §6.3；
+  // 生产入口 buildScheduleInput；最小失败输入为 executionMode='script' + sessions.dispatch + modelGroup；tier: unit。
+  it('preserves modelGroup when editing script automations with sessions.dispatch capability', () => {
+    const withDispatch = buildScheduleInput(makeForm({
+      executionMode: 'script',
+      scriptCommand: 'python3 watch.py',
+      scriptCapabilities: ['github.read', 'sessions.dispatch'],
+      modelGroup: 'group-worker',
+    }));
+    expect(withDispatch.modelGroup).toBe('group-worker');
+
+    const withoutDispatch = buildScheduleInput(makeForm({
+      executionMode: 'script',
+      scriptCommand: 'python3 poll.py',
+      scriptCapabilities: ['github.read'],
+      modelGroup: 'group-worker',
+    }));
+    expect(withoutDispatch.modelGroup).toBeUndefined();
+  });
 });

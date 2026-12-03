@@ -22,21 +22,42 @@ export default {
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
     'offline-favorites-readable': { about: 'The field picker (settings width rule) retains keyboard access below unavailable remote favorites', data: { count: 200, offlineFavorites: true, readable: true } },
     'offline-favorites-removal': { about: 'Removing a focused favorite leaves focus at the visible list', data: { count: 200, offlineFavorites: true, removeFavorite: true } },
+    'compaction-switch': { about: 'A model selection waiting for compaction closes the picker and shows progress', data: { compactionSwitch: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
+    if (ui.data.compactionSwitch) {
+      const list = page.getByRole('listbox');
+      const progress = ui.role === 'before' ? null
+        : page.getByText(await ui.t('newChat.chatInput.agentSwitch.waitingForCompaction'));
+      await trigger.click();
+      await list.getByRole('option', { name: /Claude Model 0 Coding/ }).click();
+      if (progress) {
+        await list.waitFor({ state: 'hidden' });
+        await progress.waitFor();
+      } else {
+        await list.getByRole('option', { name: /Claude Model 0 Coding/ }).and(page.locator('[aria-disabled="true"]')).waitFor();
+      }
+      await ui.capture('switch-waiting');
+      await page.getByRole('button', { name: 'Finish compaction' }).click();
+      await list.waitFor({ state: 'hidden' });
+      await trigger.getByText('Claude Model 0 Coding').waitFor();
+      await progress?.waitFor({ state: 'hidden' });
+      return;
+    }
     // Browser regression for #11684: native Tab cannot enter the virtual list
     // when the first viewport contains only disabled options and the next selectable row is offscreen.
     if (ui.data.offlineFavorites) {
       const list = page.getByRole('listbox');
+      const scroller = page.locator('[data-model-list-scroll]');
       await trigger.click();
       const search = page.getByPlaceholder(await ui.t('newChat.modelSelector.search.placeholderAll'));
       await page.waitForFunction(label => document.activeElement?.getAttribute('aria-label') === label,
         await search.getAttribute('aria-label'));
       await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
-      const before = await list.evaluate(el => {
+      const before = await scroller.evaluate(el => {
         const viewport = el.getBoundingClientRect();
         const rows = [...el.querySelectorAll('[data-unified-anchor]')];
         const visible = rows.filter(row => {
@@ -47,15 +68,14 @@ export default {
       });
       assert.ok(before.visibleCount > 0 && before.allUnavailable,
         `Expected a viewport of unavailable favorites: ${JSON.stringify(before)}`);
-      const lastRail = page.locator('button[data-rail-item]').last();
-      await lastRail.focus();
+      await search.focus();
       await page.keyboard.press('Tab');
       const activeModel = () => page.evaluate(() => document.activeElement?.getAttribute('data-unified-anchor'));
       const first = await activeModel();
       if (ui.data.removeFavorite) {
         assert.ok(first?.startsWith('fav::'), 'Tab did not focus the available favorite');
         const favorite = list.locator(`[data-unified-anchor="${first}"]`);
-        await list.evaluate(el => { el.scrollTop = 0; });
+        await scroller.evaluate(el => { el.scrollTop = 0; });
         await list.locator('[data-unified-anchor^="fav::"][aria-disabled="true"]').first().waitFor();
         // Invoke the real remove action without moving focus away, as when another window removes the same item.
         await favorite.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.removeFavorite'), exact: true }).evaluate(button => button.click());
@@ -66,7 +86,7 @@ export default {
         return;
       }
       assert.ok(first?.startsWith('model::'), 'Tab skipped all selectable model rows');
-      const entryScroll = await list.evaluate(el => {
+      const entryScroll = await scroller.evaluate(el => {
         const viewport = el.getBoundingClientRect();
         const focused = document.activeElement.getBoundingClientRect();
         return { offset: el.scrollTop, height: el.clientHeight,
@@ -79,12 +99,12 @@ export default {
         const active = document.activeElement?.getAttribute('data-unified-anchor');
         return active?.startsWith('model::') && active !== previous;
       }, first, { timeout: 2_000 });
-      assert.ok(await list.evaluate(el => el.scrollTop) > entryScroll.offset + entryScroll.height,
+      assert.ok(await scroller.evaluate(el => el.scrollTop) > entryScroll.offset + entryScroll.height,
         'End did not scroll beyond the entry viewport');
       await page.keyboard.press('Home');
       await page.waitForFunction(expected => document.activeElement?.getAttribute('data-unified-anchor') === expected, first, { timeout: 2_000 });
       await page.keyboard.press('Shift+Tab');
-      assert.equal(await lastRail.evaluate(el => el === document.activeElement), true, 'Shift+Tab could not return to the rail');
+      assert.equal(await search.evaluate(el => el === document.activeElement), true, 'Shift+Tab could not return to the search field');
       await page.keyboard.press('Tab');
       assert.ok((await activeModel())?.startsWith('model::'), 'Tab could not reenter the list');
       const focusedInList = () => page.evaluate(() => !!document.activeElement?.closest('[role="listbox"]'));
@@ -97,6 +117,7 @@ export default {
     if (ui.case === 'keyboard' || ui.case === 'threshold') {
       const search = page.getByPlaceholder(await ui.t('newChat.modelSelector.search.placeholderAll'));
       const list = page.getByRole('listbox');
+      const scroller = page.locator('[data-model-list-scroll]');
       const row = (id) => list.locator(`[data-unified-anchor="model::openai::openai-model-${id}"]`);
       const assertFocused = async (locator) => assert.equal(
         await locator.evaluate(el => el === document.activeElement), true,
@@ -121,7 +142,7 @@ export default {
       await row(78).waitFor();
       await page.waitForFunction(() => {
         const selected = document.querySelector('[data-unified-anchor="model::openai::openai-model-78"]');
-        const viewport = selected?.closest('[role="listbox"]')?.getBoundingClientRect();
+        const viewport = selected?.closest('[data-model-list-scroll]')?.getBoundingClientRect();
         if (!selected || !viewport?.height) return false;
         const row = selected.getBoundingClientRect();
         const alignment = ((row.top + row.bottom) / 2 - viewport.top) / viewport.height;
@@ -146,11 +167,16 @@ export default {
       await assertFocused(row(98));
       await page.keyboard.press('Home');
       await assertFocused(row(0));
+      // Open on a mid-viewport row (row 0 is already flush with the top clamp now that search scrolls with the list).
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await assertFocused(row(3));
       await page.keyboard.press('ArrowLeft');
       await config.waitFor();
       await ui.capture('keyboard-configuration');
       const flyoutTop = await config.evaluate(el => el.getBoundingClientRect().top);
-      await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
       await row(99).waitFor();
       await page.waitForFunction(top => {
         const flyout = document.querySelector('[data-testid="unified-model-config-flyout"]');
@@ -159,12 +185,15 @@ export default {
       assert.equal(await config.isVisible(), true, 'Scrolling dismissed the configuration');
       await page.keyboard.press('Escape');
       await config.waitFor({ state: 'detached' });
-      await assertFocused(row(0));
+      await assertFocused(row(3));
       await search.fill('中文目标');
       await row(78).waitFor();
       assert.equal(await list.locator('[data-unified-anchor]').count(), 1);
+      await assertFocused(search);
       await page.keyboard.press('Home');
-      assert.equal(await search.evaluate(el => el.selectionStart), 0, 'Home left the search field instead of moving its caret');
+      await assertFocused(search);
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await search.evaluate(el => el.selectionStart), 3, 'ArrowLeft left the search field instead of moving its caret');
       await assertFocused(search);
       await page.keyboard.press('Escape');
       await list.waitFor({ state: 'detached' });
@@ -272,7 +301,7 @@ export default {
           filterScriptMs: (filterAfter.ScriptDuration - filterBefore.ScriptDuration) * 1000 });
         if (i < rounds - 1) {
           // Measure the full close path, including transition and unmount, on the All rail.
-          await page.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.railAll'), exact: true }).click();
+          await page.locator('[data-rail-item="all"]').click();
           await page.waitForTimeout(280);
           const closeBefore = await metrics();
           const closeAction = i % 2 ? 'outside' : 'select';
@@ -294,7 +323,7 @@ export default {
         `Mounted ${allShape.mountedRows} All / ${shape.mountedRows} filtered rows for ${ui.data.count} models`);
       await ui.capture('provider-filter');
       const width = shape.width;
-      await page.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.railAll'), exact: true }).click();
+      await page.locator('[data-rail-item="all"]').click();
       await page.waitForTimeout(280);
       const allWidth = await page.locator('[data-morph-side]').evaluate(el => el.getBoundingClientRect().width);
       assert.ok(Math.abs(width - allWidth) <= 1, `Switching rail changed width: ${width} -> ${allWidth}`);

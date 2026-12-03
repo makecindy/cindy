@@ -9,6 +9,7 @@
 import type { CompanionMirrorCursor, CompanionMirrorRow } from './mirror.js';
 import { correctedProfile, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import { validateCompanionProfileSources } from '../../shared/botProfileSources.js';
+import { missingBotModelError } from '../../shared/ipc-errors.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../shared/botTemplatePreset.js';
 import { COMPANION_HISTORY_CLIENT_PREFIX } from './mirror.js';
 import { parseCompanionCapabilities, type CompanionArrivalNotice, type CompanionCapabilitiesValue } from './capabilities.js';
@@ -366,9 +367,14 @@ export async function materializeCompanion(input: {
   if (!local && !notices.includes('permissions')) notices.push('permissions');
   const capabilitiesRow = prefs.get(COMPANION_CAPABILITIES_KEY);
   const capabilities = capabilitiesRow ? parseCompanionCapabilities(capabilitiesRow.value) : null;
+  let waitingForDefaultModel = false;
   if (capabilitiesRow && capabilities && host.applyCapabilities) {
     await apply('capabilities', [COMPANION_CAPABILITIES_KEY], async () => {
       for (const notice of await step(() => host.applyCapabilities!(botId, capabilities, fence))) {
+        if (notice === 'model_setup' && !input.resilient) {
+          waitingForDefaultModel = true;
+          continue;
+        }
         if (!notices.includes(notice)) notices.push(notice);
       }
       applied.set(COMPANION_CAPABILITIES_KEY, { hash: valueHash(capabilitiesRow.value), revision: capabilitiesRow.revision });
@@ -453,6 +459,10 @@ export async function materializeCompanion(input: {
     if (!notices.includes('partial_content')) notices.push('partial_content');
   }
 
+  if (waitingForDefaultModel) {
+    fence.assertCurrent();
+    throw missingBotModelError();
+  }
   const ensured = await step(() => host.ensureCanonicalSession(botId, fence,
     input.resilient ? { allowMissingModel: true } : undefined));
   const sessionId = typeof ensured === 'string' ? ensured : ensured.sessionId;

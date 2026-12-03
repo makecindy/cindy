@@ -8,6 +8,7 @@ import {
   resetSessionScrollToLatest,
   restoreSessionAutomaticHistoryLoadAttempts,
   saveSessionScroll,
+  shouldRestoreSessionScrollSnapshot,
   updateRenderWindowFloor,
   type SessionScrollSnapshot,
 } from '../lib/sessionScrollStore';
@@ -169,5 +170,22 @@ describe('session automatic history load memory', () => {
     expect(restoreSessionAutomaticHistoryLoadAttempts(SESSION_A, MAX_AUTO_LOAD_ATTEMPTS)).toBe(
       MAX_AUTO_LOAD_ATTEMPTS,
     );
+  });
+
+  it('invalidates saved reading position restore once newer messages arrive at the tail', () => {
+    const historySnapshot: SessionScrollSnapshot = {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-old',
+      offset: 40,
+      isNearBottom: false,
+      readingTail: { clientId: 'msg-10' },
+    };
+    saveSessionScroll(SESSION_A, { ...historySnapshot, readingTail: { clientId: 'msg-10', hasEarlier: () => true } });
+    expect(readSessionScroll(SESSION_A)?.readingTail).toEqual(historySnapshot.readingTail);
+    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-10' })).toBe(true);
+    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, undefined)).toBe(true);
+    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-11' })).toBe(false);
+    expect(shouldRestoreSessionScrollSnapshot(bottomSnapshot, { clientId: 'msg-10' })).toBe(false);
+    expect(shouldRestoreSessionScrollSnapshot({ ...historySnapshot, readingTail: undefined }, { clientId: 'msg-11' })).toBe(true);
   });
 });

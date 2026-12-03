@@ -10,6 +10,10 @@ export type ActiveMobileVoiceCallTarget = {
   botId: string;
   botName: string;
   sessionId: string;
+  /** Call initiation surface; CarPlay and Apple Watch calls stay alive across phone screen lock. */
+  origin?: 'phone' | 'carplay' | 'watch';
+  /** Audio I/O routing when initiated from Apple Watch (`watch_audio` streams PCM/ADPCM over WCSession). */
+  watchAudioMode?: 'watch_audio' | 'phone_audio';
 };
 
 export type MobileVoiceCallStoreState = {
@@ -19,6 +23,8 @@ export type MobileVoiceCallStoreState = {
   settingsOpen: boolean;
   inlineOwner: { deviceId: string; sessionId: string } | null;
   startedAtMs: number | null;
+  carPlayConnected: boolean;
+  watchConnected: boolean;
 };
 
 type HostHandlers = {
@@ -53,6 +59,8 @@ let state: MobileVoiceCallStoreState = {
   settingsOpen: false,
   inlineOwner: null,
   startedAtMs: null,
+  carPlayConnected: false,
+  watchConnected: false,
 };
 
 let pendingSettingsAfterTranscript = false;
@@ -114,6 +122,16 @@ export const mobileVoiceCallStore = {
     handlers = next;
   },
 
+  setCarPlayConnected(connected: boolean): void {
+    if (state.carPlayConnected === connected) return;
+    setState({ carPlayConnected: connected });
+  },
+
+  setWatchConnected(connected: boolean): void {
+    if (state.watchConnected === connected) return;
+    setState({ watchConnected: connected });
+  },
+
   setTargetAndSnapshot(
     target: ActiveMobileVoiceCallTarget | null,
     snapshot: MobileVoiceCallSnapshot,
@@ -138,8 +156,10 @@ export const mobileVoiceCallStore = {
     });
   },
 
-  startCall(target: ActiveMobileVoiceCallTarget): void {
-    handlers?.start(target);
+  startCall(target: ActiveMobileVoiceCallTarget): boolean {
+    if (!handlers) return false;
+    handlers.start(target);
+    return true;
   },
 
   toggleMute(): void {
@@ -266,6 +286,8 @@ export const mobileVoiceCallStore = {
       settingsOpen: false,
       inlineOwner: null,
       startedAtMs: null,
+      carPlayConnected: false,
+      watchConnected: false,
     };
     emit();
   },

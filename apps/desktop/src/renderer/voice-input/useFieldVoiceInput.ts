@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import {
@@ -432,8 +432,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
           event.repeat ||
           event.isComposing ||
           event.keyCode === 229 ||
-          getTextPreviewHost() ||
-          document.querySelector('[data-mermaid-lightbox-overlay]') ||
+          hasOpenLightboxLayer(dom) ||
           (foreignOverlay && !(dom && foreignOverlay.contains(dom)))
         ) {
           return;
