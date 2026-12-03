@@ -1609,6 +1609,20 @@ describe('LibraryVault', () => {
     const errno = (code: string, message = code): NodeJS.ErrnoException =>
       Object.assign(new Error(message), { code });
 
+    async function findStreamFile(streamId: string): Promise<string> {
+      const found: string[] = [];
+      const walk = async (dir: string): Promise<void> => {
+        for (const ent of await fs.promises.readdir(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) await walk(full);
+          else if (ent.name === `${streamId}.stream`) found.push(full);
+        }
+      };
+      await walk(tmpRoot);
+      if (found.length !== 1) throw new Error(`expected 1 staged stream file, got ${found.length}`);
+      return found[0];
+    }
+
     async function driveFakeRetryTimers<T>(start: () => Promise<T>): Promise<T> {
       let settled = false;
       let wake: (() => void) | null = null;
@@ -1898,6 +1912,61 @@ describe('LibraryVault', () => {
         errorCode: 'STREAM_INVALID',
       });
       renameSpy.mockRestore();
+    });
+
+    it('win32 clean 账本重开后首次 writeCommit 的用量检查点退避期间 .stream 被同长度文件原子替换时中止，不发布替换内容、不回执摘要', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const seed = makeVault();
+      await seed.open();
+      expect(await seed.write({ path: 'stream/keep.bin', content: 'old!!' })).toMatchObject({ ok: true });
+      await seed.invalidate();
+      // 从 clean 账本重开:首次 writeCommit 必先把脏标记写进 usage.json。
+      const vault = makeVault();
+      await vault.open();
+      const begin = await vault.writeBegin({ path: 'stream/keep.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      expect(await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'GOOD!' })).toMatchObject({ ok: true });
+
+      const target = path.join(libraryRoot, 'stream', 'keep.bin');
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const stagedPath = await findStreamFile(begin.streamId);
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile && usageAttempts === 0) {
+          usageAttempts += 1;
+          // 检查点退避窗口：暂存文件被同长度的新文件原子替换(dev/ino、mtime 变化)。
+          const swap = `${stagedPath}.swap`;
+          await fs.promises.writeFile(swap, 'EVIL!');
+          await realRename(swap, stagedPath);
+          throw errno('EPERM', 'usage ledger lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const committed = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(usageAttempts).toBe(1);
+      expect(committed).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('old!!');
+      expect(await vault.writeCommit({ streamId: begin.streamId })).toMatchObject({ ok: false, errorCode: 'STREAM_INVALID' });
+    });
+
+    it('分块之间 .stream 被同长度文件原子替换时，下一块拒绝追加并中止流，不发布拼接内容', async () => {
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'stream/keep.bin', content: 'old!!!' })).toMatchObject({ ok: true });
+      const begin = await vault.writeBegin({ path: 'stream/keep.bin', totalBytes: 6 });
+      if (!begin.ok) throw new Error(begin.message);
+      expect(await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'GOO' })).toMatchObject({ ok: true });
+      const stagedPath = await findStreamFile(begin.streamId);
+      const swap = `${stagedPath}.swap`;
+      await fs.promises.writeFile(swap, 'EVI');
+      await fs.promises.rename(swap, stagedPath);
+
+      expect(await vault.writeChunk({ streamId: begin.streamId, seq: 2, content: 'D!!' })).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(await vault.writeCommit({ streamId: begin.streamId })).toMatchObject({ ok: false, errorCode: 'STREAM_INVALID' });
+      expect(await fs.promises.readFile(path.join(libraryRoot, 'stream', 'keep.bin'), 'utf8')).toBe('old!!!');
     });
 
     it('win32 write 原子就位(临时文件→目标)退避期间临时文件被原子替换时中止，不就位替换内容、旧目标保留', async () => {

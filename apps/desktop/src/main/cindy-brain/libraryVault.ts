@@ -443,6 +443,19 @@ function toLibraryFileIdentity(st: { dev: bigint; ino: bigint; size: bigint; isF
   return { dev: st.dev, ino: st.ino, size: st.size, isFile: () => st.isFile() };
 }
 
+type StagedIdentity = { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
+
+function toStagedIdentity(st: fs.BigIntStats): StagedIdentity {
+  return { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs };
+}
+
+/** 磁盘上的文件是否仍是记下的暂存文件；ino=0(部分网络盘拿不到稳定身份)时只比大小与修改时间，不误拒存量卷。 */
+function matchesStagedIdentity(st: fs.BigIntStats | null, expected: StagedIdentity | undefined): boolean {
+  return expected !== undefined && st !== null && st.isFile()
+    && st.size === expected.size && st.mtimeNs === expected.mtimeNs
+    && (expected.ino === 0n || (st.dev === expected.dev && st.ino === expected.ino));
+}
+
 /** 在途分块流。tmp 文件独占创建,Commit 前 title 停在 staging 区。 */
 interface ActiveStream {
   streamId: string;
@@ -454,10 +467,11 @@ interface ActiveStream {
   /** 首次进入提交阶段后缓存的 sha256，供可重试 writeCommit 复用，避免重复调用 Hash.digest()。 */
   digestHex?: string;
   /**
-   * 算出 digestHex 时暂存文件（tmpAbs）的身份。重试耗尽后流被保留，下一次同 streamId 的
-   * writeCommit 复用摘要前必须复验它仍是收字节的那个文件；未记下（首次 lstat 失败）时 fail-closed。
+   * 暂存文件（tmpAbs）当前应有的身份：writeBegin 建档、每次 writeChunk 追加后更新。
+   * stream.hash 只对应本流收下的字节，追加前、提交各等待点之后与发布后都要复验磁盘上的
+   * 仍是这个文件（同一对象、大小、修改时间），否则 fail-closed，不发布、不回执摘要。
    */
-  stagedIdentity?: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
+  stagedIdentity?: StagedIdentity;
   written: number;
   nextSeq: number;
   ifNotExists: boolean;
@@ -1467,11 +1481,23 @@ export class LibraryVault {
       await this.sweepIdleStreamsUnlocked();
       const streamId = randomUUID();
       const tmpAbs = path.join(this.tmpDir, `${streamId}.stream`);
+      let stagedIdentity: StagedIdentity | null;
       try {
         const fh = await fs.promises.open(tmpAbs, 'wx', 0o600);
-        await fh.close();
+        let handleSt: fs.BigIntStats;
+        try {
+          handleSt = await fh.stat({ bigint: true });
+        } finally {
+          await fh.close();
+        }
+        stagedIdentity = await this.captureStagedIdentityUnlocked(tmpAbs, handleSt, 0n);
       } catch (err) {
+        await fs.promises.unlink(tmpAbs).catch(() => {});
         return this.tmpFailure(err, '分块流创建失败(主机 IO 错误)');
+      }
+      if (!stagedIdentity) {
+        await fs.promises.unlink(tmpAbs).catch(() => {});
+        return fail('INTERNAL', '分块流暂存文件创建后已变更');
       }
       this.streams.set(streamId, {
         streamId,
@@ -1484,6 +1510,7 @@ export class LibraryVault {
         nextSeq: 1,
         ifNotExists: false,
         lastAt: this.now(),
+        stagedIdentity,
       });
       return { ok: true as const, streamId };
     });
@@ -1508,17 +1535,39 @@ export class LibraryVault {
       if (stream.written + decoded.bytes.byteLength > stream.totalBytes) {
         return fail('STREAM_INVALID', `累计字节数将超出声明的 totalBytes(${stream.totalBytes})`);
       }
+      let nextIdentity: StagedIdentity | null = null;
+      let stagedChanged = false;
       try {
         const fh = await fs.promises.open(stream.tmpAbs, 'a');
+        let handleSt: fs.BigIntStats | null = null;
         try {
-          await fh.writeFile(decoded.bytes);
+          // 两块之间暂存文件可能被替换：追加前确认打开的仍是上一块写完的那个文件。
+          if (!matchesStagedIdentity(await fh.stat({ bigint: true }), stream.stagedIdentity)) {
+            stagedChanged = true;
+          } else {
+            await fh.writeFile(decoded.bytes);
+            handleSt = await fh.stat({ bigint: true });
+          }
         } finally {
           await fh.close();
+        }
+        if (handleSt) {
+          nextIdentity = await this.captureStagedIdentityUnlocked(
+            stream.tmpAbs,
+            handleSt,
+            BigInt(stream.written + decoded.bytes.byteLength),
+          );
+          if (!nextIdentity) stagedChanged = true;
         }
       } catch (err) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return this.tmpFailure(err, '分块写入失败(主机 IO 错误)');
       }
+      if (stagedChanged || !nextIdentity) {
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        return fail('INTERNAL', '暂存文件在分块之间已变更，分块流已中止');
+      }
+      stream.stagedIdentity = nextIdentity;
       stream.hash.update(decoded.bytes);
       stream.written += decoded.bytes.byteLength;
       stream.nextSeq += 1;
@@ -1589,39 +1638,35 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return checkpoint;
       }
-      const reusingDigest = stream.digestHex !== undefined;
+      // 暂存文件身份在 writeBegin/writeChunk 时已记下：用量检查点退避、两次提交之间等任何等待后，
+      // 磁盘上的必须仍是收字节的那个文件，否则摘要不对应磁盘字节。
+      if (!matchesStagedIdentity(await this.lstatTargetBigInt(stream.tmpAbs), stream.stagedIdentity)) {
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        return fail('INTERNAL', '暂存文件在等待期间已变更，分块提交已中止');
+      }
       const sha256 = stream.digestHex ?? stream.hash.digest('hex');
       stream.digestHex = sha256;
-      const stagedSt = await this.lstatTargetBigInt(stream.tmpAbs);
-      if (reusingDigest) {
-        // 上次提交重试耗尽后保留的暂存文件：两次调用之间若被替换或改写，缓存摘要已不对应磁盘字节。
-        const expected = stream.stagedIdentity;
-        const current = expected !== undefined && stagedSt !== null && stagedSt.isFile()
-          && stagedSt.size === expected.size && stagedSt.mtimeNs === expected.mtimeNs
-          // ino=0(部分网络盘拿不到稳定身份)时只比大小与修改时间，不误拒存量卷。
-          && (expected.ino === 0n || (stagedSt.dev === expected.dev && stagedSt.ino === expected.ino));
-        if (!current) {
-          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
-          return fail('INTERNAL', '暂存文件在两次提交之间已变更，分块提交已中止');
-        }
-      } else if (stagedSt !== null && stagedSt.isFile()) {
-        stream.stagedIdentity = { dev: stagedSt.dev, ino: stagedSt.ino, size: stagedSt.size, mtimeNs: stagedSt.mtimeNs };
-      }
       if (stream.sha256Declared !== null && sha256 !== stream.sha256Declared) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', 'sha256 校验失败(声明值与实际字节不一致)');
       }
       // fsync staging 后走与 write 相同的就位+复验路径。
+      let syncedStaged = false;
       try {
         const fh = await fs.promises.open(stream.tmpAbs, 'r+');
         try {
-          await fh.sync();
+          syncedStaged = matchesStagedIdentity(await fh.stat({ bigint: true }), stream.stagedIdentity);
+          if (syncedStaged) await fh.sync();
         } finally {
           await fh.close();
         }
       } catch (err) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
+      }
+      if (!syncedStaged) {
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        return fail('INTERNAL', '暂存文件在等待期间已变更，分块提交已中止');
       }
       const resolved = await this.resolveTarget(stream.relPath);
       if (!('target' in resolved)) {
@@ -1661,13 +1706,15 @@ export class LibraryVault {
           assertCurrent: guard.assertCurrent,
         });
         movedToPublishing = true;
+        // 搬到待发布名后锚定回 writeChunk 记下的身份：fsync 之后到搬运完成之间的替换在这里拦下。
         const stagedSt = await this.lstatTargetBigInt(publishing);
-        if (stagedSt === null || !stagedSt.isFile()) {
+        if (stagedSt === null || !matchesStagedIdentity(stagedSt, stream.stagedIdentity)) {
           publishingChanged = true;
           throw new TransientRetryAbortedError();
         }
         publishingIdentity = toLibraryFileIdentity(stagedSt);
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
+        if (!(await isPublishingIdentityCurrent())) throw new TransientRetryAbortedError();
         await withWin32TransientRetry(() => replaceFile(publishing, resolved.target), {
           assertCurrent: async () => (await guard.assertCurrent()) && (await isPublishingIdentityCurrent()),
           sourcePath: publishing,
@@ -1731,10 +1778,16 @@ export class LibraryVault {
           });
         }
       }
-      const after = await this.lstatTarget(resolved.target);
+      // 回执摘要前最后一道：目标必须就是暂存的那个文件(rename 保留对象身份与修改时间)。
+      const after = await this.lstatTargetBigInt(resolved.target);
       if (!after || !after.isFile()) {
         this.usageNeedsRescan = true;
         return fail('INTERNAL', '分块提交就位校验失败');
+      }
+      if (!matchesStagedIdentity(after, stream.stagedIdentity)) {
+        this.usageNeedsRescan = true;
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        return fail('INTERNAL', '分块提交就位后内容与暂存文件不符，不回执摘要');
       }
       this.streams.delete(stream.streamId);
       this.deps.onStreamClosed?.(stream.streamId);
@@ -1814,6 +1867,21 @@ export class LibraryVault {
       await this.abortStreamUnlocked(stream.streamId).catch(() => {});
       return { ok: true as const, aborted: true };
     });
+  }
+
+  /**
+   * 关闭句柄后用路径 lstat 取修改时间(Windows 可能在关句柄时才刷新)，并确认它仍是刚才那个句柄的
+   * 文件对象且大小符合预期；不符返回 null。
+   */
+  private async captureStagedIdentityUnlocked(
+    tmpAbs: string,
+    handleSt: fs.BigIntStats,
+    expectedSize: bigint,
+  ): Promise<StagedIdentity | null> {
+    const st = await this.lstatTargetBigInt(tmpAbs);
+    if (st === null || !st.isFile() || st.size !== expectedSize) return null;
+    if (handleSt.ino !== 0n && (st.dev !== handleSt.dev || st.ino !== handleSt.ino)) return null;
+    return toStagedIdentity(st);
   }
 
   private async abortStreamUnlocked(streamId: string): Promise<void> {
