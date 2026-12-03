@@ -1284,80 +1284,71 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   async ensureGlobalCodexAssets(): Promise<void> {
     const scope = preparationScope();
     await this.pendingAssetsPrep.ensure(scope.key, async () => {
-      await this.runEnsureGlobalCodexSkills(scope.ownerId);
-      await this.runEnsureGlobalCodexPlugins();
+      // Load-bearing order: prepare the private built-in roots and the ~/.agents/skills
+      // projection before Codex snapshots discovery. That shared pass (same call, same
+      // owner guard) runs inside ensureSharedGlobalSkills and reports its own warnings, so
+      // Codex does not repeat it; per-launch freshness of the approved catalog comes from
+      // prepareCodexGlobalSkillsLinks below.
+      await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+      // Skills, rules, and plugins touch disjoint paths under codexHome; run them in parallel
+      // while preserving error priority (skills failure first, then plugins capability gate).
+      const [skillsOutcome, rulesOutcome, pluginsOutcome] = await Promise.all([
+        withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
+          prepareCodexGlobalSkillsLinks(this.codexHome, { managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
+        ).then(
+          (r) => ({ ok: true as const, label: 'skills' as const, warnings: r.warnings }),
+          (err: Error) => ({ ok: false as const, label: 'skills' as const, err }),
+        ),
+        prepareCodexGlobalRulesCopy(this.codexHome).then(
+          (r) => ({ ok: true as const, label: 'rules' as const, warnings: r.warnings }),
+          (err: Error) => ({ ok: false as const, label: 'rules' as const, err }),
+        ),
+        prepareCodexGlobalPluginsBridge(this.codexHome, {
+          capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+        }).then(
+          (r) => ({ ok: true as const, warnings: r.warnings, routingFailures: r.routingFailures }),
+          (err: Error) => ({ ok: false as const, err }),
+        ),
+      ]);
+
+      // A failed verified catalog must not fall back to yesterday's projections.
+      if (!skillsOutcome.ok) throw skillsOutcome.err;
+      for (const outcome of [skillsOutcome, rulesOutcome]) {
+        if (!outcome.ok) {
+          assetPrepLog.warn('prepare Codex global asset failed', {
+            asset: outcome.label,
+            error: outcome.err.message,
+          });
+          continue;
+        }
+        for (const warning of outcome.warnings) {
+          assetPrepLog.warn('Codex global asset warning', { asset: outcome.label, warning });
+        }
+      }
+      if (pluginsOutcome.ok) {
+        for (const warning of pluginsOutcome.warnings) {
+          assetPrepLog.warn('Codex global asset warning', { asset: 'plugins', warning });
+        }
+      }
+      if (!pluginsOutcome.ok) {
+        // Expected cache/config I/O failures are normalized by the bridge and
+        // gated against the isolated plugin enablement. A rejection here is an
+        // unexpected invariant failure, so it must remain fail-closed.
+        throw new Error(
+          `Cannot start Codex safely because Cindy could not inspect downstream plugin capabilities: ${pluginsOutcome.err.message}`,
+        );
+      }
+      if (pluginsOutcome.routingFailures.length > 0) {
+        for (const failure of pluginsOutcome.routingFailures) {
+          // failure 串可能带下游插件能力 / marketplace 身份,同资产准备告警一并不上报。
+          assetPrepLog.error('Codex capability routing enforcement failed', { failure });
+        }
+        throw new Error(
+          `Cannot start Codex safely because Cindy could not isolate a downstream plugin capability: ${pluginsOutcome.routingFailures.join('; ')}`,
+        );
+      }
       return true;
     });
-  }
-
-  private async runEnsureGlobalCodexSkills(ownerId: string | null): Promise<boolean> {
-    // Load-bearing order: prepare the private built-in roots and the ~/.agents/skills
-    // projection before Codex snapshots discovery. That shared pass (same call, same
-    // owner guard) runs inside ensureSharedGlobalSkills and reports its own warnings, so
-    // Codex does not repeat it; per-launch freshness of the approved catalog comes from
-    // prepareCodexGlobalSkillsLinks below.
-    await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
-
-    const [skillsOutcome, rulesOutcome] = await Promise.all([
-      withSharedGlobalSkillProjectionMutation(ownerId, async () =>
-        prepareCodexGlobalSkillsLinks(this.codexHome, { managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
-      ).then(
-        (r) => ({ ok: true as const, label: 'skills' as const, warnings: r.warnings }),
-        (err: Error) => ({ ok: false as const, label: 'skills' as const, err }),
-      ),
-      prepareCodexGlobalRulesCopy(this.codexHome).then(
-        (r) => ({ ok: true as const, label: 'rules' as const, warnings: r.warnings }),
-        (err: Error) => ({ ok: false as const, label: 'rules' as const, err }),
-      ),
-    ]);
-
-    const outcomes = [skillsOutcome, rulesOutcome];
-    // A failed verified catalog must not fall back to yesterday's projections.
-    if (!skillsOutcome.ok) throw skillsOutcome.err;
-    for (const outcome of outcomes) {
-      if (!outcome.ok) {
-        assetPrepLog.warn('prepare Codex global asset failed', {
-          asset: outcome.label,
-          error: outcome.err.message,
-        });
-        continue;
-      }
-      for (const warning of outcome.warnings) {
-        assetPrepLog.warn('Codex global asset warning', { asset: outcome.label, warning });
-      }
-    }
-    return outcomes.every((outcome) => outcome.ok && outcome.warnings.length === 0);
-  }
-
-  private async runEnsureGlobalCodexPlugins(): Promise<void> {
-    const pluginsOutcome = await prepareCodexGlobalPluginsBridge(this.codexHome, {
-      capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
-    }).then(
-      (r) => ({ ok: true as const, warnings: r.warnings, routingFailures: r.routingFailures }),
-      (err: Error) => ({ ok: false as const, err }),
-    );
-    if (pluginsOutcome.ok) {
-      for (const warning of pluginsOutcome.warnings) {
-        assetPrepLog.warn('Codex global asset warning', { asset: 'plugins', warning });
-      }
-    }
-    if (!pluginsOutcome.ok) {
-      // Expected cache/config I/O failures are normalized by the bridge and
-      // gated against the isolated plugin enablement. A rejection here is an
-      // unexpected invariant failure, so it must remain fail-closed.
-      throw new Error(
-        `Cannot start Codex safely because Cindy could not inspect downstream plugin capabilities: ${pluginsOutcome.err.message}`,
-      );
-    }
-    if (pluginsOutcome.ok && pluginsOutcome.routingFailures.length > 0) {
-      for (const failure of pluginsOutcome.routingFailures) {
-        // failure 串可能带下游插件能力 / marketplace 身份,同资产准备告警一并不上报。
-        assetPrepLog.error('Codex capability routing enforcement failed', { failure });
-      }
-      throw new Error(
-        `Cannot start Codex safely because Cindy could not isolate a downstream plugin capability: ${pluginsOutcome.routingFailures.join('; ')}`,
-      );
-    }
   }
 
   /** maker-host 在构造完 codexAgent 后调一次, 注入 dispose 回调。 */

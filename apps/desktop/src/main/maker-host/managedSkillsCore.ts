@@ -39,7 +39,11 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
   const listCindyManagedSkills = async (): Promise<ManagedSkill[]> => {
     const owner = activeOwnerScopeKey();
     if (isAppSessionBoundaryPending()) throw new Error('Skill owner is changing');
-    const builtIns = await builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir());
+    const manager = ports.getGhostManager();
+    const [builtIns, availableGhosts] = await Promise.all([
+      builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir()),
+      ports.listAvailableGhosts(),
+    ]);
     const skills: ManagedSkill[] = [];
     const addSkill = (directory: string, name: string, namespace: string, cindyOfficial: boolean, description?: string) => {
       try {
@@ -66,14 +70,22 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
     for (const skill of builtIns) addSkill(skill.absolutePath, skill.name, 'cindy', true);
     // Reuse receipt verification. Occupants preserved in the projection directory
     // (real directories, foreign links, stale slots) are not an approval catalog.
-    const manager = ports.getGhostManager();
-    for (const ghost of await ports.listAvailableGhosts()) {
-      if (
-        !ghost.enabled ||
-        !ghost.approvedSkillRoot ||
-        !(await manager.verifyApprovedSkillSnapshot(ghost))
-      )
-        continue;
+    const eligibleGhosts = availableGhosts.filter(
+      (ghost): ghost is InstalledGhost & { approvedSkillRoot: string } =>
+        Boolean(ghost.enabled && ghost.approvedSkillRoot),
+    );
+    const verifiedGhosts: Array<InstalledGhost & { approvedSkillRoot: string }> = [];
+    // Verify approved plugin snapshots in bounded 4-lane batches while preserving original order.
+    for (let offset = 0; offset < eligibleGhosts.length; offset += 4) {
+      const batch = eligibleGhosts.slice(offset, offset + 4);
+      const outcomes = await Promise.all(
+        batch.map((ghost) => manager.verifyApprovedSkillSnapshot(ghost)),
+      );
+      for (let index = 0; index < batch.length; index++) {
+        if (outcomes[index]) verifiedGhosts.push(batch[index]!);
+      }
+    }
+    for (const ghost of verifiedGhosts) {
       const loaded = ports.loadGhostFirstPartyFactsForGhost(installedGhostStoragePart(ghost), 'runtime');
       const cindyOfficial = loaded.kind === 'ready' && loaded.facts.installOrigin === 'manual' &&
         loaded.facts.namespace === null && (isTrustedPublicCindyResource(loaded.facts) ||

@@ -187,4 +187,22 @@ describe('Host MCP duplicate choices match the desktop', () => {
       JSON.stringify({ root: h.root, actualRead: file })).toBe(true);
     expect(h.reads).not.toContain(path.join(h.realHome, '.claude.json'));
   });
+
+  // Unit regression: when no actionable ('cindy' | 'claude') choice is saved,
+  // resolveLocalMcpDuplicateChoices must short-circuit without scanning ~/.claude.json
+  // or walking ancestor .mcp.json / settings.json files on every Claude session start.
+  it('skips native Claude config and ancestor scans when no cindy/claude choice is saved', async () => {
+    const file = ownerScopedUserDataPath('mcp-duplicate-preferences.json');
+    for (const payload of [
+      JSON.stringify({ choices: {} }),
+      JSON.stringify({ choices: { ['a'.repeat(64)]: 'both' } }),
+    ]) {
+      fs.writeFileSync(file, payload);
+      const readsBefore = h.reads.length;
+      const result = await both();
+      expect(result.desktop).toEqual({ skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] });
+      expect(result.host).toEqual(result.desktop);
+      expect(h.reads.slice(readsBefore)).toEqual([]);
+    }
+  });
 });

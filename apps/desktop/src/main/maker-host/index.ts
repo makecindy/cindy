@@ -454,7 +454,10 @@ import {
   mapCodexAppServerModelsToCatalog,
 } from './codex-model-discovery.js';
 import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
-import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
+import {
+  createProjectSkillLinksPrepHandoff,
+  prepareSharedProjectSkillLinks,
+} from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
   DESKTOP_CAPABILITY_ROUTING_POLICY,
@@ -2637,6 +2640,7 @@ export function getMaker(): Maker {
     });
 
     setProviderShareDirectTargetActiveCheck(hasActiveSharedTaskTarget);
+    const projectSkillLinksHandoff = createProjectSkillLinksPrepHandoff();
     _maker = new Maker({
       createOneShotUsageRecorder,
       agents: makerAgents,
@@ -2814,11 +2818,13 @@ export function getMaker(): Maker {
             assertPrecreatedSessionNotCancelled(sessionId);
           }
           let skillLinksChanged = false;
+          let preparedProjectSkillLinksDir: string | undefined;
           if (!createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
             skillLinksChanged = result.changed;
+            preparedProjectSkillLinksDir = createOpts.workingDir;
             for (const warning of result.warningsToReport) {
               desktopMakerLogger.warn('shared project skill link warning', {
                 workingDir: createOpts.workingDir,
@@ -2856,6 +2862,9 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          if (preparedProjectSkillLinksDir) {
+            projectSkillLinksHandoff.record(opts, createOpts.agentKind, preparedProjectSkillLinksDir, skillLinksChanged);
+          }
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
@@ -2866,20 +2875,28 @@ export function getMaker(): Maker {
           }
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
-          const result = await prepareSharedProjectSkillLinks({ workingDir });
-          for (const warning of result.warningsToReport) {
-            desktopMakerLogger.warn('shared project skill link warning', {
-              workingDir,
-              warning,
-            });
+          const prepared = projectSkillLinksHandoff.consume(agentKind, workingDir);
+          let changed: boolean;
+          if (prepared) {
+            changed = prepared.changed;
+          } else {
+            const result = await prepareSharedProjectSkillLinks({ workingDir });
+            changed = result.changed;
+            for (const warning of result.warningsToReport) {
+              desktopMakerLogger.warn('shared project skill link warning', {
+                workingDir,
+                warning,
+              });
+            }
           }
           // Codex app-server 会按 cwd 缓存 skills/list；本轮新建链接后必须在
           // startSession 前失效缓存，确保首个 session 就能使用刚共享的 Skill。
-          if (agentKind === 'codex' && result.changed) {
+          if (agentKind === 'codex' && changed) {
             await codexAgent.listAgentSkills({ workingDir, forceReload: true });
           }
         },
         onStartSucceeded: async (sessionId, opts) => {
+          projectSkillLinksHandoff.discard(opts);
           const createOpts = opts as MakerSessionCreateOpts;
           markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
           if (createOpts.orcaRole === 'worker') {
@@ -2901,6 +2918,7 @@ export function getMaker(): Maker {
           }
         },
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
+          projectSkillLinksHandoff.discard(options);
           const lease = worktreeRuntimeLeases.get(options);
           if (lease && !runtimeMayBeAlive) {
             await releaseWorktreeRuntimeLease(lease).catch((error) => {

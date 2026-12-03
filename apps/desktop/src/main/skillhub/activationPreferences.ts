@@ -57,6 +57,7 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
 export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[]): readonly string[] {
   store.invalidateIfChanged();
   const value = store.read();
+  if (value.disabledPaths.length === 0) return [];
   const paths = value.disabledPaths.flatMap((source) => [source,
     ...(value.discoveryPaths?.[source] ?? []).filter((alias) => {
       try { return fs.existsSync(alias) && skillActivationKey(alias) === source; }
@@ -105,11 +106,14 @@ export function isCindyLearnSkillEnabledForListing(descriptors: readonly { name:
 }
 
 export function isCindyLearnSkillEnabled(): boolean {
-  const descriptor = builtInSkillDescriptors(
+  const descriptors = builtInSkillDescriptors(
     getUserDataDir(),
     getAppDataDir(),
-  ).find((skill) => skill.name === BUILT_IN_LEARN_SKILL_NAME);
-  return descriptor ? isCindySkillEnabled(descriptor.absolutePath) : false;
+  );
+  const descriptor = descriptors.find((skill) => skill.name === BUILT_IN_LEARN_SKILL_NAME);
+  return descriptor
+    ? !readDisabledSkillPaths(descriptors).includes(skillActivationKey(descriptor.absolutePath))
+    : false;
 }
 
 /** Listing reads user intent; execution checks the current Skill's integrity. */

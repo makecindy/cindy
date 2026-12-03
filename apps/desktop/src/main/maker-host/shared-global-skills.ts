@@ -777,3 +777,43 @@ export async function prepareSharedProjectSkillLinks(
   while (projectConflictWarnings.size > 128) projectConflictWarnings.delete(projectConflictWarnings.keys().next().value!);
   return { ...result, warningsToReport };
 }
+
+/**
+ * Hands off a just-completed `prepareSharedProjectSkillLinks` result from
+ * `prepareStartOptions` to the immediately following `onBeforeStart` hook so
+ * one session startup does not scan project Skill directories twice.
+ */
+export function createProjectSkillLinksPrepHandoff() {
+  const byScope = new Map<string, Array<{ token: object; changed: boolean }>>();
+  const byToken = new WeakMap<object, string>();
+  const scopeKey = (agentKind: string, workingDir: string): string =>
+    `${agentKind}\0${normalizeForCompare(workingDir)}`;
+  return {
+    record(token: object, agentKind: string, workingDir: string, changed: boolean): void {
+      const key = scopeKey(agentKind, workingDir);
+      const queue = byScope.get(key) ?? [];
+      queue.push({ token, changed });
+      byScope.set(key, queue);
+      byToken.set(token, key);
+    },
+    consume(agentKind: string, workingDir: string): { changed: boolean } | undefined {
+      const key = scopeKey(agentKind, workingDir);
+      const queue = byScope.get(key);
+      const entry = queue?.shift();
+      if (!entry) return undefined;
+      if (queue!.length === 0) byScope.delete(key);
+      byToken.delete(entry.token);
+      return { changed: entry.changed };
+    },
+    discard(token: object): void {
+      const key = byToken.get(token);
+      if (!key) return;
+      byToken.delete(token);
+      const queue = byScope.get(key);
+      if (!queue) return;
+      const index = queue.findIndex((entry) => entry.token === token);
+      if (index !== -1) queue.splice(index, 1);
+      if (queue.length === 0) byScope.delete(key);
+    },
+  };
+}

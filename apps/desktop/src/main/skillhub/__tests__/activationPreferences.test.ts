@@ -49,6 +49,31 @@ describe('Skill activation preferences', () => {
     }
   });
 
+  // Unit regression: empty disabledPaths must return [] without synchronously hashing
+  // bundled SKILL.md files on the Electron main thread, and isCindyLearnSkillEnabled()
+  // must verify built-in Skills once rather than twice.
+  it('skips built-in Skill hashing when no paths are disabled and avoids double-hashing Learn', async () => {
+    const prefs = await import('../activationPreferences');
+    const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
+    const other = path.join(root, 'unrelated-disabled-skill');
+    const read = vi.spyOn(fs, 'readFileSync');
+    const skillReads = () =>
+      read.mock.calls.filter(([file]) => typeof file === 'string' && path.basename(file) === 'SKILL.md').length;
+    try {
+      read.mockClear();
+      expect(prefs.readDisabledSkillPaths()).toEqual([]);
+      expect(skillReads()).toBe(0);
+
+      await prefs.setCindySkillEnabled(other, false);
+      read.mockClear();
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
+      expect(skillReads()).toBe(descriptors.length);
+    } finally {
+      read.mockRestore();
+      await prefs.setCindySkillEnabled(other, true);
+    }
+  });
+
   it('clears only captured disabled intent, preserving later toggles and unrelated paths', async () => {
     const prefs = await import('../activationPreferences');
     const source = path.join(root, 'intent-source');

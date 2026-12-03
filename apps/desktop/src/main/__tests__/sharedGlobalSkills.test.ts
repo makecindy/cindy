@@ -17,6 +17,7 @@ import * as globalSkills from '../maker-host/shared-global-skills';
 import { createSharedGlobalSkillsPreparation } from '../maker-host/sharedGlobalSkillsPreparationCore';
 
 import {
+  createProjectSkillLinksPrepHandoff,
   prepareSharedGlobalSkillLinks,
   prepareSharedProjectSkillLinks,
   projectWorkingDirFromSkillPath,
@@ -970,5 +971,26 @@ describe('projectWorkingDirFromSkillPath', () => {
     ).toBe(projectRoot);
     expect(projectWorkingDirFromSkillPath(path.join(projectRoot, 'skills', 'my-skill')))
       .toBeNull();
+  });
+});
+
+// Unit regression: prepareStartOptions -> onBeforeStart handoff must consume each
+// prepared directory result once and drop abandoned tokens on failed/aborted starts.
+describe('createProjectSkillLinksPrepHandoff', () => {
+  it('consumes recorded project link state once per engine and discards abandoned tokens cleanly', () => {
+    const handoff = createProjectSkillLinksPrepHandoff();
+    const projectDir = path.resolve(path.sep, 'projects', 'demo');
+    const first = { id: 'first' };
+    const second = { id: 'second' };
+    const claude = { id: 'claude' };
+
+    handoff.record(first, 'codex', projectDir, true);
+    handoff.record(claude, 'claude-code', projectDir, false);
+    handoff.record(second, 'codex', projectDir, false);
+    handoff.discard(first);
+
+    expect(handoff.consume('claude-code', projectDir)).toEqual({ changed: false });
+    expect(handoff.consume('codex', projectDir)).toEqual({ changed: false });
+    expect(handoff.consume('codex', projectDir)).toBeUndefined();
   });
 });

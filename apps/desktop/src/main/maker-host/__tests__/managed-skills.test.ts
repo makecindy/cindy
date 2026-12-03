@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   organization: false,
   official: false,
   disabled: [] as string[],
+  verifyHook: null as ((ghost: { namespace: string | null }) => Promise<boolean>) | null,
 }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({
   readDisabledSkillPathsForListing: () => state.disabled,
@@ -39,7 +40,10 @@ vi.mock('../../cindy-brain/index.js', () => ({
     builtin: false, currentOrganization: null, marketRecord: { installed: true, source: 'market',
       scope: 'public', organizationId: null, sha256: 'a'.repeat(64), approvedPackageSha256: 'a'.repeat(64) },
   } }),
-  getGhostManager: () => ({ verifyApprovedSkillSnapshot: async () => state.verified }),
+  getGhostManager: () => ({
+    verifyApprovedSkillSnapshot: async (ghost: { namespace: string | null }) =>
+      state.verifyHook ? state.verifyHook(ghost) : state.verified,
+  }),
   listAvailableGhostsAsync: async () => [
     {
       enabled: state.enabled,
@@ -93,6 +97,7 @@ beforeEach(async () => {
   state.organization = false;
   state.official = false;
   state.disabled = [];
+  state.verifyHook = null;
   await writeSkill(path.join(state.root, 'shared-system-skills'), 'learn', 'learn');
   await writeSkill(
     path.join(state.root, 'a', 'ghost-install-state', 'skill-snapshots', 'rev'),
@@ -236,5 +241,38 @@ describe('Cindy managed skill catalog', () => {
       );
     }
     expect(await fs.readFile(source, 'utf8')).toContain('Fixture');
+  });
+
+  // Unit regression: approved plugin snapshot verification must overlap concurrently
+  // within a batch rather than running strictly serially, while preserving plugin order.
+  it('verifies multiple approved plugin snapshots concurrently and preserves order', async () => {
+    state.organization = true;
+    await writeSkill(path.join(state.root, 'a', 'ghost-install-state', 'skill-snapshots', 'organization'), 'demo', 'demo');
+    let releaseFirst!: () => void;
+    let markSecondStarted!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondStarted = new Promise<void>((resolve) => { markSecondStarted = resolve; });
+    const seen: Array<string | null> = [];
+    state.verifyHook = async (ghost) => {
+      seen.push(ghost.namespace);
+      if (ghost.namespace === null) {
+        await firstGate;
+        return true;
+      }
+      markSecondStarted();
+      return true;
+    };
+
+    const listing = listCindyManagedSkills();
+    await secondStarted;
+    expect(seen).toEqual([null, 'acme']);
+    releaseFirst();
+
+    const skills = await listing;
+    expect(skills.map((skill) => skill.claudeCommandName)).toEqual([
+      'cindy:learn',
+      'cindy-plugin-_root__my-plugin:demo',
+      'cindy-plugin-my-plugin:demo',
+    ]);
   });
 });
