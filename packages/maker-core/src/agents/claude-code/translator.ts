@@ -2495,8 +2495,14 @@ function handleResult(
   const proposalMatches = matchesResult(proposedSegments);
   const overBudget = counters.filter(key => resultUsage?.[key] !== undefined &&
     sumCounter(proposedSegments, key) > resultUsage[key]!);
+  // Some result aggregates cover SDK-visible requests only. Keep that proof
+  // on the original SDK segments; it says nothing about appended proxy usage.
+  const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
   const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
     const observed = sdkSegments[index];
+    if (sdkOnlyTotal && observed) {
+      return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
+    }
     if (!observed || observed === proposal || !counters.some(key =>
       (proposal[key] ?? 0) !== (observed[key] ?? 0) && ((observed[key] ?? 0) > 0 || overBudget.includes(key)))) {
       return proposal;

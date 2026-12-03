@@ -382,7 +382,7 @@ const cacheCases = [
 
 it.each([
   ...Object.entries({
-    proxy: 0.0027, 'sdk-and-proxy': 0.0027, legacy: null, truncated: null, 'foreign-session': null,
+    proxy: 0.0027, 'sdk-only-total': 0.0027, 'sdk-only-total-partial-child': null, 'sdk-only-total-mismatch': 0.0027, 'sdk-and-proxy': 0.0027, legacy: null, truncated: null, 'foreign-session': null,
     untagged: null, 'late-launch': null, 'early-response': 0.0027, 'middle-delta': 0.304,
     'same-response-cycles': 0.3027, 'truncated-second-cycle': null, 'malformed-next-cycle': null, 'reused-request-id': 0.0074,
     'resumed-agent': 0.0054, 'ambiguous-resume': 0.0027, 'restarted-stream': 0.0027, 'restart-without-output': null,
@@ -399,6 +399,7 @@ it.each([
       ...usage, cache_creation_input_tokens: 50,
       cache_creation: { ephemeral_5m_input_tokens: 20, ephemeral_1h_input_tokens: 30 },
     };
+    const sdkOnlyTotal = mode.startsWith('sdk-only-total');
     const splitResponse = mode === 'same-response-cycles' || mode === 'truncated-second-cycle';
     const repeatedId = mode === 'reused-request-id';
     const resumed = mode === 'resumed-agent' || mode === 'ambiguous-resume';
@@ -415,7 +416,7 @@ it.each([
       if (parent && resumed) return;
       for (const event of [
         ...(parent && mode === 'middle-delta' ? [{ type: 'message_delta', usage: { cache_read_input_tokens: 300_000 } }] : []),
-        { type: 'message_delta', usage: parent ? (cache?.name === 'SDK confirms 300k' ? sdkUsage : { output_tokens: sdkUsage.output_tokens }) : usage }, { type: 'message_stop' },
+        { type: 'message_delta', usage: parent ? (cache?.name === 'SDK confirms 300k' ? sdkUsage : { output_tokens: sdkUsage.output_tokens }) : sdkOnlyTotal ? { output_tokens: 10 } : usage }, { type: 'message_stop' },
       ]) emit({ type: 'stream_event', parent_tool_use_id: parent, event });
     }
     if (cache?.name === 'unknown prior cache baseline') {
@@ -477,7 +478,7 @@ it.each([
             { type: 'message_delta', usage: middleUsage },
           ] : []),
           { type: 'message_start', message: { id: reqId > 2 ? 'msg-resumed' : 'msg-child', model, usage: {
-            ...childUsage, ...(splitResponse ? { cache_read_input_tokens: 300_000 } : {}),
+            ...childUsage, ...(mode === 'sdk-only-total-partial-child' ? { cache_read_input_tokens: undefined } : {}), ...(splitResponse ? { cache_read_input_tokens: 300_000 } : {}),
             input_tokens: splitResponse ? undefined : secondRequest ? 200 : 100, output_tokens: 0,
           } } },
           ...(mode === 'middle-delta' ? [{ type: 'message_delta', usage: middleUsage }] : []),
@@ -504,7 +505,7 @@ it.each([
       cache_creation_input_tokens: mode === 'middle-delta' ? 80 : resumed || repeatedId ? 100 : 50,
     };
     const priorTurn = cache?.name === 'unknown prior cache baseline';
-    emit({ type: 'result', result: 'done', usage: { input_tokens: childInput + (priorTurn ? 120 : 100), output_tokens: childOutput + (priorTurn ? 15 : 10), ...reportedCache } });
+    emit({ type: 'result', result: 'done', usage: sdkOnlyTotal ? { ...usage, input_tokens: mode === 'sdk-only-total-mismatch' ? 101 : 100 } : { input_tokens: childInput + (priorTurn ? 120 : 100), output_tokens: childOutput + (priorTurn ? 15 : 10), ...reportedCache } });
     queue.end();
     let segments = normalizeTurnUsageSegments([]);
     let complete = false;
@@ -547,7 +548,7 @@ it.each([
       inputPerMtok: 10 * (index + 1), outputPerMtok: 0, cacheReadPerMtok: 1, cacheCreatePerMtok: 5, cacheCreate1hPerMtok: 20,
     }])) }, { providerId: 'supplier', billingRoute: 'provider-api', region: 'global' }, segments, complete);
     expect(perModel.map(row => [row.model, row.money?.amount ?? null])).toEqual([
-      ['main-model', 0.001], [model, expected], ...(mode === 'ambiguous-resume' ? [[model, null]] : []),
+      ['main-model', mode === 'sdk-only-total-mismatch' ? null : 0.001], [model, expected], ...(mode === 'ambiguous-resume' ? [[model, null]] : []),
     ]);
   },
 );
