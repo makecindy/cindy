@@ -174,7 +174,10 @@ export function createHostSessionUpdate(deps: {
       dbClient, setObj,
     }));
     const update: Record<string, unknown> = { ...(isSettingsOnly || terminal ? {} : { updatedAt: Date.now() }), ...setObj };
-    if (typeof patch.title === 'string') update.title = patch.title;
+    if (typeof patch.title === 'string') {
+      update.title = patch.title;
+      update.titleSource = 'user';
+    }
     if (patch.pinnedAt === null) { update.pinnedAt = null; update.summary = null; }
     else if (typeof patch.pinnedAt === 'string') update.pinnedAt = Date.parse(patch.pinnedAt) || null;
     if (typeof patch.notificationsMuted === 'boolean') update.notificationsMuted = patch.notificationsMuted;
