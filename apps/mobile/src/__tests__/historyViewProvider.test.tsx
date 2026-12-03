@@ -76,7 +76,7 @@ const auth = vi.hoisted(() => ({
   accountGeneration: 1,
   user: { id: 'test-account' },
   getAccessToken: vi.fn(async () => 'test-token'),
-  apiFetch: vi.fn(async (..._args: unknown[]): Promise<{ devices: DeviceView[] }> => ({ devices: [] })),
+  apiFetch: vi.fn(async (..._args: unknown[]): Promise<{ devices: DeviceView[]; partial?: boolean }> => ({ devices: [] })),
 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('react-i18next', async (importOriginal) => {
@@ -883,6 +883,17 @@ describe('Provider device roster reads', () => {
       await act(async () => { render(); });
       vi.useRealTimers();
     }
+  });
+
+  // PR #15182, unit: the real roster provider must preserve a live one-leg marker for Home.
+  it('passes the partial marker through a fresh device roster read', async () => {
+    const device: DeviceView = { deviceId: 'visible', name: 'Studio', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false };
+    auth.apiFetch.mockResolvedValue({ devices: [device], partial: true });
+    await act(async () => { render(); });
+    await act(async () => {
+      await expect(context.readDeviceList({ fresh: true })).resolves.toMatchObject({ devices: [device], partial: true });
+    });
   });
 
   it('uses a bounded roster during an HTTP outage, projects only actual retained peers online, and never treats it as new presence', async () => {

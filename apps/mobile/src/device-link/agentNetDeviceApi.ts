@@ -157,8 +157,8 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
         }
         if (encrypted.status === 'rejected') {
           if (legacy.status === 'rejected') throw encrypted.reason;
-          result = legacy.value;
-        } else if (legacy.status === 'rejected') result = encrypted.value;
+          result = { ...legacy.value, partial: true };
+        } else if (legacy.status === 'rejected') result = { ...encrypted.value, partial: true };
         else {
           const previous = legacy.value as { devices: DeviceView[] };
           const devices = new Map(previous.devices.map(device => [device.deviceId, device]));

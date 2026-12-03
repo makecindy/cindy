@@ -894,6 +894,24 @@ function setControllerDisplayNameAndFollow(deviceId: string, name: string): void
   sshAccessController?.peerRenamed(deviceId);
 }
 
+export function noteControllerDisplayName(
+  deviceId: string,
+  name: unknown,
+  reported: { selfName?: unknown },
+): void {
+  applyControllerDisplayNamePresence({
+    deviceId,
+    name,
+    ...reported,
+    freshness: controllerDisplayNameFreshness,
+    normalizeName: normalizeCachedDeviceName,
+    setDisplayName: setControllerDisplayNameAndFollow,
+    setFallbackDisplayName: setControllerFallbackDisplayName,
+    rememberName: (id, displayName) => { void rememberLastKnownDeviceName(id, displayName); },
+    forgetName: (id) => { void forgetLastKnownDeviceName(id); },
+  });
+}
+
 /** The account's device ids for the SSH access membership check; a partial (one-leg) answer proves nothing. */
 async function readSshAccessDeviceDirectory(): Promise<readonly string[] | null> {
   const scope = activeOwnerScopeKey();
@@ -1035,13 +1053,24 @@ let taskActivityShareChanged: (() => void) | null = null;
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {
   installAgentNetMediaRouting();
   // 「保持电脑唤醒」按持久化偏好在启动时应用(与登录 / relay 无关,幂等)。
-  const initialKeepAwake = readDeviceLinkSettings().keepAwake;
+  const initialSettings = readDeviceLinkSettings();
+  const initialKeepAwake = initialSettings.keepAwake;
   keepAwakeController.apply(initialKeepAwake);
   appliedKeepAwake = initialKeepAwake;
 
   if (client) {
     log.warn('initDeviceLinkService called twice, ignoring');
     return;
+  }
+
+  const selfDeviceId = authManager.getDeviceId();
+  const rememberedSelfName = initialSettings.lastKnownDeviceNames[selfDeviceId];
+  if (rememberedSelfName) {
+    seedControllerDisplayNamesFromCache(
+      { [selfDeviceId]: rememberedSelfName },
+      controllerDisplayNameFreshness,
+      setControllerDisplayNameAndFollow,
+    );
   }
 
   notificationActivity = sessionId => options.taskActivity?.getLocalTaskActivitySnapshots().find(row => row.sessionId === sessionId);
@@ -1676,23 +1705,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // (review P2)。翻转判据统一为「观察到进入某状态(含从未知)即触发一次」。
     if (!available && wasAvailable !== false) responsivenessTracker?.clearDevice(snap.deviceId);
     setControllerPlatform(snap.deviceId, snap.platform, snap.app);
-    applyControllerDisplayNamePresence({
-      deviceId: snap.deviceId,
-      name: snap.deviceName,
-      ...(Object.prototype.hasOwnProperty.call(snap, 'selfName')
-        ? { selfName: snap.selfName }
-        : {}),
-      freshness: controllerDisplayNameFreshness,
-      normalizeName: normalizeCachedDeviceName,
-      setDisplayName: setControllerDisplayNameAndFollow,
-      setFallbackDisplayName: setControllerFallbackDisplayName,
-      rememberName: (deviceId, name) => {
-        void rememberLastKnownDeviceName(deviceId, name);
-      },
-      forgetName: (deviceId) => {
-        void forgetLastKnownDeviceName(deviceId);
-      },
-    });
+    noteControllerDisplayName(snap.deviceId, snap.deviceName,
+      Object.prototype.hasOwnProperty.call(snap, 'selfName') ? { selfName: snap.selfName } : {});
     presenceNameByDevice.set(snap.deviceId, snap.selfName || snap.deviceName);
     broadcast(DEVICE_LINK_PUSH.PRESENCE_CHANGED, directOnline ? { ...snap, online: true, remoteControlEnabled: available } : snap);
     // 被控端兜底:对等控制端下线 → 清掉它在本机的订阅 registry(防僵尸订阅持续 sendPush)。
@@ -3011,12 +3025,12 @@ export function getSelfDeviceId(): string | null {
 }
 
 /**
- * This computer's Cindy display name: prefer the user-assigned name cached from the device
- * directory, falling back to the OS ComputerName / hostname (`deviceName()`).
+ * The display name is seeded at startup and updated by directory, presence and rename.
+ * Group projection reads it without touching the settings file.
  */
 export function getLocalDeviceDisplayName(): string {
   const id = getSelfDeviceId() ?? authManager.getDeviceId();
-  const known = id ? readLastKnownDeviceNames()[id]?.trim() : '';
+  const known = getControllerDisplayName(id);
   return (known && known !== id ? known : '') || deviceName();
 }
 

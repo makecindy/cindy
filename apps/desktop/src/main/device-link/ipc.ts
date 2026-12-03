@@ -104,6 +104,7 @@ import {
   restoreController,
   broadcast,
   applyControllerDisplayNameListSnapshot,
+  noteControllerDisplayName,
   applyControllerPresenceListSnapshot,
   beginControllerDisplayNameDirectoryRefresh,
   captureControllerDisplayNameRequestEpoch,
@@ -911,13 +912,15 @@ export async function handleRenameDevice(
   } else {
     throwIpcError('INVALID_PARAMS', 'name is required');
   }
+  const owner = activeOwnerScopeKey();
   try {
     const renamed = await deps.apiFetch<{ deviceId: string; name: string; manualName?: string | null }>(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'PATCH', body: { name: nextName } },
     );
-    const trimmed = renamed.name?.trim();
-    if (trimmed) void deps.rememberLastKnownDeviceName?.(deviceId, trimmed);
+    if (activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+      noteControllerDisplayName(deviceId, renamed.name, { selfName: null });
+    }
     return renamed;
   } catch (err) {
     rethrowServerError(err);

@@ -3561,13 +3561,15 @@ describe('Chat Server result delivery and refresh', () => {
 
     // Unit: Chat Server availability probes and self fallback must report Cindy's display name
     // (from deps.deviceName) instead of raw OS hostname() when available, without extra requests.
-    it('reports configured Cindy deviceName on availability probes and self computer fallback', async () => {
-      deps.deviceName = () => 'Dash Studio';
+    it.each([false, true])('reports the configured name and only reads it when the group needs a fallback (named=%s)', async named => {
+      const readDeviceName = vi.fn(() => 'Dash Studio');
+      deps.deviceName = readDeviceName;
       const previous = fixture.handle.getMockImplementation()!;
       fixture.handle.mockImplementation((route, method, body) => {
         if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'studio-device',
           capabilities: { groupAssistant: 1, groupAssistantDevice: 1, workAvailabilityVersion: 1 }, groupAssistantActorId: cindyId } };
-        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1',
+          ...(named ? { assistantComputers: [{ id: 'studio-device', name: 'Server Studio' }] } : {}) } };
         if (route === `/conversations/${roomId}/messages?limit=100`) return { body: [] };
         if (route === `/conversations/${roomId}/executions`) return { body: [] };
         if (route === '/executions/availability') return { body: { items: body.botIds.map((id: string) => ({ botId: id, pending: false, enabled: true })) } };
@@ -3575,8 +3577,9 @@ describe('Chat Server result delivery and refresh', () => {
       });
       const result = await service.getGroup(roomId);
       if (!result.ok) throw new Error(result.errorCode);
-      expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: 'Dash Studio' }]);
+      expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: named ? 'Server Studio' : 'Dash Studio' }]);
       expect(result.group.assistantSelfDeviceId).toBe('studio-device');
+      expect(readDeviceName).toHaveBeenCalledTimes(named ? 0 : 1);
       await vi.advanceTimersByTimeAsync(2000);
       expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', expect.objectContaining({
         deviceName: 'Dash Studio',
