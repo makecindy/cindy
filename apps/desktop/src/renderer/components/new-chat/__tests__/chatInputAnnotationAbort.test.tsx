@@ -1268,9 +1268,16 @@ it('inserts queued folders into the mounted editor when the real attachment hook
   ]);
 });
 
-// #14926, unit: the real clipboard event above the chip limit used to insert
-// ordinary paragraphs. Verify the bounded composer and the exact send payload.
-it.each([false, true])('folds oversized clipboard text (HTML advertised: %s) and sends the original with its display range', async (withHtml) => {
+// 测试价值
+// - 生产入口与可观察结果：真实挂载的 ChatInput paste 事件最终显示单张折叠卡片，
+//   且 onSend 收到完整原文和对应展示区间。
+// - Bug 依据：#14926 / #14934；外部 HTML 伪造 chip 标记曾绕过解析前折叠。
+// - 现有覆盖缺口：普通 HTML 与纯文本已有覆盖，但未覆盖伪造的自有 chip 标记。
+// - 最小失败输入与 tier：超过 2M 字符、每行对应一个 HTML 段落的剪贴板；unit。
+//   本文件实测：tests 6.63s，含收集总计 17.57s。
+it.each(['plain', 'external-html', 'forged-chip-marker'] as const)(
+  'folds oversized clipboard text (%s) and sends the original with its display range',
+  async (htmlKind) => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
   const onSend = vi.fn().mockResolvedValue(true);
@@ -1278,12 +1285,18 @@ it.each([false, true])('folds oversized clipboard text (HTML advertised: %s) and
     vendorKey: 'cc', initialWorkingDir: '/synthetic-workspace', initialModel: 'paste-model',
     initialProviderId: 'paste-provider', onSend });
   await waitFor(() => expect(h.editor).not.toBeNull());
-  const original = `\r\nstart\r\n${'x'.repeat(2_000_000)}\r\n\r\nend\r\n`;
+  const lines = Array.from({ length: 2_000 }, (_, index) => `line-${index}-${'x'.repeat(1_050)}`);
+  const original = lines.join('\r\n');
+  const externalHtml = htmlKind === 'plain'
+    ? ''
+    : htmlKind === 'external-html'
+      ? `<pre>${original}</pre>`
+      : `<span data-pasted-text-chip=""></span>${lines.map((line) => `<p>${line}</p>`).join('')}`;
   fireEvent.paste(h.editor!.view.dom, {
     clipboardData: {
       items: [],
       getData: (type: string) =>
-        type === 'text/plain' ? original : type === 'text/html' && withHtml ? `<pre>${original}</pre>` : '',
+        type === 'text/plain' ? original : type === 'text/html' ? externalHtml : '',
     },
   });
   await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
@@ -1309,7 +1322,8 @@ it.each([false, true])('folds oversized clipboard text (HTML advertised: %s) and
   expect(options.pastedTextRanges).toEqual([
     { start: 0, end: original.length, display: 'newChat.pastedText.chipLabel' },
   ]);
-});
+  },
+);
 
 // Remote-folder regression: the real editor and send pipeline must never
 // send the source folder as a path reference. The ordinary file payload must

@@ -2581,12 +2581,12 @@ export function ChatInput({
           const text = clipboard.getData('text/plain');
           if (
             text.length <= LONG_PASTE_MAX_CHARS ||
-            htmlCarriesOwnChipMarkup(clipboard.getData('text/html')) ||
             Array.from(clipboard.items).some((item) => item.kind === 'file')
           ) return false;
 
-          // ProseMirror builds a paragraph per line before calling handlePaste.
-          // Fold oversized plain text before it reaches that parser.
+          // Clipboard HTML is untrusted and can forge our chip attributes.
+          // Fold oversized plain text before ProseMirror parses one paragraph
+          // per line; handlePaste still restores chip HTML below the size limit.
           event.preventDefault();
           if (composerMutationLockedRef.current) return true;
           onComposerTypingRef.current?.();
