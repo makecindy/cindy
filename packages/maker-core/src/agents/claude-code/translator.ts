@@ -461,17 +461,17 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         merged.push({ ...request, id });
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
+        if (request.model !== previous.model) continue;
         // A complete receipt can fill missing counters, but a lower counter can
         // belong to an earlier HTTP request that reused this provider message ID.
         if (request.complete && (
-          request.model !== previous.model ||
           request.inputTokens < previous.inputTokens ||
           request.outputTokens < previous.outputTokens ||
           (request.cacheReadTokens ?? 0) < (previous.cacheReadTokens ?? 0) ||
           (request.cacheCreateTokens ?? 0) < (previous.cacheCreateTokens ?? 0) ||
           (request.cacheCreate1hTokens ?? 0) < (previous.cacheCreate1hTokens ?? 0)
         )) {
-          if (request.model === previous.model && request.priceVariant !== previous.priceVariant) {
+          if (request.priceVariant !== previous.priceVariant) {
             merged[index] = { ...previous, ambiguousPriceVariant: true };
           }
           continue;
@@ -2491,7 +2491,7 @@ function handleResult(
   const proposalMatches = matchesResult(proposedSegments);
   const overBudget = counters.filter(key => resultUsage?.[key] !== undefined &&
     sumCounter(proposedSegments, key) > resultUsage[key]!);
-  const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index) => {
+  const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
     const observed = sdkSegments[index];
     if (!observed || observed === proposal || !counters.some(key =>
       (proposal[key] ?? 0) !== (observed[key] ?? 0) && ((observed[key] ?? 0) > 0 || overBudget.includes(key)))) {
