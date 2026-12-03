@@ -2176,6 +2176,36 @@ it('isolates windows by explicit models scope and shows reading age instead of s
   expect(staleItem?.resetLabel).not.toMatch(/resets/i);
 });
 
+it('retains shared windows alongside scoped models and keeps stale age when all windows expired', () => {
+  const sharedPlusScoped = codex('plugin-shared-scoped', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 15, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 45, resetsAtMs: NOW + DAY, models: ['model-a'] },
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 95, resetsAtMs: NOW + HOUR, models: ['model-b'] },
+    ],
+  });
+  const staleExpired = codex('remote-expired', 35, {
+    device: { id: 'mac-studio', name: 'Mac Studio' },
+    lastSeenAtMs: NOW - 2 * DAY,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 10, resetsAtMs: NOW - HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 35, resetsAtMs: NOW - HOUR },
+    ],
+  });
+  const data = input([sharedPlusScoped, staleExpired]);
+  const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+
+  // Shared 5h (85%) pairs with primary model-a weekly (55%), while unrelated model-b 5h is excluded.
+  expect(items.find(({ id }) => id === 'plugin-shared-scoped')?.text).toBe('85/55%');
+
+  // Even after both remote windows pass their reset time, the retained stale account keeps its age.
+  const expiredItem = items.find(({ id }) => id === 'remote-expired');
+  expect(expiredItem).toMatchObject({ stale: true, accountLabel: 'remote-expired · Mac Studio' });
+  expect(expiredItem?.resetLabel).toMatch(/^Updated /);
+});
+
 it.each([
   [51, 'white'], [50, 'normal'], [31, 'normal'], [30, 'warn'], [11, 'warn'], [10, 'error'],
 ] as const)('uses the four island colors at %d%% remaining', (remaining, level) => {
