@@ -275,6 +275,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         current.filter((device) => device.deviceId !== target.deviceId),
       );
       remoteSessionStore.removeDevice(target.deviceId);
+      remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
       remoteSessionStore.setDeviceIdentity(
         remoteSessionStore
           .getDeviceIdentity()

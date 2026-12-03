@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
   registeredDeviceIds: null as ReadonlySet<string> | null,
+  directoryAuthoritative: false,
 }));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
@@ -33,6 +34,7 @@ vi.mock('../botPronounContext', () => ({
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.deviceList,
+  useDeviceLinkDeviceListAuthoritative: () => mocks.directoryAuthoritative,
   useRegisteredDeviceIds: () => mocks.registeredDeviceIds,
 }));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
@@ -313,6 +315,7 @@ it('resolves directory names, filters retired devices, orders self/online first,
     { deviceId: 'self-mac', name: 'Dash Studio', online: true, isSelf: true },
   ];
   mocks.registeredDeviceIds = new Set(['offline-win', 'online-mbp', 'self-mac']);
+  mocks.directoryAuthoritative = true;
   const waitingGroup: BotGroupSummary = {
     ...group(),
     assistantDeviceId: null,
@@ -351,6 +354,26 @@ it('resolves directory names, filters retired devices, orders self/online first,
       'Travel Mac',
       'Office PC',
     ]);
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+    mocks.directoryAuthoritative = false;
+  }
+});
+
+// PR #15182: a partial refresh can omit a newly available computer even after a full load.
+it('keeps a newly available computer selectable when the current directory is partial', () => {
+  mocks.deviceList = [{ deviceId: 'self', name: 'Studio', isSelf: true }];
+  mocks.registeredDeviceIds = new Set(['self']);
+  try {
+    render(<BotGroupAssistantDeviceCard group={{
+      ...group(),
+      assistantDeviceId: null,
+      assistantComputers: [{ id: 'self', name: 'Studio' }, { id: 'new', name: 'New Mac' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+    }} />);
+    fireEvent.click(screen.getByRole('combobox', { name: key('assistantComputer') }));
+    expect(screen.getByRole('option', { name: 'New Mac' })).toBeTruthy();
   } finally {
     mocks.deviceList = null;
     mocks.registeredDeviceIds = null;

@@ -15,6 +15,7 @@ import {
 const mocks = vi.hoisted(() => ({
   renameDevice: vi.fn(),
   removeDevice: vi.fn(),
+  removeDeviceFromDirectory: vi.fn(),
   clearRevoked: vi.fn(),
   getDeviceIdentity: vi.fn(),
   setDeviceIdentity: vi.fn(),
@@ -268,6 +269,7 @@ it('deletes once and clears device projections only after server success', async
   });
   expect(state.devices).toEqual([]);
   expect(mocks.removeDevice).toHaveBeenCalledWith(device.deviceId);
+  expect(mocks.removeDeviceFromDirectory).toHaveBeenCalledWith(device.deviceId);
   expect(mocks.clearRevoked).toHaveBeenCalledWith(device.deviceId);
 });
 

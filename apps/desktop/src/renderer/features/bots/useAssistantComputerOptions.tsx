@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import type { SelectOption } from '@/components/ui/select';
 import {
   useDeviceLinkDeviceList,
+  useDeviceLinkDeviceListAuthoritative,
   useRegisteredDeviceIds,
 } from '@/features/device-link/useDeviceLinkDeviceList';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
@@ -24,15 +25,15 @@ export function useAssistantComputerOptions(group: AssistantComputerGroup): {
 } {
   const { t } = useTranslation();
   const directory = useDeviceLinkDeviceList();
-  // Guard against unit test mocks that only stub `useDeviceLinkDeviceList`.
-  const registeredIds = typeof useRegisteredDeviceIds === 'function' ? useRegisteredDeviceIds() : null;
+  const directoryAuthoritative = useDeviceLinkDeviceListAuthoritative();
+  const registeredIds = useRegisteredDeviceIds();
   const unnamed = t('bots.cloud.unknownDevice');
   const thisComputer = t('bots.groupChat.server.settings.thisComputer');
 
   const computers = useMemo(
     () =>
       groupAssistantComputerOptions(group.assistantComputers, directory, unnamed, {
-        registeredIds,
+        registeredIds: directoryAuthoritative ? registeredIds : null,
         selectedId: group.assistantDeviceId,
         selfDeviceId: group.assistantSelfDeviceId,
       }),
@@ -41,6 +42,7 @@ export function useAssistantComputerOptions(group: AssistantComputerGroup): {
       group.assistantDeviceId,
       group.assistantSelfDeviceId,
       directory,
+      directoryAuthoritative,
       registeredIds,
       unnamed,
     ],

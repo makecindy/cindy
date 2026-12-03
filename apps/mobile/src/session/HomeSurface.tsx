@@ -1707,7 +1707,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 补当前显示范围。scope effect 看到的 owner 已在上面领取，不会重复派发。
       devicesRef.current = serverDevices;
       setDevices(serverDevices);
-      if (!staleDirectory) setDirectoryAuthoritative(true);
+      setDirectoryAuthoritative(!staleDirectory);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
         current,
         new Set(availableRows.map((item) => item.device.deviceId)),

@@ -8,6 +8,7 @@ import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, t
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -1416,10 +1417,16 @@ describe('group timeline', () => {
       expect(byId('botGroup.assistantDevice.computer.action.old-vm')).toBeNull();
       expect(byId('botGroup.assistantDevice.computer.action.online-mac')?.textContent).toContain('Dash Studio');
       expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      // PR #15182: revoking phone control leaves the computer registered for cloud group execution.
+      act(() => markDeviceAccessRevoked('offline-pc'));
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
       await click('botGroup.assistantDevice.continue');
       expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'online-mac' });
     } finally {
-      act(() => remoteSessionStore.clear());
+      act(() => {
+        clearDeviceAccessRevoked('offline-pc');
+        remoteSessionStore.clear();
+      });
     }
   });
 

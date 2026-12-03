@@ -3514,6 +3514,16 @@ export const remoteSessionStore = {
     emit();
   },
 
+  /** Apply a confirmed account-level deletion to the current directory. */
+  removeDeviceFromDirectory(deviceId: string): void {
+    if (!deviceDirectory?.devices.some((device) => device.deviceId === deviceId)) return;
+    deviceDirectory = {
+      ...deviceDirectory,
+      devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
+    };
+    emit();
+  },
+
   getConversationSearchDeviceModels(): readonly {
     canOpen: boolean;
     deviceId: string;
@@ -5697,21 +5707,12 @@ export const remoteSessionStore = {
       }
     }
     const removedSession = indexedDeviceSessionIds.size > 0 || removedTransportState;
-    let removedFromDirectory = false;
-    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId)) {
-      deviceDirectory = {
-        ...deviceDirectory,
-        devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
-      };
-      removedFromDirectory = true;
-    }
     if (
       !hadShard
       && !removedSession
       && !hadWorktreePreference
       && !hadWorktreeBranchPreferences
     ) {
-      if (removedFromDirectory) emit();
       return;
     }
     bumpMessageVersion();
