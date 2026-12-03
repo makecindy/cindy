@@ -102,7 +102,7 @@ remote-daemon/
 
 ## Desktop 内测包集成
 
-在目标平台执行 `pnpm --filter @cindy/remote-daemon package:release`，生成版本目录和相邻的 SHA-256 清单。Windows/Linux 需先把对应的原生采集助手放入 `apps/remote-daemon/dist/native/`；缺少媒体引擎或采集助手时不生成可分发包。
+在目标平台执行 `pnpm --filter @cindy/remote-daemon package:release`，生成版本目录和相邻的 SHA-256 清单。正常构建会编译并打包平台所需的原生组件；缺少必需组件时不生成可分发包。macOS 内测包包含输入助手，但现有守护进程身份不满足原生调用者校验，打包不代表已支持独立模式下的键鼠控制或自动解锁。
 
 构建 Desktop 内测包时，可将 `CINDY_REMOTE_DAEMON_RELEASE_DIR` 指向该版本目录。Forge 校验版本、目标平台和架构，再验证复制后的 SHA-256，将完整资源和清单一并打包。未设置时不内置守护进程，不影响普通 Desktop 构建或运行。内置资源不是运行授权；启动仍需显式开启独立模式，且正式签名、公证和发布流水线不在此内测路径内。
 
@@ -114,7 +114,7 @@ remote-daemon/
 
 - **本地桥接安全**：仅监听 loopback（`127.0.0.1` / `::1`），拒绝携带浏览器 `Origin` 或非 loopback `Host` 的请求，所有受保护接口强制校验 `Authorization: Bearer <token>`（常量时间字节比较）与 `x-cindy-daemon-instance`，转发至上游主应用的 RPC 严格受 `REMOTE_INVOKE_ALLOWLIST` 约束；未鉴权 `/health` 不暴露 `instanceId` 或会话状态。
 - **凭证边界**：不将账号 refresh token 或用户凭证明文写入仓库或日志；沿用既有 `safeStorage` / Host 凭证模型。
-- **macOS TCC 权限与签名**：独立部署为独立签名组件（如 `CindyRemote.app` / LaunchAgent）后，录屏与辅助功能权限绑定于该独立组件身份，首次切换时需授权一次，此后主 Cindy 与远程守护进程各自升级均不再触发重授；`macos-input` 内核 audit token 校验同时支持主 Cindy 与签名远程守护进程。
+- **macOS TCC 权限与签名**：正式发行计划将录屏与辅助功能权限绑定到独立签名组件身份。当前 `macos-input` 仍按既有内核 audit token 校验调用方，未放行独立守护进程；独立授权和升级不重授须在正式签名包上验收。
 - **自建中转兼容**：完全复用 `packages/device-link` 既有信封与 `device-link:remote-desktop:v1` 业务载荷，不新增中转消息类型；`packages/device-link-relay` 透明转发，无需修改或升级已部署自建中转。
 
 

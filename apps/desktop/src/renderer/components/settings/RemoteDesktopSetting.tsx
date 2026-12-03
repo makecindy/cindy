@@ -108,23 +108,28 @@ export function RemoteDesktopSetting() {
           title={t(daemonSession === 'controlling' ? 'remoteDesktop.beingControlled' : 'remoteDesktop.beingViewed')}
           hint={disconnectFailed ? <span role="alert">{t('remoteDesktop.viewer.disconnectFailed')}</span> : undefined}
           trailing={
-            <Button variant="secondary" disabled={busy} onClick={() => {
-              if (changing.current) return;
-              const current = ++revision.current;
-              changing.current = true;
-              setBusy(true);
-              setDisconnectFailed(false);
-              void window.electronAPI.remoteDesktop.stop()
-                .catch(() => {
-                  if (revision.current === current) setDisconnectFailed(true);
-                })
-                .finally(() => {
-                  if (revision.current !== current) return;
-                  changing.current = false;
-                  setBusy(false);
-                  refreshStatus.current?.();
-                });
-            }}>
+            <Button
+              variant="secondary"
+              disabled={busy}
+              data-settings-search-action="Disconnect the active remote desktop session without changing settings"
+              onClick={() => {
+                if (changing.current) return;
+                const current = ++revision.current;
+                changing.current = true;
+                setBusy(true);
+                setDisconnectFailed(false);
+                void window.electronAPI.remoteDesktop.stop()
+                  .catch(() => {
+                    if (revision.current === current) setDisconnectFailed(true);
+                  })
+                  .finally(() => {
+                    if (revision.current !== current) return;
+                    changing.current = false;
+                    setBusy(false);
+                    refreshStatus.current?.();
+                  });
+              }}
+            >
               {t('remoteDesktop.disconnect')}
             </Button>
           }

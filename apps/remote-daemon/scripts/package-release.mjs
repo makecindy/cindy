@@ -178,8 +178,8 @@ if (!skipNative) {
 const nativeSrcDir = path.join(root, 'dist', 'native');
 const platformSpec = {
   darwin: {
-    required: ['cindy-remote-media', 'cindy-macos-h264-capture'],
-    optional: ['cindy-macos-desktop-input', 'cindy-macos-remote-credentials'],
+    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input'],
+    optional: ['cindy-macos-remote-credentials'],
   },
   win32: {
     // Windows native capture + display enumeration are built directly into cindy-remote-media.exe.
@@ -262,13 +262,8 @@ if (process.platform === 'darwin') {
 
   // Mirror native helpers into Contents/Resources/tools/remote-desktop/ so
   // DesktopNativeCaller.swift's SecCodeValidateFileResource seals them cleanly.
-  for (const toolName of [
-    'cindy-remote-media',
-    'cindy-macos-h264-capture',
-    'cindy-macos-desktop-input',
-    'cindy-macos-remote-credentials',
-  ]) {
-    const src = path.join(nativeSrcDir, toolName);
+  for (const toolName of [...platformSpec.required, ...platformSpec.optional]) {
+    const src = path.join(releaseDir, 'native', toolName);
     if (fs.existsSync(src)) {
       const dst = path.join(toolsDir, toolName);
       fs.copyFileSync(src, dst);

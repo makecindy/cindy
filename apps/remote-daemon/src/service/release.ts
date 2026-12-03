@@ -35,7 +35,7 @@ export async function readDaemonRelease(
   }
 
   const helpers = target.platform === 'darwin'
-    ? ['cindy-remote-media', 'cindy-macos-h264-capture']
+    ? ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input']
     : target.platform === 'win32'
       ? ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe']
       : target.platform === 'linux'

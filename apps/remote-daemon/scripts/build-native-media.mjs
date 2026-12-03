@@ -65,6 +65,28 @@ if (process.platform === 'darwin') {
     { stdio: 'inherit' },
   );
   fs.chmodSync(macDest, 0o755);
+
+  const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-input-build-'));
+  try {
+    const caller = path.join(
+      repoRoot,
+      'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
+    );
+    const input = path.join(desktopNativeDir, 'macos-input.swift');
+    const main = path.join(inputBuild, 'main.swift');
+    const inputDest = path.join(outNativeDir, 'cindy-macos-desktop-input');
+    fs.writeFileSync(main, [caller, input].map((file) => fs.readFileSync(file, 'utf8')).join('\n'));
+    execFileSync('xcrun', [
+      'swiftc',
+      main,
+      '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
+      '-Xlinker', path.join(desktopNativeDir, 'macos-input-Info.plist'),
+      '-o', inputDest,
+    ], { stdio: 'inherit' });
+    fs.chmodSync(inputDest, 0o755);
+  } finally {
+    fs.rmSync(inputBuild, { recursive: true, force: true });
+  }
 }
 
 if (process.platform === 'win32') {
