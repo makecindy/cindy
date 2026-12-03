@@ -17,7 +17,15 @@ import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 
 export const APP_DEFAULT_MODEL_GROUP_ID_PREFIX = 'model-group:';
-const CUSTOM_ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Both saved defaults defer a custom route's effort to its own routing configuration. */
+export function savedModelChoiceEffortError(
+  choice: { route: Pick<BotModelRoute, 'modelGroup'>; efforts: readonly string[] },
+  effort: string | undefined,
+): string | undefined {
+  if (effort === undefined) return;
+  if (choice.route.modelGroup) return '自定义路由沿用路由及来源的推理强度；请选择路由时省略 effort，如需更改默认档位请在智能路由设置中修改';
+  if (effort !== '' && !choice.efforts.includes(effort)) return '该模型或思考档不可用，请重新查询已启用模型';
+}
 
 /** A narrow bridge to the existing renderer-owned default, never a second settings file. */
 let dispatchSelection: ((selection: AppDefaultModelSelection) => void) | null = null;
@@ -159,7 +167,7 @@ async function customRouteModelChoices(
       models: summary.models,
       strategy: summary.strategy,
       route,
-      efforts: [...CUSTOM_ROUTE_EFFORTS],
+      efforts: [],
       supportsFastMode: false,
       supportsUltrafastMode: false,
       ...(route.harness === 'acp' ? { teammateOnly: true as const } : {}),
@@ -185,7 +193,7 @@ export async function inspectAppDefaultModel(options?: { includeCustomRoutes?: b
   assertOwner();
   return {
     current: enrichCurrentWithModelGroupName(current),
-    available: [...customChoices.map(choice => ({ ...choice, efforts: [] })), ...available],
+    available: [...customChoices, ...available],
   };
 }
 
@@ -354,20 +362,19 @@ export async function changeAppDefaultModel(id: string, effort?: string, assertC
       .find((item) => item.id === id && !item.teammateOnly && item.route.harness !== 'acp');
     await assertCaller();
     if (custom && custom.route.harness !== 'acp') {
-      // The saved choice selects a group; its sources and group own the default effort.
-      if (effort !== undefined) throw new Error('自定义路由沿用路由及来源的推理强度；请选择路由时省略 effort，如需更改默认档位请在智能路由设置中修改');
       choice = {
         id: custom.id,
         route: custom.route,
-        efforts: [],
+        efforts: custom.efforts,
         supportsFastMode: custom.supportsFastMode,
         supportsUltrafastMode: custom.supportsUltrafastMode,
         name: custom.name,
       };
     }
   }
-  if (!choice || (effort !== undefined && effort !== '' && !choice.efforts.some(value => value === effort)))
-    throw new Error('该模型或思考档不可用，请重新查询已启用模型');
+  if (!choice) throw new Error('该模型或思考档不可用，请重新查询已启用模型');
+  const effortError = savedModelChoiceEffortError(choice, effort);
+  if (effortError) throw new Error(effortError);
   if (fastMode && (!choice.supportsFastMode || (fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))
     throw new Error('该模型不支持所选 Fast 档位，请重新查询');
   const route: ModelRoute = { ...choice.route, ...(effort !== undefined ? { effort } : {}), ...(fastMode !== undefined ? { fastMode } : {}) };

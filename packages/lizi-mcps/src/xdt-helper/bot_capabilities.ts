@@ -14,7 +14,7 @@ export const teammateProfilePatch = z.strictObject({
   identitySource: z.string().max(12000).optional(),
   modelChain: z.array(z.strictObject({
     id: z.string().min(1).max(2048).describe('Enabled route id from get_app_default_model.'),
-    effort: z.string().max(64).optional(),
+    effort: z.string().max(64).optional().describe('Only for a concrete model. Omit for a custom route, which uses its own effort configuration.'),
     fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
   })).min(1).max(5).nullable().optional().describe('This buddy\'s model: supply exactly one route (extra routes are validated but only the first is saved), stored in modelChainOverride; null clears that override and follows the buddy default model, which is the application default unless a separate buddy default is set.'),
 });
