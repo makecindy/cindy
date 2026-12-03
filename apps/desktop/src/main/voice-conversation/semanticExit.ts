@@ -68,6 +68,8 @@ async function readVoiceSessionBindingRow(
     !row ||
     row.status !== 'active' ||
     row.hiddenAt !== null ||
+    // Companion sessions must use the companion binding and its profile checks.
+    row.source === 'bot' ||
     row.source === 'shared' ||
     row.remoteHostId ||
     row.agentDeviceId ||
