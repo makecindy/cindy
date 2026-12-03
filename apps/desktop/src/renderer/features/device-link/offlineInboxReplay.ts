@@ -15,10 +15,15 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import i18n from '@/i18n';
+import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
+import {
+  loadConfirmedActiveBoundScheduleNames,
+  readRemoteLeadWorkersOnce,
+} from '../scheduler/lib/archiveScheduleWarning';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import {
   getOfflineInboxIntent,
@@ -43,10 +48,11 @@ export interface OfflineInboxReplayDeps {
   getCachedFreshSession(deviceId: string, sessionId: string): Session | undefined;
   fetchFreshSession(deviceId: string, sessionId: string): Promise<Session | null>;
   isRunning(deviceId: string, sessionId: string): boolean;
-  /** Authoritatively query the target host for active bound automation status. */
+  /** Check the target's active bindings, including its workers for an explicit Lead archive. */
   checkActiveBoundAutomation(
     deviceId: string,
     sessionId: string,
+    includeLeadWorkers: boolean,
   ): Promise<OfflineAutomationCheckResult>;
   /** Authoritatively query the target host for active owned shared-task status. */
   checkActiveOwnedSharedTask(
@@ -136,18 +142,20 @@ function isDeviceConnectedDefault(deviceId: string): boolean {
   return remoteProjectsStore.getDeviceList().some((d) => d.deviceId === deviceId && d.connected);
 }
 
+type ScheduleTargetLookup =
+  | { ok: true; activeSessionIds: Set<string>; unsupported?: boolean }
+  | { ok: false; transient: boolean };
+
 function createDefaultDepsForPass(): OfflineInboxReplayDeps {
   const scheduleLookupByDevice = new Map<
     string,
-    Promise<{ ok: true; activeSessionIds: Set<string> } | { ok: false; transient: boolean }>
+    Promise<ScheduleTargetLookup>
   >();
 
   const loadActiveScheduleTargets = (deviceId: string) => {
     const existing = scheduleLookupByDevice.get(deviceId);
     if (existing) return existing;
-    const pending = (async (): Promise<
-      { ok: true; activeSessionIds: Set<string> } | { ok: false; transient: boolean }
-    > => {
+    const pending = (async (): Promise<ScheduleTargetLookup> => {
       try {
         const raw = await window.electronAPI.deviceLink.invoke(deviceId, 'maker:schedule:list', [
           null,
@@ -158,7 +166,7 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
         return { ok: true, activeSessionIds: ids };
       } catch (err) {
         if (isUnsupportedChannelError(err)) {
-          return { ok: true, activeSessionIds: new Set<string>() };
+          return { ok: true, activeSessionIds: new Set<string>(), unsupported: true };
         }
         return {
           ok: false,
@@ -192,10 +200,36 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
     },
     isRunning: (deviceId, sessionId) =>
       getRemoteSessionActivity(sessionId, deviceId)?.phase === 'running',
-    checkActiveBoundAutomation: async (deviceId, sessionId) => {
+    checkActiveBoundAutomation: async (deviceId, sessionId, includeLeadWorkers) => {
       const result = await loadActiveScheduleTargets(deviceId);
       if (!result.ok) return result.transient ? 'transient' : 'unknown';
-      return result.activeSessionIds.has(sessionId) ? 'active' : 'none';
+      if (result.activeSessionIds.has(sessionId)) return 'active';
+      if (!includeLeadWorkers) return 'none';
+      if (result.unsupported) return 'unknown';
+
+      const { workers, ok } = await readRemoteLeadWorkersOnce(
+        deviceId,
+        sessionId,
+        getCurrentAuthDeviceId(),
+      );
+      if (!ok) return isDeviceConnectedDefault(deviceId) ? 'unknown' : 'transient';
+
+      const localWorkers = [];
+      for (const worker of workers) {
+        if (worker.deviceId === null) {
+          localWorkers.push({ id: worker.sessionId, orcaRole: 'worker' });
+          continue;
+        }
+        const lookup = await loadActiveScheduleTargets(worker.deviceId);
+        if (!lookup.ok || lookup.unsupported) return 'unknown';
+        if (lookup.activeSessionIds.has(worker.sessionId)) return 'active';
+      }
+      if (localWorkers.length > 0) {
+        const bindings = await loadConfirmedActiveBoundScheduleNames(localWorkers);
+        if (!bindings) return 'unknown';
+        if (bindings.size > 0) return 'active';
+      }
+      return 'none';
     },
     checkActiveOwnedSharedTask: async (deviceId, sessionId) => {
       try {
@@ -364,7 +398,11 @@ export function replayOfflineInboxIntentsForDevice(
       const automationStatus =
         !explicitArchive && freshSession?.pinnedAt != null
           ? 'active'
-          : await deps.checkActiveBoundAutomation(deviceId, intent.sessionId);
+          : await deps.checkActiveBoundAutomation(
+              deviceId,
+              intent.sessionId,
+              explicitArchive && freshSession?.orcaRole === 'lead',
+            );
       if (!isStillCurrent(intent)) continue;
       if (automationStatus === 'transient') continue;
       if (automationStatus === 'unknown') {

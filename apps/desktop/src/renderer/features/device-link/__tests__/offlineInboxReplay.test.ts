@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
+import { toast } from '@/lib/toast';
 import type { Session } from '@/lib/ccAgent.types';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -314,6 +315,51 @@ describe('offlineInboxIntents projection & replay', () => {
       expect(notifyRejected).not.toHaveBeenCalled();
     }
   });
+
+  // archive-pauses-automations.md invariant 1: the production reconnect path must protect
+  // a lead whose only bound automation targets a worker on another computer (unit, fake IPC).
+  // The direct-binding test above injects the check and cannot catch missed worker discovery.
+  it.each(['bound', 'unavailable'] as const)(
+    'returns a lead to Active when cross-device worker bindings are %s',
+    async (workerBindings) => {
+      const hostSession = makeSession({ orcaRole: 'lead' });
+      remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+      await queueOfflineSessionArchive('dev-1', 'sess-1', hostSession);
+      const invoke = vi.fn(async (deviceId: string, channel: string) => {
+        switch (channel) {
+          case 'local-db:sessions:get':
+            return hostSession;
+          case 'local-db:orca-workflows:list-workers-by-lead':
+            return [{
+              id: 'worker-1',
+              sessionId: 'proxy-1',
+              executionDevice: { deviceId: 'dev-2', remoteSessionId: 'remote-worker' },
+            }];
+          case 'maker:schedule:list':
+            if (deviceId !== 'dev-2') return [];
+            if (workerBindings === 'unavailable') throw new Error('lookup failed');
+            return [{ status: 'active', targetSessionId: 'remote-worker' }];
+          case 'worktree:removal-preview':
+            return { hasWorktree: false };
+          case 'local-db:sessions:patch-meta':
+            return { ...hostSession, status: 'archived' };
+          default:
+            return null;
+        }
+      });
+      (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+      const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+      try {
+        await replayOfflineInboxIntentsForDevice('dev-1');
+        expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+        expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('active');
+        expect(invoke).not.toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', expect.anything());
+        expect(warning).toHaveBeenCalledOnce();
+      } finally {
+        warning.mockRestore();
+      }
+    },
+  );
 
   it('keeps intent queued when replay hits transient errors', async () => {
     const hostSession = makeSession({ imAttached: false });

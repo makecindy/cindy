@@ -18595,13 +18595,13 @@
       "offlineArchive": {
         "queued": "已在本機歸檔，所在電腦上線後自動同步。",
         "queuedMany": "其中 {{count}} 個任務所在電腦離線，上線後自動同步。",
-        "automationNeedsOnline": "該任務綁定了啟用中的自動化，需等所在電腦上線後再歸檔。",
+        "automationNeedsOnline": "該任務已繫結啟用中的自動化，需等所在電腦上線後再歸檔。",
         "rejectedDirty": "「{{title}}」未歸檔：worktree 有未提交變更，需確認後再歸檔。",
         "rejectedNewActivity": "「{{title}}」未歸檔：電腦離線期間該任務有新進展。",
         "rejectedRunning": "「{{title}}」未歸檔：該任務正在執行中。",
         "rejectedAttached": "「{{title}}」未歸檔：該任務正被接管或處於共享狀態。",
         "rejectedPreflight": "「{{title}}」未歸檔：未能核驗 worktree 狀態，需手動確認後歸檔。",
-        "rejectedAutomation": "「{{title}}」未歸檔：該任務綁定了啟用中的自動化，需確認後再歸檔。"
+        "rejectedAutomation": "「{{title}}」未歸檔：該任務已繫結啟用中的自動化，需確認後再歸檔。"
       },
       "unarchiveFailed": "恢復失敗，請重試",
       "archiveBlocked": {
