@@ -2,10 +2,12 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceView } from "@cindy/device-link";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { lightColors } from "@/theme/tokens";
+import { lightColors, resolveThemeColors } from "@/theme/tokens";
 
 type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
+  friendly: false,
+  header: null as Captured | null,
   icons: [] as { name: string; props: Captured }[],
   listItems: [] as Captured[],
   pressables: [] as Captured[],
@@ -33,9 +35,10 @@ vi.mock("react-native", () => ({
   RefreshControl: () => null,
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => {
+  View: ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) => {
     if (testID) captured.listItems.push({ testID, children });
-    return createElement("div", { "data-testid": testID }, children);
+    const backgroundColor = flatten(style).backgroundColor as string | undefined;
+    return createElement("div", { "data-testid": testID, style: { backgroundColor } }, children);
   },
 }));
 vi.mock("@/components/AppText", () => ({
@@ -98,17 +101,19 @@ vi.mock("@expo/ui/swift-ui", () => {
     if (props.testID) captured.listItems.push(props);
     return createElement("div", null, props.label as ReactNode, props.children);
   };
-  return { Button, Circle: () => null, HStack: container, Image: () => null, List: container,
-    ProgressView: () => null, RNHostView: container, Section: container, Spacer: () => null, SwipeActions,
+  return { Button, Circle: () => null, Host: container, HStack: container, Image: () => null, LabeledContent: container,
+    List: container, ProgressView: () => null, RNHostView: container, Section: container, Spacer: () => null, SwipeActions,
     Text: container, VStack: container };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
-  return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonStyle: modifier,
-    contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
-    foregroundStyle: modifier, frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowBackground: modifier,
-    listStyle: modifier, monospacedDigit: modifier, padding: modifier, refreshable: modifier,
-    scrollContentBackground: modifier, shapes: { capsule: modifier, rectangle: modifier }, tint: modifier };
+  return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonBorderShape: modifier,
+    buttonStyle: modifier, contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier,
+    font: modifier, foregroundStyle: modifier, frame: modifier, labelStyle: modifier, lineLimit: modifier,
+    listRowBackground: modifier, listRowInsets: modifier, listSectionSpacing: modifier, listStyle: modifier,
+    monospacedDigit: modifier, padding: modifier, refreshable: modifier, scrollContentBackground: modifier,
+    shapes: { capsule: modifier, rectangle: modifier }, textSelection: modifier, tint: modifier,
+    truncationMode: modifier };
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
@@ -121,8 +126,12 @@ vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   return {
     ...tokens,
-    useTheme: () => ({ colors: tokens.lightColors, mode: "light" }),
-    useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.lightColors),
+    useTheme: () => ({
+      colors: tokens.resolveThemeColors("light", captured.friendly),
+      colorBlindFriendly: captured.friendly,
+      mode: "light",
+    }),
+    useThemedStyles: <T,>(make: (colors: typeof tokens.lightColors) => T) => make(tokens.resolveThemeColors("light", captured.friendly)),
   };
 });
 vi.mock("@/components/MobilePrimitives", () => ({
@@ -142,13 +151,21 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
   }),
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
-vi.mock("expo-router", () => ({
-  useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
-}));
+vi.mock("expo-router", () => {
+  const ToolbarButton = ({ children }: { children?: ReactNode }) => createElement("button", null, children);
+  const Toolbar = Object.assign(({ children }: { children?: ReactNode }) => createElement("div", null, children), {
+    Button: ToolbarButton,
+  });
+  return {
+    Stack: { Toolbar },
+    useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
+  };
+});
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
 }));
 vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
+vi.mock("@/session/SessionImportSheet", () => ({ SessionImportSheet: () => null }));
 vi.mock("@/device-link/useDeviceManagement", () => ({
   useDeviceManagement: () => ({
     devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: captured.remoteControlEnabled }],
@@ -163,7 +180,13 @@ vi.mock("@/session/useRemoteCompanionQuery", () => ({
 }));
 vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => captured.push }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
-vi.mock("@/platform/chrome", () => ({ SimpleStackHeader: () => null, simpleScreenSafeAreaEdges: () => [] }));
+vi.mock("@/platform/chrome", () => ({
+  SimpleStackHeader: (props: Captured) => {
+    captured.header = props;
+    return null;
+  },
+  simpleScreenSafeAreaEdges: () => [],
+}));
 vi.mock("@/session/SettingsGroupRows", () => ({
   ActionInfoRow: (props: Captured) => {
     captured.pressables.push(props);
@@ -174,6 +197,7 @@ vi.mock("@/session/SettingsGroupRows", () => ({
 }));
 
 import { DeviceInformationFields } from "@/device-link/DeviceInformationFields";
+import { DeviceInformationNativeList as IOSDeviceInformationNativeList } from "@/device-link/DeviceInformationNativeList.ios";
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import i18n from "@/i18n";
@@ -194,6 +218,8 @@ function row(target: DeviceView, statusLabel: string, statusDetail: string) {
 
 describe("Android device management follows iOS interactions", () => {
   beforeEach(() => {
+    captured.friendly = false;
+    captured.header = null;
     captured.icons = [];
     captured.listItems = [];
     captured.pressables = [];
@@ -257,6 +283,24 @@ describe("Android device management follows iOS interactions", () => {
     expect(onlineName?.style.color).toBe(lightColors.textPrimary);
   });
 
+  // P1-6: an online device with revoked access and an offline device use the
+  // unavailable ink only on request. Token tests alone cannot catch miswired rows.
+  it.each([false, true])("renders unavailable devices with the selected status palette (friendly %s)", (friendly) => {
+    captured.friendly = friendly;
+    const colors = resolveThemeColors("light", friendly);
+    const offline = { ...device("disconnected", false), platform: "linux" };
+    const html = renderToStaticMarkup(createElement(DeviceManagementList, {
+      busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+      rows: [
+        { ...row(device("revoked", true), "Revoked", ""), canOpen: false, state: "access_revoked" },
+        row(offline, "Offline", "2h ago"),
+      ],
+    }));
+    expect(html).toContain(`background-color:${colors.statusUnavailable}`);
+    expect(captured.icons.find(icon => icon.name === "Server")?.props.color)
+      .toBe(friendly ? colors.statusUnavailable : colors.textTertiary);
+  });
+
   it("puts field labels on the left and values on the right", () => {
     renderToStaticMarkup(
       createElement(DeviceInformationFields, {
@@ -304,6 +348,10 @@ describe("Android device management follows iOS interactions", () => {
     renderToStaticMarkup(createElement(DeviceInformationScreen));
     const entry = captured.pressables.find((p) => p.testID === 'deviceInformation.providerShares');
     expect(entry).toMatchObject({ label: 'providerShare.manage.list.title' });
+    // 在「管理」分组里，排在「从其他工具导入」之后。
+    const sessionImport = captured.pressables.find((p) => p.testID === 'deviceInformation.sessionImport');
+    expect(sessionImport).toBeDefined();
+    expect(captured.pressables.indexOf(entry!)).toBeGreaterThan(captured.pressables.indexOf(sessionImport!));
     (entry?.onPress as () => void)();
     expect(captured.push).toHaveBeenLastCalledWith({ pathname: '/provider-shares', params: { deviceId: 'target' } });
 
@@ -375,6 +423,8 @@ describe("Android device management follows iOS interactions", () => {
       }),
     );
     expect(html).toContain('2.4.0');
+    // The registry row says ready but the live device reports running tasks.
+    expect(html).toContain(`background-color:${lightColors.statusAccent}`);
     // Healthy device omits dense CPU/memory/disk readings on the list screen.
     expect(html).not.toContain('35%');
     expect(html).not.toContain('20 GB');
@@ -496,4 +546,62 @@ describe("Android device management follows iOS interactions", () => {
       }
     },
   );
+
+  // Unit: DeviceInformationScreen (Android) and DeviceInformationNativeList (iOS) keep Hero pure
+  // identity, move remote desktop to the top header right slot, drop "show tasks", and place
+  // "import from other tools" quietly inside the manage section when the device can be opened.
+  it('places remote desktop in the header, moves session import to the manage section, and drops show-tasks on Android and iOS', () => {
+    renderToStaticMarkup(createElement(DeviceInformationScreen));
+    expect(captured.pressables.some((p) => p.testID === 'deviceInformation.tasks')).toBe(false);
+    expect(captured.pressables.some((p) => p.testID === 'deviceInformation.remoteDesktopRow')).toBe(false);
+    expect(captured.header?.action).toMatchObject({
+      label: 'remoteDesktop.title',
+      testID: 'deviceInformation.remoteDesktopRow',
+    });
+    const androidImport = captured.pressables.find((p) => p.testID === 'deviceInformation.sessionImport');
+    expect(androidImport).toMatchObject({
+      accessibilityLabel: 'devices.sessionImport.entry',
+      chevron: true,
+      label: 'devices.sessionImport.entry',
+    });
+
+    captured.listItems.length = 0;
+    const onImportSessions = vi.fn();
+    const onOpenProviderShares = vi.fn();
+    renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'My Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      onImportSessions,
+      onOpenProviderShares,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onCheckAgain: vi.fn(),
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(captured.listItems.some((item) => item.testID === 'deviceInformation.tasks')).toBe(false);
+    expect(captured.listItems.some((item) => item.testID === 'deviceInformation.remoteDesktopRow')).toBe(false);
+    const iosImport = captured.listItems.find((item) => item.testID === 'deviceInformation.sessionImport');
+    expect(iosImport).toMatchObject({ label: 'devices.sessionImport.entry' });
+    (iosImport?.onPress as () => void)();
+    expect(onImportSessions).toHaveBeenCalledTimes(1);
+    // 这台电脑分享出去的供应商：同在「管理」分组，排在导入之后。
+    const iosShares = captured.listItems.find((item) => item.testID === 'deviceInformation.providerShares');
+    expect(iosShares).toMatchObject({ label: 'providerShare.manage.list.title' });
+    expect(captured.listItems.indexOf(iosShares!)).toBeGreaterThan(captured.listItems.indexOf(iosImport!));
+    (iosShares?.onPress as () => void)();
+    expect(onOpenProviderShares).toHaveBeenCalledTimes(1);
+  });
 });

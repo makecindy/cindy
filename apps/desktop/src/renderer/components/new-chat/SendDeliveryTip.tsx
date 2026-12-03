@@ -50,6 +50,7 @@ export interface SendDeliveryTipProps {
   /** 只有任务运行中、有可发送内容、当前界面支持插话时才有两种方式可选。 */
   enabled: boolean;
   defaultMode: ComposerFollowUpBehavior;
+  disabledMode?: ComposerFollowUpBehavior;
   /**
    * Enter 是发送键时为 true：修饰键+Enter 与修饰键+点击按另一种方式发。
    * 修饰键+Enter 本身是发送键时为 false，另一种方式只能点提示里的那一行。
@@ -80,6 +81,7 @@ function prefersReducedMotion(): boolean {
 export function SendDeliveryTip({
   enabled,
   defaultMode,
+  disabledMode,
   modifierSendsAlternate,
   platform,
   onSend,
@@ -89,6 +91,8 @@ export function SendDeliveryTip({
 }: SendDeliveryTipProps) {
   const { t } = useTranslation();
   const alternateMode: ComposerFollowUpBehavior = defaultMode === 'steer' ? 'queue' : 'steer';
+
+  const focusMode = defaultMode === disabledMode ? alternateMode : defaultMode;
 
   const [openReason, setOpenReason] = useState<OpenReason | null>(null);
   const [touch, setTouch] = useState(false);
@@ -290,10 +294,10 @@ export function SendDeliveryTip({
     if (!enabled || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
     event.preventDefault();
     // 离发送键最近的是默认那一行。
-    const row = rowRefs.current[defaultMode];
+    const row = rowRefs.current[focusMode];
     if (open && row) row.focus();
     else {
-      pendingFocusRef.current = defaultMode;
+      pendingFocusRef.current = focusMode;
       openAs(openReason === 'pinned' ? 'pinned' : 'focus');
     }
   };
@@ -310,7 +314,7 @@ export function SendDeliveryTip({
       swapRef.current?.focus();
     } else if (event.key === 'ArrowRight' && focused === swapRef.current) {
       event.preventDefault();
-      rowRefs.current[defaultMode]?.focus();
+      rowRefs.current[focusMode]?.focus();
     } else if (event.key === 'Tab') {
       // 提示挂在 body 末尾：先把焦点还给发送键，Tab 再从那里继续走。
       focusTrigger();
@@ -366,6 +370,7 @@ export function SendDeliveryTip({
         tabIndex={-1}
         className="send-delivery-row"
         data-row={row}
+        disabled={mode === disabledMode}
         data-mode={mode}
         data-active={active === row ? '' : undefined}
         data-note={noteShown ? '' : undefined}
