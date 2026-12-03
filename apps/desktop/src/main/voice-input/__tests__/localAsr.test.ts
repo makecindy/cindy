@@ -25,27 +25,33 @@ import type { AsrEvent } from '@cindy/voice-input-core';
 // #14592: provider tests inject a decode engine and cannot exercise the
 // background warm racing the first language-specific transcription. This unit
 // worker delivers replies asynchronously like the native worker's FIFO port.
-vi.mock('node:worker_threads', async (original) => ({
-  ...await original<typeof import('node:worker_threads')>(),
-  Worker: class extends EventEmitter {
-    private language = '';
-    private availableAt = 0;
-    unref() {}
-    terminate() { throw new Error('unsafe native worker termination'); }
-    postMessage(request: LocalAsrWorkerRequest) {
-      const reply = () => {
-        if (request.op === 'init') this.language = request.language ?? 'auto';
-        this.emit('message', { id: request.id, ok: true, text: this.language });
-        if (request.op === 'dispose') this.emit('exit', 0);
-      };
-      if (vi.isFakeTimers() && request.op === 'init') {
-        const now = Date.now();
-        this.availableAt = Math.max(now, this.availableAt) + 35_000;
-        setTimeout(reply, this.availableAt - now);
-      } else queueMicrotask(reply);
-    }
-  },
-}));
+const { forkAsrProcess } = vi.hoisted(() => ({ forkAsrProcess: vi.fn() }));
+vi.mock('electron', () => ({ utilityProcess: { fork: forkAsrProcess } }));
+
+class TestAsrProcess extends EventEmitter {
+  pid = 2_147_483_647;
+  private language = '';
+  private availableAt = 0;
+  kill() {
+    queueMicrotask(() => this.emit('exit', 0));
+    return true;
+  }
+  postMessage(request: LocalAsrWorkerRequest) {
+    const reply = () => {
+      if (request.op === 'init') this.language = request.language ?? 'auto';
+      this.emit('message', { id: request.id, ok: true, text: this.language });
+    };
+    if (vi.isFakeTimers() && request.op === 'init') {
+      const now = Date.now();
+      this.availableAt = Math.max(now, this.availableAt) + 35_000;
+      setTimeout(reply, this.availableAt - now);
+    } else queueMicrotask(reply);
+  }
+}
+
+beforeEach(() => {
+  forkAsrProcess.mockReset().mockImplementation(() => new TestAsrProcess());
+});
 
 const { LocalAsrEngineHost } = await import('../local-asr/localAsrEngineHost.js');
 
@@ -75,6 +81,34 @@ it('gives a second model its full load timeout after slow prewarm', async () => 
     await result;
   } finally {
     host.shutdown();
+    vi.useRealTimers();
+  }
+});
+
+// A timed-out child may still be exiting when the next dictation starts (#14595).
+it('waits for the timed-out process to exit before starting its replacement', async () => {
+  vi.useFakeTimers();
+  const stuck = new TestAsrProcess();
+  vi.spyOn(stuck, 'postMessage').mockImplementation(() => undefined);
+  const kill = vi.spyOn(stuck, 'kill').mockReturnValue(true);
+  const forceKill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  forkAsrProcess.mockReturnValueOnce(stuck);
+  const host = new LocalAsrEngineHost(() => ({ model: 'model', tokens: 'tokens' }));
+  try {
+    const timeout = expect(host.warm()).rejects.toThrow('request_timeout');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await timeout;
+    expect(kill).toHaveBeenCalledOnce();
+    const retry = host.transcribe(new Float32Array(1), 16_000, 'en');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(forceKill).toHaveBeenCalledWith(stuck.pid, 'SIGKILL');
+    expect(forkAsrProcess).toHaveBeenCalledTimes(1);
+    stuck.emit('exit', 1);
+    await vi.advanceTimersByTimeAsync(35_000);
+    await expect(retry).resolves.toBe('en');
+  } finally {
+    host.shutdown();
+    forceKill.mockRestore();
     vi.useRealTimers();
   }
 });

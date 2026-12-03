@@ -2382,7 +2382,7 @@ const config: ForgeConfig = {
         {
           entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
           config: 'vite.speaker-gate-worker.config.ts',
-          // 本地离线 ASR（sherpa-onnx）的 ONNX 推理隔离在独立线程中，避免阻塞 Electron main。
+          // 本机识别在独立 utilityProcess 中加载 sherpa，超时可单独回收。
           target: 'preload',
         },
         {
