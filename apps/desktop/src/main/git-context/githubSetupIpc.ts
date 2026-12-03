@@ -38,7 +38,11 @@ export async function readLocalGithubToken(): Promise<string | null> {
   const source = getSharedGhCliTokenSource();
   source.invalidate();
   const token = await source.readToken();
-  return owner === activeOwnerScopeKey() ? token ?? readGithubPluginToken() : null;
+  if (owner !== activeOwnerScopeKey()) return null;
+  if (token) return token;
+  const appToken = await readGithubAppToken().catch(() => null);
+  if (owner !== activeOwnerScopeKey()) return null;
+  return appToken ?? readGithubPluginToken();
 }
 
 /**
@@ -127,8 +131,11 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
       source.invalidate();
       const token = await source.readToken();
       if (owner !== activeOwnerScopeKey()) return null;
-      // A temporary App refresh failure reads as "not connected" instead of failing the action.
-      return token ?? readGithubPluginToken() ?? await readGithubAppToken().catch(() => null);
+      if (token) return token;
+      // A temporary App refresh failure falls through to backup PAT instead of failing the action.
+      const appToken = await readGithubAppToken().catch(() => null);
+      if (owner !== activeOwnerScopeKey()) return null;
+      return appToken ?? readGithubPluginToken();
     },
     fetch: outboundFetch,
   });

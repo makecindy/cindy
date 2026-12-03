@@ -114,10 +114,36 @@ describe('plugin page picker bridge', () => {
     const h = page();
     expect(await h.invoke({ anchor }, {})).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
     for (const value of [{ anchor: { ...anchor, x: NaN } }, { anchor, mobilePageId: 'another-page' },
-      { anchor, allowRemote: 'yes' }]) {
+      { anchor, allowRemote: 'yes' }, { anchor, clearOption: { label: '   ' } },
+      { anchor, clearOption: { label: 'x'.repeat(81) } }, { anchor, clearOption: { label: 'ok', extra: 1 } }]) {
       expect(await h.invoke(value)).toMatchObject({ errorCode: 'INVALID_REQUEST' });
     }
     expect(h.push).not.toHaveBeenCalled();
+  });
+  it('supports optional clearOption on local page picker and rejects unauthorized clear replies', async () => {
+    const h = page();
+    const withoutClear = h.invoke({ anchor });
+    const reqWithoutClear = h.push.mock.calls[0][1];
+    expect(reqWithoutClear.clearOption).toBeUndefined();
+    expect(await h.picker.resolve(8, reqWithoutClear.requestId, null, { cleared: true })).toEqual({
+      handled: true,
+      accepted: false,
+    });
+    expect(await h.picker.resolve(8, reqWithoutClear.requestId, null)).toEqual({ handled: true, accepted: true });
+    expect(await withoutClear).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+
+    const withClear = h.invoke({ anchor, clearOption: { label: ' 跟随当前任务 ', selected: true } });
+    const reqWithClear = h.push.mock.calls[2][1];
+    expect(reqWithClear.clearOption).toEqual({ label: '跟随当前任务', selected: true });
+    expect(await h.picker.resolve(8, reqWithClear.requestId, route, { cleared: true })).toEqual({
+      handled: true,
+      accepted: false,
+    });
+    expect(await h.picker.resolve(8, reqWithClear.requestId, null, { cleared: true })).toEqual({
+      handled: true,
+      accepted: true,
+    });
+    expect(await withClear).toEqual({ ok: true, route: null, cleared: true });
   });
   it.each(['guest-navigation', 'host-navigation', 'page-scroll'])(
     'cancels %s without returning a route to a replacement document', async reason => {

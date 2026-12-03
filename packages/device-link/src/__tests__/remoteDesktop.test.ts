@@ -12,7 +12,13 @@ import {
   isLiveScreenOnlyInput,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
-import { mergeAgentNetDeviceRow } from "../deviceNameMerge";
+import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+
+it('normalizes Agent-Net hello names to the relay metadata contract', () => {
+  expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
+  expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
+  expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
+});
 import type { DeviceView } from "../protocol";
 describe("remote desktop wire boundary", () => {
   it.each([

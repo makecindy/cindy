@@ -212,7 +212,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             rootDir: dialogueWorkspaceRootDir, rootDirs: dialogueWorkspaceRoots,
             async allocateDir(id) { assertCurrent(); return ensureDialogueWorkspaceDir(id, Date.now()); },
           },
-          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload); },
+          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload, false); },
           collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
             warn: log.warn,
             resolveGroupHistoryImageFile: request => resolveGroupHistoryImageFile({

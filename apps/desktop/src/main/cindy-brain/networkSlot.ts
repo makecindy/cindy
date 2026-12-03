@@ -1961,7 +1961,7 @@ export class GhostNetworkSlot {
 
   /**
    * 解析一条凭证的注入值:无 exchange 声明 = 保险库原始值(source:'login-email'
-   * 则是登录邮箱;source:'gh-cli' 先取本机 gh 登录 token,再回落同 key 的 PAT);
+   * 则是登录邮箱;source:'gh-cli' 先取本机 gh 登录 token,再回落 GitHub App 令牌与同 key 的备用 PAT);
    * 有 exchange = 换来的令牌(缓存命中直接用;用户改了 key /
    * 换了登录账号或缓存过期则重换,单飞去重——交换缓存按 sourceValue 失配重换,
    * 登录邮箱变更天然生效)。
@@ -1990,15 +1990,21 @@ export class GhostNetworkSlot {
         });
       }
       if (ghToken && ghToken.trim().length > 0) return { value: ghToken.trim() };
-      const fallback = this.deps.readSecret(instanceKey, secret.key);
-      if (fallback && fallback.length > 0) return { value: fallback, assertCurrent: retainDirectCredential ? () => {
-        if (this.deps.readSecret(instanceKey, secret.key) !== fallback) throw new Error('CREDENTIAL_CHANGED');
-      } : undefined };
+      let appAuthFailed = false;
       if (hostname === 'api.github.com') {
         try {
           const appToken = await this.deps.readGithubAppToken?.();
           if (appToken) return { value: appToken };
-        } catch { return { error: 'GitHub 授权暂时不可用，请在 GitHub 插件详情页检查连接状态' }; }
+        } catch {
+          appAuthFailed = true;
+        }
+      }
+      const fallback = this.deps.readSecret(instanceKey, secret.key);
+      if (fallback && fallback.length > 0) return { value: fallback, assertCurrent: retainDirectCredential ? () => {
+        if (this.deps.readSecret(instanceKey, secret.key) !== fallback) throw new Error('CREDENTIAL_CHANGED');
+      } : undefined };
+      if (appAuthFailed) {
+        return { error: 'GitHub 授权暂时不可用，请在 GitHub 插件详情页检查连接状态' };
       }
       return {
         error: `凭证「${secret.label}」不可用；请在 GitHub 插件详情页连接账号，也可运行 gh auth login 或配置备用 Personal Access Token`,

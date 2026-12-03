@@ -724,7 +724,7 @@ export class MobilePluginPages {
         }
         if (request.actionId === 'open-interaction') {
           const ghost = this.ghost(id);
-          if (!ghost.enabled || !ghost.manifest.card || this.pages.size >= 32) return fail();
+          if (!ghost.enabled || (!ghost.manifest.card && ghost.manifest.mail !== true) || this.pages.size >= 32) return fail();
           const page: Page = {
             id: randomUUID(),
             plugin: id,

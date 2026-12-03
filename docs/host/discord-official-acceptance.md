@@ -1,9 +1,13 @@
 # 云端 Cindy 官方 Discord 验收
 
-云上实机待做。需要一套独立的 Cindy 测试账号和 Linux 云端设备、一台同账号的测试桌面、
+代码级审查已完成，未实测，待同事实测。需要一套独立的 Cindy 测试账号和 Linux 云端设备、一台同账号的测试桌面，
 一个从未关联 Cindy 官方 Discord 的非主力 Discord 用户，以及允许该用户添加 Cindy 应用的
 测试服务器和频道。测试桌面可保持已有测试绑定，用另一个非主力 Discord 用户做前后对照。
 验收使用已启用官方 `/discord` 的区域服务。无需个人机器人的 Bot Token。
+
+部署前从 Host 实际读取的区域清单确认存在 `discordHookWsUrl`。缺失时 CLI 应显示类型化错误
+`HOOK_ENDPOINT_UNAVAILABLE`（官方 Discord hook 端点未配置），停止验收并记录区域和候选版本，不要把它当作通用连接失败重试。CLI 只会在终端打印添加 Cindy 应用的链接，
+测试者必须实际把应用添加到测试服务器；频道内能否直接 @ Cindy 还取决于官方应用安装时的默认频道设置。
 
 1. 由验收负责人部署候选包。记录云端区域、设备身份和测试桌面的现有绑定。云端
    `cindy-host discord official list` 应显示 `disabled`，未授权时无官方 Discord 连接。
@@ -23,5 +27,8 @@
 5. 用 `cindy-host discord official remove <binding-id>` 解绑本轮确切 ID。回读状态，确认
    已断开且不再收发。重启后仍未绑定，测试桌面的原有绑定和路由与步骤 1 一致。
 
-若服务在升级、hello、绑定或派发阶段拒绝身份，记录阶段和脱敏后的拒绝码并停止。派发前若服务端已拒绝
+云端默认不发送每次重启、上下线或断开私信通知，避免后台维护和重启向主人重复刷屏；连接状态仍以
+`cindy-host discord official list` 和任务收发为准。桌面设置保留原有通知偏好。
+
+实测步骤见[IM 云上实测指南](im-cloud-acceptance-guide.md#官方-discord)。若服务在升级、hello、绑定或派发阶段拒绝身份，记录阶段和脱敏后的拒绝码并停止。派发前若服务端已拒绝
 路由，使用服务侧可核实的结果。对 Host 上的跨应用或跨用户派发，核对拒绝回执与零任务写入。

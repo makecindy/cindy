@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Instalar",
+    "installSourceUnverified": "Este ordenador no ha indicado el repositorio de este mercado personalizado, así que no se puede instalar desde el teléfono. Puedes actualizar Cindy en ese ordenador, actualizar este mercado y pedir al Agent que lo intente de nuevo; aquí solo puedes rechazarla. Para instalar, confirma en el ordenador.",
     "mcpComplete": "Listo",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "Introduce al menos {{count}} caracteres.",
       "tooLong": "Introduce como máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Omitida",
+    "answeredByCollaborator": "Respondida por otro miembro",
+    "answeredByCollaboratorNamed": "Respondida por {{name}}",
+    "partiallyAnswered": "Respondida parcialmente ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder después",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar respuesta",
+    "followUpDisclaimer": "Esta pregunta ha expirado. Tu respuesta se enviará como un nuevo mensaje con la pregunta original para que el Agent verifique si sigue vigente.",
+    "answeredByOwner": "Respondida por el propietario",
+    "closeAllAsync": "Cerrar todo",
+    "jumpToSourceImages": "Ver imágenes relacionadas",
+    "jumpToSourceContext": "Ir a la pregunta original",
+    "followedUpBelow": "Respondido más abajo",
+    "followUpSending": "Enviando respuesta…",
+    "addFollowUp": "Añadir más"
   },
   "kinds": {
     "permission": {

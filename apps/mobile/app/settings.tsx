@@ -1,5 +1,5 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { supportsAppWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { supportsAppWallpaper, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
 import Constants from 'expo-constants';
@@ -87,6 +87,7 @@ import {
 } from '@/session/mobileVoiceDictionaryCache';
 import { buildMobileVoiceDictionaryEntryViews } from '@/session/mobileVoiceDictionaryView';
 import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
+import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
 import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { shouldCheckBundleUpdate } from '@/update/bundleUpdate';
@@ -160,7 +161,7 @@ export default function SettingsScreen() {
   const rowStyles = useSettingsRowStyles();
   const appIconChoice = useAppIconChoice();
   const { colors, mode, preference: themePreference, setPreference: setThemePreference } = useTheme();
-  const { selected: wallpaper } = useWallpaper();
+  const { selected: wallpaper } = useAppWallpaper();
   const headerHeight = useOptionalHeaderHeight();
   const router = useRouter();
   const push = useGuardedPush();
@@ -607,7 +608,7 @@ export default function SettingsScreen() {
   const resumeAnalyticsReporting = useCallback(async () => {
     const status = await initMobileTapdb();
     if (!status.ok) return;
-    await setTapdbUser(auth.user?.tapdbChargeAlias, auth.user?.tapdbUsageAlias);
+    await setTapdbUser(auth.user?.tapdbUsageAlias);
   }, [auth.user?.id]);
 
   const toggleAnalytics = useCallback(async () => {
@@ -720,7 +721,7 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="settings.screen">
-      <WallpaperBackdrop />
+      <WallpaperBackdrop scope="app" />
       <SimpleStackHeader
         scrollEdge
         backTestID="settings.backButton"
@@ -963,6 +964,16 @@ export default function SettingsScreen() {
           />
         </SettingsGroup>
 
+        {/* 供应商分享:查看配额、生成分享链接、处理申请(分享保存在供应商所在的电脑上)。 */}
+        <SettingsGroup testID="settings.providerShares" title={t('providerShare.link.title')}>
+          <ActionInfoRow
+            accessibilityLabel={t('providerShare.manage.list.title')}
+            label={t('providerShare.manage.list.title')}
+            onPress={() => router.push('/provider-shares')}
+            testID="settings.providerShares.row"
+          />
+        </SettingsGroup>
+
         <PromptRecommendationSettings />
 
         {/* 显示模式:默认跟随系统,手动选择浅色 / 深色即持久化 override(恢复跟随系统 = 清除 override) */}
@@ -983,6 +994,9 @@ export default function SettingsScreen() {
               value={t(`settings.appearance.options.${themePreference}`)}
             />
           </NativePullDownMenu>
+          <ReadingSizeSetting />
+          <StatusColorsSetting />
+          <ReadingAppearancePreview />
           {supportsAppWallpaper(Platform.OS) && <ActionInfoRow
             label={wallpaperLabel}
             value={wallpaperName}

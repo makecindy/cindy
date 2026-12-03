@@ -39,6 +39,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, options?: Record<string, string | number>) => {
       const o = options ?? {};
       const table: Record<string, string> = {
+        'modelGroups.picker.mergedLabel': `${o.name} · Route (${o.count})`,
         'newChat.modelSelector.modelListAria': 'Models',
         'newChat.modelSelector.options': 'Options',
         'newChat.modelSelector.search.placeholderAll': 'Search models',
@@ -207,6 +208,12 @@ const agy = engine('agy-plugin:agy', 'Antigravity', {
   defaultPermissionMode: 'default',
 });
 const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort') ?? null;
+
+const showAllModels = () => fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+const showFavorites = () => {
+  showAllModels();
+  fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
+};
 
 function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
   return render(
@@ -460,7 +467,8 @@ describe('plugin engines in the new-task picker', () => {
     ['engines installed', [dsh, gemini, known], ['DeepSeek Harness', 'OpenCode']],
   ] as const)('shows the 「插件引擎」 group and rail tabs only for usable engines (%s)', (_label, engines, expectedNames) => {
     renderDraftPicker(engines ? { engines, active: null, onSelect: vi.fn() } : undefined);
-    expect(screen.getByText('Opus 5')).toBeTruthy();
+    showAllModels();
+    expect(screen.getAllByRole('option', { name: /Opus 5/ }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('group', { name: 'Plugin engines' }) !== null).toBe(expectedNames.length > 0);
     for (const name of ['DeepSeek Harness', 'Gemini CLI', 'OpenCode']) {
       expect(screen.queryByRole('button', { name }) !== null).toBe((expectedNames as readonly string[]).includes(name));
@@ -494,6 +502,7 @@ describe('plugin engines in the new-task picker', () => {
   it('hides unavailable engines from the picker unless one is already the active task choice, and selects the engine default', () => {
     const onSelect = vi.fn();
     const view = renderDraftPicker({ engines: [dsh, gemini, known], active: null, onSelect });
+    showAllModels();
     const group = screen.getByRole('group', { name: 'Plugin engines' });
 
     // Unavailable and not active: completely omitted from both the rail and the model list.
@@ -520,7 +529,7 @@ describe('plugin engines in the new-task picker', () => {
       active: { providerId: gemini.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL },
       onSelect,
     });
-    const activeGeminiGroup = within(screen.getByRole('group', { name: 'Plugin engines' })).getByRole('group', { name: 'Gemini CLI' });
+    const activeGeminiGroup = screen.getByRole('group', { name: 'Gemini CLI' });
     expect(within(activeGeminiGroup).getByText('Install with npm i -g gemini-cli')).toBeTruthy();
     const geminiRow = within(activeGeminiGroup).getByRole('option');
     expect(geminiRow.getAttribute('aria-disabled')).toBe('true');
@@ -568,10 +577,11 @@ describe('plugin engines in the new-task picker', () => {
       onSelect,
     });
     const list = screen.getByRole('listbox', { name: 'Models' });
-    const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     const there = within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' });
-    // Only the engine on the other computer is the current choice.
+    // Opening lands on the engine on the other computer. Browsing the local engine does not change the selection.
     expect(within(there).getByRole('option').getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     expect(within(here).getByRole('option').getAttribute('aria-selected')).not.toBe('true');
     // Each has its own rail tab; the other computer's one is marked as remote.
     expect(screen.getByRole('button', { name: 'DeepSeek Harness' }).querySelector('[data-remote-source-mark]')).toBeNull();
@@ -579,7 +589,8 @@ describe('plugin engines in the new-task picker', () => {
 
     fireEvent.click(within(here).getByRole('option'));
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL });
-    fireEvent.click(within(there).getByRole('option'));
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness · Studio Mac' }));
+    fireEvent.click(within(within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' })).getByRole('option'));
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL, deviceId: 'computer-b' });
   });
 
@@ -638,6 +649,7 @@ describe('plugin engines in the new-task picker', () => {
       }),
     );
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness · Studio' }));
     const group = () => screen.getByRole('group', { name: 'DeepSeek Harness · Studio' });
     const row = () => within(group()).getByRole('option', { name: /Default model/ });
     fireEvent.click(row());
@@ -728,7 +740,10 @@ describe('plugin engines in the new-task picker', () => {
       }),
     );
     await act(async () => {
-      fireEvent.click(screen.getByRole('option', { name: /Opus 5/ }));
+      showAllModels();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 5.*Anthropic/ }));
     });
     expect(onRelocate).toHaveBeenCalledWith(expect.objectContaining({
       providerId: 'anthropic', modelId: 'claude-opus-5', agentDevice: null,
@@ -929,6 +944,7 @@ describe('agent working modes of a plugin engine', () => {
     // Unified cross-harness fallback: built-in permission carries into Antigravity when selection omitted it.
     expect(start(undefined, 'bypassPermissions')).toBe('bypassPermissions');
     expect(start(undefined, 'auto')).toBe('auto');
+    expect(start('bypassPermissions', 'auto')).toBe('auto');
     expect(start(undefined, 'acceptEdits')).toBe('acceptEdits');
     // Cindy's canonical 'ask' is recognized as Antigravity's 'default' mode.
     expect(start('ask')).toBe('default');
@@ -1093,9 +1109,15 @@ describe('a task running on a plugin engine', () => {
     const trigger = screen.getByRole('button', { name: 'Select model. Current: DeepSeek Harness · Pro · high' });
     await act(async () => { fireEvent.click(trigger); });
     const list = await screen.findByRole('listbox', { name: 'Models' });
+    if (pendingSwitch) {
+      const pending = within(list).getByRole('group', { name: 'Antigravity' });
+      expect(within(pending).getByRole('option', { name: /Next model/ }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    }
     const group = unifiedMenu ? within(list).getByRole('group', { name: 'DeepSeek Harness' }) : list;
     expect(within(group).getAllByRole('option').map(levelOf)).toEqual(['high', null, null]);
     if (pendingSwitch) {
+      fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
       const next = within(list).getByRole('group', { name: 'Antigravity' });
       const nextRow = within(next).getByRole('option', { name: /Next model/ });
       expect(levelOf(nextRow)).toBe('high');
@@ -1142,6 +1164,7 @@ describe('a task running on a plugin engine', () => {
     try {
       const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      showAllModels();
       const quotaEl = await screen.findByLabelText(/Weekly · 64%/);
       expect(quotaEl.getAttribute('data-plugin-engine-quota')).toBe(reporting.providerId);
       expect(quotaEl.textContent).toContain('64%');
@@ -1198,6 +1221,7 @@ describe('a task running on a plugin engine', () => {
       });
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
+      showAllModels();
       // Each pool keeps its own weekly-first value; Gemini's 5h at 8% shows as that pool's warning.
       const quotaHeader = await screen.findByLabelText(/Gemini · 89%.*Claude & GPT · 84%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
@@ -1312,6 +1336,7 @@ describe('a task running on a plugin engine', () => {
     try {
       const reporting = engine('quota-clock:dsh', 'Quota Clock', { reportsUsage: true });
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      showAllModels();
       await act(async () => { await Promise.resolve(); });
       const quotaButton = screen.getByLabelText(/Weekly · 82%/);
       expect(quotaButton.querySelector('[data-quota-warning]')).toBeTruthy();
@@ -1379,6 +1404,7 @@ describe('a task running on a plugin engine', () => {
       addModelFavorite({ providerId: agyEngine.providerId, modelId: 'orchestrator-neon', agent: 'cc', effort: 'high' });
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
+      showAllModels();
       // Rail button renders weekly remaining bar (tightest weekly = 60%) + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
@@ -1408,9 +1434,11 @@ describe('a task running on a plugin engine', () => {
       expect(unmatchedRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
       // Favorite rows mirror strict matching: Gemini keeps 80%, unmatched Orchestrator shows only Antigravity.
+      showFavorites();
       const favGroup = within(list).getByRole('group', { name: 'Favorites' });
       const favRow = within(favGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const unmatchedFavRow = within(favGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
+      await act(async () => { await Promise.resolve(); });
       expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
       expect(unmatchedFavRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
@@ -1464,6 +1492,64 @@ describe('a task running on a plugin engine', () => {
 // 覆盖缺口：此前插件引擎没有收藏按钮、不参与统一收藏区、也没有跨设备/分享收藏编码与解析测试。
 // 最小失败输入与 tier：unit(jsdom)，点击 ☆ 选中了模型、收藏不出现在「收藏」格或丢弃了档位/写成了不兼容的 agent:'acp'。
 describe('plugin engine favorites', () => {
+  // Regression: #14526 Windows shard finished successfully, then an async favorite
+  // completion scheduled a state update after cleanup. Existing tests only checked
+  // saved copies. Minimal input: star a real picker row, unmount before its save
+  // microtask returns; unit/jsdom + fake clock also covers an already-started flash.
+  it.each(['before save completes', 'during feedback'] as const)(
+    'stops favorite feedback on unmount %s', async (when) => {
+      vi.useFakeTimers();
+      const schedule = vi.spyOn(globalThis, 'setTimeout');
+      const cancel = vi.spyOn(globalThis, 'clearTimeout');
+      try {
+        const view = renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() });
+        fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+        const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
+        const row = within(group).getByRole('option', { name: /Pro/ });
+        fireEvent.click(within(row).getByRole('button', { name: 'Add favorite' }));
+        if (when === 'during feedback') await act(async () => {});
+        view.unmount();
+        await act(async () => {});
+        // Scope this assertion to the feedback timer: other picker hooks can
+        // have their own queued work, unrelated to this state update.
+        const feedback = schedule.mock.calls.flatMap((call, index) =>
+          call[1] === 700 ? [schedule.mock.results[index]!.value] : []);
+        if (when === 'before save completes') expect(feedback).toHaveLength(0);
+        else {
+          expect(feedback).toHaveLength(1);
+          expect(cancel).toHaveBeenCalledWith(feedback[0]);
+        }
+        await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      } finally {
+        cleanup();
+        schedule.mockRestore();
+        cancel.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('keeps the source star lit for 700ms after saving a favorite', async () => {
+    vi.useFakeTimers();
+    try {
+      renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() });
+      fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+      const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
+      const row = within(group).getByRole('option', { name: /Pro/ });
+      const starFill = () => within(row).getByRole('button', { name: 'Add favorite' }).querySelector('svg')?.getAttribute('fill');
+      fireEvent.click(within(row).getByRole('button', { name: 'Add favorite' }));
+      await act(async () => {});
+      expect(starFill()).toBe('currentColor');
+      await act(async () => { await vi.advanceTimersByTimeAsync(699); });
+      expect(starFill()).toBe('currentColor');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(starFill()).toBe('none');
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('stars plugin engine models without selecting, shows them in All/Favorites/engine tabs, and preserves per-effort copies', () => {
     const onSelect = vi.fn();
     renderDraftPicker({
@@ -1490,28 +1576,25 @@ describe('plugin engine favorites', () => {
 
     // Also add a second favorite copy for the same model at effort 'low'.
     addModelFavorite({ providerId: leveled.providerId, modelId: 'pro', agent: 'cc', effort: 'low' });
-    // Re-render to observe both copies in All, Favorites, and engine rail tabs.
+    // Re-render and open the Favorites tab to observe both copies.
     cleanup();
     renderDraftPicker({
       engines: [leveled, known],
       active: null,
       onSelect,
     });
-    const favGroupInAll = within(list()).getByRole('group', { name: 'Favorites' });
-    const favRowsInAll = within(favGroupInAll).getAllByRole('option');
-    expect(favRowsInAll.map(levelOf)).toEqual(['max', 'low']);
+    showFavorites();
+    const favGroup = within(list()).getByRole('group', { name: 'Favorites' });
+    const favoriteRows = within(favGroup).getAllByRole('option');
+    expect(favoriteRows.map(levelOf)).toEqual(['max', 'low']);
 
     // Clicking a favorite selects that exact (providerId, modelId, effort).
-    fireEvent.click(favRowsInAll[1]!);
+    fireEvent.click(favoriteRows[1]!);
     expect(onSelect).toHaveBeenLastCalledWith({
       providerId: leveled.providerId,
       modelId: 'pro',
       effort: 'low',
     });
-
-    // Favorites rail tab shows both plugin engine favorites.
-    fireEvent.click(screen.getByRole('button', { name: 'Favorites' }));
-    expect(within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option')).toHaveLength(2);
 
     // Engine's own rail tab shows its favorites above its model list.
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
@@ -1575,6 +1658,7 @@ describe('plugin engine favorites', () => {
       onSelect: vi.fn(),
     });
     const list = () => screen.getByRole('listbox', { name: 'Models' });
+    showFavorites();
     const favRows = within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option');
     // Only the hidden-but-selectable engine's listed model resolves; unavailable & removed stay hidden but stored.
     expect(favRows).toHaveLength(1);
@@ -1648,5 +1732,290 @@ describe('plugin engine favorites', () => {
     expect(
       resolvePluginEngineFavorite({ uid: 'fav-s1', ...sharedConfig! }, [leveled, remoteEngine, sharedEngine]),
     ).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 ModelSelector / ModelSelectorContent 渲染合并插件引擎路由（如 Antigravity · 路由），
+  //   覆盖两项用户直接可见能力：1) 调整思考强度后行尾档位与选中态立即反映待用路由、不回跳旧内置模型、触发器支持快捷调档、
+  //   onSelectEffort 不泄漏虚拟 sroute:；2) 源行与配置浮层均有 ☆ 收藏，去虚拟化落盘不泄漏 sroute:，收藏同时出现在收藏区与
+  //   「智能路由 → Antigravity」子页签并经路由选路。
+  // - 规则/Bug 依据：2026-12-02 Dash 反馈「智能路由的设置这里有 Bug，改了思考强度没有反应，反而会跳到 GPT 的模型去，
+  //   然后在这里也没有收藏功能」。
+  // - 现有覆盖缺口：PluginEnginesSection.test.tsx 此前仅测直连插件引擎收藏与调档，未覆盖合并插件引擎路由（sroute:）。
+  // - 最小失败输入：1 个本地 + 1 个远端 Antigravity 合并成 sroute:auto:antigravity，运行中内置任务在智能路由浮层改档或点星。
+  // - tier：unit（jsdom，渲染真实组件）。
+  it('supports effort adjustments, pending selection projection, and favorites on merged plugin engine routes', async () => {
+    const agyModels = [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const, 'xhigh' as const], defaultEffort: 'high' as const },
+      { id: 'claude-opus-5.5', displayName: 'Claude Opus 5.5', efforts: ['low' as const, 'high' as const], defaultEffort: 'high' as const },
+    ];
+    const agyLocal = { ...agy, models: agyModels, defaultModelAllowed: false };
+    const agyRemote = { ...agyLocal, deviceId: 'mac-studio', deviceName: 'Mac Studio' };
+    const routeSelection = { type: 'route' as const, id: 'src:agy-neon' };
+    const mergedConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring' as const,
+        auto: true as const,
+        sources: [
+          { providerId: agyLocal.providerId },
+          { providerId: agyLocal.providerId, agentDeviceId: 'mac-studio' },
+        ],
+      }],
+      routes: [
+        {
+          id: 'src:agy-neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp' as const, providerId: agyLocal.providerId, model: 'gemini-4-neon' },
+            { agentKind: 'acp' as const, providerId: agyLocal.providerId, model: 'gemini-4-neon', agentDeviceId: 'mac-studio' },
+          ],
+        },
+        {
+          id: 'src:agy-opus',
+          name: 'Claude Opus 5.5',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp' as const, providerId: agyLocal.providerId, model: 'claude-opus-5.5' },
+          ],
+        },
+      ],
+    };
+
+    const onPickMerged = vi.fn(async () => true);
+    const onRawPluginSelect = vi.fn(async () => true);
+    const onRawPluginSelectEffort = vi.fn(async () => true);
+    const onEffortChange = vi.fn();
+
+    const baseProps = {
+      purpose: 'chat' as const,
+      modelId: 'claude-opus-5',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange,
+      currentProviderId: 'anthropic',
+      onProviderChange: vi.fn(),
+      onUnifiedSelect: vi.fn(),
+      vendorKey: 'cc' as const,
+      remoteAgent: undefined,
+      actualRoute: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      pluginEngines: {
+        engines: [agyLocal, agyRemote],
+        active: null,
+        running: null,
+        onSelect: onRawPluginSelect,
+        onSelectEffort: onRawPluginSelectEffort,
+      },
+    };
+
+    const view = render(React.createElement(ModelSelector, {
+      ...baseProps,
+      modelGroups: {
+        config: mergedConfig,
+        active: null,
+        managedMeta: null,
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+    }));
+
+    // 打开面板 → 智能路由 → Antigravity 子页签。
+    await act(async () => {
+      fireEvent.click(document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!);
+    });
+    const list = () => screen.getByRole('listbox', { name: 'Models' });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="model-groups"]')!);
+    const mergedSubTab = document.querySelector<HTMLElement>('[data-picker-sub-tab="sroute:auto:antigravity"]')!;
+    expect(mergedSubTab.querySelector('[data-route-source-mark]')).toBeTruthy();
+    fireEvent.click(mergedSubTab);
+
+    const mergedGroup = () => within(list()).getByRole('group', { name: /Antigravity/ });
+    const neonRow = () => within(mergedGroup()).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(neonRow().querySelector('[data-route-source-mark]')).toBeTruthy();
+
+    // 1) 行上直接提供 ☆ 收藏按钮，配置浮层也提供 ☆ 与底栏，落盘去虚拟化（不泄漏 sroute:）。
+    const rowStar = within(neonRow()).getByRole('button', { name: 'Add favorite' });
+    fireEvent.click(rowStar);
+    await act(async () => {});
+    expect(onPickMerged).not.toHaveBeenCalled();
+    expect(onRawPluginSelect).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([
+      expect.objectContaining({
+        providerId: agyLocal.providerId,
+        modelId: 'gemini-4-neon',
+        agent: 'cc',
+        effort: 'high',
+      }),
+    ]);
+    // 刚收藏的条目立即出现在「智能路由 → Antigravity」顶部收藏区，并映射到合并路由条目且带智能路由角标。
+    const routeFavGroup = within(list()).getByRole('group', { name: 'Favorites' });
+    const routeFavRow = within(routeFavGroup).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(routeFavRow.getAttribute('data-plugin-engine-model')).toBe('sroute:auto:antigravity#gemini-4-neon');
+    expect(routeFavRow.querySelector('[data-route-source-mark]')).toBeTruthy();
+
+    // 打开配置浮层：浮层内也有 ☆ 收藏按钮；拖动滑杆到 xhigh 必须经 onPickMerged 带 taskEffort:true，绝不泄漏 sroute: 给原回调。
+    await act(async () => {
+      fireEvent.click(within(neonRow()).getByRole('button', { name: 'Customize' }));
+    });
+    const flyout = await screen.findByRole('group', { name: 'Gemini 4 Neon Options', hidden: true });
+    expect(within(flyout).getByRole('button', { name: 'Add favorite', hidden: true })).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(within(flyout).getByRole('slider', { hidden: true }), { key: 'ArrowRight' });
+    });
+    expect(onRawPluginSelect).not.toHaveBeenCalled();
+    expect(onRawPluginSelectEffort).not.toHaveBeenCalled();
+    expect(onPickMerged).toHaveBeenLastCalledWith(routeSelection, { effort: 'xhigh', taskEffort: true });
+
+    // 2) 主进程登记待用路由（pendingSwitch:true, deferredEffort:'xhigh'）后：
+    // 即使 pluginEngines.active 为空、甚至 running 仍在旧档位 high，该行也立即高亮并显示 xhigh。
+    view.rerender(React.createElement(ModelSelector, {
+      ...baseProps,
+      pluginEngines: {
+        ...baseProps.pluginEngines,
+        active: null,
+        running: { providerId: agyLocal.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+      },
+      modelGroups: {
+        config: mergedConfig,
+        active: routeSelection,
+        managedMeta: {
+          selection: routeSelection,
+          routeName: 'Antigravity',
+          parentId: 'auto:antigravity',
+          parentName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'xhigh',
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+    }));
+    expect(neonRow().getAttribute('aria-selected')).toBe('true');
+    expect(levelOf(neonRow())).toBe('xhigh');
+    // 待用合并插件引擎路由：收起态按钮也显示智能路由角标。
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+
+    // 收起态右侧快捷强度按钮可用，调档调用 onEffortChange（点击它会关闭主面板，拿到它自己的快捷菜单滑杆）。
+    const effortTrigger = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(effortTrigger).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(effortTrigger!);
+    });
+    const quickSliders = document.querySelectorAll<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+    const quickSlider = quickSliders[quickSliders.length - 1];
+    expect(quickSlider).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(quickSlider!, { key: 'ArrowLeft' });
+    });
+    expect(onEffortChange).toHaveBeenCalledWith('high');
+
+    // 重新挂载打开面板：初始落点直接停在「智能路由 → Antigravity」，不再回跳到旧内置模型，且旧模型不高亮。
+    view.unmount();
+    render(React.createElement(ModelSelector, {
+      ...baseProps,
+      modelGroups: {
+        config: mergedConfig,
+        active: routeSelection,
+        managedMeta: {
+          selection: routeSelection,
+          routeName: 'Antigravity',
+          parentId: 'auto:antigravity',
+          parentName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'xhigh',
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+    }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Gemini 4 Neon/ }));
+    });
+    const reopenedMergedGroup = within(list()).getByRole('group', { name: /Antigravity/ });
+    const reopenedNeonRow = within(reopenedMergedGroup).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(reopenedNeonRow.getAttribute('aria-selected')).toBe('true');
+    expect(levelOf(reopenedNeonRow)).toBe('xhigh');
+
+    // 点击收藏区里的合并路由收藏：经 onPickMerged 走路由并带上收藏档位。
+    onPickMerged.mockClear();
+    const reopenedFavRow = within(within(list()).getByRole('group', { name: 'Favorites' })).getByRole('option', { name: /Gemini 4 Neon/ });
+    await act(async () => {
+      fireEvent.click(reopenedFavRow);
+    });
+    expect(onPickMerged).toHaveBeenCalledWith(routeSelection, { effort: 'high', taskEffort: true });
+
+    // 切到内置 Anthropic 格：旧内置模型不再被同时标记为选中；左栏单成员插件引擎行不带智能路由角标。
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Gemini 4 Neon/ }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
+    const opusRow = within(list()).getByRole('option', { name: /Opus 5/ });
+    expect(opusRow.getAttribute('aria-selected')).toBe('false');
+    expect(opusRow.querySelector('[data-route-source-mark]')).toBeNull();
+    fireEvent.click(document.querySelector<HTMLElement>(`[data-rail-item="plugin-engine:${agyLocal.providerId}"]`)!);
+    const directAgyRow = within(list()).getByRole('option', { name: /Gemini 4 Neon/ });
+    expect(directAgyRow.querySelector('[data-route-source-mark]')).toBeNull();
+
+    // 3) 已落地运行中的合并插件引擎路由 vs 直选单成员插件引擎：底栏触发器靠 RouteSourceMark 与托管提示区分。
+    cleanup();
+    const settledView = render(React.createElement(ModelSelector, {
+      ...baseProps,
+      pluginEngineSession: {
+        providerId: agyLocal.providerId,
+        engine: agyLocal,
+        engineName: agyLocal.name,
+        modelId: 'gemini-4-neon',
+        effort: 'high',
+        onSelectModel: vi.fn(async () => true),
+      },
+      modelGroups: {
+        config: mergedConfig,
+        active: routeSelection,
+        managedMeta: {
+          selection: routeSelection,
+          routeName: 'Antigravity',
+          parentId: 'auto:antigravity',
+          parentName: 'Antigravity',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: false,
+        },
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+    }));
+    const settledTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
+    expect(settledTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
+    expect(settledTrigger.getAttribute('title')).toContain('Antigravity');
+
+    settledView.rerender(React.createElement(ModelSelector, {
+      ...baseProps,
+      pluginEngineSession: {
+        providerId: agyLocal.providerId,
+        engine: agyLocal,
+        engineName: agyLocal.name,
+        modelId: 'gemini-4-neon',
+        effort: 'high',
+        onSelectModel: vi.fn(async () => true),
+      },
+      modelGroups: {
+        config: mergedConfig,
+        active: null,
+        managedMeta: null,
+        onSelect: vi.fn(),
+        onPickMerged,
+      },
+    }));
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeNull();
   });
 });

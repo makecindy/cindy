@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：62。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：64。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@
 | `desktop.chat.orca-workflow` | desktop | Orca 协同工作台 | hash `/cc-agent/orca/:sessionId`（OrcaWorkflowRoute） |
 | `desktop.chat.scheduled` | desktop | 调度任务列表 | hash `/cc-agent/scheduled`（SchedulerPage） |
 | `desktop.chat.session` | desktop | 会话工作台 | hash `/cc-agent/:sessionId`；副窗经 `/cc-agent/boot` 解析后落到同一会话视图 |
-| `desktop.cloud.settings` | desktop | 云实例设置 | hash `/cloud-settings`（CloudSettingsRoute → CloudSettingsView；只在配置了云实例服务的客户端出现入口） |
+| `desktop.cloud.settings` | desktop | 远程设备设置 | hash `/device-settings` 和 `/cloud-settings`（CloudSettingsRoute → CloudSettingsView） |
 | `desktop.dev.maker-experimental` | desktop | Maker 实验诊断页 | hash `/maker-experimental`（MakerExperimentalView；EXPERIMENTAL_FEATURES 现为空，仍是生产路由） |
 | `desktop.issues.guide` | desktop | Issue 引导页 | hash `/issues`（IssueTrackerFeatureLayout，已迁 GitHub 后的引导页） |
 | `desktop.native.app-menu` | desktop | 应用菜单 | Menu.setApplicationMenu（用户可见出口，不展开业务逻辑） |
@@ -59,6 +59,7 @@
 | `desktop.window.voice-overlay` | desktop | 语音输入浮窗 | `?view=voice-input-overlay` → main-entry.tsx → VoiceInputOverlay |
 | `mobile.account-deletion` | mobile | 账号注销 | app/account-deletion.tsx |
 | `mobile.auth` | mobile | 登录与添加账号；扫码登录（App 内扫码） | app/(auth)/login.tsx / app/add-account.tsx / app/qr-scan.tsx |
+| `mobile.automations` | mobile | 多电脑自动化管理 | app/automations/index.tsx / app/automations/[deviceId].tsx |
 | `mobile.chat.incoming-share` | mobile | 外部分享内容预览与任务、伙伴目标选择 | app/incoming-share.tsx |
 | `mobile.chat.new` | mobile | 新建任务 | app/sessions/new.tsx |
 | `mobile.chat.session` | mobile | 任务内容与输入 | app/sessions/[sessionId].tsx |
@@ -73,6 +74,7 @@
 | `mobile.mail` | mobile | 邮件阅读与附件预览 | app/mail-preview.tsx |
 | `mobile.overlay.connection-startup` | mobile | 根布局挂载的启动与连接反馈 | app/_layout.tsx → StartupSplashOverlay / ConnectionNoticeProvider；各页面 ConnectionBanner |
 | `mobile.plugins` | mobile | 插件目录、页面与原生交互 | app/plugins.tsx |
+| `mobile.provider-shares` | mobile | 供应商分享管理：我分享的供应商、分享详情与选择供应商 | app/provider-shares/index.tsx / app/provider-shares/detail.tsx / app/provider-shares/pick.tsx |
 | `mobile.relay-join` | mobile | 扫码加入自建中转 | app/relay-join.tsx |
 | `mobile.remote-desktop` | mobile | 远程桌面 | app/devices/desktop/[deviceId].tsx |
 | `mobile.resources` | mobile | 远程资源列表与详情 | app/resources/[collectionId].tsx / app/resources/[collectionId]/[resourceId].tsx |
@@ -105,6 +107,7 @@
 | `/cc-agent/orca/:sessionId` | OrcaWorkflowRoute | `desktop.chat.orca-workflow` |
 | `/cc-agent/scheduled` | SchedulerPage | `desktop.chat.scheduled` |
 | `/cloud-settings` | CloudSettingsRoute | `desktop.cloud.settings` |
+| `/device-settings` | CloudSettingsRoute | `desktop.cloud.settings` |
 | `/issues` | IssueTrackerFeatureLayout | `desktop.issues.guide` |
 | `/login` | LoginPage | `desktop.auth.login` |
 | `/maker-experimental` | MakerExperimentalView | `desktop.dev.maker-experimental` |
@@ -139,6 +142,8 @@
 | apps/mobile/app/(auth)/login.tsx | LoginRoute | `mobile.auth` |
 | apps/mobile/app/account-deletion.tsx | AccountDeletionScreen | `mobile.account-deletion` |
 | apps/mobile/app/add-account.tsx | AddAccountScreen | `mobile.auth` |
+| apps/mobile/app/automations/[deviceId].tsx | DeviceAutomationsRoute | `mobile.automations` |
+| apps/mobile/app/automations/index.tsx | AutomationsRoute | `mobile.automations` |
 | apps/mobile/app/companions/cloud/[actorId].tsx | CloudCompanionRoute | `mobile.companions.cloud` |
 | apps/mobile/app/companions/direct/[threadId].tsx | CompanionDirectMessages | `mobile.companions.direct` |
 | apps/mobile/app/companions/groups/[groupId].tsx | BotGroupChatRoute | `mobile.companions.groups` |
@@ -154,6 +159,9 @@
 | apps/mobile/app/mail-preview.tsx | MailPreviewScreen | `mobile.mail` |
 | apps/mobile/app/plugins.tsx | @/plugins/PluginsScreen | `mobile.plugins` |
 | apps/mobile/app/provider-share.tsx | ProviderShareLinkScreen | `mobile.chat.sharing` |
+| apps/mobile/app/provider-shares/detail.tsx | @/provider-share/ProviderShareDetailScreen | `mobile.provider-shares` |
+| apps/mobile/app/provider-shares/index.tsx | @/provider-share/ProviderSharesScreen | `mobile.provider-shares` |
+| apps/mobile/app/provider-shares/pick.tsx | @/provider-share/ProviderSharePickScreen | `mobile.provider-shares` |
 | apps/mobile/app/qr-scan.tsx | QrScanScreen | `mobile.auth` |
 | apps/mobile/app/relay-join.tsx | RelayJoinScreen | `mobile.relay-join` |
 | apps/mobile/app/resources/[collectionId]/[resourceId].tsx | RemoteResourceResolverScreen | `mobile.resources` |
@@ -177,7 +185,6 @@
 | --- | --- |
 | apps/mobile/app/+native-intent.ts | native intent routing; no screen |
 | apps/mobile/app/_layout.tsx | layout; visible mounted feedback is a separate overlay surface |
-| apps/mobile/app/automations/[deviceId].tsx | legacy automation link redirect; no screen |
 | apps/mobile/app/group-execution-preview.tsx | MOBILE_VISUAL_MOCK_ENABLED group execution fixture; not production UI |
 | apps/mobile/app/listperf.tsx | __DEV__ list performance harness; not production UI |
 | apps/mobile/app/plugin-management-preview.tsx | gated plugin settings visual fixture; not production UI |
@@ -252,6 +259,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.window.voice-overlay` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `mobile.account-deletion` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.auth` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
+| `mobile.automations` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.chat.incoming-share` | Chris / Codex（PR #6582） | legacy | — | iOS 外部分享目标选择新入口；沿用 Mobile 主题与 Typography，未声明整体设计系统迁移 | 2026-10-20 系统模拟器实测；发布前补充真机与专用目标发送验收 |
 | `mobile.chat.new` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.chat.session` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
@@ -266,6 +274,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `mobile.mail` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.overlay.connection-startup` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.plugins` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
+| `mobile.provider-shares` | unassigned（外部贡献 PR 引入；页面 owner 待维护者认领） | legacy | — | 手机分享管理新入口；沿用 Mobile 主题、Typography 与设置分组行，未声明整体设计系统迁移 | 2026-11-24 仅完成静态检查与组件测试；模拟器 / 真机 Light·Dark 与真实电脑↔手机流程未验证，补齐前不记为已验收 |
 | `mobile.relay-join` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.remote-desktop` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.resources` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |

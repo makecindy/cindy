@@ -113,6 +113,8 @@ export interface DiscordIMOptions {
   /** Expired-card notice; a function is read at send time so it follows the current UI language. */
   expiredCardNotice?: string | (() => string);
   ownerNoticeText?: Partial<Record<OwnerNoticePhase, string>> | ((phase: OwnerNoticePhase) => string);
+  /** Host runtimes default to silent lifecycle transitions to avoid restart spam. */
+  lifecycleAnnouncement?: boolean;
   /**
    * 服务器频道白名单的存取（宿主持久化）。缺省 = 不开放任何服务器频道，只有主人私聊。
    * 读是实时的：白名单一改，下一条消息 / 下一次出站 / 下一次点击就按新配置判定。
@@ -206,7 +208,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.runtimeOnlineNotice = null;
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
-    this.lifecycleAnnouncementEnabled = this.readLifecycleAnnouncement();
+    this.lifecycleAnnouncementEnabled = this.opts.lifecycleAnnouncement ?? this.readLifecycleAnnouncement();
     const token = this.host.secrets.read(this.key(TOKEN_SECRET_KEY))?.trim() ?? '';
     this.ownerUserId = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY))?.trim() ?? '';
     void this.finalTextOutbox.drain();

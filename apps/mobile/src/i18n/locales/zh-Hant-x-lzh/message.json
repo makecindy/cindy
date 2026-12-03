@@ -762,5 +762,24 @@
       "action1": "視下方誤報以明斷因，定奪是否重試。",
       "action2": "可逕點重試或發新訊以續，已留之文仍可參照。"
     }
+  },
+  "botStartedTasks": {
+    "started": "所啟之差事",
+    "handedTo": "所付之差事",
+    "open": "啟差事「{{title}}」",
+    "untitled": "無名之差事",
+    "startedOne": "已啟差事",
+    "handedToOne": "付與差事",
+    "status": {
+      "running": "方行",
+      "needsAction": "候君示下",
+      "error": "有誤",
+      "idle": "閑"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "覆書",
+    "toggle": "啟閉「{{title}}」之覆書",
+    "openTask": "啟差事"
   }
 }

@@ -36,6 +36,7 @@ import {
   Dispatcher,
   ProxyAgent,
   buildConnector,
+  errors,
   fetch as undiciFetch,
 } from 'undici';
 
@@ -799,6 +800,7 @@ const outboundFetch = (async (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
   beforeDispatch?: () => void,
+  onProxyConnectRefused?: (status: number) => void,
 ) => {
   const target =
     typeof input === 'string'
@@ -819,13 +821,26 @@ const outboundFetch = (async (
   if (request.init.redirect !== 'follow') {
     // 调用方要 manual / error 语义(插件 network 槽靠 manual 逐跳守门),原样交给 undici。
     beforeDispatch?.();
-    return undiciFetch(request.url as never, { ...request.init, dispatcher } as never);
+    const requestDispatcher = onProxyConnectRefused
+      ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
+        ...handler,
+        onResponseError(controller, error) {
+          if (!signal?.aborted && error instanceof errors.RequestAbortedError) {
+            const refusal = /^Proxy response \(([1-5]\d{2})\) !== 200 when HTTP Tunneling$/.exec(error.message);
+            if (refusal) onProxyConnectRefused(Number(refusal[1]));
+          }
+          handler.onResponseError?.call(this, controller, error);
+        },
+      }))
+      : dispatcher;
+    return undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never);
   }
   return followRedirectsThroughProxy(request, dispatcher, signal);
 }) as unknown as (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
   beforeDispatch?: () => void,
+  onProxyConnectRefused?: (status: number) => void,
 ) => Promise<Response>;
 
 function signalOf(

@@ -22,7 +22,7 @@ type DurableWriteOwnerScope = NonNullable<Parameters<CreateDbMessage>[2]>['broad
 export interface UserMessageDurableWritePorts {
   autoResumeBookkeeping: Pick<AutoResumeBookkeeping, 'registerPendingOutcome' | 'releasePendingOutcome'>;
   silentStopAutoResumeGuard: Pick<SilentStopAutoResumeGuard, 'noteUserSend'>;
-  interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'noteUserSend'>;
+  interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'noteUserSend' | 'noteAutomaticTurn'>;
   usageLimitAutoResume: { noteUserAction(sessionId: string): void };
   /** A new turn (any input but an auto-resume): sources that failed in earlier turns may take over again. */
   startFallbackTurn(sessionId: string): void;
@@ -73,13 +73,14 @@ export function createUserMessageDurableWrite({
       const originKind =
         origin && typeof origin === 'object' ? (origin as { kind?: unknown }).kind : undefined;
       // Automatic inputs (scheduler / goal / Orca / tool-sent session messages) are not fresh
-      // human intervention. They may share the coordinator persistence path with composer
-      // messages, but must not recharge the interrupted-turn episode budget and defeat its
-      // hard upper bound.
+      // human intervention. They reset consecutive failure counts for the new turn, but must not
+      // recharge the interrupted-turn sliding-window episode budget or defeat its hard upper bound.
       const isAutomaticPrompt = isAutomaticInputOriginKind(originKind);
       startFallbackTurn(sessionId);
       silentStopAutoResumeGuard.noteUserSend(sessionId);
-      if (!isAutomaticPrompt) {
+      if (isAutomaticPrompt) {
+        interruptedTurnAutoResumeGuard.noteAutomaticTurn(sessionId);
+      } else {
         interruptedTurnAutoResumeGuard.noteUserSend(sessionId);
         usageLimitAutoResume.noteUserAction(sessionId);
         getProviderGroupService()?.noteUserAction(sessionId, ownReconnectRecoverySignal);

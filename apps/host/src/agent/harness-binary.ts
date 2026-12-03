@@ -59,7 +59,7 @@ export const HOST_HARNESS_KINDS = ['claude-code', 'codex', 'pi'] as const;
 const platformKey = `${process.platform}-${process.arch}`;
 
 /** The Host's bundled or dev checkout binary of an engine. */
-function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string): string {
+export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string): string {
   const layout = kind === 'claude-code'
     ? { dir: 'claude-code-bin', file: AGENT_BINARY_LAYOUT['claude-code'].binaryName }
     : kind === 'codex'

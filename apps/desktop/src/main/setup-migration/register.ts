@@ -4,7 +4,9 @@
  * service/plan/apply/snapshot; this file only adapts existing host modules.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { hostname as osHostname } from 'node:os';
+import fs from 'node:fs';
+import os, { hostname as osHostname } from 'node:os';
+import path from 'node:path';
 
 import { BrowserWindow, ipcMain } from 'electron';
 import type { Maker } from '@cindy/maker-core';
@@ -12,6 +14,7 @@ import {
   SETUP_SNAPSHOT_CHANNEL,
   SETUP_TRANSFER_BUILTIN_KEY_IDS,
   SETUP_TRANSFER_CHANNEL,
+  SETUP_TRANSFER_SKILL_MAX_BYTES,
   type SetupSecretBundle,
   type SetupSnapshotPlugin,
   type SetupSnapshotRequest,
@@ -41,6 +44,7 @@ import {
   createWindowGhostInstallConsentPrompt,
   getGhostManager,
   getGhostSetupAssessment,
+  hasAllGhostUserSecretsForSetup,
   readGhostUserSecretsForSetup,
   hasGhostUserSecretsForSetup,
   setGhostEnabledForUser,
@@ -51,12 +55,16 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { setSetupSnapshotRemoteHandler, setSetupTransferRemoteHandler } from '../device-link/dispatch.desktop.js';
 import { defaultDeps as deviceDirectoryDeps, handleListDevices } from '../device-link/ipc.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
+import { readConfiguredOfficialImChannelsForSetup } from '../hook-control/ipc.js';
 import { ownerScopedImSecrets } from '../im/ownerScopedStorage.js';
+import { listBotImConnections } from '../im/shared/botImConnectionStore.js';
 import { createLogger } from '../logger.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { listCustomMcpNamesForSetup, listCustomMcpServers } from '../maker-host/custom-mcp-store.desktop.js';
 import { hydrateCustomProviderHeaders } from '../maker-host/custom-provider-header-secrets.js';
 import { listCustomProviders } from '../maker-host/custom-provider-store.js';
+import { hasGenericOAuthLogin } from '../maker-host/generic-oauth.desktop.js';
+import { hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
 import { createCustomMcpServerForSetup } from '../maker-ipc/mcpHandlers.js';
 import { createCustomProviderFromMain } from '../maker-ipc/providerHandlers.js';
 import { getPluginRegistry } from '../maker-host/index.js';
@@ -80,10 +88,12 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
+import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
 import * as skillInstallService from '../skillhub/installService.js';
 import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
+import { pack as packSkillZip } from '../skillhub/zipPacker.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { registerSetupMigrationRendererHost } from './rendererPrefsHost.js';
 import {
@@ -92,7 +102,7 @@ import {
   type SetupDeviceFact,
 } from './service.js';
 import { SETUP_SETTINGS_GROUPS } from './settingsGroups.js';
-import type { TargetCatalogFact, TargetGhostFact } from './plan.js';
+import { pluginItemKey, type TargetCatalogFact, type TargetGhostFact } from './plan.js';
 import type { SourceProviderFact } from './snapshot.js';
 import { createSetupTransferSource, requestSetupTransfer } from './transfer.js';
 import { confirmSetupTransfer } from './transferPrompt.js';
@@ -149,6 +159,10 @@ function normalizeState(raw: unknown): PersistedSetupMigrationState {
               ...(entry.done === true ? { done: true } : {}),
               ...(entry.kind === 'mcp-token' && entry.mcpCredentialsCopied === true
                 ? { mcpCredentialsCopied: true as const } : {}),
+              ...(entry.kind === 'provider-connection' && entry.providerConnectionCopied === true
+                ? { providerConnectionCopied: true as const } : {}),
+              ...(entry.kind === 'ssh-host' && entry.sshAddedUnverified === true
+                ? { sshAddedUnverified: true as const } : {}),
             },
           ];
         }).slice(0, 200)
@@ -263,6 +277,29 @@ function setupSshKeyComment(): string {
   return `cindy-setup@${host}`;
 }
 
+/** IM channels configured on this computer (personal secrets, bot connections, and official hooks). */
+function configuredImChannels(): string[] {
+  const channels = new Set<string>();
+  for (const [channel, key] of IM_CHANNEL_SECRETS) {
+    if (ownerScopedImSecrets.readResult?.(key).kind === 'value') channels.add(channel);
+  }
+  try {
+    for (const connection of listBotImConnections()) {
+      if (connection.channel) channels.add(connection.channel);
+    }
+  } catch {
+    // Ignore unreadable/unavailable bot IM store during setup hint collection.
+  }
+  try {
+    for (const channel of readConfiguredOfficialImChannelsForSetup()) {
+      channels.add(channel);
+    }
+  } catch {
+    // Ignore uninitialized hook control store during setup hint collection.
+  }
+  return [...channels];
+}
+
 /** Other computer: copies only keys of the requested items that it actually has. */
 async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promise<SetupSecretBundle> {
   const bundle: SetupSecretBundle = { providers: [], mcpServers: [], builtinKeys: [], plugins: [] };
@@ -271,7 +308,8 @@ async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promis
     for (const config of await listCustomProviders()) {
       if (!wanted.has(config.id) || !isUserProvider(config.id)) continue;
       // OAuth and subscription connections are signed in again; nothing of theirs is copied.
-      if (config.auth && config.auth.method !== 'apiKey') continue;
+      // `auth.method === 'none'` is still allowed so URL credentials and custom headers can move.
+      if (config.auth && config.auth.method !== 'apiKey' && config.auth.method !== 'none') continue;
       const keys: Record<string, string> = {};
       for (const agent of CUSTOM_PROVIDER_AGENTS) {
         const key = readCustomProviderKey(config.id, agent);
@@ -319,7 +357,7 @@ async function describeSetupSecrets(request: SetupTransferSecretsRequest): Promi
     const wanted = new Set(request.providers);
     for (const config of await listCustomProviders()) {
       if (!wanted.has(config.id) || !isUserProvider(config.id)) continue;
-      if (config.auth && config.auth.method !== 'apiKey') continue;
+      if (config.auth && config.auth.method !== 'apiKey' && config.auth.method !== 'none') continue;
       names.push(config.name);
     }
   }
@@ -359,6 +397,94 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       if (!byName.has(name)) byName.set(name, skill);
     }
     return [...byName.values()];
+  };
+
+  const setSkillEnabled = async (absolutePath: string, enabled: boolean): Promise<void> => {
+    const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
+    const release = tryAcquireSkillInstallLock(name, 'market-uninstall');
+    if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
+    try {
+      await setCindySkillEnabled(absolutePath, enabled);
+    } finally {
+      release();
+    }
+    broadcastSkillsChanged();
+  };
+
+  const createChecklistDoneChecker = () => {
+    let ghosts: ReturnType<typeof listGhosts> | null = null;
+    let skillNamesPromise: Promise<Set<string>> | null = null;
+    let marketSourceNamesPromise: Promise<Set<string>> | null = null;
+    let builtinToolsPromise: ReturnType<ReturnType<typeof getPluginRegistry>['listPlugins']> | null = null;
+    let imChannels: Set<string> | null = null;
+    let deviceLinkSettings: ReturnType<typeof readDeviceLinkSettings> | null = null;
+
+    const getGhosts = () => (ghosts ??= listGhosts());
+    const getSkillNames = () =>
+      (skillNamesPromise ??= globalSkills().then(
+        (skills) => new Set(skills.map((skill) => skill.registrySkillName ?? skill.name)),
+      ));
+    const getMarketSourceNames = () =>
+      (marketSourceNamesPromise ??= market()
+        .listSources()
+        .then((sources) => new Set(sources.map((source) => source.name))));
+    const getBuiltinTools = () => (builtinToolsPromise ??= getPluginRegistry().listPlugins(undefined, true));
+    const getImChannels = () => (imChannels ??= new Set(configuredImChannels()));
+    const getDeviceLinkSettings = () => (deviceLinkSettings ??= readDeviceLinkSettings());
+
+    return (item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null> => {
+      switch (item.kind) {
+        case 'plugin-setup': {
+          if (!item.ref || !getGhosts().some((ghost) => installedGhostStoragePart(ghost) === item.ref)) {
+            return null;
+          }
+          return pluginSetupMissing(item.ref) === null;
+        }
+        case 'plugin-manual':
+          return item.ref ? getGhosts().some((ghost) => ghost.manifest.id === item.ref) : null;
+        case 'market-source':
+          return item.label ? getMarketSourceNames().then((names) => names.has(item.label)) : null;
+        case 'skill-manual': {
+          const targetName = item.ref ?? item.label;
+          return targetName ? getSkillNames().then((names) => names.has(targetName)) : null;
+        }
+        case 'provider-key':
+          return item.ref
+            ? CUSTOM_PROVIDER_AGENTS.some((agent) => readCustomProviderKey(item.ref!, agent) !== null)
+            : null;
+        case 'provider-connection':
+          return item.providerConnectionCopied === true ? true : null;
+        case 'provider-sign-in':
+          if (!item.ref) return null;
+          if (hasGenericOAuthLogin(item.ref)) return true;
+          return item.ref === 'xai' ? hasGrokOAuthLogin(item.ref) : null;
+        case 'mcp-token':
+          // Unknown/failed copies remain actionable; manual and existing done are kept by service.
+          return item.mcpCredentialsCopied === true;
+        case 'builtin-key':
+          return item.ref && (PROVIDER_SECRET_IDS as readonly string[]).includes(item.ref)
+            ? getProviderSecretStore().has(item.ref as ProviderSecretId)
+            : null;
+        case 'im-channel':
+          return item.ref ? getImChannels().has(item.ref) : null;
+        case 'remote-desktop':
+          return getDeviceLinkSettings().remoteDesktopEnabled === true;
+        case 'computer-use': {
+          const toolId = item.ref ?? 'computer';
+          return getBuiltinTools().then((items) => items.find((tool) => tool.id === toolId)?.effectiveEnabled === true);
+        }
+        case 'ssh-host': {
+          // Configured here since (by the user, or a later setup run). If an earlier run left
+          // an unverified entry after rollback failure, require a live ready connection.
+          if (!item.ref) return null;
+          const host = getRemoteSshPool().get(item.ref);
+          if (!host) return null;
+          return item.sshAddedUnverified === true ? host.getStatus() === 'ready' : true;
+        }
+        default:
+          return null;
+      }
+    };
   };
 
   const service = createSetupMigrationService({
@@ -447,6 +573,15 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       const secretStore = getProviderSecretStore();
       return new Set(PROVIDER_SECRET_IDS.filter((id) => secretStore.has(id)));
     },
+    pluginSecretsComplete: () => {
+      const complete = new Set<string>();
+      for (const ghost of listGhosts()) {
+        if (hasAllGhostUserSecretsForSetup(installedGhostStoragePart(ghost))) {
+          complete.add(pluginItemKey({ ghostId: ghost.manifest.id, namespace: ghost.namespace ?? null }));
+        }
+      }
+      return complete;
+    },
     sshHostIds: localSshHostIds,
     transfer: (deviceId) => ({
       transfer: (input) =>
@@ -475,6 +610,30 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         return { privateKeyPath: key.privateKeyPath, publicKey: key.pubkeyContent };
       },
       addSshHost: addAndCheckSetupSshHost,
+      importLocalSkill: async (expectedName, archive) => {
+        const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-setup-skill-'));
+        try {
+          const safeFileName = `${expectedName.replace(/[^A-Za-z0-9._-]/g, '_')}.zip`;
+          const zipPath = path.join(tempDir, safeFileName);
+          await fs.promises.writeFile(zipPath, archive);
+          const inspected = await inspectLocalSkill({ filePath: zipPath });
+          if (!inspected.success) {
+            throw Object.assign(new Error(inspected.errorCode), { code: `SKILL_${inspected.errorCode}` });
+          }
+          if (inspected.name !== expectedName) {
+            throw Object.assign(new Error('SKILL_INVALID_NAME'), { code: 'SKILL_INVALID_NAME' });
+          }
+          const imported = await importLocalSkill({ filePath: zipPath, force: false });
+          if (!imported.success) {
+            throw Object.assign(new Error(imported.errorCode), { code: `SKILL_${imported.errorCode}` });
+          }
+          broadcastSkillsChanged();
+          return { absolutePath: imported.absolutePath };
+        } finally {
+          await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        }
+      },
+      setSkillEnabled,
     }),
     settingsGroups: SETUP_SETTINGS_GROUPS,
     apply: {
@@ -516,17 +675,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         broadcastSkillsChanged();
         return { absolutePath: result.absolutePath };
       },
-      setSkillEnabled: async (absolutePath, enabled) => {
-        const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
-        const release = tryAcquireSkillInstallLock(name, 'market-uninstall');
-        if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
-        try {
-          await setCindySkillEnabled(absolutePath, enabled);
-        } finally {
-          release();
-        }
-        broadcastSkillsChanged();
-      },
+      setSkillEnabled,
       findSkill: async (name) => {
         const skill = (await globalSkills()).find(
           (candidate) => (candidate.registrySkillName ?? candidate.name) === name,
@@ -537,32 +686,8 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     },
     readState: () => stateFile.read(),
     writeState: (next) => stateFile.writePatchAtomic(next, { preserveDefaults: true }),
-    checklistItemDone: (item) => {
-      switch (item.kind) {
-        case 'plugin-setup': {
-          if (!item.ref || !listGhosts().some((ghost) => installedGhostStoragePart(ghost) === item.ref)) {
-            return null;
-          }
-          return pluginSetupMissing(item.ref) === null;
-        }
-        case 'provider-key':
-          return item.ref
-            ? CUSTOM_PROVIDER_AGENTS.some((agent) => readCustomProviderKey(item.ref!, agent) !== null)
-            : null;
-        case 'mcp-token':
-          // Unknown/failed copies remain actionable; manual and existing done are kept by service.
-          return item.mcpCredentialsCopied === true;
-        case 'builtin-key':
-          return item.ref && (PROVIDER_SECRET_IDS as readonly string[]).includes(item.ref)
-            ? getProviderSecretStore().has(item.ref as ProviderSecretId)
-            : null;
-        case 'ssh-host':
-          // Configured here since (by the user, or a later setup run).
-          return item.ref && getRemoteSshPool().get(item.ref) ? true : null;
-        default:
-          return null;
-      }
-    },
+    checklistItemDone: (item) => createChecklistDoneChecker()(item),
+    createChecklistDoneChecker,
     legacyMigrated: () => options.getLegacyMigrated(),
     looksNew: async () => {
       // A cloud instance is set up by its provisioning, not as a new computer; Settings still opens migration.
@@ -654,9 +779,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       readHints: async () => {
         const secretStore = getProviderSecretStore();
         const builtinKeys = PROVIDER_SECRET_IDS.filter((id) => id !== 'xd' && secretStore.has(id));
-        const imChannels = IM_CHANNEL_SECRETS.flatMap(([channel, key]) =>
-          ownerScopedImSecrets.readResult?.(key).kind === 'value' ? [channel] : [],
-        );
+        const imChannels = configuredImChannels();
         let sshHostCount = 0;
         try {
           sshHostCount = (await getRemoteSshPoolHydrated()).list().length;
@@ -670,6 +793,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   });
 
   setSetupSnapshotRemoteHandler({ handle: (raw) => service.handleRemote(raw) });
+  const localGlobalSkills = async (): Promise<Skill[]> =>
+    (await globalSkills()).filter(
+      (skill) => skill.registryEntry?.origin !== 'installed' && skill.registryEntry?.origin !== 'published',
+    );
   const handleTransfer = createSetupTransferSource({
     ownerKey,
     requesterName: async (controllerDeviceId) => {
@@ -684,6 +811,21 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         const host = pool.get(id);
         return host ? [`${id} (${host.config.user}@${host.config.hostname}:${host.config.port})`] : [];
       });
+    },
+    describeSkills: async (names) => {
+      const existing = new Set((await localGlobalSkills()).map((skill) => skill.registrySkillName ?? skill.name));
+      return names.filter((name) => existing.has(name));
+    },
+    packSkill: async (name) => {
+      const skill = (await localGlobalSkills()).find(
+        (candidate) => (candidate.registrySkillName ?? candidate.name) === name,
+      );
+      if (!skill) throw Object.assign(new Error('SKILL_NOT_FOUND'), { code: 'SKILL_NOT_FOUND' });
+      const packed = await packSkillZip(skill.absolutePath, { timeoutMs: 30_000 });
+      if (packed.size > SETUP_TRANSFER_SKILL_MAX_BYTES) {
+        throw Object.assign(new Error('SKILL_TOO_LARGE'), { code: 'SKILL_TOO_LARGE' });
+      }
+      return { buffer: packed.buffer, sha256: packed.sha256 };
     },
     sshKeyFingerprint: sshPublicKeyFingerprint,
     confirm: (prompt, timeoutMs) => confirmSetupTransfer(prompt, timeoutMs, options.getMainWindow()),

@@ -23,6 +23,7 @@ import {
   DeviceLinkClient,
   DeviceLinkError,
   isProviderAccessDeniedError,
+  normalizeAgentNetReportedName,
   PROVIDER_SHARE_RELAY_CAPABILITY,
   parseProviderSharePeer,
   providerShareLinkRegion,
@@ -539,7 +540,7 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     },
     getHello: () => ({
       capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY],
-      deviceName: deviceName(),
+      deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,
       appVersion: app.getVersion(),
       // 这条连接只用来使用别人分享的供应商，本机不接受对方区域的任何控制。
@@ -636,7 +637,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       const value = await peerRequest(base, '/session', {
         identityCard,
         deviceId,
-        deviceName: deviceName(),
+        deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
         platform: process.platform,
       });
       if (!isCurrent()) return;

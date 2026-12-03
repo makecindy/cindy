@@ -45,7 +45,13 @@ async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_0
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) throw new Error(`Host control request failed (${response.status})`);
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null);
+    const code = failure && typeof failure.error === 'string' ? failure.error : null;
+    throw new Error(code
+      ? `Host control request failed (${response.status}): ${code}`
+      : `Host control request failed (${response.status})`);
+  }
   return response.json();
 }
 
