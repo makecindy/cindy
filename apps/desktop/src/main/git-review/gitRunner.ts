@@ -27,6 +27,8 @@ export class GitRunError extends Error {
   readonly exitCode: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  /** Set only when this runner's deadline expires. */
+  readonly timeoutMs?: number;
   readonly cause?: Error;
 
   constructor(opts: {
@@ -35,6 +37,7 @@ export class GitRunError extends Error {
     exitCode: number | null;
     stdout: string;
     stderr: string;
+    timeoutMs?: number;
     cause?: Error;
     message?: string;
   }) {
@@ -50,6 +53,7 @@ export class GitRunError extends Error {
     this.exitCode = opts.exitCode;
     this.stdout = opts.stdout;
     this.stderr = opts.stderr;
+    this.timeoutMs = opts.timeoutMs;
     this.cause = opts.cause;
   }
 }
@@ -177,6 +181,7 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
         exitCode: null,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        timeoutMs,
         message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
       })));
     }, timeoutMs);
@@ -303,6 +308,7 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
         exitCode: null,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        timeoutMs,
         message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
       })));
     }, timeoutMs);

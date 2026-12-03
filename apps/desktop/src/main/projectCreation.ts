@@ -11,7 +11,7 @@ import { listRegisteredProjectPaths } from './localDb/ipc/recentWorkdirsCore.js'
 import { getDbClient } from './localDb/client/current.js';
 import { loadSidebarSettingsSnapshot } from './sidebarSettingsStoreCore.js';
 import { projectKeyComparisonKey } from '../shared/projectKeys.js';
-import { runGit } from './git-review/gitRunner.js';
+import { GitRunError, runGit } from './git-review/gitRunner.js';
 import { resolveGhBinary } from './git-context/ghBinary.js';
 import {
   validateExistingLocalProjectDirectory,
@@ -145,7 +145,13 @@ export async function prepareNewProject(
             GIT_SSH_COMMAND: 'ssh -oBatchMode=yes -oStrictHostKeyChecking=yes',
           },
         });
-      } catch {
+      } catch (error) {
+        if (error instanceof GitRunError && error.timeoutMs !== undefined) {
+          throwIpcError(
+            'PRECONDITION_FAILED',
+            `Repository clone timed out after ${error.timeoutMs / 60_000} minutes.`,
+          );
+        }
         throwIpcError(
           'PRECONDITION_FAILED',
           'Could not clone repository. Check its address and Git access on this computer.',

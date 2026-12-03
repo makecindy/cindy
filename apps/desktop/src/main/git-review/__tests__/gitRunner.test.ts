@@ -84,7 +84,7 @@ describe('git-review gitRunner', () => {
         stdin: { end: vi.fn() }, kill: vi.fn(), pid: 4242 });
       vi.mocked(spawn).mockReturnValueOnce(child as never);
       const pulled = runGit(['pull'], { cwd: '/tmp/repo', timeoutMs: 1000, killProcessGroup: true });
-      const settled = expect(pulled).rejects.toMatchObject({ message: 'git pull timed out after 1000ms' });
+      const settled = expect(pulled).rejects.toMatchObject({ timeoutMs: 1000, message: 'git pull timed out after 1000ms' });
       await vi.advanceTimersByTimeAsync(1000);
       await settled;
       expect(vi.mocked(spawn).mock.calls.at(-1)![2]).toMatchObject(process.platform === 'win32' ? {} : { detached: true });
