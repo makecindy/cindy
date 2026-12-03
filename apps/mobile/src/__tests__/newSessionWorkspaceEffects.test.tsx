@@ -469,6 +469,31 @@ describe('new task page reads the host project catalog', () => {
     expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
   });
 
+  it('stops the abandoned read chain after a presence flap', async () => {
+    // 读在途(第一次失败、退避中)时电脑掉线又恢复:掉线时把这次读作废,恢复后只发
+    // 一条新的读。旧的那条链不该再重试——否则两条链并行打被控端,而那份读要扫会话表、
+    // 还 stat 每条登记路径(Codex inline 4778652256)。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }))
+        .mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.setAvailability(false);
+      await page.setAvailability(true);
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      await act(async () => { await vi.runAllTimersAsync(); });
+      // 旧的那条链没有第 3 次 invoke,清单来自新读。
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not wait for a catalog the computer cannot deliver', async () => {
     // 电脑已知不可达:这次读不会发生,不能让它一直「未落定」,否则初始工作区
     // 既不选目录也不开浏览器。

@@ -676,11 +676,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 电脑不可达 / 恢复时补读登记项目:离线打开新建页读不到,恢复后必须再读一次,
   // 否则归档掉的项目一直不出现。
   const deviceAvailable = getPresenceAvailability(selectedDeviceId);
+  // 这台电脑自己的链路代次:被控端挂在独立的 scoped/legacy 连接上时,它和全局的
+  // connectionEpoch 不是一回事——全局那条连接重连不该作废它的清单(白扫一遍登记目录),
+  // 它自己那条重连才该。跟下面工作区探测用的是同一个口径。
+  const deviceConnectionEpoch = selectedDeviceId
+    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
+    : connectionEpoch;
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
     deviceAvailable,
-    connectionEpoch,
+    deviceConnectionEpoch,
   );
   const projectOptions = useMemo(
     () => buildNewSessionProjectOptions({
@@ -1658,9 +1664,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // effect 在 commit 后才会把旧探测结果重置为 probing；render 期先按设备 + cwd +
   // 当前目标设备的连接/可用性代次同步对齐 target，切项目/设备或目标重连后立即创建也拿不到旧结果，
   // 同时避免其它设备的 presence、直连/中继切路径或本机在线态 busy 翻转触发无谓重探。
-  const worktreeConnectionEpoch = selectedDeviceId
-    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
-    : connectionEpoch;
+  const worktreeConnectionEpoch = deviceConnectionEpoch;
   const worktreePresenceEpoch = selectedDeviceId
     ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
     : presenceVersion;

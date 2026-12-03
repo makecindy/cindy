@@ -2157,7 +2157,11 @@ describe('new session model', () => {
     // 电脑可用性 / 链路代次要进 hook:恢复后才会补读登记目录。
     const hookBlock = source.slice(hookStart, optionsStart);
     expect(hookBlock).toContain('deviceAvailable,');
-    expect(hookBlock).toContain('connectionEpoch,');
+    // 代次要传这台电脑自己的(getConnectionEpoch),不是全局那条:被控端挂在独立的
+    // scoped/legacy 连接上时,全局那条连接重连不该作废它的清单(白扫一遍登记目录),
+    // 它自己那条重连才该(Codex inline 4778652260)。
+    expect(hookBlock).toContain('deviceConnectionEpoch,');
+    expect(source).toContain('getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch');
 
     const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
     expect(optionsBlock).toContain('registered: registeredProjects.rows,');

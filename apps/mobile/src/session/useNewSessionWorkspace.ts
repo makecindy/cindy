@@ -445,6 +445,8 @@ interface RegisteredProjectsRead {
   failed: boolean;
   /** 发这次读时的链路重连代次:重连过就补读一次拿新数据。 */
   epoch: number;
+  /** 这次读已作废(电脑掉线):重试链在下一次退避前停下,结果也不再进缓存。 */
+  cancelled: boolean;
 }
 
 /** 设备链路读取(与 DeviceLinkContextValue.invoke 同签名)。 */
@@ -518,10 +520,16 @@ export function useRegisteredProjects(
     // 电脑不可达时这次读不会发生:标成已落定,别让调用方一直等(否则既不选目录
     // 也不开浏览器,页面什么都不发生)。
     if (availability === false) {
-      // 顺手丢掉这台电脑上次读到的结果:那是掉线前读的,恢复后清单可能已经变了
+      // 顺手作废这台电脑上次读到的结果:那是掉线前读的,恢复后清单可能已经变了
       // (掉线期间电脑上加了或改了项目目录)。链路代次是全局的,单机掉线重连不改它,
       // 不丢这份缓存的话恢复后会复用旧结果,清单一直停在掉线前。
-      readsRef.current.delete(deviceId);
+      // 还在途的那次一起作废:它是唯一的合并把手,留着的话恢复后会另发一条读,
+      // 两条链并行打被控端(那份读要扫会话表、还 stat 每条登记路径)。
+      const stale = readsRef.current.get(deviceId);
+      if (stale) {
+        stale.cancelled = true;
+        readsRef.current.delete(deviceId);
+      }
       setState((previous) => previous?.deviceId === deviceId
         ? { ...previous, settled: true }
         : { deviceId, rows: [], settled: true });
@@ -550,12 +558,14 @@ export function useRegisteredProjects(
         done: false,
         failed: false,
         epoch: connectionEpoch ?? 0,
+        cancelled: false,
       };
       created.promise = withTransientRemoteRetry(
         async () => {
           // 页面卸载后不再发新的 invoke:这条重试链到此为止(被控端那边这份读
           // 要扫会话表、还 stat 每条登记路径,没人要了就不该再打)。
-          if (unmountedRef.current) throw new Error("registered projects read abandoned");
+          // 电脑掉线时那次读同样作废:恢复后会另发一条,不该两条链并行。
+          if (unmountedRef.current || created.cancelled) throw new Error("registered projects read abandoned");
           return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
         },
         { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
