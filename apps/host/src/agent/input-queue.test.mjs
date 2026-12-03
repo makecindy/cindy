@@ -201,6 +201,57 @@ function createHarness(overrides = {}) {
   return { maker, events, persisted, queue, onHubEvent };
 }
 
+// #14970: control_session(pause) is a pause the user asked for and it survives
+// ordinary queue writes. A write guards dispatch with the same execution lock and
+// used to lift it unconditionally, so one send resumed the queue and the next turn
+// ended by dispatching it.
+//
+// 测试价值
+// - 生产入口与可观察结果：`createInputQueue().enqueue / updateText`（Host 的跨电脑输入
+//   与队列编辑入口）后，`coordinator.isExecutionPaused` 仍为 true，回合结束后队列项不会
+//   被自动派发，显式 Resume 才各执行一次。
+// - Bug／规则依据：#14970；`control_session(pause)` 的持久暂停不能由写盘守卫解除。
+// - 现有覆盖缺口：相邻用例只覆盖写盘失败时保留暂停（persistenceError）与 profile hold，
+//   没有覆盖“写盘前已被用户暂停”这一状态。
+// - 最小失败输入：先 `setExecutionPaused(id, true)` 再 `enqueue` / `updateText` 一条输入。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+// - 实测耗时：两条用例合计 30 ms（单文件 39 s，含既有 449 条）。
+test('an input written while the task is paused keeps the user pause', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'paused-enqueue';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const coordinator = h.queue.orcaCoordinator();
+  // What the Host's control_session(pause) does (sessionExecutionActions).
+  coordinator.setExecutionPaused(id, true);
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'stays queued' });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'the write guard must not lift the user pause');
+  assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  session.emit({ type: 'done', data: {} });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
+  assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  // The explicit Resume still delivers the retained input, exactly once.
+  await h.queue.resume(id);
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['long job', 'stays queued']);
+});
+
+// Editing, removing or moving a queued input writes the queue under the same guard.
+test('a queue write while paused keeps the user pause', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'paused-mutate';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'next job' });
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.updateText(id, 'queued', 'next job, edited');
+  assert.equal(coordinator.isExecutionPaused(id), true, 'editing a queued message must not resume the task');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.text), ['next job, edited']);
+});
+
 // v1 control must invoke the engine's actual compaction capability. The relay
 // test covers the wire; this test covers the Host runtime boundary it delegates to.
 test('session control compaction uses native Pi capability and rejects unsupported engines', async () => {

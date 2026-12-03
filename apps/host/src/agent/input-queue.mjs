@@ -293,6 +293,20 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, false);
       deps.interactions?.resume?.(id);
     }
+    /**
+     * A queue write pauses dispatch so a send cannot overtake the durable write. That
+     * guard shares the lock with control_session(pause), so remember what it found and
+     * put it back (#14970): writing an input must not resume a task the user paused.
+     */
+    function pauseForWrite(id) {
+      const paused = coordinator.isExecutionPaused(id);
+      coordinator.setExecutionPaused(id, true);
+      return paused;
+    }
+    function releaseWritePause(id, pausedBeforeWrite) {
+      if (pausedBeforeWrite) return;
+      unpause(id);
+    }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
         admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
@@ -578,7 +592,7 @@ export function createInputQueue(deps) {
         acceptedCallbacks.register(req.clientId, () => req.onAccepted({
           permissionMode: createOpts.permissionMode, planMode: createOpts.planMode,
         }), req.onAcceptedRollback);
-        coordinator.setExecutionPaused(id, true);
+        const pausedBeforeWrite = pauseForWrite(id);
         try {
           coordinator.enqueue(id, item);
           await flushed(id);
@@ -586,7 +600,7 @@ export function createInputQueue(deps) {
           acceptedCallbacks.discard(req.clientId);
           throw error;
         } finally {
-          if (!stateFor(id).persistenceError) unpause(id);
+          if (!stateFor(id).persistenceError) releaseWritePause(id, pausedBeforeWrite);
         }
       },
     });
@@ -635,7 +649,7 @@ export function createInputQueue(deps) {
         // Editing, removing or moving a queued input writes the queue the desktop may be using.
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
-        coordinator.setExecutionPaused(id, true);
+        const pausedBeforeWrite = pauseForWrite(id);
         try {
           const result = await fn();
           await flushed(id);
@@ -643,7 +657,7 @@ export function createInputQueue(deps) {
         } finally {
           // Release only the pause this mutation took. A persistence failure keeps its own
           // pause: resuming there would send a queue the disk does not have.
-          if (!state.persistenceError) unpause(id);
+          if (!state.persistenceError) releaseWritePause(id, pausedBeforeWrite);
         }
       });
     }
@@ -969,13 +983,14 @@ export function createInputQueue(deps) {
           groupRuns.set(id, runs);
           const removeAccepted = acceptedCallbacks.registerOwned(clientId, input.onAccepted);
           let accepted = false;
+          let pausedBeforeWrite;
           try {
             assertLive();
             await input.onQueued?.(clientId);
             assertLive();
             // Keep the inner durable admission locked until file ownership also reaches disk.
-            coordinator.setExecutionPaused(id, true);
-            await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
+            pausedBeforeWrite = pauseForWrite(id);
+            coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
             });
             await attachmentOwnership.markDurable(id, clientId, prepared.ownerId ?? undefined);
@@ -991,7 +1006,8 @@ export function createInputQueue(deps) {
               }
               if (prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
             }
-            if (!state.persistenceError) unpause(id);
+            if (pausedBeforeWrite !== undefined && !state.persistenceError)
+              releaseWritePause(id, pausedBeforeWrite);
           }
         }));
       },
@@ -1069,6 +1085,8 @@ export function createInputQueue(deps) {
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
         let wakeAfterRouteLock = false;
+        // The pause this input's write guard found, restored after the write (#14970).
+        let pausedBeforeWrite = false;
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
@@ -1196,7 +1214,7 @@ export function createInputQueue(deps) {
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
-            coordinator.setExecutionPaused(id, true);
+            pausedBeforeWrite = pauseForWrite(id);
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
@@ -1212,8 +1230,8 @@ export function createInputQueue(deps) {
             commitAutoTitle?.();
             if (!state.persistenceError) {
               if (routeSignal) wakeAfterRouteLock = true;
-              else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(() => unpause(id));
-              else unpause(id);
+              else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(() => releaseWritePause(id, pausedBeforeWrite));
+              else releaseWritePause(id, pausedBeforeWrite);
             }
             const projection = await finishEnqueue();
             remoteAssignment?.assertAccess();
@@ -1264,7 +1282,7 @@ export function createInputQueue(deps) {
         if (!wakeAfterRouteLock || !state || !isCurrent() || closing || state.closed
             || state.persistenceError || state.admission !== admission
             || !coordinator.isGenerationCurrent(id, generation)) return result;
-        unpause(id);
+        releaseWritePause(id, pausedBeforeWrite);
         return handoff ? result : api.projection(id);
       },
       /**
@@ -1406,13 +1424,13 @@ export function createInputQueue(deps) {
               || (!before.pendingQueue.some(item => item.clientId === clientId) && coordinator.hasKnownClientId(id, clientId))) {
             return { ...before, inputDeliveryCancelled: false };
           }
-          coordinator.setExecutionPaused(id, true);
+          const pausedForCancellation = pauseForWrite(id);
           // Claim the client ID even when its enqueue has not arrived yet, just as on Desktop.
           const cancellation = saveCancelledInputDelivery(id, clientId);
           removeInput();
           const cancelled = await cancellation;
           await flushed(id);
-          if (!state.persistenceError) unpause(id);
+          if (!state.persistenceError) releaseWritePause(id, pausedForCancellation);
           caller?.assertInputDeliveryAccess?.();
           return { ...api.projection(id), inputDeliveryCancelled: cancelled };
         }, { restoreQueue: false });
@@ -1438,8 +1456,8 @@ export function createInputQueue(deps) {
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent }, await deps.readSession(id));
           const prepared = await prepareAttachments(id, composed, admission);
           let accepted = false;
+          const pausedBeforeWrite = pauseForWrite(id);
           try {
-            coordinator.setExecutionPaused(id, true);
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
             accepted = result.updated;
             if (accepted) {
@@ -1451,7 +1469,7 @@ export function createInputQueue(deps) {
             }
             await flushed(id);
             await attachmentOwnership.markDurable(id, clientId);
-            if (!state.persistenceError) unpause(id);
+            if (!state.persistenceError) releaseWritePause(id, pausedBeforeWrite);
             return api.projection(id);
           } finally {
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
