@@ -84,7 +84,7 @@ import {
   applyVisibleProjectReorder,
   normalizeManualProjectOrder,
   snapshotManualProjectOrder,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
   loadDeviceGroupCollapsedKeys,
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
@@ -209,6 +209,8 @@ export interface ProjectsSectionProps {
   inboxLocalUrgentSessionIds?: ReadonlySet<string>;
   inboxPriorityContext?: MainListPriorityContext;
   onInboxAction?: TaskInboxProps['onAction'];
+  inboxCelebrationScope?: string;
+  inboxSearchActive?: boolean;
   inboxHealthAlerts?: readonly EnvironmentHealthAlert[];
   onInboxHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
@@ -312,6 +314,8 @@ export function ProjectsSection({
   inboxLocalUrgentSessionIds,
   inboxPriorityContext,
   onInboxAction,
+  inboxCelebrationScope,
+  inboxSearchActive,
   inboxHealthAlerts,
   onInboxHealthAlertAction,
   onDismissInboxHealthAlert,
@@ -1505,7 +1509,14 @@ export function ProjectsSection({
         <TaskInbox
           now={inboxNow}
           sessions={inboxSessions}
-          contentFiltered={sidebarContentFilterCount(filter) > 0}
+          contentFiltered={sidebarNarrowFilterCount(filter) > 0}
+          searchActive={inboxSearchActive}
+          celebrationScope={JSON.stringify([
+            inboxCelebrationScope ?? '',
+            filter.hideAutomations,
+            filter.hideTaskCreated,
+            filter.creators === 'none',
+          ])}
           isTeammateTask={isInboxTeammateTask}
           healthAlerts={inboxHealthAlerts}
           onHealthAlertAction={onInboxHealthAlertAction}
