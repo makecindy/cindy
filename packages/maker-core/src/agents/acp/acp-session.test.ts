@@ -390,7 +390,7 @@ describe('openAcpSession handshake', () => {
   // - Bug／规则依据：#15262（插件引擎冷恢复报 PLUGIN_ENGINE_RESUME_UNAVAILABLE）；
   //   规则见 docs/dev-rules/acp-plugin-harness.md §4「进程、传输与 MCP 工具桥不变量」。
   // - 现有覆盖缺口：既有握手用例只断言 POSIX 路径原样透传，没有覆盖 Windows 反斜杠、
-  //   长路径前缀、尾部斜杠与盘符根目录。
+  //   长路径前缀、尾部斜杠、盘符根目录与 POSIX 目录名里的空白。
   // - 最小失败输入：新建时 cwd `D:\Cindy\task\`，恢复时 cwd `D:/Cindy/task`——同一目录，引擎判为不同。
   // - tier：unit（进程内假对端，纯字符串，无平台依赖）。
   it.each([
@@ -401,6 +401,7 @@ describe('openAcpSession handshake', () => {
     { name: 'a Windows long-path prefix', cwd: '\\\\?\\D:\\Cindy\\task', method: 'session/new', expected: 'D:/Cindy/task' },
     { name: 'a drive root keeps its slash', cwd: 'C:\\', method: 'session/new', expected: 'C:/' },
     { name: 'a POSIX path drops only the trailing slash', cwd: '/work/project/', method: 'session/new', expected: '/work/project' },
+    { name: 'a POSIX directory whose name ends with a space', cwd: '/repo ', method: 'session/new', expected: '/repo ' },
   ])('sends one canonical cwd to the engine for $name', async ({ cwd, method, expected }) => {
     const isNew = method === 'session/new';
     const agent = createFakeAgent({

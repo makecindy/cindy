@@ -511,13 +511,15 @@ function userExtraDirsForHandshake(
  * because maker-core does not depend on the desktop app): drop the Windows long-path
  * prefix, use `/` for Windows-shaped paths, and trim trailing slashes except a drive root.
  * Pure string work, so the same input normalizes the same way on every platform.
+ *
+ * Whitespace is part of the name: only a blank value short-circuits, and the rest of the
+ * conversion keeps the original string (`/repo ` stays `/repo `).
  */
 export function canonicalAcpCwd(cwd: string): string {
-  const trimmed = cwd.trim();
-  if (!trimmed) return cwd;
-  const withoutLongPathPrefix = trimmed.startsWith('\\\\?\\UNC\\')
-    ? `\\\\${trimmed.slice(8)}`
-    : trimmed.startsWith('\\\\?\\') ? trimmed.slice(4) : trimmed;
+  if (!cwd.trim()) return cwd;
+  const withoutLongPathPrefix = cwd.startsWith('\\\\?\\UNC\\')
+    ? `\\\\${cwd.slice(8)}`
+    : cwd.startsWith('\\\\?\\') ? cwd.slice(4) : cwd;
   const windowsShaped = /^[A-Za-z]:[\\/]/.test(withoutLongPathPrefix)
     || withoutLongPathPrefix.startsWith('\\\\')
     || withoutLongPathPrefix.startsWith('//');
