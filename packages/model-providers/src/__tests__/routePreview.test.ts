@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   arenaCostCentsFor,
+  arenaScoreFor,
   buildLeaderboard,
   candidatesFromProviders,
   capabilitiesForRoute,
@@ -98,6 +99,23 @@ describe('榜与档位对齐', () => {
     expect(exact).toBeTypeOf('number');
     expect(fallback).toBeTypeOf('number');
     expect(fallback as number).toBeGreaterThanOrEqual(exact as number);
+  });
+});
+
+describe('分数与成本按档位/分榜取', () => {
+  it('档位对不上时退回最高行，但来源写着真实档位', () => {
+    const max = arenaScoreFor('anthropic/claude-opus-5-5', 'code', 'max');
+    const high = arenaScoreFor('anthropic/claude-opus-5-5', 'code', 'high');
+    expect(max?.source).toContain(':Max');
+    expect(high?.source).toContain(':High');
+    expect(high?.index).toBeLessThan(max?.index as number);
+  });
+
+  it('成本取任务自己的榜：文档任务的数不等于代码任务', () => {
+    const code = arenaCostCentsFor('gpt-6.2-sol', 'max', 'code');
+    const document = arenaCostCentsFor('gpt-6.2-sol', 'max', 'document');
+    const chat = arenaCostCentsFor('gpt-6.2-sol', 'max', 'qa');
+    expect(new Set([code, document, chat]).size).toBe(3);
   });
 });
 

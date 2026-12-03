@@ -161,22 +161,44 @@ const arena = arenaFrontierJson as unknown as ArenaTable;
 export function arenaScoreFor(
   modelId: string,
   taskType: RouteTaskType,
+  effort?: string,
 ): { index: number; usdPerTask: number | null; source: string } | null {
   const board = BOARD_FOR_TASK[taskType];
   if (!board) return null;
   const wanted = arena.matches[modelId];
   if (!wanted) return null;
+  const wantedEffort = normalizeEffortName(effort);
   let best: { index: number; usdPerTask: number | null; effort: string | null } | null = null;
-  for (const [model, effort, index, usdPerTask] of arena.boards[board]?.rows ?? []) {
+  let exact: { index: number; usdPerTask: number | null; effort: string | null } | null = null;
+  for (const [model, rowEffort, index, usdPerTask] of arena.boards[board]?.rows ?? []) {
     if (model !== wanted) continue;
-    if (!best || index > best.index) best = { index, usdPerTask, effort };
+    if (!best || index > best.index) best = { index, usdPerTask, effort: rowEffort };
+    if (wantedEffort !== null && normalizeEffortName(rowEffort) === wantedEffort
+      && (!exact || index > exact.index)) {
+      exact = { index, usdPerTask, effort: rowEffort };
+    }
   }
+  // 档位能对上就用那一行；对不上时退回该模型的最高行，但来源里写着真实档位，
+  // 不会把 Max 的成绩悄悄算到 high 头上。
+  best = exact ?? best;
   if (!best) return null;
   return {
     index: best.index,
     usdPerTask: best.usdPerTask,
     source: `arena:${board}:${arena.asOf}${best.effort ? `:${best.effort}` : ''}`,
   };
+}
+
+/** 任务类型 → Arena 榜；没有对应榜时返回 null。 */
+export function boardForTaskType(taskType: RouteTaskType): ArenaBoard | null {
+  return BOARD_FOR_TASK[taskType] ?? null;
+}
+
+/** 档位名归一：Arena `xHigh` / 目录 `xhigh`、Arena `Max` / 目录 `max` 视为同一档。 */
+export function normalizeEffortName(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normalized.length ? normalized : null;
 }
 
 /** 目录里实际可用的 engine/provider/model 组合；用来挡掉“目录里没有”的候选。 */
@@ -237,7 +259,9 @@ export function selectRoute(
     const parts = tupleOf(candidate);
     const key = keyOf(parts);
     const declared = candidate.taskScores?.[request.taskType];
-    const arenaScore = declared === undefined ? arenaScoreFor(candidate.model, request.taskType) : null;
+    const arenaScore = declared === undefined
+      ? arenaScoreFor(candidate.model, request.taskType, candidate.effort)
+      : null;
     const score = declared ?? arenaScore?.index;
     const cost = candidate.costCeilingCents;
     const delivered = !isAmount(cost)

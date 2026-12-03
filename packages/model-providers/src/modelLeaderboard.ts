@@ -5,8 +5,12 @@
  * 可用性来自当次活动目录（供应商连接态 × 引擎 × 模型 × 推理档）。
  * 这一层只做连接，不发请求、不判断策略。
  */
-import { arenaFrontier } from './routePolicy.js';
-import type { ArenaBoard } from './routePolicy.js';
+import { arenaFrontier, boardForTaskType, normalizeEffortName } from './routePolicy.js';
+import type { ArenaBoard, RouteTaskType } from './routePolicy.js';
+
+function isArenaBoard(value: string): value is ArenaBoard {
+  return value === 'code' || value === 'work' || value === 'chat';
+}
 
 export interface CatalogRouteEntry {
   engine: string;
@@ -57,17 +61,19 @@ const arena = arenaFrontier as unknown as ArenaTableShape;
  * 档位名两边写法不同（Arena `xHigh` / 目录 `xhigh`、Arena `Max` / 目录 `max`）：
  * 比较前统一成小写字母数字。空值表示“该行不区分档位”。
  */
+/** 与策略层共用同一份归一逻辑，避免榜单与选路对档位的判断分叉。 */
 export function normalizeEffort(value: string | null | undefined): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return normalized.length ? normalized : null;
+  return normalizeEffortName(value);
 }
 
-function rowsForModel(modelId: string): Array<{ label: string; effort: string | null; index: number; usdPerTask: number | null }> {
+function rowsForModel(
+  modelId: string,
+  board?: ArenaBoard,
+): Array<{ label: string; effort: string | null; index: number; usdPerTask: number | null }> {
   const name = arenaNameFor(modelId);
   if (!name) return [];
   const rows: Array<{ label: string; effort: string | null; index: number; usdPerTask: number | null }> = [];
-  for (const table of Object.values(arena.boards)) {
+  for (const table of board ? [arena.boards[board]] : Object.values(arena.boards)) {
     for (const [label, effort, index, usdPerTask] of table.rows) {
       if (label !== name) continue;
       if (rows.some((row) => row.effort === effort)) continue;
@@ -84,8 +90,17 @@ function rowsForModel(modelId: string): Array<{ label: string; effort: string | 
  * **最高**成本 —— 成本上限只允许高估，不能靠便宜档位的价格给贵档位兜底。
  * 没有可核对的数字时返回 undefined（未知，不是 0）。
  */
-export function arenaCostCentsFor(modelId: string, effort: string | null | undefined): number | undefined {
-  const rows = rowsForModel(modelId).filter((row) => row.usdPerTask !== null && Number.isFinite(row.usdPerTask));
+export function arenaCostCentsFor(
+  modelId: string,
+  effort: string | null | undefined,
+  taskTypeOrBoard?: RouteTaskType,
+): number | undefined {
+  // 成本要取同一张榜的：文档/问答任务拿 Coding 榜的价格会把预算算错。
+  const board = taskTypeOrBoard === undefined
+    ? undefined
+    : (boardForTaskType(taskTypeOrBoard) ?? (isArenaBoard(taskTypeOrBoard) ? taskTypeOrBoard : undefined));
+  const rows = rowsForModel(modelId, board)
+    .filter((row) => row.usdPerTask !== null && Number.isFinite(row.usdPerTask));
   if (rows.length === 0) return undefined;
   const target = normalizeEffort(effort);
   const exact = rows.filter((row) => target === null

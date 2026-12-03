@@ -15,6 +15,8 @@ export function catalogEntriesFromProviders(providers: readonly ProviderView[]):
   for (const provider of providers) {
     if (provider.connected === false || provider.suspended === true || provider.removed === true) continue;
     for (const [engine, list] of Object.entries(provider.models ?? {})) {
+      // 引擎路线被关掉时，榜单也不能说它可用：试算那边已经跳过这条路线。
+      if (provider.routing?.[engine as keyof typeof provider.routing]?.disabled === true) continue;
       for (const model of list ?? []) {
         if (model.disabled === true) continue;
         entries.push({

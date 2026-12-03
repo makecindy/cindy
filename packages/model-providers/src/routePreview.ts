@@ -88,7 +88,7 @@ export function candidatesFromProviders(
           const key = `${engine}|${provider.id}|${model.id}|${effort}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          const reference = arenaCostCentsFor(model.id, effort);
+          const reference = arenaCostCentsFor(model.id, effort, taskType);
           const costCeilingCents = measuredCost ?? reference;
           candidates.push({
             engine: engine as RouteEngine,
