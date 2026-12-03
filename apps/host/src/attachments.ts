@@ -161,6 +161,15 @@ export function createHostAttachments(deps: {
 
   return {
     collectRefs: normalizer.collectQueuedAttachmentRefs,
+    restoreQueuedParts(id: string, receipts: Parameters<typeof normalizer.restoreQueuedAttachmentParts>[1]) {
+      const owner = deps.getOwner();
+      if (!owner) throw new Error('DbClient not ready');
+      const check = () => {
+        deps.assertCurrent();
+        if (deps.getOwner() !== owner) throw new Error('Attachment owner changed');
+      };
+      return operations.run({ owner, check }, () => normalizer.restoreQueuedAttachmentParts(id, receipts, check));
+    },
     async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void) {
       return run(checkAdmission, async check => {
         await validateMessage(buildMakerUserMessage(item));

@@ -36,10 +36,9 @@
  * sessions 列表缓存)可能是在 turn 飞行中或「done → ended 落库」的空窗里取的,天然
  * 呈 startedAt > endedAt;此前只有用户点「忽略」的 ack 路径会广播 lastTurnEndedAt
  * patch,正常收尾是静默写 —— 快照永不纠正,导致任务正常结束后切回会话仍弹「应用
- * 退出中断」。现在每次 ended 真正落库后经注入的回调广播 sessions:patched
- * (localDb/ipc/sessions.ts 注入,避免反向 import 成环),renderer 合并后判定自动
- * 熄灭。started 故意**不**广播:它只会把"飞行中"状态推给 renderer 制造更多疑似
- * 中断快照,而真正的中断检测只发生在重启后的全量读,不需要实时 started。
+ * 退出中断」。结束时间落库后由注入的回调发出 sessions:patched，使用同一行的
+ * 开始和结束时间校正缓存中的中断状态与旧自动化告警。轮次开始时无需单独推送，
+ * 真正的中断检测在重启后的全量读取中完成。
  *
  * 写入范围:本机与 SSH remote(session.remoteHostId 非空)会话都写 —— 后者
  * session 行在本地 DB、事件流走本进程,只是 agent 跑在远端;device-link 被控
@@ -116,14 +115,19 @@ export function isEndedWriteSuppressed(): boolean {
  * 因为 ipc/sessions.ts 已 import 本模块(ack 路径),反向依赖会成环;注入也让单测
  * 无需 mock electron。回调异常吞掉,绝不影响写链。
  */
-let _onTurnEndedPersisted:
-  | ((sessionId: string, endedAt: number, context: unknown) => void)
-  | null = null;
+const turnTimingFields = {
+  activeTurnStartedAt: sessions.activeTurnStartedAt,
+  lastTurnEndedAt: sessions.lastTurnEndedAt,
+};
+type PersistedTurnTiming = { activeTurnStartedAt: number | null; lastTurnEndedAt: number | null };
+type TurnEndedListener = (sessionId: string, patch: PersistedTurnTiming & { lastTurnEndedAt: number }, context: unknown) => void;
+
+let _onTurnEndedPersisted: TurnEndedListener | null = null;
 let _captureTurnEndedPersistedContext: (() => unknown) | null = null;
 
 /** 注入 ended 落库后的广播回调(传 null 清除;测试与 registerSessionIpc 用)。 */
 export function setOnSessionTurnEndedPersisted(
-  fn: ((sessionId: string, endedAt: number, context: unknown) => void) | null,
+  fn: TurnEndedListener | null,
   captureContext: (() => unknown) | null = null,
 ): void {
   _onTurnEndedPersisted = fn;
@@ -141,10 +145,13 @@ function captureTurnEndedPersistedContext(): unknown {
   }
 }
 
-function notifyTurnEndedPersisted(sessionId: string, endedAt: number, context: unknown): void {
-  if (!_onTurnEndedPersisted) return;
+function notifyTurnEndedPersisted(sessionId: string, row: PersistedTurnTiming | undefined, context: unknown): void {
+  if (!_onTurnEndedPersisted || row?.lastTurnEndedAt == null) return;
   try {
-    _onTurnEndedPersisted(sessionId, endedAt, context);
+    _onTurnEndedPersisted(sessionId, {
+      activeTurnStartedAt: row.activeTurnStartedAt,
+      lastTurnEndedAt: row.lastTurnEndedAt,
+    }, context);
   } catch (notifyErr) {
     log.warn('onTurnEndedPersisted notify failed', {
       sessionId,
@@ -422,8 +429,8 @@ function endSilentContinuation(
           eq(sessions.id, sessionId),
           eq(sessions.activeTurnStartedAt, marker.startedAt),
           lt(sql`COALESCE(${sessions.lastTurnEndedAt}, 0)`, marker.startedAt),
-        )).returning({ endedAt: sessions.lastTurnEndedAt });
-      if (row?.endedAt != null && marker.getOwnerDb()) notifyTurnEndedPersisted(sessionId, row.endedAt, notifyContext);
+        )).returning(turnTimingFields);
+      if (marker.getOwnerDb()) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (error) {
       log.warn('silent continuation marker end failed', {
         sessionId, error: error instanceof Error ? error.message : String(error),
@@ -535,19 +542,14 @@ export async function ackSessionTurnEndedIfUnchanged(
         .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, expectedStartedAt)));
       // 读回校验:CAS 未命中(新 turn 已启动)或写失败都算未处置,调用方据此回报 failed。
       const [row] = await db
-        .select({
-          startedAt: sessions.activeTurnStartedAt,
-          endedAt: sessions.lastTurnEndedAt,
-        })
+        .select(turnTimingFields)
         .from(sessions)
         .where(eq(sessions.id, sessionId));
       landed =
-        row?.startedAt === expectedStartedAt &&
-        row.endedAt != null &&
-        row.endedAt >= expectedStartedAt;
-      if (landed && _onTurnEndedPersisted && row?.endedAt != null) {
-        notifyTurnEndedPersisted(sessionId, row.endedAt, notifyContext);
-      }
+        row?.activeTurnStartedAt === expectedStartedAt &&
+        row.lastTurnEndedAt != null &&
+        row.lastTurnEndedAt >= expectedStartedAt;
+      if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (err) {
       log.warn('ackSessionTurnEndedIfUnchanged failed', {
         sessionId,
@@ -576,16 +578,13 @@ function enqueueEndedWrite(
           : sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
         .where(eq(sessions.id, sessionId));
       if (_onTurnEndedPersisted) {
-        // 广播值必须**读回生效值**:MAX 守卫可能保留了比本次 endedAt 更新的已有值
-        // (延后定格写晚入队的场景),盲播本次入参会把 renderer 快照的 ended 回退,
-        // 复活假中断。每 turn 一次的 SELECT,不在事件热路径(规则 10 无影响)。
+        // 读取同一快照中的两个时间戳。MAX 可能保留更新的结束时间，
+        // 侧栏也需要实际的开始时间来判断缓存里的旧自动化失败是否已恢复。
         const [row] = await db
-          .select({ endedAt: sessions.lastTurnEndedAt })
+          .select(turnTimingFields)
           .from(sessions)
           .where(eq(sessions.id, sessionId));
-        if (row?.endedAt != null) {
-          notifyTurnEndedPersisted(sessionId, row.endedAt, notifyContext);
-        }
+        notifyTurnEndedPersisted(sessionId, row, notifyContext);
       }
     } catch (err) {
       log.warn('markSessionTurnEnded failed', {

@@ -19,6 +19,26 @@ desktop、mobile 及共享 packages；服务端位于独立仓库，不在本仓
 - 公开版本只锁定公开的协议 submodule commit；插件通过 SkillHub 或手动安装。
   不要把任何凭证写入 Git 配置或仓库文件。
 
+## 给反馈者署名
+
+在 GitHub Issue、X 或 Discord 提出问题或建议的人，都可以在原讨论里确认公开署名。昵称即可上墙。希望作为 Git 共同作者的人可以提供名字和用于公开提交的邮箱（包括自己的 GitHub noreply 地址）。匿名或未确认时不建记录。
+
+维护者在实现 PR（可先开草稿）中添加 `.github/feedback-credits/<本 PR 编号>.json`。仅填本人确认公开的信息。可选的 `replyTo` 表示已约定发版后回复这条公开讨论，支持本仓 Issue、X 帖子和 Discord 公开消息的永久链接。私聊和非公开频道省略此项。
+
+```json
+{
+  "change": "修复手机切回前台后消息消失的问题",
+  "contributors": ["小雨", "River <river@example.invalid>"],
+  "replyTo": "https://github.com/makecindy/cindy/issues/123"
+}
+```
+
+把记录和实现一起暂存，运行 `node scripts/feedback-credits.mjs commit "fix: 修复手机消息恢复"`。命令提交当前暂存区，自动生成共同作者行，并以提交者本人的身份签 DCO。普通 Git 工具也可以提交同样的 trailers。PR 检查核对记录与共同作者；合并时保留提交正文。
+
+公开发布 GitHub Release（含 beta）后，工作流按发布时间和标签实际包含的记录生成[贡献墙](CONTRIBUTORS.md)及官网 JSON，并回告指定的原讨论。每天也会补扫一次。后续 PR 可以修正名字或删除记录，下一次刷新会反映在墙上。Git 历史保留原提交。
+
+回告使用 GitHub Actions 自带的 token。X 需配置具有发帖权限的用户授权 `FEEDBACK_X_USER_TOKEN`；Discord 需配置在目标频道有读取历史和发送权限的 `FEEDBACK_DISCORD_TOKEN`。这些值只放 Actions secrets。工作流先发布贡献墙，再记录每次发送的回执。发送结果不确定时，该 PR 会在运行日志中标出；查原讨论后，在 `community-credits` 分支的 `deliveries.json` 将对应记录改为 `{"status":"sent","id":"消息 ID"}`，或在确认没有发出时移除该记录，再运行 Feedback credits。
+
 ## 获取代码与安装
 
 按照[开发环境与依赖准备](docs/dev-rules/environment-setup.md)完成克隆、公开 submodule、
@@ -79,7 +99,28 @@ Git LFS 和依赖安装。该文档是安装命令的唯一权威说明；本指
 
 PR 上的 **DCO check**（[DCO GitHub App](https://github.com/apps/dco)）会校验这个 PR
 的每个 commit，merge commit 与 bot 提交豁免，不追溯 DCO 生效前的历史提交。本地可以
-提前自查：`pnpm check:dco`。漏签时补签：
+提前自查：`pnpm check:dco`。
+
+漏签时，**优先追加一个补签提交（remediation commit）**，不用改写历史，PR 上已有的 review
+讨论也不会因此失效。补签提交的正文里原样包含下面这行，其中 sha 是被补签 commit 的完整
+40 位 sha，并且这个提交自己也要带签名：
+
+```bash
+git commit --allow-empty -s -m "chore: add DCO sign-off for <短 sha>" \
+  -m "I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>"
+```
+
+两个 commit 的 author 以及这行里的名字、邮箱必须完全一致；一个补签提交里可以写多行，
+每行补一个 commit。替别人的 commit 补签用：
+
+```text
+On behalf of 原作者 <原作者邮箱>, I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>
+
+Signed-off-by: 你的名字 <你的邮箱>
+```
+
+改写历史只适用于没有其他人基于它工作、也还没进入 review 的分支，改完要强推，已有的
+review 评论会全部 outdated：
 
 ```bash
 # 只有最新一个 commit 漏签
@@ -90,24 +131,6 @@ git rebase --signoff <base>
 
 # 改完后更新 PR
 git push --force-with-lease
-```
-
-如果不想改写历史（例如 PR 上已经有想保留的 review 讨论），可以改推一个
-**remediation commit**：正文里包含下面这行原样格式，其中 sha 是被补签 commit 的完整
-40 位 sha，并且这个 commit 自己也要带签名。
-
-```text
-I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>
-
-Signed-off-by: 你的名字 <你的邮箱>
-```
-
-两个 commit 的 author 以及这行里的名字、邮箱必须完全一致。替别人的 commit 补签用：
-
-```text
-On behalf of 原作者 <原作者邮箱>, I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>
-
-Signed-off-by: 你的名字 <你的邮箱>
 ```
 
 注意 `pnpm check:dco` 刻意比 PR 上的门禁保守：它只认直接签名、不识别 remediation

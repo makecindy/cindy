@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { pluginTaskRequests, sessions } from '../localDb/schema.js';
 import type { PluginBackgroundTask } from '../../shared/pluginTasks.js';
@@ -69,6 +69,21 @@ export async function revealAllPluginHiddenTasks(
     }
   }
   throw new Error(`Plugin background tasks still hidden after ${maxBatches} batches`);
+}
+
+/**
+ * Uninstall leaves task content and request keys in place so a reinstall cannot
+ * replay a previous request or recreate its task. Revoking ownership keeps those
+ * tasks out of the new installation's scope. Revoke IM grants too, so the
+ * reinstalled plugin must ask again before an IM conversation runs with looser
+ * permissions than its project.
+ */
+export async function revokePluginTaskOwnership(db: DbClient, pluginId: string): Promise<void> {
+  const table = pluginTaskRequests;
+  await db.drizzle.update(table).set({
+    payload: sql`json_set(CASE WHEN json_valid(${table.payload}) THEN CASE WHEN json_type(${table.payload}) = 'object' THEN ${table.payload} ELSE '{}' END ELSE '{}' END, '$.ownershipRevoked', json('true'))`,
+    revision: sql`${table.revision} + 1`,
+  }).where(and(eq(table.pluginId, pluginId), inArray(table.operation, ['create', 'imPermission'])));
 }
 
 export interface PluginBackgroundTaskDeps {

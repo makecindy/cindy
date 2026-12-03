@@ -70,5 +70,14 @@ export function deleteDeletedSessionViewStates(db: Database.Database, sessionIds
   if (!sessionIds.length) return;
   const remove = db.prepare(`DELETE FROM mcp_app_view_states WHERE session_id = ?
     AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND status = 'deleted')`);
-  for (const sessionId of sessionIds) remove.run(sessionId, sessionId);
+  const isDeletedPage = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND status = 'deleted' AND source = 'plugin-page'");
+  let clearPageDisplay: Database.Statement | undefined;
+  for (const sessionId of sessionIds) {
+    remove.run(sessionId, sessionId);
+    if (!isDeletedPage.get(sessionId)) continue;
+    // Keep the registration for idempotent retries, and clear its task-list text.
+    clearPageDisplay ??= db.prepare(`UPDATE plugin_task_requests SET payload = json_remove(payload, '$.hoverText', '$.phase')
+      WHERE id = ? AND operation = 'createPage' AND json_valid(payload)`);
+    clearPageDisplay.run(sessionId);
+  }
 }

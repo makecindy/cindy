@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from '../operations.js';
 import type { McpAppsHost } from '../host.js';
+import { MCP_APPS_MAX_BYTES } from '../protocol.js';
 function fixture() {
   const document = { viewId: 'view', html: '<!doctype html><p>Private App content</p>',
     csp: "default-src 'none'; connect-src https://private-app.example.invalid", prefersBorder: true,
     policy: { connectDomains: ['https://private-app.example.invalid'] } };
   const api = {
     open: vi.fn<McpAppsHost['open']>(async () => document),
+    openResource: vi.fn<McpAppsHost['openResource']>(async () => document),
     dispatch: vi.fn(),
     poll: vi.fn(async () => []),
     context: vi.fn(),
@@ -29,6 +31,19 @@ function fixture() {
   return { host, api, local, document };
 }
 describe('task-bound MCP App operations', () => {
+  // MCP Apps unit regression: support for Cindy links must leave the existing
+  // HTTPS envelope valid at the established Host size limit.
+  it('keeps the full HTTPS message budget for a Cindy-capable local frame', async () => {
+    const f = fixture();
+    const viewId = '00000000-0000-4000-8000-000000000000';
+    const message = { jsonrpc: '2.0', id: 1, method: 'ui/open-link',
+      params: { url: 'https://example.invalid/', _meta: { padding: '' } } };
+    const envelope = { op: 'message', viewId, message };
+    message.params._meta.padding = 'x'.repeat(MCP_APPS_MAX_BYTES - Buffer.byteLength(JSON.stringify(envelope)));
+    await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', viewId, { op: 'message', message },
+      f.local.openLink, { parse: () => null, open: vi.fn() })).resolves.toEqual({});
+    expect(f.api.dispatch).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', viewId, message);
+  });
   it('binds every operation to the verified caller and exact task', async () => {
     const f = fixture();
     expect(
@@ -58,6 +73,30 @@ describe('task-bound MCP App operations', () => {
     await handleMcpAppOperation(f.host, 'device:phone', 'task', { op: 'cancel-open', openId: 'attempt' });
     expect(f.api.cancelOpen).toHaveBeenCalledWith('device:phone', 'task', 'attempt');
   });
+  // User decision (2026-11-27): clicking a page Session opens the provider's declaration.
+  // Unit entrypoint: a session-only request succeeds, but cannot supply a resource override.
+  it('opens the primary page by Session identity and rejects caller-selected metadata', async () => {
+    const f = fixture();
+    const binding = { id: 'provider:editor', title: 'Editor', serverId: 'provider',
+      serverRevision: 'rev', resourceUri: 'ui://provider/editor', readyWhen: 'document-load' as const, assertCurrent() {} };
+    const document = { ...f.document, readyWhen: binding.readyWhen };
+    f.api.openResource.mockResolvedValue(document);
+    const resolve = vi.fn(async () => binding);
+    const input = { op: 'open-session', context: { theme: 'dark' } };
+    await expect(handleMcpAppOperation(f.host, 'renderer:1', 'task', input, f.local, resolve))
+      .resolves.toEqual({ viewId: 'view', transport: 'sandbox', prefersBorder: true, readyWhen: 'document-load' });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('task');
+    expect(f.local.supply).toHaveBeenCalledWith(document, 'renderer:1', { theme: 'dark' });
+    await expect(handleMcpAppOperation(f.host, 'device:phone', 'task', input, undefined, resolve))
+      .resolves.toEqual(document);
+    expect(f.api.openResource).toHaveBeenCalledTimes(2);
+    expect(f.api.open).not.toHaveBeenCalled();
+    for (const override of [{ source: { instanceId: 'impostor', viewId: 'editor' } }, { readyWhen: 'document-load' }])
+      await expect(handleMcpAppOperation(f.host, 'renderer:1', 'task', { ...input, ...override }, f.local, resolve))
+        .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the complete document on the authenticated device transport for Mobile', async () => {
     const f = fixture();
     expect(await handleMcpAppOperation(f.host, 'device:phone', 'task', {

@@ -59,7 +59,7 @@ export const HOST_HARNESS_KINDS = ['claude-code', 'codex', 'pi'] as const;
 const platformKey = `${process.platform}-${process.arch}`;
 
 /** The Host's bundled or dev checkout binary of an engine. */
-function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string): string {
+export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string): string {
   const layout = kind === 'claude-code'
     ? { dir: 'claude-code-bin', file: AGENT_BINARY_LAYOUT['claude-code'].binaryName }
     : kind === 'codex'
@@ -77,6 +77,8 @@ export interface HostHarnessBinaries {
    * Before that (no owner runtime yet), the synchronous scan of binaryStatus.ts.
    */
   status(): Record<AgentBinaryKind, boolean>;
+  /** The reason from the last completed binary resolution, with no new filesystem read. */
+  isPiSelectionInvalid(): boolean;
 }
 
 export function createHostHarnessBinaries(ports: {
@@ -84,7 +86,7 @@ export function createHostHarnessBinaries(ports: {
   harnessRoot: () => string;
   onUnavailable: (kind: AgentBinaryKind, error: 'pi_selection_invalid') => void;
 }): HostHarnessBinaries {
-  let chosen: Record<AgentBinaryKind, string | null> | null = null;
+  let chosen: Record<AgentBinaryKind, HarnessBinary> | null = null;
   return {
     async resolve() {
       const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
@@ -93,16 +95,17 @@ export function createHostHarnessBinaries(ports: {
           bundledCandidates: [bundledHarnessBinary(kind, ports.harnessRoot())],
         });
         if (resolved.error) ports.onUnavailable(kind, resolved.error);
-        return [kind, resolved.binaryPath] as const;
+        return [kind, resolved] as const;
       }));
-      chosen = Object.fromEntries(entries) as Record<AgentBinaryKind, string | null>;
-      return chosen;
+      chosen = Object.fromEntries(entries) as Record<AgentBinaryKind, HarnessBinary>;
+      return Object.fromEntries(entries.map(([kind, binary]) => [kind, binary.binaryPath])) as Record<AgentBinaryKind, string | null>;
     },
+    isPiSelectionInvalid: () => chosen?.pi.error === 'pi_selection_invalid',
     status() {
       const current = chosen;
       return Object.fromEntries(HOST_HARNESS_KINDS.map((kind) => {
         if (current) {
-          const binary = current[kind];
+          const binary = current[kind].binaryPath;
           return [kind, binary !== null && isExecutableFile(binary)];
         }
         const status = readCachedBinaryStatus({

@@ -3,6 +3,7 @@ import type WebSocket from 'ws';
 import type { RealtimeConnection } from './realtimeModels.js';
 import { connectRealtimeSocket } from './realtimeSocket.js';
 import { SpeechError } from './speechError.js';
+import { DEFAULT_OPENAI_REALTIME_SPEED } from '../../shared/realtimeVoice.js';
 
 const SAMPLE_RATE = 24_000;
 const MAX_BYTES = SAMPLE_RATE * 2 * 60;
@@ -19,13 +20,16 @@ export class RealtimeVoicePreview {
     private readonly assertCurrent: () => void,
   ) {}
 
-  async start({ voice, text }: { voice: string; text: string }) {
+  async start({ voice, speed, text }: { voice: string; speed?: number; text: string }) {
     const adapter = new RealtimeProtocolAdapter(this.binding.protocol);
     const socket = await connectRealtimeSocket(this.binding, this.assertCurrent);
     this.socket = socket;
     let received = 0;
     let requested = false;
     let ended = false;
+    let retriedWithoutSpeed = false;
+    const requestedSpeed =
+      this.binding.protocol === 'openai-realtime' ? (speed ?? DEFAULT_OPENAI_REALTIME_SPEED) : undefined;
     const stream = new ReadableStream<ArrayBuffer>({
       start: (controller) => {
         const finish = (error?: SpeechError) => {
@@ -43,7 +47,14 @@ export class RealtimeVoicePreview {
         socket.on('close', () => finish(new SpeechError('request')));
         socket.once('open', () => {
           try {
-            send(adapter.start({ kind: 'preview', model: this.model, voice }));
+            send(
+              adapter.start({
+                kind: 'preview',
+                model: this.model,
+                voice,
+                ...(requestedSpeed !== undefined ? { speed: requestedSpeed } : {}),
+              }),
+            );
           } catch {
             finish(new SpeechError('unavailable'));
           }
@@ -87,6 +98,17 @@ export class RealtimeVoicePreview {
                   : new SpeechError('request'),
               );
             } else if (event.type === 'error') {
+              if (
+                !requested &&
+                requestedSpeed !== undefined &&
+                !retriedWithoutSpeed &&
+                (event.error?.type === 'invalid_request_error' ||
+                  String(event.error?.param ?? '').includes('speed'))
+              ) {
+                retriedWithoutSpeed = true;
+                send(adapter.start({ kind: 'preview', model: this.model, voice }));
+                return;
+              }
               finish(new SpeechError('request'));
             }
           } catch {

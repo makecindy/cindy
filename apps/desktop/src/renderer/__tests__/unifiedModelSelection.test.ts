@@ -925,30 +925,36 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
 });
 
 describe('buildUnifiedRail', () => {
-  it('最近 / ★ 常驻,最近在上;供应商按行首次出现序排列', () => {
+  // 2026-11-30 用户裁决：合并后的供应商(sroute:)收在「智能路由」那一格里，不占左栏；它的成员照常各占一格。
+  // 2026-12-01 用户裁决：「最近使用」与「收藏」收进「全部」页顶上的二级页签，左栏从「全部」起步。
+  it('leaves merged providers out of the rail and keeps their members', () => {
+    const entries = [
+      entryOf({ providerId: 'sroute:auto:openai', modelId: 'a' }),
+      entryOf({ providerId: 'openai', modelId: 'a' }),
+    ];
+    expect(buildUnifiedRail(entries)).toEqual([
+      { kind: 'all' },
+      { kind: 'provider', providerId: 'openai' },
+    ]);
+  });
+
+  it('左栏从「全部」起步，不含独立的最近/收藏格；供应商按行首次出现序排列', () => {
     const entries = [
       entryOf({ providerId: 'xd', modelId: 'a' }),
       entryOf({ providerId: 'anthropic', modelId: 'b' }),
       entryOf({ providerId: 'xd', modelId: 'c' }),
     ];
-    // 两格常驻(2026-08-13 ★ 裁决 / 2026-09-16 最近裁决:空列表也显示,点进去看引导空态)。
     expect(buildUnifiedRail(entries)).toEqual([
-      { kind: 'recent' },
-      { kind: 'favorites' },
       { kind: 'all' },
       { kind: 'provider', providerId: 'xd' },
       { kind: 'provider', providerId: 'anthropic' },
     ]);
-    // 最近在收藏之上(2026-09-16 实测反馈)。
-    expect(buildUnifiedRail(entries)[0]).toEqual({ kind: 'recent' });
-    expect(buildUnifiedRail(entries)[1]).toEqual({ kind: 'favorites' });
+    expect(buildUnifiedRail(entries)[0]).toEqual({ kind: 'all' });
   });
 
-  it('会话内多一格「同引擎」,位置在 ★ 之下、全部之上', () => {
+  it('会话内多一格「同引擎」,位置在全部之上', () => {
     const entries = [entryOf({ providerId: 'xd', modelId: 'a' })];
     expect(buildUnifiedRail(entries, 'codex')).toEqual([
-      { kind: 'recent' },
-      { kind: 'favorites' },
       { kind: 'engine', agent: 'codex' },
       { kind: 'all' },
       { kind: 'provider', providerId: 'xd' },
@@ -964,8 +970,6 @@ describe('buildUnifiedRail', () => {
       entryOf({ providerId: 'openai', modelId: 'c' }),
     ];
     expect(buildUnifiedRail(entries, undefined, ['openai', 'xd'])).toEqual([
-      { kind: 'recent' },
-      { kind: 'favorites' },
       { kind: 'all' },
       { kind: 'provider', providerId: 'openai' },
       { kind: 'provider', providerId: 'xd' },
@@ -1412,5 +1416,49 @@ describe('alias identity and saved preferences', () => {
     expect(config.wireModelId).toBe('flash-old');
     expect(config.effort).toBe('high');
     expect(JSON.stringify({ favorite, recent })).toBe(before);
+  });
+
+  // 2026-11-27 回归：本机供应商并入智能路由(sroute:)后，已存真实成员收藏与最近记录
+  // 经 resolveStoredProviderAlias 继续可见，锚点落到合并条目且选中态核对成立。
+  it.each(['favorites', 'recent'] as const)('keeps merged-member %s visible via resolveStoredProviderAlias', (kind) => {
+    const mergedEntry = entryOf({
+      providerId: 'sroute:auto:openai',
+      modelId: 'gpt-6-luna',
+      candidates: ['codex'],
+      recommended: 'codex',
+      capabilities: { codex: capability('codex', { wireModelId: 'gpt-6-luna' }) },
+    });
+    const favorite = favoriteOf({ providerId: 'openai', modelId: 'gpt-6-luna', agent: 'codex', effort: 'high' });
+    const recent = { ...favorite, usedAt: 1 };
+    const resolveStoredProviderAlias = (providerId: string, modelId: string) =>
+      providerId === 'openai' ? { providerId: 'sroute:auto:openai', modelId } : null;
+    // 2026-11-30 起成员自己那一行也在列表里：存下的记录仍然落在合并后的那一行(算作交给路由)，不落到成员那一行上
+    // (那会让老用户的收藏悄悄变成只用一个成员)。
+    const memberEntry = entryOf({
+      providerId: 'openai',
+      modelId: 'gpt-6-luna',
+      candidates: ['codex'],
+      recommended: 'codex',
+      capabilities: { codex: capability('codex', { wireModelId: 'gpt-6-luna' }) },
+    });
+    const rows = buildUnifiedListSections({
+      entries: [mergedEntry, memberEntry],
+      favorites: [favorite],
+      recentModels: [recent],
+      resolveStoredProviderAlias,
+      query: '',
+      rail: { kind },
+    }).flatMap((section) => section.rows);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].entry).toBe(mergedEntry);
+    expect(rows[0].anchor.providerId).toBe('sroute:auto:openai');
+    expect(favoriteMatchesSelection({
+      entry: mergedEntry,
+      item: favorite,
+      selected: { providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' },
+      agent: 'codex',
+      effort: 'high',
+      fast: false,
+    })).toBe(true);
   });
 });

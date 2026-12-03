@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Installieren",
+    "installSourceUnverified": "Dieser Computer hat das Repository dieses benutzerdefinierten Marktplatzes nicht angegeben. Installieren vom Handy ist daher nicht möglich. Du kannst zuerst Cindy auf diesem Computer und dann den Marktplatz aktualisieren und den Agent es erneut versuchen lassen; hier kannst du nur ablehnen. Zum Installieren bestätige am Computer.",
     "mcpComplete": "Fertig",
     "mcpCancel": "Abbrechen",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "Gib mindestens {{count}} Zeichen ein.",
       "tooLong": "Gib höchstens {{count}} Zeichen ein."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Übersprungen",
+    "answeredByCollaborator": "Von einem anderen Mitglied beantwortet",
+    "answeredByCollaboratorNamed": "Beantwortet von {{name}}",
+    "partiallyAnswered": "Teilweise beantwortet ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Nachträglich beantworten",
+    "cancelFollowUp": "Abbrechen",
+    "sendFollowUp": "Antwort senden",
+    "followUpDisclaimer": "Diese Frage ist abgelaufen. Deine Antwort wird zusammen mit der ursprünglichen Frage als neue Nachricht gesendet, damit der Agent prüfen kann, ob sie noch gilt.",
+    "answeredByOwner": "Vom Eigentümer beantwortet",
+    "closeAllAsync": "Alle schließen",
+    "jumpToSourceImages": "Zugehörige Bilder anzeigen",
+    "jumpToSourceContext": "Zur ursprünglichen Frage springen",
+    "followedUpBelow": "Unten nachträglich beantwortet",
+    "followUpSending": "Antwort wird gesendet…",
+    "addFollowUp": "Weiter ergänzen"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "Eine Einstellung auf deinem Computer eingeben"
   },
   "inputHandoff": {
+    "refreshVerification": "QR-Code aktualisieren",
     "originWarning": {
       "insecure": "Diese Seite verwendet keine sichere Verbindung. Deine Eingaben könnten von anderen mitgelesen werden.",
       "ip-address": "Diese Seite verwendet eine IP-Adresse statt einer Domain. Prüfe, ob es die erwartete Website ist.",

@@ -29,6 +29,11 @@ export interface ProviderGroupExternalLoad {
   running(providerId: string, memberKey: string): number;
   /** 尚未报告实际运行状态的预选；不能被池里其他账号的运行总数抵消。 */
   pending(providerId: string, memberKey: string): number;
+  /**
+   * 经本组中转到这台组内电脑、当前回合已结束但尚未释放的空闲驻留会话数。
+   * 仅作 `expiring` 运行数平局时的次级排序参考，不计入 `running` 与并发上限。
+   */
+  idleRelays(providerId: string, memberKey: string): number;
   /** 刚给某台电脑的某个任务选了组内电脑。 */
   recordPick(controller: string, sessionId: string, providerId: string, memberKey: string): void;
   /** 某台电脑的整份报告；返回 false = 比已有的旧，被丢弃。 */
@@ -109,6 +114,13 @@ export function createProviderGroupExternalLoad(deps: { now(): number }): Provid
   return {
     running: (providerId, memberKey) => load(providerId, memberKey).count,
     pending: (providerId, memberKey) => load(providerId, memberKey).pending,
+    idleRelays(providerId, memberKey) {
+      let count = 0;
+      for (const relay of relays) {
+        if (!relay.running && relay.providerId === providerId && relay.memberKey === memberKey) count++;
+      }
+      return count;
+    },
 
     trackRelay(providerId, memberKey) {
       // 刚交过去、还没报运行状态的先按在运行算(同时来的几个受邀者任务不会全落到同一台)。

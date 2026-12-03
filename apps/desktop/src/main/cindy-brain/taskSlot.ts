@@ -12,6 +12,7 @@ import {
 } from '../../shared/pluginAttachments.js';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { MESSAGE_SOURCE_RELAY_LIMITS } from '@cindy/maker-shared/message-source';
+import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS } from '@cindy/plugin-protocol';
 
 export const PLUGIN_TASK_OPERATIONS = [
   'capabilities',
@@ -27,6 +28,8 @@ export const PLUGIN_TASK_OPERATIONS = [
   'setTeamPlan',
   'releaseWorker',
   'create',
+  'createPage',
+  'updatePage',
   'list',
   'get',
   'send',
@@ -42,6 +45,8 @@ const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max: number) =>
   typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+const optionalPageText = (value: unknown) => value == null ||
+  (text(value, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS) && !(value as string).includes('\0'));
 const hasControlChar = (v: string) => Array.from(v).some(ch => {
   const code = ch.charCodeAt(0);
   return code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029;
@@ -69,6 +74,8 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     followImProject: ['taskId', 'expectedRevision', 'imProject', 'imOverride'],
     setModel: ['taskId', 'expectedRevision', 'route'],
     create: ['requestKey', 'title', 'autoTitle', 'route', 'permissionMode', 'isolatedWorkspace', 'callId', 'hidden', 'imProject', 'imOverride'],
+    createPage: ['requestKey', 'title', 'viewId'],
+    updatePage: ['taskId', 'title', 'hoverText', 'preview', 'phase', 'unread'],
     list: ['after', 'limit'],
     get: ['taskId'],
     requestWriteAccess: ['taskId', 'mode'],
@@ -116,6 +123,14 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   if (['create', 'send', 'cancel'].includes(value.kind) && !requires('requestKey')) return false;
   if (['get', 'setModel', 'send', 'listRuns', 'readMessages', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'setHidden', 'archive'].includes(value.kind) && !requires('taskId'))
     return false;
+  if (kind === 'createPage' && (!requires('requestKey') || !text(value.title, 100) ||
+      typeof value.viewId !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(value.viewId))) return false;
+  if (kind === 'updatePage' && (!requires('taskId') ||
+      !['title', 'hoverText', 'preview', 'phase', 'unread'].some(key => value[key] !== undefined) ||
+      (value.title !== undefined && !text(value.title, 100)) ||
+      !optionalPageText(value.hoverText) || !optionalPageText(value.preview) ||
+      (value.phase !== undefined && !(PLUGIN_PAGE_ACTIVITY_PHASES as readonly unknown[]).includes(value.phase)) ||
+      (value.unread !== undefined && value.unread !== true))) return false;
   if (kind === 'setHidden' && typeof value.hidden !== 'boolean') return false;
   if (value.hidden !== undefined && typeof value.hidden !== 'boolean') return false;
   if (value.permissionMode !== undefined && !isPluginTaskPermissionMode(value.permissionMode)) return false;
@@ -172,15 +187,17 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     if (
       !object(r) ||
       Object.keys(r).some(
-        (k) => !['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'].includes(k),
+        (k) => !['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId', 'modelGroup'].includes(k),
       )
     )
       return false;
     if (
       (r.agentDeviceId !== undefined && (typeof r.agentDeviceId !== 'string' ||
         !/^[A-Za-z0-9_.:-]{1,128}$/.test(r.agentDeviceId) || r.agentDeviceId === 'local')) ||
-      !['cc', 'codex', 'pi'].includes(String(r.agentKind)) ||
+      (r.modelGroup !== undefined && !text(r.modelGroup, 128)) ||
+      !['cc', 'codex', 'pi', 'acp'].includes(String(r.agentKind)) ||
       !text(r.providerId, 128) ||
+      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false)) ||
       !text(r.model, 256) ||
       (typeof r.effort !== 'string' || r.effort.length > 32) ||
       (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast')
@@ -254,6 +271,8 @@ export async function handlePluginTaskRequest(
         imProjects: true,
         // imProjectConfig, confirmImPermission and imOverride on create/followImProject.
         imProjectOverrides: true,
+        // followImProject restores an archived task that still belongs to the selected IM project.
+        imProjectRestore: true,
         messageAttachments: {
           kinds: PLUGIN_ATTACHMENT_KINDS, maxCount: PLUGIN_ATTACHMENT_MAX_COUNT, maxBytes: PLUGIN_ATTACHMENT_MAX_BYTES,
           maxItemBytes: PLUGIN_ATTACHMENT_MAX_ITEM_BYTES, attachmentOnly: true,

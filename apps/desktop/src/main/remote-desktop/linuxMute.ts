@@ -6,13 +6,61 @@ const exec = promisify(execFile);
 export function supportsLinuxMute(): boolean {
   if (process.platform !== 'linux') return false;
   try {
-    for (const tool of ['pactl', 'pw-dump', 'pw-cli'])
-      accessSync(`/usr/bin/${tool}`, constants.X_OK);
+    for (const tool of ['pw-dump', 'pw-cli']) accessSync(`/usr/bin/${tool}`, constants.X_OK);
     return true;
   } catch {
     return false;
   }
 }
+function hasPactl(): boolean {
+  try {
+    accessSync('/usr/bin/pactl', constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultPipeWireSink(nodes: unknown[]): string | undefined {
+  const values: string[] = [];
+  for (const node of nodes) {
+    if (
+      !node ||
+      typeof node !== 'object' ||
+      !('type' in node) ||
+      node.type !== 'PipeWire:Interface:Metadata' ||
+      !('props' in node) ||
+      !node.props ||
+      typeof node.props !== 'object' ||
+      !('metadata.name' in node.props) ||
+      node.props['metadata.name'] !== 'default' ||
+      !('metadata' in node) ||
+      !Array.isArray(node.metadata)
+    )
+      continue;
+    for (const entry of node.metadata) {
+      if (entry?.subject !== 0 || entry.key !== 'default.audio.sink') continue;
+      let value: unknown = entry.value;
+      if (typeof value === 'string') {
+        try {
+          value = JSON.parse(value);
+        } catch {
+          continue;
+        }
+      }
+      if (
+        value &&
+        typeof value === 'object' &&
+        'name' in value &&
+        typeof value.name === 'string' &&
+        value.name
+      )
+        values.push(value.name);
+    }
+  }
+  return values.length === 1 ? values[0] : undefined;
+}
+
 interface Sink {
   id: number;
   serial: number;
@@ -39,12 +87,13 @@ export class LinuxDesktopMute {
       });
       return stdout;
     },
+    private readonly pulseDefault = hasPactl(),
   ) {}
-  private async sinks(): Promise<Sink[]> {
+  private async snapshot(): Promise<{ sinks: Sink[]; nodes: unknown[] }> {
     const nodes: unknown = JSON.parse(await this.run('pw-dump', []));
     if (!Array.isArray(nodes) || nodes.length > 10000)
       throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
-    return nodes.flatMap((node) => {
+    const sinks = nodes.flatMap((node) => {
       const props = node?.info?.props;
       const params = node?.info?.params?.Props;
       const mute = Array.isArray(params)
@@ -61,11 +110,14 @@ export class LinuxDesktopMute {
         ? [{ id: node.id, serial, name: props['node.name'], muted: mute.softMute }]
         : [];
     });
+    return { sinks, nodes };
   }
   private async apply(enabled: boolean): Promise<void> {
-    const sinks = await this.sinks();
+    const { sinks, nodes } = await this.snapshot();
     if (enabled) {
-      const name = (await this.run('pactl', ['get-default-sink'])).trim();
+      const name = this.pulseDefault
+        ? (await this.run('pactl', ['get-default-sink'])).trim()
+        : defaultPipeWireSink(nodes);
       const current = sinks.find((sink) => sink.name === name);
       if (!current) {
         if (this.original.size) return;

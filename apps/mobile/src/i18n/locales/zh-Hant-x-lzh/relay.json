@@ -5,7 +5,12 @@
     "hint": "諸裝置間以端到端加密相連。惟用加密連線時，兩端皆須啟用 Agent-Net。",
     "updateRequired": "請裝新版應用，以用 Agent-Net。",
     "notConfigured": "此中繼尚無 Agent-Net，請更新或加入 V2 中繼。",
-    "failed": "Agent-Net 設定未成，請核中繼連線再試。"
+    "failed": "Agent-Net 設定未成，請核中繼連線再試。",
+    "removedOff": "此機已自帳號除名，Agent-Net 已自閉。復啟即可重新加入。",
+    "refused": "Agent-Net 拒此機，今姑不用 Agent-Net 連線。重新加入，則復連 Agent-Net。",
+    "rejoin": "重新加入 Agent-Net",
+    "rejoining": "正重新加入 Agent-Net…",
+    "rejoinFailed": "未能重新加入 Agent-Net，請察網路，再試一次。"
   },
   "settings": {
     "sectionTitle": "中繼",

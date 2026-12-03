@@ -262,13 +262,14 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the worktree checkbox owned by direct checkbox interaction alone', () => {
+  it('keeps the worktree checkbox owned by explicit user interaction alone', () => {
     // 勾选状态只属于用户——
     //  1) 组件内不存在任何 useEffect 自动改写 enabled 的路径(资格变化不改状态;
     //     OFF 时禁止开启，旧 ON 仍保留显式关闭入口;旧 handleAutoDisable 不得复活);
-    //  2) 用户点击 checkbox → 写穿工作端记忆(本地专用单字段 setter /
+    //  2) 用户切换开关、点「用 worktree 开始」或在主目录受阻时直接点选其它分支 →
+    //     均经同一 onEnabledChange 写穿工作端记忆(本地专用单字段 setter /
     //     device-link 远程 apply-new-maker-worktree-pref);
-    //  3) 分支选择只修改源分支,永远不调用 onEnabledChange;
+    //  3) 主目录可切时分支选择只切换主目录，不调用 onEnabledChange;
     //  4) checkbox 原样直出记忆(播种无 baseRepo 点亮门槛),资格未就绪时
     //     发送侧保留输入并阻塞创建,绝不静默降级到普通 session。
     expect(worktreeChipsSource).not.toContain('handleAutoDisable');
@@ -451,19 +452,16 @@ describe('Shared create project picker', () => {
     expect(pendingGoal).toBeGreaterThan(remoteClaim);
   });
 
-  it('merges branch and worktree into a single joined pill (Claude Code style)', () => {
-    // 2026-07-29 用户裁决:[⎇ 分支 │ ☑ worktree] 是一个 pill、两个点击区;
-    // 分支选择与 checkbox 独立;未勾时操作实际分支,悬停任一半区时分隔线隐去。
+  it('merges branch and worktree into a single calm capsule with progressive popover disclosure', () => {
+    // 2026-11-28 用户裁决:单胶囊 [⎇ 分支 · worktree ⌄],worktree Switch/同步状态/图解/AI整理收进弹层。
     expect(worktreeChipsSource).toContain('function BranchWorktreeChip');
     expect(worktreeChipsSource).toContain('data-testid="create-agent-branch-worktree"');
     expect(worktreeChipsSource).toContain(
       '!(disabled || branchDisabled || environmentDisabled || checkout.busy) &&',
     );
-    expect(worktreeChipsSource).toContain('aria-disabled={!branchInteractive}');
-    expect(worktreeChipsSource).toContain('tabIndex={branchInteractive ? 0 : -1}');
+    expect(worktreeChipsSource).toContain('aria-disabled={!canOpenPopover}');
+    expect(worktreeChipsSource).toContain('tabIndex={canOpenPopover ? 0 : -1}');
     expect(worktreeChipsSource).not.toMatch(/\n\s+disabled=\{!branchInteractive\}/);
-    // OFF actual branch vs ON source selection is exercised through the real
-    // component in BranchWorktreeChip.test.tsx, including stale-label refresh.
     expect(worktreeChipsSource).toContain(
       'effectiveWorktreeEnabled || branchListWanted ? baseRepo : null',
     );
@@ -471,7 +469,6 @@ describe('Shared create project picker', () => {
       'useBranches(effectiveWorktreeEnabled ? baseRepo : null',
     );
     expect(worktreeChipsSource).toContain('checked || branchSourceSelected');
-    expect(worktreeChipsSource).toContain('group-hover:opacity-0');
     expect(worktreeChipsSource).not.toContain('function BranchChip');
     expect(worktreeChipsSource).not.toContain('function WorktreeChip(');
   });
@@ -1471,8 +1468,7 @@ describe('Shared create project picker', () => {
   // 会被静默丢掉、或撞上对端同名的无关目录 —— chip 显示的并不是真实授予的上下文。
   it('hides the reference-directory picker on remote drafts', () => {
     expect(newMakerDraftRouteSource).toContain(
-      // 选着插件引擎时同样不给入口：引擎只拿到任务工作目录。
-      'onExtraDirsChange={isDeviceLinkDraft || activePluginEngine ? undefined : handleExtraDirsChange}',
+      'onExtraDirsChange={isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
     );
     // The single add entry grants write access only through the local Main picker;
     // legacy read-only directories retain their independent removal callback.
@@ -1507,18 +1503,17 @@ describe('Shared create project picker', () => {
   // the executing side explicitly supports the setter.
   it('hides remote add while preserving capability-gated writable grant revocation', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'isDeviceLinkDraft || isRemoteProjectDraft || activePluginEngine\n                        ? undefined\n                        : handleWritableDirsChange',
+      'isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
     );
     expect(agentCapabilitiesHookSource).toContain('writableDirs?: CapabilityStatus;');
     expect(ccAgentSessionViewSource).toContain(
       'canExposeWritableDirsChange({\n      capabilities: sessionCaps,',
     );
-    // 插件引擎任务只拿到任务工作目录，不给可写目录入口。
     expect(ccAgentSessionViewSource).toContain(
-      'writableDirsChangeSupported && !pluginEngineTask ? handleWritableDirsChange : undefined',
+      'writableDirsChangeSupported ? handleWritableDirsChange : undefined',
     );
     expect(ccAgentSessionViewSource).toContain(
-      'writableDirsChangeSupported && !pluginEngineTask ? handleWritableDirRemove : undefined',
+      'writableDirsChangeSupported ? handleWritableDirRemove : undefined',
     );
     expect(ccAgentSessionViewSource).toContain(
       'session?.remoteHostId != null && sessionCaps?.writableDirs?.supported === true',
@@ -1551,8 +1546,9 @@ describe('Shared create project picker', () => {
     expect(head).toContain('try {');
     // finally 释放,覆盖所有 throw / 早退。
     expect(handler.slice(0, handler.indexOf('\n    },'))).toContain('markSendInFlight(false);');
-    // 弹窗侧:saving 期间不许 Esc 关掉(别让 UI 假装取消了)。
-    expect(newGoalDialogSource).toContain('if (saving) event.preventDefault();');
+    // 弹窗侧:saving / 停止听写 / 听写中都不许 Esc 关掉(别让 UI 假装取消了)。
+    expect(newGoalDialogSource).toContain('const busy = saving || stoppingVoice;');
+    expect(newGoalDialogSource).toContain('if (busy || voice.isBusy) event.preventDefault();');
   });
 
   /**
@@ -1569,7 +1565,7 @@ describe('Shared create project picker', () => {
       newGoalDialogSource.indexOf('const save = async () => {'),
     );
     const saveBody = save.slice(0, save.indexOf('\n  };'));
-    expect(saveBody).toContain('await onCreate(trimmed, limits);');
+    expect(saveBody).toContain('await onCreate(finalTrimmed, limits);');
     expect(saveBody).toContain('onCreated?.();');
     expect(saveBody).toContain('onOpenChange(false);');
     expect(saveBody).toContain('} catch (err) {');

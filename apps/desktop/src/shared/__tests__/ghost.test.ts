@@ -2426,6 +2426,45 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     if (r.ok) expect(r.manifest.subscribe).toEqual({ topics: ['turn', 'session', 'activity'] });
   });
 
+  // Installation disclosure: applying to every task of this computer is its own permission row,
+  // shown only when the manifest declares it, and only pure optimisation controls may declare it.
+  it('defaultOn 只接受纯优化节点,并单列一项权限', () => {
+    const hooks = ['will-model-request', 'did-tool-result'];
+    const result = validateGhostManifest(withSub({ hooks, defaultOn: true }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.manifest.subscribe).toEqual({ hooks, defaultOn: true });
+      expect(ghostPermissionItems(result.manifest)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'runtime-default-on', labelKey: 'runtimeDefaultOn' }),
+      ]));
+    }
+    expect(validateGhostManifest(withSub({ hooks: ['will-model-request', 'will-start-turn'], defaultOn: true })).ok).toBe(false);
+    expect(validateGhostManifest(withSub({ hooks, defaultOn: false })).ok).toBe(false);
+    const plain = validateGhostManifest(withSub({ hooks }));
+    expect(plain.ok && ghostPermissionItems(plain.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
+  });
+
+  // Compatibility: Hosts that predate this field never validated it, so installed snapshots may
+  // carry `defaultOn: false` or a non-optimisation hook set. Such a snapshot must keep every other
+  // capability and merely lose default-on; only newly installed packages are rejected.
+  it('installed snapshots keep a historical defaultOn declaration usable but never default-on', () => {
+    const hooks = ['will-model-request', 'did-tool-result'];
+    for (const subscribe of [
+      { hooks, defaultOn: false },
+      { hooks, defaultOn: 'true' },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) {
+      const installed = validateInstalledGhostManifest(withSub(subscribe));
+      expect(installed.ok).toBe(true);
+      if (!installed.ok) continue;
+      expect(installed.manifest.subscribe?.defaultOn).toBeUndefined();
+      expect(ghostPermissionItems(installed.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
+    }
+    const valid = validateInstalledGhostManifest(withSub({ hooks, defaultOn: true }));
+    expect(valid.ok).toBe(true);
+    if (valid.ok) expect(valid.manifest.subscribe).toEqual({ hooks, defaultOn: true });
+  });
+
   it('hooks 必须搭配 launch:"resident",否则拒装', () => {
     const noResident = validateGhostManifest(withSub({ hooks: ['will-user-message'] }));
     expect(noResident.ok).toBe(false);
@@ -4441,6 +4480,35 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       session_id: 's1',
       workdir: null,
       workdir_is_local: false,
+      workdir_is_read_only: false,
+    });
+    // 依据：活跃 /goal 需由宿主通过 session_context 只读透出，插件据此自动解耦独立跟进任务；
+    // 既有断言未覆盖 goalActive；最小失败输入：goalActive=true 透出 goal_active:true，false/缺省省略。tier: unit。
+    expect(
+      deriveGhostSessionContext('s1', null, {
+        workingDir: '/proj',
+        remoteHostId: null,
+        workdirIsReadOnly: false,
+        goalActive: true,
+      }),
+    ).toEqual({
+      session_id: 's1',
+      workdir: '/proj',
+      workdir_is_local: true,
+      workdir_is_read_only: false,
+      goal_active: true,
+    });
+    expect(
+      deriveGhostSessionContext('s1', null, {
+        workingDir: '/proj',
+        remoteHostId: null,
+        workdirIsReadOnly: false,
+        goalActive: false,
+      }),
+    ).toEqual({
+      session_id: 's1',
+      workdir: '/proj',
+      workdir_is_local: true,
       workdir_is_read_only: false,
     });
   });

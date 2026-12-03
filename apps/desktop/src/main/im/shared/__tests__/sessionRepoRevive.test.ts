@@ -129,6 +129,11 @@ vi.mock('../../defaultSessionSettings', () => ({
   })),
 }));
 
+import { broadcastSessionCreated, broadcastSessionPatched } from '../sessionBroadcast';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({ sessionCreated: broadcastSessionCreated, sessionPatched: broadcastSessionPatched });
+
 import { createImSessionRepo, type ImSessionRow } from '../sessionRepo';
 import { setSessionRouteLockImplementation } from '../../../localDb/sessionRouteLock';
 import type { ImOrchestratorConfig, ImSessionNamespace } from '../types';

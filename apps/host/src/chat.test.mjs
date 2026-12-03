@@ -82,6 +82,20 @@ test('an interrupted input receipt releases its stream without a provider done',
   assert.equal(h.events.size(), 0);
 });
 
+// Unit, chat transport: once the task is deleted, it no longer has a
+// provider terminal event for either active or queued inputs.
+test('committed deletion ends a chat stream with its own interruption receipt', async () => {
+  const h = harness();
+  await h.handler(request({ sessionId: 's1', clientId: 'c1', prompt: 'hello' }), h.response);
+  h.events.publish({ type: 'session_changed', sessionId: 'another', status: 'deleted' });
+  assert.equal(h.response.writableEnded, false);
+  h.events.publish({ type: 'session_changed', sessionId: 's1', status: 'deleted' });
+  assert.match(h.writes.join(''), /"inputClientId":"c1"[^}]*"status":"interrupted"/);
+  assert.doesNotMatch(h.writes.join(''), /"type":"done"/);
+  assert.equal(h.response.writableEnded, true);
+  assert.equal(h.events.size(), 0);
+});
+
 test('invalid input never creates a task or enters the queue', async () => {
   for (const body of [{ prompt: '' }, { prompt: 'x', extra: 1 }, 'not json', { nope: true },
     { prompt: 'x', sessionId: '../other' }, { prompt: 'x', sessionId: 'a\\b' },

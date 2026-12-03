@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "インストール",
+    "installSourceUnverified": "このコンピューターからこのカスタムマーケットのリポジトリ情報が届いていないため、スマートフォンからはインストールできません。そのコンピューターの Cindy とこのマーケットを更新してから、Agent に再試行させることができます。ここでは拒否のみできます。インストールするにはコンピューターで確認してください。",
     "mcpComplete": "完了",
     "mcpCancel": "キャンセル",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "{{count}}文字以上で入力してください。",
       "tooLong": "{{count}}文字以内で入力してください。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "スキップ済み",
+    "answeredByCollaborator": "他のメンバーが回答",
+    "answeredByCollaboratorNamed": "{{name}} が回答",
+    "partiallyAnswered": "一部回答済み（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "あとから回答",
+    "cancelFollowUp": "キャンセル",
+    "sendFollowUp": "追補として送信",
+    "followUpDisclaimer": "この質問は期限切れです。元の質問を添えて新しいメッセージとして送信し、現在も有効か Agent が確認します。",
+    "answeredByOwner": "オーナーが回答",
+    "closeAllAsync": "すべて閉じる",
+    "jumpToSourceImages": "関連画像を見る",
+    "jumpToSourceContext": "元の位置へ移動",
+    "followedUpBelow": "下で補足回答済み",
+    "followUpSending": "補足回答を送信中…",
+    "addFollowUp": "さらに補足"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "パソコンで設定を入力"
   },
   "inputHandoff": {
+    "refreshVerification": "QR コードを更新",
     "originWarning": {
       "insecure": "このページは安全な接続を使っていません。入力内容が他人に読まれる可能性があります。",
       "ip-address": "このページはドメインではなく IP アドレスを使っています。想定したサイトか確認してください。",

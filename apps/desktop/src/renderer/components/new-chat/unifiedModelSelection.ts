@@ -313,7 +313,7 @@ export function favoriteMatchesSelection(args: {
   const { entry, item, selected, agent } = args;
   if (
     !agent ||
-    item.providerId !== selected.providerId ||
+    entry.providerId !== selected.providerId ||
     !entryMatchesModelId(entry, selected.modelId) ||
     agentKindOfEngine(item.agent) !== agent ||
     !entry.candidates.includes(agent)
@@ -378,6 +378,10 @@ export interface PluginEngineRailTab {
   /** 悬停显示的名字；另一台电脑上的引擎已带上电脑名。 */
   name: string;
   iconDataUrl?: string;
+  /** 引擎 key（用于读用量）；缺省时不读用量。 */
+  key?: string;
+  /** 引擎声明了 reportsUsage 且可选，左侧栏与内置订阅供应商一样显示周配额条。 */
+  reportsUsage?: boolean;
 }
 
 /** 这一格所属的另一台电脑(远程供应商格，或另一台电脑上的插件引擎格)；其余格为 null。 */
@@ -475,10 +479,7 @@ export function buildUnifiedRail(
   providerOrder?: readonly string[],
 ): UnifiedRailItem[] {
   const items: UnifiedRailItem[] = [];
-  // 最近 / ★ 常驻(设计稿 renderRail:collection 永远在第一格,空收藏点进去看空态引导)——
-  // 只在有数据时出现会让功能不可发现(Chris 2026-08-13 实测:「分类栏直接砍了?」)。
-  items.push({ kind: 'recent' });
-  items.push({ kind: 'favorites' });
+  // 「最近使用」与「收藏」收进「全部」格里的上方二级页签(2026-12-01 用户裁决)，左栏从「全部」起步。
   if (sessionAgent) items.push({ kind: 'engine', agent: sessionAgent });
   items.push({ kind: 'all' });
   const seen = new Set<string>();
@@ -490,8 +491,8 @@ export function buildUnifiedRail(
   }
   const ordered =
     providerOrder === undefined ? firstSeen : applyProviderOrderIds(firstSeen, providerOrder);
-  // 合并了整个供应商的路由排在普通供应商前面：它们与「智能路由」那一格是一组(侧栏在这组后面画分隔线)。
-  for (const providerId of [...ordered.filter(isSourceRouteProviderId), ...ordered.filter((id) => !isSourceRouteProviderId(id))]) {
+  // 合并了整个供应商的路由不占左栏：它们收在「智能路由」那一格里(2026-11-30 用户裁决)，成员照常各占一格。
+  for (const providerId of ordered.filter((id) => !isSourceRouteProviderId(id))) {
     items.push({ kind: 'provider', providerId });
   }
   return items;
@@ -621,8 +622,10 @@ function clusterByProvider(
     }
     cluster.push(entry);
   }
-  const ordered =
+  const byOrder =
     providerOrder === undefined ? clusterOrder : applyProviderOrderIds(clusterOrder, providerOrder);
+  // 合并后的供应商排在普通供应商前面(「全部」里同一个模型会出现两次：先是交给路由的那一行，再是只用某一家的)。
+  const ordered = [...byOrder.filter(isSourceRouteProviderId), ...byOrder.filter((id) => !isSourceRouteProviderId(id))];
   return ordered.map((providerId) => ({
     providerId,
     items: [...clusters.get(providerId)!].sort(
@@ -720,6 +723,14 @@ export function buildUnifiedListSections(args: {
    * 存过的收藏和最近必须还在。调用方传入「常规清单 ∪ 被隐藏的模型」。
    */
   resolveEntries?: readonly UnifiedModelEntry[];
+  /**
+   * 已存收藏 / 最近记录的来源别名解析(如本机成员被并入供应商路由 `sroute:` 后，
+   * 把旧记录里的真实成员映射到合并条目，避免已存收藏与最近消失)。
+   */
+  resolveStoredProviderAlias?: (
+    providerId: string,
+    modelId: string,
+  ) => { providerId: string; modelId: string } | null;
 }): UnifiedListSection[] {
   const { entries, favorites, effectiveEngineOf } = args;
   const q = args.query.trim().toLowerCase();
@@ -734,8 +745,14 @@ export function buildUnifiedListSections(args: {
    * 解析不到 = 该模型当前不可路由(来源断开 / 目录下架)→ 调用方跳过,**不删条目**:
    * 连回来就该回来,静默删掉用户存过的东西是不可逆的。
    */
-  const resolveStoredEntry = (providerId: string, modelId: string) =>
-    resolveStoredModelEntry(args.resolveEntries ?? entries, providerId, modelId);
+  const resolvePool = args.resolveEntries ?? entries;
+  const resolveStoredEntry = (providerId: string, modelId: string) => {
+    // 先看别名：存的成员已并进一条合并的供应商时，这条记录算作交给路由，落在合并后的那一行(成员自己那一行也在列表里，
+    // 不先看别名就会悄悄变成「只用这一家」)。
+    const alias = args.resolveStoredProviderAlias?.(providerId, modelId);
+    const aliased = alias ? resolveStoredModelEntry(resolvePool, alias.providerId, alias.modelId) : null;
+    return aliased ?? resolveStoredModelEntry(resolvePool, providerId, modelId);
+  };
 
   const sections: UnifiedListSection[] = [];
 
@@ -820,8 +837,8 @@ export function buildUnifiedListSections(args: {
       anchor: {
         kind: 'fav',
         uid: item.uid,
-        providerId: item.providerId,
-        modelId: entry.enginePreferenceId ? entry.modelId : item.modelId,
+        providerId: entry.providerId,
+        modelId: entry.enginePreferenceId || entry.providerId !== item.providerId ? entry.modelId : item.modelId,
       },
       entry,
       favorite: item,

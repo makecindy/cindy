@@ -77,12 +77,13 @@ export default {
   name: 'cloud-access',
   entry: './fixture.tsx',
   viewport: { width: 900, height: 900 },
-  real: 'RemoteControlSection, MyDevicesPanel and CloudDeviceDirectory (the cloud card ⋯ menu, CIS-only rows, claim entry), CloudMaintenanceDialog with the embedded CloudInstanceSection and the upgrade confirmation and CloudInstanceAccessProvider',
+  real: 'RemoteControlSection, MyDevicesPanel and CloudDeviceDirectory (the cloud card ⋯ menu, CIS-only rows, no claim entry), CloudMaintenanceDialog with the embedded CloudInstanceSection and the upgrade confirmation and CloudInstanceAccessProvider',
   notCovered:
     'Real CIS/authentication, the device-link directory, the relay/SSH panels and instance mutations (all forbidden here); navigation, search and the dialog draft guard have unit coverage',
   stubs: {
-    'src/renderer/contexts/AuthContext':
-      'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});',
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});',
+    },
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
       'export const useDeviceLinkDeviceList=()=>[];',
     // The device directory as the device-link service reports it: this Mac, the cloud
@@ -92,14 +93,16 @@ const noop=async()=>{};
 export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connectionIssue:null,standby:false,devices:[d("self","Studio Mac","darwin","0.1.126",true,true),d("${CLOUD}","云端 Cindy","linux","0.1.121-cloud.10",!window.__uiPage?.ctx?.data?.offline),...(window.__uiPage?.ctx?.data?.several?[d("${THIRD}","测试机","linux","0.1.121-cloud.10",false)]:[]),d("mac-mini","Mac mini","darwin","0.1.125",false)],controlledBy:[],revokedControllers:[],disabledControlDeviceIds:[],listError:null,refreshing:false,refresh:noop,setEnabled:noop,rename:noop,remove:async()=>false,disconnectAll:noop,revoke:noop,restore:noop,setDeviceControlEnabled:noop});`,
     'src/renderer/components/settings/RemoteDesktopSetting':
       'export const RemoteDesktopSetting=()=>null;',
-    'src/renderer/components/settings/RemoteSection': 'export const RemoteSection=()=>null;',
+    'src/renderer/components/settings/RemoteSection': {
+      partial: 'export const RemoteSection=()=>null;',
+    },
     'src/renderer/components/settings/RelayServicePanel': {
       partial: 'export const RelayServicePanel=()=>null;',
     },
   },
   cases: {
     default: {
-      about: 'Admitted account without an instance: claim entry at the end of My devices',
+      about: 'Admitted account without an instance: My devices offers no claim entry',
       data: { access: 'allowed', instances: [] },
     },
     listed: {
@@ -123,7 +126,7 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       data: { access: 'allowed', instances: [instance(CLOUD, { instanceId: 'fixture-running', policy: maintenance })] },
     },
     'claim-another': {
-      about: 'Below the owner\'s limit: under the card, how many are used and a button to claim another',
+      about: 'Below the owner\'s limit: no count and no button to claim another under the card',
       data: {
         access: 'allowed',
         capacity: { limit: 3, used: 1 },
@@ -132,7 +135,7 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     },
     several: {
       about:
-        'Three cloud Cindys at the owner\'s limit: each by its device list name (one renamed by the user), two of the same name told apart with the client\'s usual (1)/(2), one waking while the others stay free, and the count with why there is no claim button',
+        'Three cloud Cindys at the owner\'s limit: each by its device list name (one renamed by the user), two of the same name told apart with the client\'s usual (1)/(2), one waking while the others stay free, and no claim count or button',
       data: {
         access: 'allowed',
         several: true,
@@ -240,9 +243,11 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         rows.map((row) => row.getAttribute('data-device-id')),
       );
       assert.ok(order.indexOf(CLOUD) < order.indexOf(PENDING), '(1) comes before (2)');
-      // All claimed: the count and why, no button.
-      await page.getByText(await ui.t('cloudSettings.onboarding.capacity', { used: 3, limit: 3 })).waitFor();
-      await page.getByText(await ui.t('cloudSettings.onboarding.capacityFull')).waitFor();
+      // Claiming is closed: no count and no button.
+      assert.equal(
+        await page.getByText(await ui.t('cloudSettings.onboarding.capacityFull')).count(),
+        0,
+      );
       assert.equal(
         await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claimAnother') }).count(),
         0,
@@ -267,10 +272,15 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       return;
     }
     if (ui.data.capacity) {
-      await page
-        .getByRole('button', { name: await ui.t('cloudSettings.onboarding.claimAnother'), exact: true })
-        .waitFor();
-      await page.getByText(await ui.t('cloudSettings.onboarding.capacity', { used: 1, limit: 3 })).waitFor();
+      await page.locator(`li[data-device-id="${CLOUD}"]`).waitFor();
+      assert.equal(
+        await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claimAnother'), exact: true }).count(),
+        0,
+      );
+      assert.equal(
+        await page.getByText(await ui.t('cloudSettings.onboarding.capacity', { used: 1, limit: 3 })).count(),
+        0,
+      );
       await ui.capture('claim-another');
       return;
     }
@@ -389,8 +399,11 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       return;
     }
     if (!ui.data.instances.length) {
-      await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claim'), exact: true }).waitFor();
-      await page.locator('li[data-device-id="cloud-claim"]').scrollIntoViewIfNeeded();
+      assert.equal(
+        await page.getByRole('button', { name: await ui.t('cloudSettings.onboarding.claim'), exact: true }).count(),
+        0,
+      );
+      assert.equal(await page.locator('li[data-device-id="cloud-claim"]').count(), 0);
       await ui.capture('claim');
       return;
     }

@@ -134,30 +134,6 @@ describe('maker Orca role marking IPC boundary', () => {
     );
   });
 
-  it('routes IPC and MCP team/worker creation through the shared Review guard', () => {
-    const workerIpcSource = registerSource.slice(
-      registerSource.indexOf('ipcMain.handle(MAKER_INVOKE.WORKER_CREATE'),
-      registerSource.indexOf('ipcMain.handle(MAKER_INVOKE.WORKER_LIST'),
-    );
-    const collabHolderSource = registerSource.slice(
-      registerSource.indexOf('orcaCollabServiceHolder = {'),
-      registerSource.indexOf('// ─── Agent Team heartbeat watcher'),
-    );
-
-    expect(workerIpcSource).toContain('await assertLeadCollabProjectEnabled(b.leadSessionId);');
-    const sharedStart = registerSource.slice(
-      registerSource.indexOf('const startOrcaTeamForCaller ='),
-      registerSource.indexOf('const pluginPermissionRequests ='),
-    );
-    expectOrder(sharedStart, 'await assertLeadCollabProjectEnabled(leadSessionId);', 'return await startOrcaTeamWithPermissionGate(');
-    expect(collabHolderSource).toContain('startOrcaTeamForCaller(leadSessionId, workerPermissionMode)');
-    expect(collabHolderSource).toContain('createWorker: async');
-    expect(collabHolderSource).toContain('createWorkerFromTask: async');
-    expect(
-      collabHolderSource.match(/await assertLeadCollabProjectEnabled\(/g)?.length ?? 0,
-    ).toBeGreaterThanOrEqual(2);
-  });
-
   it('registers rehydrated worker sessions as known before Maker publishes them', () => {
     const successHookSource = makerHostSource.slice(
       makerHostSource.indexOf('onStartSucceeded:'),

@@ -39,6 +39,8 @@
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
+import type { PermissionMode } from '@/lib/userPreferences.types';
+import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
 import type { BotGroupQuoteView } from '../../shared/botGroupChat';
 import {
   appendQuoteToComposerDocument,
@@ -67,6 +69,7 @@ export interface ComposerDraft {
   text: JSONContent | null;
   /** Snapshot of attachments at save time. Empty array means no attachments. */
   attachments: AttachedFile[];
+  permissionModeOverride?: PermissionMode;
   /** Failed companion send being edited; follows this owner-scoped, in-memory draft only. */
   botGroupEdit?: {
     clientId: string;
@@ -88,6 +91,7 @@ export interface ComposerDraft {
   quotes?: ChatQuote[];
   /** Unsent group reply reference, scoped to the same owner/group as this draft. */
   botGroupQuote?: BotGroupQuoteView;
+  botGroupMentions?: BotGroupTrackedMention[];
   /**
    * 内置浏览器页面评论(browser-comment-chip):待随下一条消息发送的评论列表,
    * composer 渲染为「N 条注释」胶囊,发送时序列化为 `# Browser comments:` 段
@@ -426,6 +430,14 @@ export function getDraft(sessionId: string): ComposerDraft | undefined {
   return drafts.get(draftKey(sessionId));
 }
 
+export function setDraftPermissionOverride(sessionId: string, mode: PermissionMode): void {
+  const key = draftKey(sessionId);
+  const draft = drafts.get(key);
+  if (draft?.permissionModeOverride === mode) return;
+  drafts.set(key, { ...(draft ?? { text: null, attachments: [] }), permissionModeOverride: mode });
+  recomputeDraftPresence(sessionId, key);
+}
+
 /** Capture the current process-local discard generation for async draft work. */
 export function captureDraftDiscardToken(sessionId: string): ComposerDraftDiscardToken {
   const ownerScopedKey = draftKey(sessionId);
@@ -533,9 +545,11 @@ function saveDraftAtKey(
     ? (firstBlock.content ?? []).map((node) => node.type === 'text' ? node.text ?? '' : '\uFFFC').join('')
     : '';
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
+  const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
+  const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
   drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
-    ? { ...withoutIntent, builtInSkillIntent: intent }
-    : withoutIntent);
+    ? { ...nextDraft, builtInSkillIntent: intent }
+    : nextDraft);
   if (!opts?.silent) {
     const set = listeners.get(key);
     if (set)

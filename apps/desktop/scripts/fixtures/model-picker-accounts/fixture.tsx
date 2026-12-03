@@ -113,7 +113,7 @@ void mountPage({
   render: (ctx) => {
     if (partialCodex) return (
       <main className="flex h-screen items-end justify-end p-4">
-        <ModelSelector modelId="gpt-6.2-astra" currentProviderId="openai" vendorKey="codex"
+        <ModelSelector purpose="chat" modelId="gpt-6.2-astra" currentProviderId="openai" vendorKey="codex"
           actualRoute sourceDisconnected={ctx.case === 'unconfirmed-codex'} effort="high" onModelChange={() => {}} onEffortChange={() => {}}
           remoteAgent={undefined} useMorphPopover />
       </main>
@@ -121,7 +121,7 @@ void mountPage({
     if (ctx.case.startsWith('full-panel')) return (
       <main className="flex h-screen items-end justify-end p-4">
         <div data-full-picker-trigger>
-          <ModelSelector modelId="claude-opus" currentProviderId="anthropic" agentKind="claude-code"
+          <ModelSelector purpose="chat" modelId="claude-opus" currentProviderId="anthropic" agentKind="claude-code"
             effort="high" onModelChange={() => {}} onEffortChange={() => {}}
             useMorphPopover sessionEngineFilter={{currentAgent:'claude-code',onCrossEngineSelect:()=>{}}}
             onNavigateToProviders={()=>{}}/>

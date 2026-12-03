@@ -88,7 +88,7 @@ Main 的判定给出两条路；界面再按本机检测结果去掉无事可做
   从电脑传到手机。编排期间随时可以点「开始」。只在这一步出现时播放一次，不循环；系统开启「减弱动态效果」时直接显示
   最终画面。
 - 除欢迎页的品牌标识外不使用插画与彩色，颜色全部走语义 Token。登记见
-  [`../design-rules/DESIGN.md`](../design-rules/DESIGN.md) §4「Get-started guide」与 §15.7。
+  [开始引导](../design-rules/first-run-guide.md#get-started-guide)「Get-started guide」与[品牌界面登记](../design-rules/exceptions/brand-surfaces.md)「get-started guide cover」。
 
 ## 4. 与旧版数据迁移的衔接
 
