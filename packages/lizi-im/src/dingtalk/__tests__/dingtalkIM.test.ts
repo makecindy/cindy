@@ -243,7 +243,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["1. paragraph\n2. ", "1) paragraph\n2) ", "- paragraph\n\n2. ", "- paragraph\n1. ", "- paragraph\n1. paragraph\n2. ", "9. paragraph\n10. ", "paragraph\n> 2. ", "paragraph\n> > 2. "])("keeps a real ordered fence after %s", async (prefix) => {
+  it.each(["1. paragraph\n2. ", "1) paragraph\n2) ", "- paragraph\n\n2. ", "- paragraph\n1. ", "- paragraph\n1. paragraph\n2. ", "9. paragraph\n10. ", "paragraph\n> 2. ", "paragraph\n> > 2. ", "> 1. paragraph\nlazy\n> 2. ", "> paragraph\n\n> 2. ", "> ~~~\n> code\n2. "])("keeps a real ordered fence after %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -334,7 +334,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t", "paragraph\n2. ~~~\n   ", "- paragraph\n  2. ~~~\n     ", "- paragraph\n2. ~~~\n   ", "+ paragraph\n2. ~~~\n   ", "1) paragraph\n2. ~~~\n   ", "1. paragraph\n2) ~~~\n   ", "> paragraph\n2. ~~~\n   ", "> > paragraph\n> 2. ~~~\n>    "])("escapes an outside image after code block %s", async (prefix) => {
+  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t", "paragraph\n2. ~~~\n   ", "- paragraph\n  2. ~~~\n     ", "- paragraph\n2. ~~~\n   ", "+ paragraph\n2. ~~~\n   ", "1) paragraph\n2. ~~~\n   ", "1. paragraph\n2) ~~~\n   ", "> paragraph\n2. ~~~\n   ", "> > paragraph\n> 2. ~~~\n>    ", "> paragraph\nlazy\n> 2. ~~~\n>    ", "> > paragraph\n> lazy\n> > 2. ~~~\n> >    ", "> paragraph\n    ", "> > paragraph\n>     "])("escapes an outside image after code block %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
