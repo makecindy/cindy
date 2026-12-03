@@ -195,13 +195,24 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect((webview as HTMLElement).style.opacity).toBe('1');
   });
 
-  it('separates an unavailable remote page from a guest crash and reloads without replaying a save', async () => {
+  // Unit / remote settings recovery (2026-12-03): a flapping peer path made every
+  // remote page die permanently within minutes. Prior coverage asserted the
+  // immediate error, so it never noticed that nothing ever reopened the lease.
+  it('reopens an unavailable remote page a bounded number of times, keeps unconfirmed saves manual and crashes separate', async () => {
+    vi.useFakeTimers();
     let receive!: (value: { viewId: string; status: 'unavailable' | 'write-unconfirmed' }) => void;
-    const open = vi.fn().mockRejectedValueOnce(new Error('TIMEOUT')).mockResolvedValue({
+    const opened = {
       id: 'view-b',
       partition: 'remote-plugin-settings:view-b',
       src: 'cindy-ghost://example-settings-layout/settings.html',
-    });
+    };
+    const open = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockResolvedValueOnce(opened)
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockResolvedValue(opened);
     vi.stubGlobal('electronAPI', {
       ghosts: {
         openRemoteSettings: open,
@@ -213,28 +224,56 @@ describe('GhostSettingsWebview layout ownership', () => {
         },
       },
     });
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     const { ghost, view } = renderSettings();
     view.rerender(<GhostSettingsWebview ghost={ghost} remoteDeviceId="B" />);
-    await screen.findByText('settings.ghosts.remote.configurationReadFailed');
+    await advance(0);
+    // A transient open failure reopens quietly instead of showing the error.
+    expect(screen.getByText('settings.ghosts.remote.configurationLoading')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
     expect(screen.queryByText('settings.ghosts.panelError.crashed')).toBeNull();
     expect(view.container.querySelector('webview')).toBeNull();
+    await advance(999);
+    expect(open).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(view.container.querySelector('webview')).not.toBeNull();
+
+    act(() => receive({ viewId: 'unrelated', status: 'unavailable' }));
+    expect(view.container.querySelector('webview')).not.toBeNull();
+    // The lease dies again: the remaining two attempts fail, then the manual refresh appears.
+    act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
+    expect(view.container.querySelector('webview')).toBeNull();
+    await advance(3_000);
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
+    await advance(10_000);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(screen.getByText('settings.ghosts.remote.configurationReadFailed')).toBeTruthy();
+    await advance(60_000);
+    expect(open).toHaveBeenCalledTimes(4);
+
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.remote.refreshConfiguration' }));
-    await waitFor(() => expect(view.container.querySelector('webview')).not.toBeNull());
-    act(() => receive({ viewId: 'unrelated', status: 'write-unconfirmed' }));
-    expect(screen.queryByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeNull();
+    await advance(0);
+    expect(open).toHaveBeenCalledTimes(5);
+    expect(view.container.querySelector('webview')).not.toBeNull();
     act(() => receive({ viewId: 'view-b', status: 'write-unconfirmed' }));
     expect(screen.getByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeTruthy();
-    expect(view.container.querySelector('webview')).not.toBeNull();
     act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
+    // An unconfirmed save is never reopened automatically; the user checks it first.
+    await advance(30_000);
+    expect(open).toHaveBeenCalledTimes(5);
     expect(screen.getByText('settings.ghosts.remote.configurationReadFailed')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeTruthy();
     expect(view.container.querySelector('webview')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.remote.refreshConfiguration' }));
-    await waitFor(() => expect(view.container.querySelector('webview')).not.toBeNull());
-    expect(open).toHaveBeenCalledTimes(3);
+    await advance(0);
+    expect(open).toHaveBeenCalledTimes(6);
     expect(screen.queryByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeNull();
     fireEvent(view.container.querySelector('webview')!, new Event('render-process-gone'));
     expect(screen.getByText('settings.ghosts.panelError.crashed')).toBeTruthy();
+    await advance(30_000);
+    expect(open).toHaveBeenCalledTimes(6);
   });
 
   it('keeps the target page and directory picker bound to B, and closes the lease on unmount', async () => {
