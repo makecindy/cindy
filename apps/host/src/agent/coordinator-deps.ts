@@ -1,3 +1,4 @@
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -153,8 +154,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
         return result;
       } catch (error) {
-        await ctx.acceptedCallbacks.rollback(id, clientId);
-        await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId);
+        const ids = queuedSendClientIds(sendOpts);
+        for (const clientId of ids.reverse()) {
+          await ctx.acceptedCallbacks.rollback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+          await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+        }
         throw error;
       }
     },

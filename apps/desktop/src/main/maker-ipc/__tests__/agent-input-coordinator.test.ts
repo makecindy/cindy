@@ -1,3 +1,4 @@
+import { QUEUED_TURN_BATCH, queuedSendClientIds } from '../queuedTurnBatch.js';
 import { createBotModelRouteApplier } from '../botModelRouteReconciler.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -2256,32 +2257,43 @@ function makeItem(
   };
 }
 
+// Host-stamped Orca assignments share one sender and delegated-continuation receipt.
+function makeOrcaBatchItem(clientId: string, text: string, patch: Partial<AgentInputQueuedMessage> = {}) {
+  return makeItem(clientId, text, {
+    origin: { kind: 'orca', senderSessionId: 'lead-task', senderLabel: 'Lead', displayText: text },
+    autoReviewUserText: { kind: 'delegated-continuation' },
+    ...patch,
+  });
+}
+
 async function persistQueuedUserMessage(
   sessionId: string,
   sendOpts: Parameters<AgentInputCoordinatorDeps['sendToAgent']>[3],
 ): Promise<void> {
-  const persist = sendOpts.persistUserMessage;
-  if (!persist) return;
-  (persist as { onPersisting?: () => void }).onPersisting?.();
-  try {
-    await mocks.createMessage(
-      sessionId,
-      {
-        clientId: persist.clientId,
-        role: 'user',
-        content: persist.content,
-        agentMeta: {
-          delivery: persist.delivery,
-          sdkSessionId: persist.sdkSessionId,
+  const rows = [sendOpts.persistUserMessage, ...(sendOpts[QUEUED_TURN_BATCH] ?? [])];
+  for (const persist of rows) {
+    if (!persist) continue;
+    (persist as { onPersisting?: () => void }).onPersisting?.();
+    try {
+      await mocks.createMessage(
+        sessionId,
+        {
+          clientId: persist.clientId,
+          role: 'user',
+          content: persist.content,
+          agentMeta: {
+            delivery: persist.delivery,
+            sdkSessionId: persist.sdkSessionId,
+          },
         },
-      },
-      { shouldBroadcast: persist.shouldBroadcast },
-    );
-  } catch (err) {
-    (persist as { onPersistFailed?: () => void }).onPersistFailed?.();
-    throw err;
+        { shouldBroadcast: persist.shouldBroadcast },
+      );
+    } catch (err) {
+      (persist as { onPersistFailed?: () => void }).onPersistFailed?.();
+      throw err;
+    }
+    await persist.onPersisted?.();
   }
-  await persist.onPersisted?.();
 }
 
 function sendSuccess(source = 'test'): AgentInputSendResult {
@@ -5606,8 +5618,10 @@ describe('AgentInputCoordinator send transaction', () => {
     const sid = 'compact-after-existing-tail';
     h.setRunning(true);
 
-    h.coordinator.enqueue(sid, makeItem('q-next', 'next'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('q-next', 'next'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('q-next2', 'next2'));
     await h.coordinator.compact(sid, makeItem('q-compact', 'ignored').createOpts);
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('q-after', 'after'));
     await flush();
 
     h.setRunning(false);
@@ -5615,7 +5629,7 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
-    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'next' });
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'next\n\n---\n\nnext2\n\n---\n(Queue note: 1 more collaboration message is queued behind this one (1 from the same sender):\n- queued_message_id: q-after | from: same sender | starts: after)' });
 
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
@@ -5624,6 +5638,7 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: '/compact' });
     expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage).toBeUndefined();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-after']);
   });
 
   it('keeps queued compact behind a restored pre-dispatch message after session close', async () => {
@@ -8264,12 +8279,160 @@ describe('AgentInputCoordinator send transaction', () => {
     );
   });
 
-  it('keeps ordinary send DB writes linear while draining queued turns', async () => {
+  // Phase-one scope, orca-team-architecture 1d: the production drain must
+  // retain the original one-turn-per-user-input behavior even for identical
+  // settings. Three queued rows distinguish a batch from serial dispatch (unit).
+  it.each([undefined, { kind: 'desktop' } as unknown as AgentInputQueuedMessage['origin'], { kind: 'session', senderSessionId: 'task', displayText: 'body' } as const])('dispatches consecutive non-Orca messages one at a time (%s)', async origin => {
+    const h = createHarness();
+    const sid = 'personal-serial';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ['one', 'two', 'three']) h.coordinator.enqueue(sid, makeItem(id, id, { origin }));
+    for (const [index, id] of ['one', 'two', 'three'].entries()) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(index + 1);
+      expect(h.sendToAgent.mock.calls[index]?.[1]).toEqual({ type: 'user', content: id });
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[index]![3])).toEqual([id]);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['one', 'two', 'three'].slice(index + 1));
+    }
+  });
+
+  // 新批次契约（orca-team-architecture 1d）；原单条派发用例不能验证同轮筛查、
+  // 独立回执与失败回队。最小输入为三条相邻消息（其中一条被拦）；tier: unit。
+  it('screens each queued message and dispatches only the allowed rows in order', async () => {
+    const h = createHarness();
+    const sid = 'batch-screen';
+    const dispatched = deferred<void>();
+    h.onDispatchedUserTurn.mockImplementation((_id, item) => {
+      if (item.clientId === 'last') dispatched.resolve();
+    });
+    h.setRunning(true);
+    const screen = vi.fn(async (_id: string, _text: string, item: AgentInputQueuedMessage) =>
+      item.clientId === 'blocked' ? { action: 'block' as const, ghostId: 'g', ghostName: 'G', reason: 'blocked' }
+        : { action: 'allow' as const });
+    h.setScreenUserMessage(screen);
+    for (const id of ['first', 'blocked', 'last']) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await dispatched.promise;
+    expect(screen.mock.calls.map(([, , row]) => row.clientId)).toEqual(['first', 'blocked', 'last']);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'first\n\n---\n\nlast' });
+    expect(mocks.createMessage.mock.calls.map(([, row]) => (row as { clientId: string }).clientId)).toEqual(['first', 'last']);
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'blocked' }));
+    expect(h.onDispatchedUserTurn.mock.calls.map(([, row]) => row.clientId)).toEqual(['first', 'last']);
+  });
+
+  // Phase-one sender / authority boundary: the third row cannot join the first
+  // two, even when all three arrive before one drain (unit).
+  it.each([
+    { origin: { kind: 'orca', senderSessionId: 'different-lead', senderLabel: 'Lead', displayText: 'third' } },
+    { origin: { kind: 'session', senderSessionId: 'lead-task', displayText: 'third' } },
+    { autoReviewUserText: { kind: 'agent-request', request: { plainBody: true, sessionId: 'owner-task', clientId: 'owner-input', delegatedText: 'authorized request' } } },
+    { origin: undefined },
+    { effort: 'high' },
+    { held: true },
+  ] satisfies Partial<AgentInputQueuedMessage>[])('stops an Orca batch before a different route, authority, setting or hold (%j)', async (boundary: Partial<AgentInputQueuedMessage>) => {
+    const h = createHarness();
+    const sid = 'batch-orca-boundary';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('b', 'second'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('c', 'third', boundary));
+    if (boundary.held) h.coordinator.hold(sid, 'c');
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['c']);
+  });
+
+  it('restores a failed Orca batch in queue order without persisting any row', async () => {
+    const h = createHarness();
+    const sid = 'batch-send-failure';
+    h.setRunning(true);
+    h.sendToAgent.mockRejectedValueOnce(new Error('startup failed'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('first', 'one'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('second', 'two'));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['first', 'second']);
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'first' });
+  });
+
+  it.each(['confirmed-rejection', 'uncertain'] as const)(
+    'does not confuse persisted rows with vendor acceptance: %s', async outcome => {
+      const durable = vi.fn(async () => {});
+      const h = createHarness({ awaitQueuePersistence: durable });
+      const sid = 'batch-terminal-' + outcome;
+      await h.coordinator.ensureQueueRestored(sid);
+      h.setRunning(true);
+      h.sendToAgent.mockImplementationOnce(async (_session, _message, _create, opts) => {
+        await persistQueuedUserMessage(sid, opts);
+        if (outcome === 'uncertain') throw Object.assign(new Error('unknown dispatch'), {
+          code: 'TURN_DISPATCH_UNCONFIRMED',
+        });
+        return { kind: 'session-dispatch', source: 'test', dispatched: false,
+          reason: 'cancelled-before-dispatch', message: 'rejected', context: 'test' };
+      });
+      for (const id of ['a', 'b']) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id));
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await vi.waitFor(() => expect(h.coordinator.getProjection(sid).error).toBeTruthy());
+      const projection = h.coordinator.getProjection(sid);
+      if (outcome === 'confirmed-rejection') {
+        expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['a', 'b']);
+        expect(durable).toHaveBeenCalled();
+        expect(h.rewindPersistedUserMessageAfterClear.mock.calls).toEqual([
+          [sid, 'a', { discard: true, keepSessionMediaRefs: true }],
+          [sid, 'b', { discard: true, keepSessionMediaRefs: true }],
+        ]);
+      } else {
+        expect(projection.pendingQueue).toEqual([]);
+        expect(h.rewindPersistedUserMessageAfterClear).not.toHaveBeenCalled();
+      }
+      expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('delivers attachments in the original message order while storing independent rows', async () => {
+    const h = createHarness();
+    const sid = 'batch-image-order';
+    h.setRunning(true);
+    for (const id of ['a', 'b']) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id, {
+      files: [{ id, name: id + '.png', ext: '.png', category: 'image', mimeType: 'image/png',
+        path: `/${id}.png`, size: 1 }],
+    }));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: [
+      { type: 'text', text: 'a' }, { type: 'image', path: '/a.png' },
+      { type: 'text', text: '\n\n---\n\n' },
+      { type: 'text', text: 'b' }, { type: 'image', path: '/b.png' },
+    ] });
+    expect(mocks.createMessage.mock.calls.map(([, row]) => (row as { clientId: string }).clientId)).toEqual(['a', 'b']);
+  });
+
+  it('keeps Orca send DB writes linear while draining queued turns', async () => {
     const h = createHarness();
     const sid = 'send-db-call-count-linear';
-    const first = makeItem('q-1', 'first');
-    const second = makeItem('q-2', 'second');
-    const third = makeItem('q-3', 'third');
+    const dispatched = deferred<void>();
+    h.onDispatchedUserTurn.mockImplementation((_id, item) => {
+      if (item.clientId === 'q-3') dispatched.resolve();
+    });
+    const first = makeOrcaBatchItem('q-1', 'first');
+    const second = makeOrcaBatchItem('q-2', 'second');
+    const third = makeOrcaBatchItem('q-3', 'third');
 
     h.coordinator.enqueue(sid, first);
     await flush();
@@ -8279,7 +8442,7 @@ describe('AgentInputCoordinator send transaction', () => {
 
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
-    await flush();
+    await dispatched.promise;
 
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
@@ -8289,7 +8452,11 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
 
-    expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'second\n\n---\n\nthird' });
+    expect(mocks.createMessage.mock.calls.map(([, row]) => (row as { clientId: string }).clientId)).toEqual(['q-1', 'q-2', 'q-3']);
+    expect(h.onAcceptedQueuedMessage.mock.calls.map(([, row]) => row.clientId)).toEqual(['q-1', 'q-2', 'q-3']);
+    expect(h.onDispatchedUserTurn.mock.calls.map(([, row]) => row.clientId)).toEqual(['q-1', 'q-2', 'q-3']);
     expect(mocks.createMessage).toHaveBeenCalledTimes(3);
   });
 
@@ -13590,18 +13757,19 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
 
     // agent 忙 → 两条都停留在 pendingQueue,快照应含两条。
     h.setRunning(true);
-    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
-    h.coordinator.enqueue(sid, makeItem('q-2', 'second'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('q-1', 'first'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('q-2', 'second'));
     await flush();
     expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['q-1', 'q-2']);
 
-    // turn 结束 → drain 派发 q-1;落库(persisted)后快照立即收窄为 ['q-2'],
+    // turn 结束 → drain 一轮派发 q-1 与 q-2；每条落库后快照分别收窄，
     // 不等下一次 turn done —— 长 turn 内崩溃不许把已送达的 q-1 二次恢复。
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
-    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
-    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['q-2']);
+    expect(mocks.createMessage).toHaveBeenCalledTimes(2);
+    expect(h.persistQueueSnapshot.mock.calls.some(([, rows]) => rows.map(row => row.clientId).join(',') === 'q-2')).toBe(true);
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
   });
 
   it('retries an unchanged failed snapshot at the durable boundary and deduplicates a successful retry', async () => {
