@@ -15,6 +15,7 @@ import {
 	defaultIsolatedUserDataDir,
 	desktopDevCacheDirs,
 	devEnvPrefix,
+	darwinStaleCliProxyBridgeUnset,
 	darwinStaleDevEnvUnset,
 	hasInteractiveTty,
 	hasIsolationIntent,
@@ -53,6 +54,7 @@ import {
 	inheritedUserDataBlocksNamedIsolation,
 	requestWindowsDesktopQuit,
 	stopWindowsDesktopDevProcesses,
+	stopHandoffDesktop,
 } from "../restart-desktop-remote.mjs";
 import {
 	DESKTOP_DEV_VERDICT_PREFIX,
@@ -88,6 +90,56 @@ import {
 	DesktopRestartStepError,
 	runDesktopRestart,
 } from "../desktop-restart-runner.mjs";
+
+// P2-1: the standard restart tests do not exercise the handoff's pinned
+// --kill-only identity. A replaced PID must receive no signal. Keep this in
+// the unit tier with an in-memory process table, signal recorder and clock.
+// A cold build can outlive a failed readiness verdict without a browser PID;
+// --kill-only must not authorize profile deletion in that state.
+test("handoff final cleanup signals only the pinned browser through TERM and KILL", async (t) => {
+	const checkout = path.resolve("fixture", "checkout");
+	const profile = path.resolve("fixture", "private profile");
+	const launchId = "70645baa-639e-4f79-ae31-54222445c53f";
+	const binary = path.join(checkout, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron");
+	const command = binary + " --use-mock-keychain --user-data-dir=" + profile + " --host-handoff-instance=" + launchId;
+	const original = { pid: 900001, started: "Thu Dec  3 20:12:01 2026", command };
+	const reused = { ...original, started: "Thu Dec  3 20:13:01 2026" };
+	const successor = { ...reused, pid: 900002 };
+	const runner = { pid: 900003, command: "node " + path.join(checkout, "scripts", "desktop-dev-runner.mjs") };
+	for (const scenario of [
+		{ name: "same PID reused before TERM", first: reused, expected: [], error: /identity changed/ },
+		{ name: "direct stop already refused", first: original, refused: true, expected: [], error: /direct stop/ },
+		{ name: "new PID appears after TERM", first: original, afterTerm: successor, expected: ["SIGTERM"], error: /unconfirmed process/ },
+		{ name: "same PID reused after TERM", first: original, afterTerm: reused, expected: ["SIGTERM"], error: /identity changed/ },
+		{ name: "original exits after TERM", first: original, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "original already exited before final cleanup", first: null, expected: [] },
+		{ name: "original survives TERM", first: original, afterTerm: original, expected: ["SIGTERM", "SIGKILL"] },
+		{ name: "ready before attach without a pinned browser", first: original, unattached: true, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "startup failed with ambiguous ownership", first: original, extra: successor, unattached: true, ready: false, expected: [], error: /multiple matching/ },
+		{ name: "cold build timed out with a live runner and no browser", first: null, extra: runner, unattached: true, ready: false, expected: [], error: /startup chain.*profile was preserved/ },
+		{ name: "cold build exit was not confirmed", first: null, unattached: true, ready: false, expected: [], error: /startup chain.*profile was preserved/ },
+		{ name: "startup failed with a uniquely owned browser", first: original, unattached: true, ready: false, afterTerm: null, expected: ["SIGTERM"], error: /startup chain.*profile was preserved/ },
+	]) {
+		await t.test(scenario.name, async () => {
+			let live = scenario.first;
+			const signals = [];
+			const outcome = stopHandoffDesktop(checkout, profile, launchId,
+				{ identity: scenario.unattached ? null : original, refused: scenario.refused ?? false, ready: scenario.ready ?? true }, {
+					readProcess: pid => live?.pid === pid ? live : null,
+					scanProcesses: () => [live, scenario.extra].filter(Boolean),
+					sendSignal: (pid, signal) => {
+						assert.equal(pid, original.pid);
+						signals.push(signal);
+						live = signal === "SIGTERM" ? scenario.afterTerm : null;
+					},
+					waitForExit: async (_timeout, isAlive) => !isAlive(),
+				});
+			if (scenario.error) await assert.rejects(outcome, scenario.error);
+			else await outcome;
+			assert.deepEqual(signals, scenario.expected);
+		});
+	}
+});
 
 function appleScriptLines(args) {
 	const lines = [];
@@ -2164,4 +2216,69 @@ test("agent PTYs launch desktop dev in an independent system terminal instead of
     stripNonInteractiveAgentEnv({ TERM: "xterm-256color", FOO: "bar" }),
     { TERM: "xterm-256color", FOO: "bar" },
   );
+  // Inherited Cindy cli-proxy-bridge proxies are stripped while user proxies and NO_PROXY survive.
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      HTTPS_PROXY: "http://127.0.0.1:54620",
+      https_proxy: "http://127.0.0.1:54620/",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      CINDY_CLI_PROXY_BRIDGE_URL: "http://127.0.0.1:54620",
+    }),
+    {
+      PATH: "/usr/bin",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+    },
+  );
+});
+
+test("darwinStaleCliProxyBridgeUnset strips leaked bridge proxies in sh/zsh while keeping user proxies", {
+  skip: process.platform === "win32" && "POSIX shell snippet",
+}, () => {
+  const snippet = darwinStaleCliProxyBridgeUnset();
+  const shells = ["/bin/sh", ...(fs.existsSync("/bin/zsh") ? ["/bin/zsh"] : [])];
+  const probe = `${snippet}printf '%s|%s|%s|%s' "\${HTTPS_PROXY:-}" "\${https_proxy:-}" "\${NO_PROXY:-}" "\${CINDY_CLI_PROXY_BRIDGE_URL:-}"`;
+  const cases = [
+    [
+      "matching bridge is cleared",
+      {
+        HTTPS_PROXY: "http://127.0.0.1:54620",
+        https_proxy: "http://127.0.0.1:54620/",
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        CINDY_CLI_PROXY_BRIDGE_URL: "http://127.0.0.1:54620",
+      },
+      "||localhost,127.0.0.1,::1|",
+    ],
+    [
+      "user override is preserved while stale lowercase bridge is cleared",
+      {
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        https_proxy: "http://127.0.0.1:54620",
+        NO_PROXY: "corp.local",
+        CINDY_CLI_PROXY_BRIDGE_URL: "http://127.0.0.1:54620",
+      },
+      "http://127.0.0.1:7890||corp.local|",
+    ],
+    [
+      "non-loopback marker never strips a user proxy",
+      {
+        HTTPS_PROXY: "http://corp.proxy:8080",
+        https_proxy: "http://corp.proxy:8080",
+        CINDY_CLI_PROXY_BRIDGE_URL: "http://corp.proxy:8080",
+      },
+      "http://corp.proxy:8080|http://corp.proxy:8080||",
+    ],
+  ];
+  for (const shell of shells) {
+    for (const [label, extraEnv, expected] of cases) {
+      const result = spawnSync(shell, ["-eu", "-c", probe], {
+        env: { PATH: process.env.PATH, ...extraEnv },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0, `${shell} (${label}): ${result.stderr}`);
+      assert.equal(result.stdout, expected, `${shell} (${label})`);
+    }
+  }
 });

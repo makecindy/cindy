@@ -65,6 +65,23 @@ final class RTCVideoTrack: RTCMediaStreamTrack {
 final class RTCRtpTransceiver {
   final class Receiver { var track: RTCMediaStreamTrack? }
   let receiver = Receiver()
+  var codecPreferences: [RTCRtpCodecCapability] = []
+  func setCodecPreferences(_ codecs: [RTCRtpCodecCapability]?, error: ()) throws { codecPreferences = codecs ?? [] }
+}
+final class RTCRtpCodecCapability {
+  let name: String; let parameters: [String: String]
+  init(_ name: String, _ parameters: [String: String] = [:]) { self.name = name; self.parameters = parameters }
+}
+final class RTCRtpCapabilities { var codecs: [RTCRtpCodecCapability] = [] }
+let kRTCMediaStreamTrackKindVideo = "video"
+extension RTCPeerConnectionFactory {
+  // A VP8-first engine order, as in browsers; the viewer must still offer H.264 first.
+  static let capabilities = [RTCRtpCodecCapability("VP8"), RTCRtpCodecCapability("rtx"),
+    RTCRtpCodecCapability("H264", ["packetization-mode": "0"]), RTCRtpCodecCapability("H264", ["packetization-mode": "1"]),
+    RTCRtpCodecCapability("VP9"), RTCRtpCodecCapability("red")]
+  func rtpReceiverCapabilities(forKind: String) -> RTCRtpCapabilities {
+    let value = RTCRtpCapabilities(); value.codecs = Self.capabilities; return value
+  }
 }
 final class RTCMediaStream {}
 final class RTCDataChannelConfiguration {}
@@ -105,7 +122,10 @@ final class RTCPeerConnection {
   var candidateCallbacks: [(Error?) -> Void] = []
   var closes = 0
   var answers = 0
-  func addTransceiver(of: Media, init: RTCRtpTransceiverInit) {}
+  var transceivers: [Media: RTCRtpTransceiver] = [:]
+  func addTransceiver(of media: Media, init: RTCRtpTransceiverInit) -> RTCRtpTransceiver? {
+    let value = RTCRtpTransceiver(); transceivers[media] = value; return value
+  }
   func dataChannel(forLabel: String, configuration: RTCDataChannelConfiguration) -> RTCDataChannel? { channel }
   func offer(for: RTCMediaConstraints, completionHandler: @escaping (RTCSessionDescription?, Error?) -> Void) { offerCallback = completionHandler }
   func setLocalDescription(_ description: RTCSessionDescription, completionHandler: @escaping (Error?) -> Void) { localDescription = description; completionHandler(nil) }
@@ -142,6 +162,11 @@ struct ReceiverTests {
     bridge.stop()
     // A replacement attempt must reject SDP and ICE from its predecessor.
     let (old, oldPeer) = start()
+    // Hosts answer in offer order: hardware-decoded H.264 (mode 1 first) leads, and every
+    // other codec keeps its relative order so hosts without H.264 negotiate as before.
+    assert(oldPeer.transceivers[.video]!.codecPreferences.map { "\($0.name)\($0.parameters["packetization-mode"] ?? "")" }
+      == ["H2641", "H2640", "VP8", "rtx", "VP9", "red"])
+    assert(oldPeer.transceivers[.audio]!.codecPreferences.isEmpty)
     old.stop(); old.stop()
     assert(oldPeer.closes == 1 && oldPeer.channel.closes == 1)
     let (current, peer) = start()

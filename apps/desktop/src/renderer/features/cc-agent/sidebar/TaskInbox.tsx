@@ -39,6 +39,7 @@ import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
+import { clearInboxWorkingRows, publishInboxWorkingRows } from './inboxWorkingRegistry';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
 import { EnvironmentHealthStrip } from './EnvironmentHealthStrip';
 import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environmentHealth';
@@ -176,17 +177,19 @@ export function TaskInbox({
   );
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
-  const groups = useMemo(() => {
+  const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(SECTIONS.map((key) => [key, []]));
+    const workingByRow = new Map<string, boolean>();
     // Within a section rows follow time alone, newest activity first: unread or waiting decides the
     // section, never the order inside it (2026-11-25 user decision).
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
+      const rowKey = sessionRowKey(session);
       const section = taskInboxSection(
         session,
         {
           ...taskInboxSignalsFromRank(
-            settledWhileOpen.has(sessionRowKey(session))
+            settledWhileOpen.has(rowKey)
               ? sessionNaturalPriorityRank(session, inboxContext)
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
@@ -197,6 +200,7 @@ export function TaskInbox({
         },
         now,
       );
+      workingByRow.set(rowKey, section === 'working');
       // An idle teammate task stays with the teammate, outside the inbox.
       if (section) result.get(section)!.push(session);
     }
@@ -206,11 +210,19 @@ export function TaskInbox({
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
-    return result;
+    return { groups: result, workingByRow };
   }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
   // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
   // cancelled at the archive confirmation or blocked remotely must not celebrate.
   const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
+  const workingRegistryOwnerRef = useRef<object>({});
+  useEffect(() => {
+    publishInboxWorkingRows(workingRegistryOwnerRef.current, workingByRow);
+  }, [workingByRow]);
+  useEffect(() => {
+    const owner = workingRegistryOwnerRef.current;
+    return () => clearInboxWorkingRows(owner);
+  }, []);
   const celebrationEligible = !contentFiltered && !searchActive;
   const effectiveCelebrationScope = JSON.stringify([celebrationScope ?? '', celebrationEligible]);
   const lastCelebrationScope = useRef(effectiveCelebrationScope);
@@ -364,6 +376,7 @@ export function TaskInbox({
                 <div key={sessionRowKey(session)} className="w-full">
                   <div className="min-w-0 flex-1">
                     <InboxSessionRow {...rows} session={session}
+                      hideInboxActions={rows.hideInboxActions || section === 'working'}
                       remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
                       onSessionAction={handleAction} />
                     {section === 'snoozed' && (

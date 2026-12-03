@@ -461,6 +461,11 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    realpath 校验包含关系，传给 runner 的 argv 必须与 `config.runDir` 同一套原始绝对路径。
    dispose 未确认 runner 退出必须失败；Host 观察到的退出要能通过控制协议通知前台等待，不能只靠 status.json。
    Windows 上 SIGTERM 不得带 taskkill /F；前台若已读到终态必须先返回，不得被 Host 退出通知盖成失败。
+   Electron utilityProcess 在事件循环清空后**不会**自行退出（Node fork 会），靠自然退出的 runner
+   在 Desktop 上会常驻到 Cindy 退出（2026-12 一台 Mac mini 累积 631 个 NodeService、约 33 GB）。
+   因此 runner 发布终态后必须显式 `process.exit`；Desktop 入口另用 `exitWhenEventLoopIdle`
+   按 Node 语义兜底旧版 runner.cjs。runner 退出后的 `status` 查询，磁盘已有终态时按终态应答，
+   没有终态才回 exited。回归见 `cindySubagentRunner.test.ts` 与 `pi-startsession-cleanup.test.ts`。
 
 ### 4.1 包变更与执行终态
 
