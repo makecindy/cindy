@@ -1,4 +1,4 @@
-import { createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
+import { FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
 import { HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
 /**
@@ -658,6 +658,7 @@ interface NeutralProviderLane {
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
+  const cardReplies = createCardReplySender();
   const cardRequests = createOfficialCardRequests();
   const {
     store,
@@ -910,6 +911,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_FEISHU_PROGRESS_OPS,
       HOOK_FEATURE_FEISHU_FINAL_OPS,
       HOOK_FEATURE_FEISHU_CARDS,
+      FEISHU_CARD_REPLY_FEATURE,
       HOOK_FEATURE_IM_QUESTIONS,
     ],
 
@@ -2614,6 +2616,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       msg.type === 'provider.bind.state' ||
       msg.type === 'provider.prefs.state' ||
       msg.type === 'provider.behavior.state';
+    if (expectedProvider === 'feishu' && msg.type === 'tool.response') {
+      // These card finals use the official outbound gateway, independently of Slack's pending tools.
+      cardReplies.result(msg.payload);
+      return;
+    }
     const slackOnly =
       msg.type === 'bind.state' ||
       msg.type === 'bind.update' ||
@@ -2672,7 +2679,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
                 !confirmedLaneBindings(lane).some(b => b.scopeId === row.route.scopeId && b.bindingId === row.route.bindingId &&
                   b.principalId === row.route.respondent)) throw new Error('CARD_ROUTE_CHANGED');
           };
-          return { requestId: row.requestId, route: row.route, assertCurrent, apply: (_state, req) => {
+          return { requestId: row.requestId, route: row.route, assertCurrent, sendReply(text, key) {
+            return cardReplies.send(row, text, key, frame => {
+              assertCurrent();
+              if (!lane.serverFeatures.includes(FEISHU_CARD_REPLY_FEATURE)) throw new Error('CARD_UNSUPPORTED');
+              return lane.transport?.send(frame) ?? false;
+            });
+          }, apply: (_state, req) => {
             assertCurrent(); return cardRequests.send(req, frame => lane.transport?.send(frame) ?? false);
           } };
         });

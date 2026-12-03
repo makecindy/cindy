@@ -1,3 +1,4 @@
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -47,6 +48,7 @@ export interface CardInput {
 }
 const maxLife = 14 * 86400000;
 const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+export function cardInputDigest(clientId: string, text: string) { return hash(clientId, text); }
 const tails = new Map<string, Promise<unknown>>();
 function locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const next = (tails.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
@@ -148,7 +150,7 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
   });
 }
 
-export type DeliverCardInput = (sessionId: string, clientId: string, text: string, check: () => void, companion: string | null, guestScope?: 'mutating' | 'destructive') => Promise<void>;
+export type DeliverCardInput = (sessionId: string, clientId: string, text: string, check: () => void, companion: string | null, guestScope?: 'mutating' | 'destructive', reply?: AgentInputQueuedMessage['feishuCardReply']) => Promise<void>;
 let deliver: DeliverCardInput | undefined;
 export function bindFeishuCardInput(fn: DeliverCardInput) {
   deliver = fn;
@@ -207,7 +209,9 @@ export async function receiveTaskCard(event: Incoming, authorized: (row: CardRec
       const ownerOpenId = row.route.ownerOpenId ?? (row.route.channel === 'official' ? row.route.respondent : undefined);
       const guestScope = row.route.group && payload.actorOpenId !== ownerOpenId
         ? row.route.companion ? 'destructive' : 'mutating' : undefined;
-      await deliver(row.sessionId, clientId, JSON.stringify({ type: 'feishu.card.submit', ...payload }), check, row.route.companion, guestScope);
+      const text = JSON.stringify({ type: 'feishu.card.submit', ...payload });
+      await deliver(row.sessionId, clientId, text, check, row.route.companion, guestScope,
+        row.route.channel === 'official' ? { cardId: row.cardId, inputDigest: cardInputDigest(clientId, text) } : undefined);
     } catch (error) {
       if (error instanceof Error && error.message === 'CARD_HOME_MOVED') {
         // A verified handoff invalidates this card permanently, even if the companion later returns.

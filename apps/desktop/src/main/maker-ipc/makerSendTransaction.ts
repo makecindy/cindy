@@ -31,7 +31,7 @@ import {
   type UserMessage,
 } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { FEISHU_CARD_REPLY, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readStartupReplayScope } from '../../shared/sharedTaskRecovery.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
@@ -156,6 +156,7 @@ type IpcUserMessage =
 
 type MakerSendOptions = {
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   /** Main-only observation: preparation may have side effects even if selection later changes. */
@@ -1644,6 +1645,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let userMessagePersisted = !!recovery;
       let providerDispatchStarted = false;
       let sendAccepted = false;
+      let cancelCardReply: (() => void) | undefined;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
@@ -1952,6 +1954,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : undefined;
       const meta = await deps.getSessionMeta(sessionId).catch(() => null);
       let persistUserMessage = readPersistUserMessageOption(so);
+      const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
+        ? await (await import('../hook-control/taskCards.js')).prepareOfficialCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
+        : undefined;
       const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
         .flatMap(row => {
           const parsed = readPersistUserMessageOption({ persistUserMessage: row });
@@ -2401,6 +2406,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               deps.onModelDispatched?.(sessionId, persistUserMessage.clientId);
               for (const row of additionalPersistRows) deps.onModelDispatched?.(sessionId, row.clientId);
             }
+            if (startCardReply) cancelCardReply = startCardReply(sess);
             activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess);
             dispatchProductTurn?.();
             const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
@@ -2687,6 +2693,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
         }
       } finally {
+        if (!sendAccepted) cancelCardReply?.();
         disposeReconnect();
       }
 

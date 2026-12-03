@@ -1,7 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { feishuLaneIdentityOf } from './providerRouting.js';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { observeHookTurn } from './turnObserver.js';
+import { createLogger } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import type { FeishuBotHostSession } from '@cindy/mcps';
-import { makeFeishuCardRequest, type FeishuCardRequest, type FeishuCardResult, type HookMessage } from '@cindy/slack-hook-protocol';
-import { operateTaskCard, type CardCaller, type CardInput, type CardRecord } from '../im/feishu/taskCards.js';
+import { makeToolRequest, makeFeishuCardRequest, type FeishuCardRequest, type FeishuCardResult, type HookMessage, type ToolResponsePayload } from '@cindy/slack-hook-protocol';
+import { cardInputDigest, readOwnedTaskCard, operateTaskCard, type CardCaller, type CardInput, type CardRecord } from '../im/feishu/taskCards.js';
 import { readImRuntimePorts } from '../im/shared/runtimePorts.js';
 
 const active = new Map<string, { caller: CardCaller | undefined; instanceId: string }>();
@@ -59,8 +64,9 @@ export function createOfficialCardRequests() {
 
 // An original task may update its own recorded card after the originating turn ended.
 // Resolve the current authenticated connection again, including after a host restart.
-const officialRoutes = new WeakMap<object, (row: CardRecord) => CardCaller>();
-export function registerOfficialCardRoute(resolve: (row: CardRecord) => CardCaller) {
+type OfficialCaller = CardCaller & { sendReply(text: string, key: string): Promise<void> };
+const officialRoutes = new WeakMap<object, (row: CardRecord) => OfficialCaller>();
+export function registerOfficialCardRoute(resolve: (row: CardRecord) => OfficialCaller) {
   const owner = getCurrentDbClientSnapshot();
   if (owner) officialRoutes.set(owner, resolve);
 }
@@ -69,4 +75,71 @@ export function currentOfficialCardRoute(row: CardRecord) {
   const resolve = owner && officialRoutes.get(owner);
   if (!resolve) throw new Error('CARD_CONNECTION_UNAVAILABLE');
   return resolve(row);
+}
+
+export const FEISHU_CARD_REPLY_FEATURE = 'im-outbound-v1';
+const log = createLogger('feishu-card-reply');
+
+// Called only for the input admitted by receiveTaskCard. An edited/merged input loses its reply route.
+export async function prepareOfficialCardReply(sessionId: string, clientId: string, text: string,
+  receipt: NonNullable<AgentInputQueuedMessage['feishuCardReply']>) {
+  if (cardInputDigest(clientId, text) !== receipt.inputDigest) return;
+  const owner = getCurrentDbClientSnapshot();
+  const row = await readOwnedTaskCard(sessionId, receipt.cardId);
+  if (row.route.channel !== 'official' || owner !== getCurrentDbClientSnapshot()) return;
+  return (instance: object) => {
+    const ports = readImRuntimePorts();
+    const session = ports.maker().getSession(sessionId);
+    if (!session || session !== instance || owner !== getCurrentDbClientSnapshot()) return;
+    const generation = session.getTurnGeneration();
+    let sameTurn = false;
+    const observer = observeHookTurn(session, { log,
+      onTurnTerminal: () => { sameTurn = session.getTurnGeneration() === generation; },
+      onSilentStopSettled: (...args) => ports.sessionControl.onSilentStopSettled(...args) });
+    void observer.finished.then(async () => {
+      if (!sameTurn || owner !== getCurrentDbClientSnapshot() || ports.maker().getSession(sessionId) !== session) return;
+      const final = observer.finalText();
+      if (!final.trim()) return;
+      const route = currentOfficialCardRoute(row);
+      route.assertCurrent();
+      await route.sendReply(final, clientId);
+    }).catch(() => log.warn('Official Feishu card continuation did not deliver a final reply'));
+    return () => observer.stop();
+  };
+}
+
+/** Uses the deployed official outbound gateway. Serialize long replies by acknowledgment,
+ * and use the same idempotency key if the same submission is presented again. */
+export function createCardReplySender() {
+  const pending = new Map<string, (response: ToolResponsePayload) => void>();
+  return {
+    result(response: ToolResponsePayload) { pending.get(response.replyTo)?.(response); },
+    async send(row: Pick<CardRecord, 'route'>, text: string, key: string, transmit: (frame: HookMessage) => boolean) {
+      const [, kind, appId, chatId, root] = row.route.conversation.split(':');
+      const identity = feishuLaneIdentityOf(row.route.conversation);
+      if (!identity || appId !== row.route.scopeId || identity.openId !== row.route.respondent) throw new Error('CARD_ROUTE_CHANGED');
+      // The main group lane repeats chatId in the root slot. A topic carries its root message ID.
+      const target = kind === 'topic' ? { kind: 'group', chatId, threadId: root === chatId ? null : root }
+        : { kind: 'dm', chatId: identity.openId };
+      let offset = 0;
+      while (offset < text.length) {
+        let end = Math.min(text.length, offset + 32000); // gateway limit in UTF-16 units
+        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+        const idempotencyKey = key + '-' + offset;
+        const requestId = randomUUID();
+        const frame = makeToolRequest({ requestId, tool: 'im.send_message',
+          args: { ...target, bindingId: row.route.bindingId, text: text.slice(offset, end), idempotencyKey } });
+        let timer: NodeJS.Timeout;
+        await new Promise<void>((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('CARD_DELIVERY_UNKNOWN')), 15000);
+          timer.unref?.();
+          pending.set(requestId, response => response.ok ? resolve() : reject(new Error('CARD_DELIVERY_REJECTED')));
+          try {
+            if (!transmit(frame)) reject(new Error('CARD_CONNECTION_UNAVAILABLE'));
+          } catch (err) { reject(err); }
+        }).finally(() => { clearTimeout(timer); pending.delete(requestId); });
+        offset = end;
+      }
+    },
+  };
 }

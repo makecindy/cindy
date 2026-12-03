@@ -15,7 +15,7 @@ import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makePing, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
-  makeFeishuCardResult, makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
+  makeFeishuCardResult, makeFeishuCardSubmission, makeToolResponse, makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
@@ -239,13 +239,16 @@ test('local Telegram management validates, receives, resumes and removes the enc
           HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
           ...(feishuMode === 'unsupported' ? [] : [HOOK_FEATURE_PROVIDER_FEISHU]),
           ...(['multi', 'store'].includes(feishuMode) ? [HOOK_FEATURE_FEISHU_STORE_MULTI_BIND] : []),
-          ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_CARDS] : []),
+          ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_CARDS, 'im-outbound-v1'] : []),
         ] }));
         if (!deferFeishuSnapshot && feishuMode !== 'unsupported') sendFeishuSnapshot();
         if (flapFeishuConnections > 0) {
           flapFeishuConnections--;
           socket.close(1011);
         }
+      }
+      if (frame.type === 'tool.request' && frame.payload.tool === 'im.send_message') {
+        sendFeishu(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: { deliveryState: 'sent' } }));
       }
       if (frame.type === 'feishu.card.request') {
         const { requestId, operationId, cardId, revision } = frame.payload;
@@ -1452,11 +1455,43 @@ test('local Telegram management validates, receives, resumes and removes the enc
       t.after(async () => { await mcp.close(); await instance.close(); });
       await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
       const result = await mcp.callTool({ name: 'interactive_card', arguments: {
-        op: 'create', operationId: 'create-card', card: { markdown: 'Official card' },
+        op: 'create', operationId: 'create-card', card: { forms: [{ name: 'details', fields: [{ name: 'name', label: 'Name', type: 'input', required: true }] }],
+          actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
       } });
       const frame = feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
       assert.ok(frame, JSON.stringify(result.content));
       assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
+      // F3: a successful turn has no pending reopen. Submit through the actual WS receiver,
+      // queue behind another turn, and check the final on the wire, including duplicate delivery.
+      const ended = nextFeishuFrame('turn.end', p => p.requestId === requestId);
+      session.emit({ type: 'done', data: {} });
+      await ended;
+      const busy = Promise.withResolvers();
+      takeModelTurn = busy.resolve;
+      sendFeishu(dispatch(orgBinding, 'busy-before-submit'));
+      const { session: busySession } = await busy.promise;
+      assert.equal(busySession.id, session.id);
+      const submit = makeFeishuCardSubmission({ requestId, cardId: frame.payload.cardId, revision: 1,
+        submissionId: 'submit-once', action: 'save', fields: { name: 'sample' }, scopeId: orgBinding.scopeId,
+        bindingId: orgBinding.bindingId, actorOpenId: orgBinding.principalId });
+      const received = nextFeishuFrame('feishu.card.receipt', p => p.submissionId === 'submit-once');
+      sendFeishu(submit);
+      await flushFeishuFrames();
+      const outbound = () => feishuFrames.filter(f => f.type === 'tool.request' && f.payload.tool === 'im.send_message');
+      assert.equal(outbound().length, 0);
+      let answerSession;
+      takeModelTurn = turn => { answerSession = turn.session; };
+      busySession.emit({ type: 'text', data: { text: 'unrelated busy answer', isFinal: true } });
+      busySession.emit({ type: 'done', data: {} });
+      assert.equal((await received).payload.status, 'accepted');
+      assert.equal((await exchange(submit, 'feishu.card.receipt', 'submissionId', 'submit-once')).status, 'accepted');
+      await until(() => !!answerSession, readTestLog);
+      assert.equal(answerSession.id, session.id);
+      answerSession.emit({ type: 'text', data: { text: 'submitted answer', isFinal: true } });
+      answerSession.emit({ type: 'done', data: {} });
+      await until(() => outbound().length > 0);
+      assert.deepEqual(outbound().map(f => [f.payload.args.bindingId, f.payload.args.chatId, f.payload.args.text]),
+        [[orgBinding.bindingId, orgBinding.principalId, 'submitted answer']]);
     });
     const orgTask = await sendTurn(orgBinding, 'feishu-org-first');
     const storeTask = await sendTurn(storeBinding, 'lark-store-first');

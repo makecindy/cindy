@@ -122,6 +122,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   if (handoff) {
     // Only the in-process handoff adapter supplies this argument.
     result.autoReviewUserText = handoff.autoReviewUserText;
+    if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
@@ -943,9 +944,9 @@ export function createInputQueue(deps) {
         assertCurrent();
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
-      async enqueueFeishuCard(id, item, check, feishuGuestScope) {
+      async enqueueFeishuCard(id, item, check, feishuGuestScope, feishuCardReply) {
         const target = await api.enqueue(id, item, {
-          feishuCard: true, feishuGuestScope,
+          feishuCard: true, feishuGuestScope, feishuCardReply,
           autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
           validateTarget: async () => {
             const stored = await deps.readSession(id, { forHandoff: true, forFeishuCard: true });
