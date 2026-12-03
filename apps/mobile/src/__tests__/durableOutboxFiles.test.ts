@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { createDurableOutbox } from "../session/durableOutbox";
+import { enqueueChatMessage } from "../chat/chatOutbox";
 import type {
   DurableOutboxRecord,
   DurableUpload,
@@ -22,9 +25,13 @@ const fs = vi.hoisted(() => ({
   readDirectoryAsync: vi.fn(async (uri: string): Promise<string[]> => fs.directories.get(uri) ?? []),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
+  setItem: async (key: string, value: string) => { fs.ledger.set(key, value); },
+  removeItem: async (key: string) => { fs.ledger.delete(key); },
   getAllKeys: vi.fn(async () => [...fs.ledger.keys()]),
   getItem: vi.fn(async (key: string) => fs.ledger.get(key) ?? null),
 } }));
+vi.mock('../chat/chatMessageCache', () => ({}));
+vi.mock('../chat/chatServerClient', () => ({}));
 vi.mock("expo-file-system/legacy", () => fs);
 vi.mock('expo-file-system', () => ({ Directory: class {
   constructor(uri: string) { fs.stagePaths.push(uri); }
@@ -72,6 +79,29 @@ beforeEach(() => {
   });
 });
 describe("outbox-owned attachment bytes", () => {
+  // Unit regression #15086: device-only ledgers missed a pending Chat Server send from another account.
+  it('retains a PNG on cold start while a prior Chat Server message remains recoverable', async () => {
+    const store = createDurableOutbox(AsyncStorage);
+    await store.activate('chat-owner');
+    await enqueueChatMessage(store, 'chat-owner', 'room', {
+      clientId: 'pending', text: 'offline', mentions: { all: false, botIds: [] },
+    }, 0);
+    const [pending] = store.getSnapshot();
+    expect(pending).toMatchObject({ deviceId: '', state: 'queued', uploads: [] });
+
+    const png = { ...source, name: 'photo.png', mimeType: 'image/png', uri: 'file:///cache/photo.png' };
+    const upload = await retainOutboxFile(record, 0, png);
+    expect(fs.copyAsync).toHaveBeenCalledWith({ from: png.uri, to: durableOutboxUploadUri(record, upload) });
+    const reopened = createDurableOutbox(AsyncStorage);
+    await reopened.activate('chat-owner');
+    expect(reopened.getSnapshot()).toEqual([pending]);
+  });
+  it('blocks a device-less record with no chat destination before copying or cleanup', async () => {
+    fs.ledger.set('cindy.mobile.outbox.v1.broken', JSON.stringify({ ...record, version: 1, deviceId: '', uploads: [] }));
+    await expect(retainOutboxFile(record, 0, source)).rejects.toThrow('OUTBOX_STORAGE_INVALID');
+    expect(fs.copyAsync).not.toHaveBeenCalled();
+    expect(fs.deleteAsync).not.toHaveBeenCalled();
+  });
   it('preserves retained bytes when native directory listings decode realm-qualified account names', async () => {
     const r = { ...record, version: 1, accountId: '["global","qa-user"]', deviceId: 'host',
       storageSessionId: 'original.id', item: { sessionId: 'new-id', clientId: 'message' },
