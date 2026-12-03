@@ -4042,3 +4042,231 @@ it('persists claimed_revision across pre-run/post-run gaps and keeps manual runN
     h.close();
   }
 });
+
+// 2026-12-03 review (#11999 03:00Z #6162979897), integration (real SQLite + dual production Schedulers):
+// When an automatic claim exits BEFORE dispatching to the runner (insertRun throws transiently, or
+// scheduler stops while awaiting insertRun), it must conditionally release its own claimed_revision
+// and restore an eligible next slot via CAS (without overwriting a concurrent reschedule/reclaim).
+it('releases undispatched automatic claims on insertRun error and pre-dispatch stop on SQLite', async () => {
+  const h = createStorageHarness();
+  try {
+    let now = Date.UTC(2026, 5, 1, 16, 0, 0);
+    const clock = { now: () => now };
+    const basePeriodic = {
+      name: 'undispatched-claim-release',
+      prompt: 'every-minute',
+      kind: 'cron' as const,
+      cronExpr: '* * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'claude-code' as const,
+      workdir: '/tmp',
+      useWorktree: false,
+      notify: { desktop: false, feishu: false },
+    };
+
+    // Scenario 1: SQLite rejects insertRun ONCE then recovers. A exits in insertRun catch without
+    // dispatching or leaving a run row. B extends expireAt only -> must recover and dispatch 4 cycles.
+    {
+      const storageA = new DrizzleScheduleStorage(() => h.db);
+      const storageB = new DrizzleScheduleStorage(() => h.db);
+      let failOnce = true;
+      const origInsertRun = storageA.insertRun.bind(storageA);
+      storageA.insertRun = async (run) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('SQLITE_BUSY: transient insertRun rejection');
+        }
+        return origInsertRun(run);
+      };
+      const aRuns: string[] = [];
+      const bRuns: string[] = [];
+      const schedulerA = new Scheduler({
+        storage: storageA,
+        clock,
+        runner: { fire: async (sch) => { aRuns.push(sch.prompt); return { sessionId: '' }; } },
+      });
+      const schedulerB = new Scheduler({
+        storage: storageB,
+        clock,
+        runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+      });
+      try {
+        await schedulerA.start();
+        await schedulerB.start();
+        // Expire 15s after first fire so even if next slot is cut off before B extends expireAt,
+        // releasing claimed_revision lets B's deadline-only edit recover cleanly.
+        const created = await schedulerA.create({
+          ...basePeriodic,
+          expireAt: Date.UTC(2026, 5, 1, 16, 1, 15),
+        });
+        now = created.nextFireAt! + 1_000; // 16:01:01
+
+        await schedulerA.tick();
+        expect(aRuns).toEqual([]);
+        expect(await h.storage.listRuns(created.id, 10)).toEqual([]);
+        const afterFail = await h.storage.get(created.id);
+        expect(afterFail?.claimedRevision).toBeUndefined();
+
+        // B extends expireAt only -> nextFireAt is restored and B dispatches across 4 consecutive cycles.
+        const edited = await schedulerB.update(created.id, { expireAt: now + 3_600_000 });
+        expect(edited.status).toBe('active');
+        expect(edited.nextFireAt).toBe(Date.UTC(2026, 5, 1, 16, 2, 0));
+
+        for (let cycle = 1; cycle <= 4; cycle += 1) {
+          now = Date.UTC(2026, 5, 1, 16, 1 + cycle, 1);
+          await schedulerB.tick();
+        }
+        expect(bRuns).toHaveLength(4);
+      } finally {
+        await schedulerA.stop();
+        await schedulerB.stop();
+      }
+    }
+
+    // Scenario 2: SQLite writes succeed, but A stops cleanly while awaiting insertRun.
+    // Once insertRun resolves, A marks the undispatched run 'aborted' and releases its claim.
+    // B extends expireAt only -> advancing 10 minutes dispatches cleanly.
+    {
+      now = Date.UTC(2026, 5, 1, 17, 0, 0);
+      const storageA = new DrizzleScheduleStorage(() => h.db);
+      const storageB = new DrizzleScheduleStorage(() => h.db);
+      let releaseInsertRun!: () => void;
+      const insertRunGate = new Promise<void>((r) => { releaseInsertRun = r; });
+      let enteredInsertRun!: () => void;
+      const reachedInsertRun = new Promise<void>((r) => { enteredInsertRun = r; });
+      let heldOnce = false;
+      const origInsertRun = storageA.insertRun.bind(storageA);
+      storageA.insertRun = async (run) => {
+        const inserted = await origInsertRun(run);
+        if (!heldOnce) {
+          heldOnce = true;
+          enteredInsertRun();
+          await insertRunGate;
+        }
+        return inserted;
+      };
+      const aRuns: string[] = [];
+      const bRuns: string[] = [];
+      const schedulerA = new Scheduler({
+        storage: storageA,
+        clock,
+        runner: { fire: async (sch) => { aRuns.push(sch.prompt); return { sessionId: '' }; } },
+      });
+      const schedulerB = new Scheduler({
+        storage: storageB,
+        clock,
+        runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+      });
+      try {
+        await schedulerA.start();
+        await schedulerB.start();
+        const created = await schedulerA.create({
+          ...basePeriodic,
+          prompt: 'stop-during-insert',
+          expireAt: Date.UTC(2026, 5, 1, 17, 1, 15),
+        });
+        now = created.nextFireAt! + 1_000; // 17:01:01
+
+        const tickA = schedulerA.tick();
+        await reachedInsertRun;
+
+        // A stops cleanly while waiting for insertRun to return.
+        await schedulerA.stop({ interrupted: true });
+        releaseInsertRun();
+        await tickA;
+
+        expect(aRuns).toEqual([]);
+        const runs = await h.storage.listRuns(created.id, 10);
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.status).toBe('aborted');
+        expect((await h.storage.get(created.id))?.claimedRevision).toBeUndefined();
+
+        // B extends expireAt only -> nextFireAt is restored and advancing 10 minutes dispatches.
+        const edited = await schedulerB.update(created.id, { expireAt: now + 3_600_000 });
+        expect(edited.status).toBe('active');
+        expect(edited.nextFireAt).toBe(Date.UTC(2026, 5, 1, 17, 2, 0));
+
+        now += 10 * 60_000;
+        await schedulerB.tick();
+        expect(bRuns).toEqual(['stop-during-insert']);
+      } finally {
+        await schedulerA.stop();
+        await schedulerB.stop();
+      }
+    }
+
+    // Scenario 3 (CAS guard): If B explicitly reschedules while A is paused in insertRun before
+    // failing/stopping, A's claim release must NOT overwrite B's newer schedule or revision.
+    {
+      now = Date.UTC(2026, 5, 1, 18, 0, 0);
+      const storageA = new DrizzleScheduleStorage(() => h.db);
+      const storageB = new DrizzleScheduleStorage(() => h.db);
+      let releaseInsertRun!: () => void;
+      const insertRunGate = new Promise<void>((r) => { releaseInsertRun = r; });
+      let enteredInsertRun!: () => void;
+      const reachedInsertRun = new Promise<void>((r) => { enteredInsertRun = r; });
+      let heldOnce = false;
+      const origInsertRun = storageA.insertRun.bind(storageA);
+      storageA.insertRun = async (run) => {
+        if (!heldOnce) {
+          heldOnce = true;
+          enteredInsertRun();
+          await insertRunGate;
+          throw new Error('SQLITE_BUSY: delayed failure after takeover');
+        }
+        return origInsertRun(run);
+      };
+      const bRuns: string[] = [];
+      const schedulerA = new Scheduler({
+        storage: storageA,
+        clock,
+        runner: { fire: async () => ({ sessionId: '' }) },
+      });
+      const schedulerB = new Scheduler({
+        storage: storageB,
+        clock,
+        runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+      });
+      try {
+        await schedulerA.start();
+        await schedulerB.start();
+        const created = await schedulerA.create({
+          ...basePeriodic,
+          prompt: 'old-v1',
+          cronExpr: '* * * * *',
+        });
+        now = created.nextFireAt! + 1_000; // 18:01:01
+
+        const tickA = schedulerA.tick();
+        await reachedInsertRun;
+
+        // B explicitly changes cadence to every 10 minutes + new prompt before A fails insertRun.
+        const rescheduled = await schedulerB.update(created.id, {
+          cronExpr: '*/10 * * * *',
+          prompt: 'new-v2',
+        });
+        expect(rescheduled.nextFireAt).toBe(Date.UTC(2026, 5, 1, 18, 10, 0));
+
+        releaseInsertRun();
+        await tickA;
+
+        // A's release must yield to B's revision and preserve B's 18:10:00 slot & prompt.
+        const afterA = await h.storage.get(created.id);
+        expect(afterA?.status).toBe('active');
+        expect(afterA?.prompt).toBe('new-v2');
+        expect(afterA?.nextFireAt).toBe(Date.UTC(2026, 5, 1, 18, 10, 0));
+        expect(afterA?.scheduleRevision).toBe(rescheduled.scheduleRevision);
+
+        now = Date.UTC(2026, 5, 1, 18, 10, 1);
+        await schedulerB.tick();
+        expect(bRuns).toEqual(['new-v2']);
+      } finally {
+        await schedulerA.stop();
+        await schedulerB.stop();
+      }
+    }
+  } finally {
+    h.close();
+  }
+});

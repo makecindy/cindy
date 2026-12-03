@@ -1149,10 +1149,10 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.set(current.id, current);
         continue;
       }
-      if (next !== current.nextFireAt) {
-        const updated = await this.storage.update(current.id, { nextFireAt: next });
+      if (next !== current.nextFireAt || (!unfinishedOnce && hasPersistedActiveAutomaticClaim(current))) {
+        const updated = await this.storage.update(current.id, { nextFireAt: next }, current);
         if (updated) current = updated;
-        else current = { ...current, nextFireAt: next };
+        else current = (await this.storage.get(current.id)) ?? { ...current, nextFireAt: next };
       }
       this.activeSchedules.set(current.id, current);
     }
@@ -2146,6 +2146,7 @@ export class Scheduler extends EventEmitter {
           scheduleId: schedule.id,
           error: String(err),
         });
+        await this.releaseAutomaticClaim(schedule, 'never');
         return;
       }
     }
@@ -2167,18 +2168,23 @@ export class Scheduler extends EventEmitter {
       await this.storage.insertRun(initialRun);
     } catch (err) {
       this.logger?.error?.('insertRun failed', err);
+      await this.releaseAutomaticClaim(schedule, 'always');
       return;
     }
     // stop() 竞态守卫(codex review P1):前置 await(claimDueFire/insertRun)期间
     // stop() 会清掉 attempt,且此时还没有 controller 可 abort 本 continuation。恢复后
     // attempt 已不在账就不得再登记 controller/索引——悬挂登记会让停机后同实例的每次
-    // begin 都被不变量断言拦下。尚未派发的运行没有可恢复的 user turn，取消即可。
+    // begin 都被不变量断言拦下。尚未派发的运行没有可恢复的 user turn，取消并收回认领。
     if (!this.inflightAttempts.has(runId)) {
       if (!this.consumeAbandonedRun(runId)) {
-        await this.storage.updateRun(runId, {
-          status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-          errorMsg: 'scheduler stopped before dispatch',
-        });
+        try {
+          await this.storage.updateRun(runId, {
+            status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
+            errorMsg: 'scheduler stopped before dispatch',
+          });
+        } finally {
+          await this.releaseAutomaticClaim(schedule, 'always');
+        }
       }
       this.logger?.info?.('scheduler: attempt released during pre-register await (stopped); dropping fire', {
         schedulerInstanceId: this.schedulerInstanceId,
@@ -2433,7 +2439,13 @@ export class Scheduler extends EventEmitter {
     // A controller abort comes from the scheduler (pause/delete/stop). A
     // queue takeover interrupts only this run and must restore its recurring slot.
     const replanInterruptedQueue = queueInterrupted && !controller.signal.aborted;
-    if (wasAborted && !stallAborted && !replanInterruptedQueue) return;
+    if (wasAborted && !stallAborted && !replanInterruptedQueue) {
+      // pause/delete already revoked or removed the row (automaticClaimStillOwnsSchedule === false).
+      // For stop() or a runner abort error on an active row, keep nextFireAt undefined (existing
+      // aborted contract) while clearing claimedRevision via CAS so later deadline edits recover.
+      await this.releaseAutomaticClaim(schedule, 'never');
+      return;
+    }
 
     const finish = () =>
       this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs,
@@ -2486,6 +2498,53 @@ export class Scheduler extends EventEmitter {
       if (statusChanged || finishFailed || recoversPotentialFailure) {
         this.emitScheduleChanged(schedule.id, statusChanged ? updated : undefined);
       }
+    }
+  }
+
+  /**
+   * Conditionally release an automatic claim that exited without normal settlement
+   * (e.g. `insertRun` failure, pre-dispatch `stop()`, post-claim malformed-cron quarantine,
+   * or post-dispatch `stop()` abort). Guarded by `automaticClaimStillOwnsSchedule(claimed, row)`
+   * so any concurrent reschedule, pause, delete, or newer claim is never overwritten.
+   */
+  private async releaseAutomaticClaim(
+    claimed: Schedule,
+    restoreNextSlot: 'always' | 'recurring-only' | 'never',
+  ): Promise<void> {
+    try {
+      const { current, written } = await this.updateSchedulingSnapshot(claimed.id, (row) => {
+        if (!automaticClaimStillOwnsSchedule(claimed, row)) return null;
+        const now = this.clock.now();
+        if (hasExpired(row, now)) {
+          return { status: 'expired', nextFireAt: undefined };
+        }
+        const shouldRestore =
+          restoreNextSlot === 'always' || (restoreNextSlot === 'recurring-only' && row.recurring);
+        let next: number | undefined;
+        if (shouldRestore) {
+          try {
+            next = computeNextFireAt(row, now);
+          } catch {
+            next = undefined;
+          }
+        }
+        return { nextFireAt: next };
+      });
+      if (!this.started) return;
+      const latest = written ?? current;
+      if (latest && latest.status === 'active') {
+        this.activeSchedules.set(latest.id, latest);
+      } else {
+        this.activeSchedules.delete(claimed.id);
+      }
+      if (written) {
+        this.emitScheduleChanged(claimed.id, written.status !== claimed.status ? written : undefined);
+      }
+    } catch (err) {
+      this.logger?.warn?.('scheduler: failed to release automatic claim', {
+        scheduleId: claimed.id,
+        error: String(err),
+      });
     }
   }
 
@@ -3847,7 +3906,7 @@ export class Scheduler extends EventEmitter {
       // manual / 已消耗的一次性任务 computeNextFireAt 返回 undefined → 与 start()
       // 归一同款:保持无排期,不强行续命。
       const next = computeNextFireAt(schedule, now);
-      if (next === undefined) return;
+      if (next === undefined && !hasPersistedActiveAutomaticClaim(schedule)) return;
       const updated = await this.storage.update(scheduleId, { nextFireAt: next }, schedule);
       if (!updated) return;
       // 内存副本同步跟上,不等下一轮 30s DB 同步。
