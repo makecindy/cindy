@@ -9,7 +9,8 @@ import { TaskMigrationStatus } from './TaskMigrationStatus';
  * ---------------------------------------------------------------------------
  * Codex 风格布局后，右侧内容区顶栏（ContentHeader Shell）中部由路由视图注入。
  * 本组件即 cc-agent 会话视图注入的内容：
- *   - Pin 指示 + 会话标题（截断显示，双击进入行内重命名 —— 与 SessionItem 同交互）
+ *   - 会话标题（截断显示，双击进入行内重命名 —— 与 SessionItem 同交互）；置顶只体现在侧栏排序，
+ *     标题栏不再画 Pin 指示
  *   - ··· 菜单：与 SessionItem 右键菜单同一套条目、变体与分组顺序（标准 /
  *     Draft / Archived 三分支），含「移动到项目」子菜单与「导出会话…」入口
  *
@@ -27,7 +28,7 @@ import { TaskMigrationStatus } from './TaskMigrationStatus';
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Ellipsis, MessagesSquare, Pin } from 'lucide-react';
+import { ArrowLeft, Ellipsis, MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -81,6 +82,8 @@ import { SessionRenameInput } from './SessionRenameInput';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { ScheduleBindingBadge } from './sidebar/ScheduleBindingBadge';
+import { isAutomationGeneratedSession } from './lib/scheduledSessionGrouping';
+import { AutomationSessionButton } from './sidebar/AutomationSessionButton';
 import { RemoteProjectIcon } from './sidebar/RemoteProjectIcon';
 import { MENU_ITEM_CLASS } from './sidebar/menuStyles';
 import { SessionProjectMoveSubmenu } from './sidebar/SessionProjectMoveSubmenu';
@@ -723,23 +726,22 @@ export function SessionContentHeader({
           </Button>
         </Tip>
       )}
-      {isPinned && (
-        <Pin
-          size={13}
-          className="mr-1 shrink-0 text-[var(--cmd-palette-item-meta)]"
-          aria-label={t('ccAgent.sidebar.sessionMenu.pin')}
-        />
-      )}
-      {boundSchedules.length > 0 && (
-        <span style={WINDOW_NO_DRAG_STYLE}>
+      {/* 自动化标识与侧栏任务行同一套组件与点击行为：已绑定自动化 → 绑定徽章（本机定位自动化页，
+          远程打开那台电脑的「设备设置 · 自动化」）；自动化生成的任务 → 查看自动化按钮。 */}
+      {boundSchedules.length > 0 ? (
+        <span className="mr-1 inline-flex" style={WINDOW_NO_DRAG_STYLE}>
           <ScheduleBindingBadge
             schedules={boundSchedules}
             deviceLinkDeviceId={session.deviceLinkDeviceId}
             size={13}
-            className="mr-1 size-4"
+            className="size-4"
           />
         </span>
-      )}
+      ) : isAutomationGeneratedSession(session) ? (
+        <span className="mr-1 inline-flex size-4 items-center justify-center" style={WINDOW_NO_DRAG_STYLE}>
+          <AutomationSessionButton sessionId={session.id} size={13} activeForeground={false} centered />
+        </span>
+      ) : null}
       {!isEditing && (session.deviceLinkDeviceId ? (
         <SessionDeviceIndicator
           key={session.deviceLinkDeviceId}

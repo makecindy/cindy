@@ -9,12 +9,15 @@ export function DeviceCardHeading({
   subAccessory,
   platform,
   isMobile,
+  icon,
 }: {
   name: string;
   sub: string;
   subAccessory?: ReactNode;
   platform: string | null;
   isMobile: boolean;
+  /** 替换方块里的平台标志，例如这台电脑自己的设备图标（硬件形态 / 自定义 / 云主机）。 */
+  icon?: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 items-start gap-2.5">
@@ -28,7 +31,9 @@ export function DeviceCardHeading({
           data-form={isMobile ? 'phone' : undefined}
         >
           {isMobile ? <span className="rcv2-island" /> : null}
-          <PlatformGlyph platform={platform} isMobile={isMobile} size={isMobile ? 12 : 15} />
+          {icon ?? (
+            <PlatformGlyph platform={platform} isMobile={isMobile} size={isMobile ? 12 : 15} />
+          )}
         </span>
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">

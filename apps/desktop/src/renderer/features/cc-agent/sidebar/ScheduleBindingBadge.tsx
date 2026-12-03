@@ -21,13 +21,17 @@ import {
   DEFAULT_CONFIG,
   summarizeConfig,
 } from '@/features/scheduler/lib/cronCodexPreset';
+import { deviceSettingsPath } from '@/features/cloud-settings/cloudInstancesLink';
 import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { AutomationTimerIcon } from './AutomationTimerIcon';
 
 export interface ScheduleBindingBadgeProps {
   /** 绑定到当前会话的 schedules(expired 已由 selector 滤掉)。空数组不渲染。 */
   schedules: readonly ScheduleBinding[];
-  /** 远程只展示绑定信息，不把远程 ID 带进本机自动化管理页。 */
+  /**
+   * 远程任务的自动化存在那台电脑上：点击打开该设备的「设备设置 · 自动化」页，
+   * 不把远程 ID 带进本机自动化管理页。
+   */
   deviceLinkDeviceId?: string | null;
   /** Timer 图标尺寸,sidebar 10 / header 13。 */
   size?: number;
@@ -57,6 +61,16 @@ function frequencyText(
   return summarizeConfig(cronToConfig(schedule.cronExpr), t);
 }
 
+/**
+ * 设备设置页「返回」回到当前任务。HashRouter 下当前路由就在 location.hash 里；点击时读取，
+ * 避免为这一个跳转让每条任务行订阅路由变化。
+ */
+function currentReturnTo(): { returnTo: string } | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const route = window.location.hash.replace(/^#/, '');
+  return route.startsWith('/') && !route.startsWith('//') ? { returnTo: route } : undefined;
+}
+
 export function ScheduleBindingBadge({
   schedules,
   deviceLinkDeviceId,
@@ -76,35 +90,30 @@ export function ScheduleBindingBadge({
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>
-        {deviceLinkDeviceId ? (
-          <span
-            role="img"
-            aria-label={t('ccAgent.sidebar.scheduleBinding.label')}
-            tabIndex={0}
-            className={cn('inline-flex shrink-0 items-center justify-center', className)}
-          >
-            {icon}
-          </span>
-        ) : (
-          <button
-            type="button"
-            aria-label={t('ccAgent.sidebar.scheduleBinding.viewTask')}
-            onClick={(e) => {
-              // 防止冒泡触发 SessionItem 行导航(与 WorktreeBadge 同款处理)
-              e.stopPropagation();
-              navigate(scheduleFocusPath(schedules[0].id));
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            className={cn(
-              'inline-flex shrink-0 items-center justify-center',
-              'cursor-pointer focus:outline-none',
-              className,
-            )}
-          >
-            {icon}
-          </button>
-        )}
+        <button
+          type="button"
+          aria-label={t('ccAgent.sidebar.scheduleBinding.viewTask')}
+          onClick={(e) => {
+            // 防止冒泡触发 SessionItem 行导航(与 WorktreeBadge 同款处理)
+            e.stopPropagation();
+            if (deviceLinkDeviceId) {
+              navigate(deviceSettingsPath(deviceLinkDeviceId, 'schedules'), {
+                state: currentReturnTo(),
+              });
+              return;
+            }
+            navigate(scheduleFocusPath(schedules[0].id));
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className={cn(
+            'inline-flex shrink-0 items-center justify-center',
+            'cursor-pointer focus:outline-none',
+            className,
+          )}
+        >
+          {icon}
+        </button>
       </Tooltip.Trigger>
       <Tooltip.Content side="top" variant="mono">
         <div className="flex flex-col gap-1">

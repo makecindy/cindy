@@ -24,6 +24,7 @@ import {
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import type { DeviceLinkConnectionStatus } from '@/lib/ccAgent.types';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { LinkedDeviceIcon } from './LinkedDeviceIcon';
 
 const sessionStatusLabels = {
   connected: 'settings.devices.linkStatus.online',
@@ -148,6 +149,12 @@ function DeviceInfoCard({
         sub={hardware}
         platform={device?.platform ?? null}
         isMobile={isMobilePlatform(device?.platform)}
+        // 与触发它的图标、设备菜单、设备管理同一个图标，而不是笼统的平台标志。
+        icon={
+          isMobilePlatform(device?.platform) ? undefined : (
+            <LinkedDeviceIcon deviceId={deviceId} size={18} />
+          )
+        }
       />
       {rows.some(([, value]) => value) && (
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-[var(--border-default)] pt-2 text-12">
