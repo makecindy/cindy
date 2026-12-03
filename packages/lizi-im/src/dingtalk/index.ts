@@ -1231,62 +1231,16 @@ function safeMarkdownChunkBoundary(
 
 function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
   blocks: MarkdownBlocks;
-  code: ReturnType<typeof markdownCodeRanges>;
+  code: ReturnType<typeof scanMarkdownInline>["code"];
   supported: boolean;
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
   delimiterRuns: Array<{ start: number; end: number }>;
   delimiters: Map<number, MarkdownChunkSpan>;
 } {
-  const code = markdownCodeRanges(text, blocks);
+  const { code, links: linksFound } = scanMarkdownInline(text, blocks);
   const blockBoundaries = blocks.boundaries;
   const syntax = maskMarkdownCode(text, code);
-  const linksFound: MarkdownChunkSpan[] = [];
-  const labelOpeners: number[] = [];
-  for (let index = 0; index < syntax.length; index += 1) {
-    const char = syntax[index];
-    if (char === "\\" && syntax[index + 1] !== "\n" && syntax[index + 1] !== "\r") {
-      index += 1;
-      continue;
-    }
-    if (char === "\n" && blockBoundaries.has(index)) labelOpeners.length = 0;
-    if (char === "[") labelOpeners.push(index);
-    if (char !== "]") continue;
-    const start = labelOpeners.pop();
-    if (start === undefined || index - start <= 1 || index - start > 513 ||
-      (text[start - 1] === "!" && !markdownEscaped(text, start - 1)) ||
-      !/^\(<?https?:\/\//i.test(syntax.slice(index + 1, index + 11))) continue;
-    const angled = syntax[index + 2] === "<";
-    const destinationStart = index + 2 + (angled ? 1 : 0);
-    let end = destinationStart;
-    let depth = 0;
-    for (; end - destinationStart <= 2048 && end < syntax.length; end += 1) {
-      const char = syntax[end];
-      if (/\s/.test(char)) break;
-      if (char === "\\" && end + 1 < syntax.length) {
-        end += 1;
-      } else if (angled && (char === ">" || char === "<")) {
-        break;
-      } else if (!angled && char === "(") {
-        depth += 1;
-      } else if (!angled && char === ")") {
-        if (depth === 0) break;
-        depth -= 1;
-      }
-    }
-    if ((angled ? syntax[end] !== ">" || syntax[end + 1] !== ")" : syntax[end] !== ")") ||
-      depth !== 0 || end - destinationStart > 2048) continue;
-    linksFound.push({
-      start,
-      end: end + (angled ? 2 : 1),
-      opening: "",
-      closing: "",
-    });
-    // A link cannot contain another link. Advance over the destination and
-    // deactivate outer label openers without rescanning unmatched brackets.
-    labelOpeners.length = 0;
-    index = end + (angled ? 1 : 0);
-  }
 
   const formatting: MarkdownChunkSpan[] = [];
   const delimiterRuns: Array<{ start: number; end: number }> = [];
@@ -1689,7 +1643,10 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   return { boundaries, prefixes, code };
 }
 
-function markdownCodeRanges(text: string, blockContext = scanMarkdownBlocks(text)): Array<{ start: number; end: number; block?: boolean }> {
+function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
+  code: Array<{ start: number; end: number; block?: boolean }>;
+  links: MarkdownChunkSpan[];
+} {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = blockContext.code.slice();
   const blockBoundaries = blockContext.boundaries;
   const blocks = ranges.slice();
@@ -1714,19 +1671,78 @@ function markdownCodeRanges(text: string, blockContext = scanMarkdownBlocks(text
     // its complete width, even when its first tick follows a backslash.
     next.set(ticks[index][0].length, index);
   }
-  blockIndex = 0;
-  for (let index = 0; index < ticks.length; index += 1) {
-    const start = ticks[index].index + Number(markdownEscaped(text, ticks[index].index));
-    if (start === ticks[index].index + ticks[index][0].length) continue;
-    const end = closing.get(index);
-    if (end === undefined) continue;
-    while (blocks[blockIndex] && blocks[blockIndex].end <= ticks[index].index) blockIndex += 1;
-    if (/\n[ \t]*\n/.test(text.slice(ticks[index].index, ticks[end].index)) ||
-      (blocks[blockIndex] && blocks[blockIndex].start < ticks[end].index)) continue;
-    ranges.push({ start, end: ticks[end].index + ticks[end][0].length });
-    index = end;
+  // Resolve code and destinations in source order: an earlier code opener
+  // owns its contents, but ticks in an already recognized URL cannot open code.
+  const syntax = maskMarkdownCode(text, blocks);
+  const linksFound: MarkdownChunkSpan[] = [];
+  const parentheses: number[] = [];
+  const destinationEnds = new Map<number, number>();
+  const spaces: Array<{ start: number }> = [];
+  const angles: Array<{ start: number }> = [];
+  // Index destination syntax once, including oversized links. Length limits
+  // constrain chunk atoms, not whether URL punctuation can manufacture code.
+  for (const match of text.matchAll(/\\[\s\S]|[()<>\s]/g)) {
+    const char = match[0];
+    if (char.length !== 1) continue;
+    if (char === "(") parentheses.push(match.index);
+    else if (char === ")") {
+      const start = parentheses.pop();
+      if (start !== undefined) destinationEnds.set(start, match.index);
+    } else if (char === "<" || char === ">") angles.push({ start: match.index });
+    else spaces.push({ start: match.index });
   }
-  return ranges.sort((left, right) => left.start - right.start);
+  blockIndex = 0;
+  let tickIndex = 0;
+  const labelOpeners: number[] = [];
+  for (let index = 0; index < syntax.length; index += 1) {
+    while (blocks[blockIndex] && blocks[blockIndex].end <= index) blockIndex += 1;
+    if (blocks[blockIndex] && blocks[blockIndex].start <= index) {
+      index = blocks[blockIndex].end - 1;
+      continue;
+    }
+    while (tickIndex < ticks.length && ticks[tickIndex].index < index) tickIndex += 1;
+    if (ticks[tickIndex]?.index === index) {
+      const tick = ticks[tickIndex];
+      const start = index + Number(markdownEscaped(text, index));
+      const end = closing.get(tickIndex);
+      if (start < index + tick[0].length && end !== undefined &&
+        !/\n[ \t]*\n/.test(text.slice(index, ticks[end].index)) &&
+        (!blocks[blockIndex] || blocks[blockIndex].start >= ticks[end].index)) {
+        ranges.push({ start, end: ticks[end].index + ticks[end][0].length });
+        index = ticks[end].index + ticks[end][0].length - 1;
+        continue;
+      }
+    }
+    const char = syntax[index];
+    if (char === "\\" && syntax[index + 1] !== "\n" && syntax[index + 1] !== "\r") {
+      if (syntax[index + 1] !== "`") index += 1;
+      continue;
+    }
+    if (char === "\n" && blockBoundaries.has(index)) labelOpeners.length = 0;
+    if (char === "[") labelOpeners.push(index);
+    if (char !== "]") continue;
+    const start = labelOpeners.pop();
+    const image = start !== undefined && text[start - 1] === "!" && !markdownEscaped(text, start - 1);
+    if (start === undefined ||
+      !/^\(<?https?:\/\//i.test(syntax.slice(index + 1, index + 11))) continue;
+    const angled = syntax[index + 2] === "<";
+    const destinationStart = index + 2 + (angled ? 1 : 0);
+    const end = angled ? angles[markdownSpanIndex(angles, destinationStart)]?.start : destinationEnds.get(index + 1);
+    if (end === undefined || (angled && (syntax[end] !== ">" || syntax[end + 1] !== ")")) ||
+      (spaces[markdownSpanIndex(spaces, destinationStart)]?.start ?? text.length) < end) continue;
+    if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048) linksFound.push({
+      start,
+      end: end + (angled ? 2 : 1),
+      opening: "",
+      closing: "",
+    });
+    // A link cannot contain another link. Advance over the destination and
+    // deactivate outer label openers without rescanning unmatched brackets.
+    labelOpeners.length = 0;
+    index = end + (angled ? 1 : 0);
+  }
+
+  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound };
 }
 
 function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: number }>): string {
@@ -1739,7 +1755,7 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
   return chars.join("");
 }
 
-function escapeMarkdownImages(text: string, code: ReturnType<typeof markdownCodeRanges>): string {
+function escapeMarkdownImages(text: string, code: ReturnType<typeof scanMarkdownInline>["code"]): string {
   let codeIndex = 0;
   return text.replace(/!\[/g, (opener, index: number) => {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;

@@ -751,6 +751,51 @@ describe("DingTalkIM", () => {
     }
   });
 
+  // #14742: real final payloads must not let URL backticks hide an unsent
+  // image from escaping. Existing code examples do not exercise destinations.
+  // Unit fixtures cover unavailable/failed guarded fetch, plus real code priority.
+  it.each([
+    ["link URL", "[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["angled link URL", "[docs](<https://example.com/`>) ![alt](https://example.com/image.png) tail`", true],
+    ["image URL", "![first](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["empty image label", "![](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["empty link label", "[](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["two-tick URL", "[docs](https://example.com/``) ![alt](https://example.com/image.png) tail``", true],
+    ["long label", `[${"a".repeat(513)}](https://example.com/\`) ![alt](https://example.com/image.png) tail\``, true],
+    ["long URL", `[docs](https://example.com/${"a".repeat(2050)}\`) ![alt](https://example.com/image.png) tail\``, true],
+    ["code label then URL", "[a `code` label](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["real enclosing code", "`[docs](https://example.com/) ![alt](https://example.com/image.png)`", false],
+    ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
+  ])("keeps the image boundary with %s", async (_name, content, escapeImage) => {
+    for (const fails of [false, true]) {
+      const { host } = makeHost();
+      const fetchRemoteImage = vi.fn().mockRejectedValue(new Error("unavailable"));
+      if (fails) host.media = {
+        cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+        getCachedImage: vi.fn(async () => null),
+        resolveMediaUrl: vi.fn(() => null),
+        fetchRemoteImage,
+      };
+      const fetcher = outboundImageFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+      const text = `# Result\n${content}`;
+      try {
+        await im.init();
+        await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+        const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+        const body = JSON.parse(String(request?.[1]?.body));
+        expect(body.msgKey).toBe("sampleMarkdown");
+        const expected = escapeImage ? text.replace(/!\[/g, "!\\[") : text;
+        expect(JSON.parse(body.msgParam).text).toBe(expected);
+        if (fails) expect(fetchRemoteImage).toHaveBeenCalled();
+        expect(fetcher.mock.calls.some(([url]) => String(url).includes("/media/upload"))).toBe(false);
+      } finally {
+        await im.dispose();
+      }
+    }
+  });
+
   it.each([1, 2])("preserves image opener escape parity after %s backslashes", async (slashes) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
