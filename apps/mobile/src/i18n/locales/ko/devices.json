@@ -1091,7 +1091,8 @@
     "bots": "메시지 봇",
     "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
     "sourceDisabled": "이미 사용 중지됨",
-    "botOwner": "소유자 ID {{id}}"
+    "botOwner": "소유자 ID {{id}}",
+    "loading": "설치된 Agent 확인 중…"
   },
   "glance": {
     "open": "{{name}}의 근황",

@@ -1,3 +1,4 @@
+import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
@@ -1722,7 +1723,29 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => collapseBotGroupMemberJoined(rows),
     [rows],
   );
-  const layout = useMemo(() => layoutBotGroupTimeline(displayRows), [displayRows]);
+  const [timelineDay, setTimelineDay] = useState(botTimelineDayStart);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshDay = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const now = Date.now();
+      setTimelineDay(botTimelineDayStart(now));
+      timer = setTimeout(refreshDay, botTimelineDayStart(now, 1) - now);
+    };
+    refreshDay();
+    document.addEventListener('visibilitychange', refreshDay);
+    window.addEventListener('focus', refreshDay);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshDay);
+      window.removeEventListener('focus', refreshDay);
+    };
+  }, []);
+  const layout = useMemo(
+    () => layoutBotGroupTimeline(displayRows, { unreadBoundaryId: firstUnreadId, now: timelineDay }),
+    [displayRows, firstUnreadId, timelineDay],
+  );
   const stepNumbers = useMemo(() => botGroupHandoffStepNumbers(realMessages, planById), [realMessages, planById]);
   /** Finish time of each done step (1-based) per plan, from the hand-off messages; stable per content. */
   const doneAtCache = useRef(new Map<string, { key: string; value: ReadonlyMap<number, number> }>());
@@ -2001,13 +2024,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const quotable = canQuote && isBotGroupMessageQuotable(message);
             return (
               <div key={item.key} data-render-item-key={item.key} className="flex flex-col">
-                {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} /> : null}
+                {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
                   pluginUi={pluginUi}
                   message={message}
                   firstRow={timelineIndex === 0}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}
+                  inlineDate={rowLayout?.inlineDate ?? false}
+                  timelineDay={rowLayout?.inlineDate ? timelineDay : undefined}
                   authorName={authorName}
                   avatar={identity ? avatarById.get(identity.botId) : undefined}
                   ownerOf={owned || undefined}
@@ -2138,7 +2163,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       ) : null}
     </BotGroupChatMain>
     {group.serverBacked && !direct && threadRootId ? (
-      <ChatThreadPanel key={`${group.id}:${threadRootId}`} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
+      <ChatThreadPanel key={`${group.id}:${threadRootId}`} timelineDay={timelineDay} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : group.serverBacked && !direct && threadListOpen ? (

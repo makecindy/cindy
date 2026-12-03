@@ -392,6 +392,22 @@ let catTarget = '';
 let nextNativeId: string | null = null;
 
 /** 假 Agent：会话 id 接回 resumeSessionId；按消息内容干活。 */
+/**
+ * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
+ * 否则启动期门禁按「没有工具」拒绝。
+ */
+async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+  for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+    });
+    await response.arrayBuffer();
+    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+  }
+}
+
 function fakeAgent(input: HostedStartInput): AgentSessionHandle {
   scenario.started.push(input);
   const events = queue();
@@ -1779,6 +1795,7 @@ describe('remote connection pool with a real host', () => {
       pluginEngines: {
         isOffered: (providerId) => providerId === 'acp-plugin:p:h',
         start: async (input) => {
+          await connectStartupTools(input.tunnel);
           const inner = fakeAgent({ ...input, kind: 'pi' });
           const caps = {
             ...baseCapabilities,
@@ -2347,7 +2364,10 @@ describe('remote connection pool with a real host', () => {
       host = createHost({
         pluginEngines: {
           isOffered: (providerId) => providerId === 'acp-plugin:p:h',
-          start: async (input) => ({ ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const }),
+          start: async (input) => {
+            await connectStartupTools(input.tunnel);
+            return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+          },
         },
       });
     }

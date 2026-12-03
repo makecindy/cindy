@@ -113,6 +113,7 @@ ensureSystemBinPathForMachineId();
 //
 // 这里同步 import 不走动态 import,确保 strip 在任何 module top-level 代码读
 // process.env 之前执行。
+import { stripInheritedCliProxyBridgeEnv } from '@cindy/anthropic-compat-proxy';
 import { stripSensitiveAnthropicEnv } from '@cindy/maker-core';
 import { stripAnthropicEnvPreservingImportDirectory } from './provider-import/local/sourceEnvironment.js';
 
@@ -126,6 +127,11 @@ import { installInvokeCapture } from './device-link/invoke-registry.js';
 const stripped = stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv);
 if (stripped.length > 0) {
   stderr.write(`[cindy] stripped user-level Anthropic env: ${stripped.join(', ')}\n`);
+}
+// 剥离旧 Cindy 经子进程/常驻终端泄漏进来的临时 cli-proxy-bridge 代理，防止旧端口关闭后新实例断网。
+const strippedProxyBridge = stripInheritedCliProxyBridgeEnv();
+if (strippedProxyBridge.length > 0) {
+  stderr.write(`[cindy] stripped inherited cli-proxy-bridge env: ${strippedProxyBridge.join(', ')}\n`);
 }
 
 installInvokeCapture();
