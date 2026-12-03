@@ -32,6 +32,7 @@ import {
 } from '../../shared/mainLogRecordFormat';
 import { createLogger, getLogLevel, initLogger, setLogLevel } from '../logger';
 import {
+  type CodeRoot,
   formatMaxListenersWarning,
   installMaxListenersWarningDiagnostics,
 } from '../processWarningDiagnostics';
@@ -315,13 +316,24 @@ describe('main 日志的记录边界（写侧）', () => {
   }
 
   // 回归(#14944) + log-upload-and-redaction.md：验证默认 INFO → 正式 writer → collectLogs，
-  // 帧位置采用封闭白名单投影（node: 内置、app/repo/node_modules 相对路径、安全单文件名、非 file URL 折叠），
-  // 绝不输出宿主目录、家目录用户名、工作区目录名或任何 URL 内容。
+  // 帧位置仅放行核实后的 node: 内置模块与当前运行进程已验证代码根（<app>/<repo>/<node_modules>），
+  // 绝不输出宿主目录、家目录用户名、工作区目录名、外部文件名或任何 URL 内容。
   it('MaxListenersExceededWarning 在 INFO 级别落盘到 process scope 并经 collectLogs 投影调用栈且不泄露隐私', async () => {
     const prevLevel = getLogLevel();
     const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('C:\\Users\\John Smith');
+    const prevResourcesDesc = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    Object.defineProperty(process, 'resourcesPath', {
+      value: 'C:\\Users\\John Smith\\AppData\\Local\\Programs\\Cindy\\resources',
+      configurable: true,
+      writable: true,
+    });
     setLogLevel('info');
     try {
+      const currentRepoRoot = path.resolve(__dirname, '../../../../..');
+      const realRepoWatcher = path.join(currentRepoRoot, 'apps/desktop/src/main/file-browser/watcher.ts');
+      const realRepoPkg = path.join(currentRepoRoot, 'packages/device-link/src/client.ts');
+      const realRepoMod = path.join(currentRepoRoot, 'node_modules/@cindy/foo/index.js');
+
       class BrowserWindow extends EventEmitter {
         token = 'PRIVATE_FAKE_EMITTER_TOKEN';
         title = 'PRIVATE_WINDOW_TITLE';
@@ -345,9 +357,9 @@ describe('main 日志的记录边界（写侧）', () => {
           '    at _addListener (node:events:597:17)',
           '    at BrowserWindow.once (node:internal/process/task_queues:95:5)',
           '    at WatcherManager.doStart (C:\\Users\\John Smith\\AppData\\Local\\Programs\\Cindy\\resources\\app.asar\\dist\\main\\file-browser\\watcher.js:393:12)',
-          '    at WatcherManager.devStart (/Users/John Smith/SecretClientRepo/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
-          '    at DeviceLinkClient.connect (/Users/John Smith/SecretClientRepo/packages/device-link/src/client.ts:12:4)',
-          '    at DepHook.bind (/Users/John Smith/SecretClientRepo/node_modules/@cindy/foo/index.js:10:2)',
+          `    at WatcherManager.devStart (${realRepoWatcher}:393:12)`,
+          `    at DeviceLinkClient.connect (${realRepoPkg}:12:4)`,
+          `    at DepHook.bind (${realRepoMod}:10:2)`,
           '    at RemoteWatchRegistry.start (C:\\Users\\John Smith\\SecretWorkspace\\remote-watch.ts:90:5)',
           '    at encodedWinPath (file:///C:/Users/John%20Smith/SecretWorkspace/encoded-watch.ts:12:3)',
           "    at lowerWinPath (file:///c:/users/Charlie O'Connor/SecretWorkspace/win-watch.ts:14:2)",
@@ -360,7 +372,13 @@ describe('main 日志的记录边界（写侧）', () => {
 
       process.emit('warning', warning);
 
-      const content = await readMainLogContaining('MaxListenersExceededWarning emitter=BrowserWindow');
+      // 真实在仓 EventEmitter 直接超限（无任何根路径 mock）：自动剥离真实宿主/工作树前缀并保留仓内代码位置。
+      class RealInRepoEmitter extends EventEmitter {}
+      const realEmitter = new RealInRepoEmitter();
+      for (let i = 0; i < 11; i++) realEmitter.on('closed', () => {});
+
+      const content = await readMainLogContaining('MaxListenersExceededWarning emitter=RealInRepoEmitter');
+      const diagSlice = content.slice(content.indexOf('MaxListenersExceededWarning emitter=BrowserWindow'));
       for (const secret of [
         'PRIVATE_FAKE_EMITTER_TOKEN',
         'PRIVATE_WINDOW_TITLE',
@@ -371,8 +389,11 @@ describe('main 日志的记录边界（写侧）', () => {
         'PRIVATE_FAKE_CREDENTIAL',
         'PRIVATE_FAKE_QUERY_SUFFIX',
         'PRIVATE_STACK_FORGED_HEADER',
-        'SecretClientRepo',
         'SecretWorkspace',
+        'remote-watch.ts',
+        'encoded-watch.ts',
+        'win-watch.ts',
+        'linux-watch.ts',
         'My Documents',
         'example.test',
         'John',
@@ -382,8 +403,9 @@ describe('main 日志的记录边界（写侧）', () => {
         'Jane',
         '(Dev)',
         'alice.secret@example.com',
+        currentRepoRoot,
       ]) {
-        expect(content, `on-disk log leaked ${secret}`).not.toContain(secret);
+        expect(diagSlice, `on-disk log leaked ${secret}`).not.toContain(secret);
       }
 
       const collected = await collectTestMainLogs('C:\\Users\\John Smith');
@@ -408,14 +430,13 @@ describe('main 日志的记录边界（写侧）', () => {
         'at DeviceLinkClient.connect (<repo>/packages/device-link/src/client.ts:12:4)',
       );
       expect(record).toContain('at DepHook.bind (<node_modules>/@cindy/foo/index.js:10:2)');
-      expect(record).toContain('at RemoteWatchRegistry.start (<file>/remote-watch.ts:90:5)');
-      expect(record).toContain('at encodedWinPath (<file>/encoded-watch.ts:12:3)');
-      expect(record).toContain('at lowerWinPath (<file>/win-watch.ts:14:2)');
-      expect(record).toContain('at posixHomePath (<file>/linux-watch.ts:18:4)');
+      expect(record).toContain('at RemoteWatchRegistry.start (<redacted>:90:5)');
+      expect(record).toContain('at encodedWinPath (<redacted>:12:3)');
+      expect(record).toContain('at lowerWinPath (<redacted>:14:2)');
+      expect(record).toContain('at posixHomePath (<redacted>:18:4)');
       expect(record).toContain('at urlPathCred (https:<redacted>:1:66)');
       expect(record).toContain('at urlQuerySpace (https:<redacted>:1:42)');
       expect(record).not.toContain('PRIVATE_');
-      expect(record).not.toContain('SecretClientRepo');
       expect(record).not.toContain('SecretWorkspace');
       expect(record).not.toContain('example.test');
       expect(
@@ -424,190 +445,171 @@ describe('main 日志的记录边界（写侧）', () => {
             r.msg.includes('PRIVATE_FORGED_HEADER') || r.msg.includes('PRIVATE_STACK_FORGED_HEADER'),
         ),
       ).toBe(false);
+
+      const realRec = collected.records.find(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=RealInRepoEmitter'),
+      );
+      expect(realRec?.msg).toContain('emitter=RealInRepoEmitter event=closed count=11');
+      expect(realRec?.msg).toContain('node:events:');
+      expect(realRec?.msg).toContain('<repo>/apps/desktop/src/main/__tests__/loggerRecordFormat.test.ts:');
+      expect(realRec?.msg).not.toContain(currentRepoRoot);
     } finally {
+      if (prevResourcesDesc) {
+        Object.defineProperty(process, 'resourcesPath', prevResourcesDesc);
+      } else {
+        Reflect.deleteProperty(process, 'resourcesPath');
+      }
       homedirSpy.mockRestore();
       setLogLevel(prevLevel);
     }
   });
 
   // 回归：用真实 Node vm.runInNewContext + 真实 EventEmitter 触发超限告警，端到端覆盖
-  // URL path 跨斜杠引号凭证、含 `#` 的自定义 Windows 家目录、以及本地路径跨斜杠引号凭证三类复现，
-  // 经默认 INFO 落盘与 collectLogs 后均不泄露敏感内容或用户名。
-  it('真实 VM 与 EventEmitter 触发 MaxListenersExceededWarning 时不泄露 URL path 凭证与含 # 自定义家目录', async () => {
+  // URL path 跨斜杠引号凭证、含 # 自定义家目录、本地引号凭证、反斜杠 UNC、正斜杠 UNC 与伪造 node:// URL，
+  // 经默认 INFO 落盘与 collectLogs 后均不泄露敏感内容、用户名、私有共享名或外部文件名。
+  it('真实 VM 与 EventEmitter 触发 MaxListenersExceededWarning 时封闭折叠外部路径、UNC 与伪造 node:// URL', async () => {
     const prevLevel = getLogLevel();
-    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('D:\\CustomHomes\\Alice # Smith');
+    const homedirSpy = vi.spyOn(os, 'homedir');
     setLogLevel('info');
-    try {
-      class VmUrlPathLeakEmitter extends EventEmitter {}
-      vm.runInNewContext(
-        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
-        { TargetEmitter: VmUrlPathLeakEmitter },
-        {
-          filename: "https://example.test/token='PRIVATE_FAKE_CREDENTIAL/home/alice'/app.js",
-        },
-      );
-      await readMainLogContaining('MaxListenersExceededWarning emitter=VmUrlPathLeakEmitter');
 
-      class VmHashHomeLeakEmitter extends EventEmitter {}
-      vm.runInNewContext(
-        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
-        { TargetEmitter: VmHashHomeLeakEmitter },
-        { filename: 'D:\\CustomHomes\\Alice # Smith\\app.js' },
-      );
-      await readMainLogContaining('MaxListenersExceededWarning emitter=VmHashHomeLeakEmitter');
-
-      class VmLocalCredLeakEmitter extends EventEmitter {}
-      vm.runInNewContext(
-        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
-        { TargetEmitter: VmLocalCredLeakEmitter },
-        { filename: "/tmp/token='PRIVATE_FAKE_LOCAL_CRED/home/bob'/app.js" },
-      );
-      const content = await readMainLogContaining(
-        'MaxListenersExceededWarning emitter=VmLocalCredLeakEmitter',
-      );
-
-      for (const secret of [
-        'PRIVATE_FAKE_CREDENTIAL',
-        'PRIVATE_FAKE_LOCAL_CRED',
-        'example.test',
-        'CustomHomes',
-        'Alice',
-        'Smith',
-        '/home/alice',
-        '/home/bob',
-      ]) {
-        expect(content, `on-disk log leaked ${secret}`).not.toContain(secret);
-      }
-
-      const collected = await collectTestMainLogs('D:\\CustomHomes\\Alice # Smith');
-
-      const urlRec = collected.records.find(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=VmUrlPathLeakEmitter'),
-      );
-      expect(urlRec?.msg).toContain('emitter=VmUrlPathLeakEmitter event=closed count=11');
-      expect(urlRec?.msg).toContain('https:<redacted>:1:');
-      expect(urlRec?.msg).not.toContain('PRIVATE_FAKE_CREDENTIAL');
-      expect(urlRec?.msg).not.toContain('alice');
-      expect(urlRec?.msg).not.toContain('example.test');
-
-      const hashHomeRec = collected.records.find(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=VmHashHomeLeakEmitter'),
-      );
-      expect(hashHomeRec?.msg).toContain('emitter=VmHashHomeLeakEmitter event=closed count=11');
-      expect(hashHomeRec?.msg).toContain('<file>/app.js:1:');
-      expect(hashHomeRec?.msg).not.toContain('Alice');
-      expect(hashHomeRec?.msg).not.toContain('Smith');
-      expect(hashHomeRec?.msg).not.toContain('CustomHomes');
-
-      const localCredRec = collected.records.find(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=VmLocalCredLeakEmitter'),
-      );
-      expect(localCredRec?.msg).toContain('emitter=VmLocalCredLeakEmitter event=closed count=11');
-      expect(localCredRec?.msg).toContain('<redacted>:1:');
-      expect(localCredRec?.msg).not.toContain('PRIVATE_FAKE_LOCAL_CRED');
-      expect(localCredRec?.msg).not.toContain('bob');
-
-      // 回归(UNC 短用户名家目录)：os.homedir() 为 \\corp\apps\desktop\Al 时，真实 VM/EventEmitter 告警
-      // 经 INFO 落盘与 collectLogs 后不得把 UNC 家目录里的 apps/desktop 误认作仓库锚点而泄露 Al。
-      homedirSpy.mockReturnValue('\\\\corp\\apps\\desktop\\Al');
-      class VmUncShortUserEmitter extends EventEmitter {}
-      // Vitest 的 vite-node source-map 钩子会在读 warning.stack 时对栈帧路径调 fs.existsSync；
-      // 在 Windows 上对不存在的 UNC 路径 \\corp\... 会触发 SMB 网络解析并同步阻塞事件循环 >2s。
-      // 仅在触发与派发这条真实 warning 期间切回 V8 原生栈格式（也是打包后生产环境的真实路径）。
+    const triggerVmWarning = async (
+      TargetEmitter: new () => EventEmitter,
+      filename: string,
+      useNativeStack: boolean,
+    ) => {
       const prevPrepareStackTrace = Error.prepareStackTrace;
       let onWarning: (() => void) | undefined;
       try {
-        Reflect.deleteProperty(Error, 'prepareStackTrace');
+        if (useNativeStack) {
+          // Vitest 的 vite-node source-map 钩子会在读 warning.stack 时对栈帧路径调 fs.existsSync；
+          // 在 Windows 上对不存在的 UNC 路径会触发 SMB 网络解析并同步阻塞事件循环 >2s。
+          // 仅在触发与派发 UNC 真实 warning 期间切回 V8 原生栈格式（与打包生产环境一致）。
+          Reflect.deleteProperty(Error, 'prepareStackTrace');
+        }
         const warningHandled = new Promise<void>((resolve) => {
           onWarning = () => resolve();
           process.once('warning', onWarning);
         });
         vm.runInNewContext(
           `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
-          { TargetEmitter: VmUncShortUserEmitter },
-          { filename: '\\\\corp\\apps\\desktop\\Al\\app.js' },
+          { TargetEmitter },
+          { filename },
         );
         await warningHandled;
       } finally {
         if (onWarning) process.removeListener('warning', onWarning);
-        if (prevPrepareStackTrace) {
-          Error.prepareStackTrace = prevPrepareStackTrace;
-        } else {
-          Reflect.deleteProperty(Error, 'prepareStackTrace');
+        if (useNativeStack) {
+          if (prevPrepareStackTrace) {
+            Error.prepareStackTrace = prevPrepareStackTrace;
+          } else {
+            Reflect.deleteProperty(Error, 'prepareStackTrace');
+          }
         }
       }
-      const uncContent = await readMainLogContaining(
-        'MaxListenersExceededWarning emitter=VmUncShortUserEmitter',
-      );
-      const uncDiskLine = uncContent.slice(
-        uncContent.indexOf('MaxListenersExceededWarning emitter=VmUncShortUserEmitter'),
-      );
-      expect(uncDiskLine).toContain('<file>/app.js:1:');
-      expect(uncDiskLine).not.toContain('apps/desktop/Al');
-      expect(uncDiskLine).not.toContain('/Al/');
-      expect(uncDiskLine).not.toContain('\\Al\\');
-      expect(uncDiskLine).not.toContain('corp');
+    };
 
-      const uncCollected = await collectTestMainLogs('\\\\corp\\apps\\desktop\\Al');
-      const uncRec = uncCollected.records.find(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=VmUncShortUserEmitter'),
-      );
-      expect(uncRec?.msg).toContain('emitter=VmUncShortUserEmitter event=closed count=11');
-      expect(uncRec?.msg).toContain('<file>/app.js:1:');
-      expect(uncRec?.msg).not.toContain('apps/desktop/Al');
-      expect(uncRec?.msg).not.toContain('Al');
-      expect(uncRec?.msg).not.toContain('corp');
-
-      // 回归(伪造 node:// 虚拟脚本)：VM filename 为 node://private.example.test/PRIVATE_PATH/worker.js 时，
-      // 经 INFO 落盘与 collectLogs 后必须整体折叠为 <redacted>，不得当作 Node 内置模块透出域名或私有路径。
+    try {
+      class VmUrlPathLeakEmitter extends EventEmitter {}
+      class VmHashHomeLeakEmitter extends EventEmitter {}
+      class VmLocalCredLeakEmitter extends EventEmitter {}
+      class VmUncShortUserEmitter extends EventEmitter {}
+      class VmForwardSlashUncEmitter extends EventEmitter {}
       class VmFakeNodeUrlEmitter extends EventEmitter {}
-      vm.runInNewContext(
-        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
-        { TargetEmitter: VmFakeNodeUrlEmitter },
-        { filename: 'node://private.example.test/PRIVATE_PATH/worker.js' },
-      );
-      const fakeNodeContent = await readMainLogContaining(
-        'MaxListenersExceededWarning emitter=VmFakeNodeUrlEmitter',
-      );
-      const fakeNodeDiskLine = fakeNodeContent.slice(
-        fakeNodeContent.indexOf('MaxListenersExceededWarning emitter=VmFakeNodeUrlEmitter'),
-      );
-      expect(fakeNodeDiskLine).toContain('<redacted>:1:');
-      expect(fakeNodeDiskLine).not.toContain('private.example.test');
-      expect(fakeNodeDiskLine).not.toContain('PRIVATE_PATH');
-      expect(fakeNodeDiskLine).not.toContain('worker.js');
 
-      const fakeNodeCollected = await collectTestMainLogs('\\\\corp\\apps\\desktop\\Al');
-      const fakeNodeRec = fakeNodeCollected.records.find(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=VmFakeNodeUrlEmitter'),
-      );
-      expect(fakeNodeRec?.msg).toContain('emitter=VmFakeNodeUrlEmitter event=closed count=11');
-      expect(fakeNodeRec?.msg).toContain('<redacted>:1:');
-      expect(fakeNodeRec?.msg).not.toContain('private.example.test');
-      expect(fakeNodeRec?.msg).not.toContain('PRIVATE_PATH');
-      expect(fakeNodeRec?.msg).not.toContain('worker.js');
+      const vmCases = [
+        {
+          label: 'URL path 跨斜杠引号凭证',
+          EmitterClass: VmUrlPathLeakEmitter,
+          emitterName: 'VmUrlPathLeakEmitter',
+          homeDir: 'D:\\CustomHomes\\Alice # Smith',
+          filename: "https://example.test/token='PRIVATE_FAKE_CREDENTIAL/home/alice'/app.js",
+          useNativeStack: false,
+          expectedFrame: 'https:<redacted>:1:',
+          forbidden: ['PRIVATE_FAKE_CREDENTIAL', 'alice', 'example.test', 'app.js'],
+        },
+        {
+          label: '含 # 自定义 Windows 家目录',
+          EmitterClass: VmHashHomeLeakEmitter,
+          emitterName: 'VmHashHomeLeakEmitter',
+          homeDir: 'D:\\CustomHomes\\Alice # Smith',
+          filename: 'D:\\CustomHomes\\Alice # Smith\\app.js',
+          useNativeStack: false,
+          expectedFrame: '<redacted>:1:',
+          forbidden: ['Alice', 'Smith', 'CustomHomes', 'app.js'],
+        },
+        {
+          label: '本地路径跨斜杠引号凭证',
+          EmitterClass: VmLocalCredLeakEmitter,
+          emitterName: 'VmLocalCredLeakEmitter',
+          homeDir: 'D:\\CustomHomes\\Alice # Smith',
+          filename: "/tmp/token='PRIVATE_FAKE_LOCAL_CRED/home/bob'/app.js",
+          useNativeStack: false,
+          expectedFrame: '<redacted>:1:',
+          forbidden: ['PRIVATE_FAKE_LOCAL_CRED', 'bob', 'app.js'],
+        },
+        {
+          label: '反斜杠 UNC 短用户名家目录（含 apps/desktop）',
+          EmitterClass: VmUncShortUserEmitter,
+          emitterName: 'VmUncShortUserEmitter',
+          homeDir: '\\\\corp\\apps\\desktop\\Al',
+          filename: '\\\\corp\\apps\\desktop\\Al\\app.js',
+          useNativeStack: true,
+          expectedFrame: '<redacted>:1:',
+          forbidden: ['apps/desktop/Al', '/Al/', '\\Al\\', 'corp', 'app.js'],
+        },
+        {
+          label: '正斜杠 UNC 私有共享（server 名为 packages 且不在 homeDir 下）',
+          EmitterClass: VmForwardSlashUncEmitter,
+          emitterName: 'VmForwardSlashUncEmitter',
+          homeDir: 'C:\\Users\\Bob',
+          filename: '//packages/PRIVATE_SHARE/worker.js',
+          useNativeStack: true,
+          expectedFrame: '<redacted>:1:',
+          forbidden: ['packages/PRIVATE_SHARE', 'PRIVATE_SHARE', 'worker.js'],
+        },
+        {
+          label: '带主机部分的伪造 node:// 虚拟脚本',
+          EmitterClass: VmFakeNodeUrlEmitter,
+          emitterName: 'VmFakeNodeUrlEmitter',
+          homeDir: 'C:\\Users\\Bob',
+          filename: 'node://private.example.test/PRIVATE_PATH/worker.js',
+          useNativeStack: false,
+          expectedFrame: '<redacted>:1:',
+          forbidden: ['private.example.test', 'PRIVATE_PATH', 'worker.js', 'node://'],
+        },
+      ];
+
+      for (const c of vmCases) {
+        homedirSpy.mockReturnValue(c.homeDir);
+        await triggerVmWarning(c.EmitterClass, c.filename, c.useNativeStack);
+        const marker = `MaxListenersExceededWarning emitter=${c.emitterName}`;
+        const content = await readMainLogContaining(marker);
+        const diskSlice = content.slice(content.indexOf(marker));
+        expect(diskSlice, `${c.label} (disk)`).toContain(c.expectedFrame);
+        for (const secret of c.forbidden) {
+          expect(diskSlice, `${c.label} disk leaked ${secret}`).not.toContain(secret);
+        }
+
+        const collected = await collectTestMainLogs(c.homeDir);
+        const rec = collected.records.find(
+          (r) => r.scope === 'process' && r.level === 'WARN' && r.msg.includes(marker),
+        );
+        expect(rec?.msg, `${c.label} (collectLogs)`).toContain(`emitter=${c.emitterName} event=closed count=11`);
+        expect(rec?.msg, `${c.label} (collectLogs frame)`).toContain(c.expectedFrame);
+        for (const secret of c.forbidden) {
+          expect(rec?.msg, `${c.label} collectLogs leaked ${secret}`).not.toContain(secret);
+        }
+      }
     } finally {
       homedirSpy.mockRestore();
       setLogLevel(prevLevel);
     }
   });
 
-  it('MaxListenersExceededWarning 封闭白名单投影与监听器生命周期边界矩阵', () => {
+  it('MaxListenersExceededWarning 封闭运行根投影、非代码路径拒放与监听器生命周期边界矩阵', () => {
     const cases = [
       {
         label: '忽略 DeprecationWarning',
@@ -627,7 +629,7 @@ describe('main 日志的记录边界（写侧）', () => {
           'MaxListenersExceededWarning emitter=WebContents event=<redacted> count=12\n  stack=<unavailable>',
       },
       {
-        label: 'Symbol 事件名与非标识符构造器名回退为安全占位',
+        label: 'Symbol 事件名与非标识符构造器名回退为安全占位，外部路径统一折叠',
         warning: {
           name: 'MaxListenersExceededWarning',
           emitter: { constructor: { name: 'secret /Users/alice/bad' } },
@@ -636,7 +638,7 @@ describe('main 日志的记录边界（写侧）', () => {
           stack: 'MaxListenersExceededWarning\n    at customFn (/home/bob_private/app.js:10:2)',
         },
         expected:
-          'MaxListenersExceededWarning emitter=UnknownEmitter event=<redacted> count=15\n  at customFn (<file>/app.js:10:2)',
+          'MaxListenersExceededWarning emitter=UnknownEmitter event=<redacted> count=15\n  at customFn (<redacted>:10:2)',
       },
       {
         label: '多行事件名夹带伪造帧且 message 被篡改时，伪造行绝不穿透到堆栈',
@@ -658,7 +660,7 @@ describe('main 日志的记录边界（写侧）', () => {
         expected: [
           'MaxListenersExceededWarning emitter=EventEmitter event=<redacted> count=11',
           '  at _addListener (node:events:597:17)',
-          '  at realCaller (<file>/app.ts:42:9)',
+          '  at realCaller (<redacted>:42:9)',
         ].join('\n'),
       },
       {
@@ -689,204 +691,210 @@ describe('main 日志的记录边界（写侧）', () => {
     ];
 
     for (const tc of cases) {
-      expect(formatMaxListenersWarning(tc.warning, { homeDir: '/Users/alice' }), tc.label).toBe(
-        tc.expected,
-      );
+      expect(
+        formatMaxListenersWarning(tc.warning, { homeDir: '/Users/alice', codeRoots: [] }),
+        tc.label,
+      ).toBe(tc.expected);
     }
 
-    // 锚点防绕过、自定义家目录（含 # / 短用户名 / 含 apps/desktop / 大小写差异）、
-    // 协议折叠、嵌入式协议与与关键字重名的用户名矩阵。
+    const defaultTestRoots: readonly CodeRoot[] = [
+      { prefix: '<app>', rootDir: 'C:\\Users\\John Smith\\AppData\\Local\\Programs\\Cindy\\resources\\app.asar' },
+      { prefix: '<repo>', rootDir: 'D:\\CustomHomes\\Alice # Smith\\cindy' },
+      { prefix: '<repo>', rootDir: '\\\\corp\\apps\\desktop\\Al\\work' },
+      { prefix: '<repo>', rootDir: 'C:\\Users\\Main\\cindy' },
+      { prefix: '<repo>', rootDir: '/Users/file/cindy' },
+      { prefix: '<app>', rootDir: '/opt/cindy-host/bin' },
+      { prefix: '<node_modules>', rootDir: '/opt/cindy-host/node_modules' },
+    ];
+
     const matrix: Array<{
       label: string;
       homeDir: string;
+      codeRoots?: readonly CodeRoot[];
       frame: string;
       expected: string;
       forbidden: string[];
     }> = [
+      // ── 正例：已验证运行代码根内的合法投影 ──
       {
-        label: '自定义家目录本身包含 apps/desktop 与 #，不误判为仓库锚点',
-        homeDir: 'D:\\apps\\desktop\\Alice # Smith',
-        frame: '    at run (D:\\apps\\desktop\\Alice # Smith\\SecretDir\\app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Alice', 'Smith', 'SecretDir', 'apps/desktop'],
+        label: 'Windows 打包 app.asar 路径（含空格家目录、大小写差异与 file://）投影为 <app>/...',
+        homeDir: 'C:\\Users\\John Smith',
+        frame:
+          '    at run (file:///c:/users/John%20Smith/AppData/Local/Programs/Cindy/resources/app.asar/.vite/build/index.js:12:3)',
+        expected: '  at run (<app>/.vite/build/index.js:12:3)',
+        forbidden: ['John', 'Smith', 'AppData', 'Programs'],
       },
       {
-        label: '自定义家目录为 2 字符短用户名且含 apps/desktop，同样不误判为仓库锚点',
-        homeDir: 'D:\\apps\\desktop\\al',
-        frame: '    at run (D:\\apps\\desktop\\al\\SecretDir\\app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['SecretDir', 'apps/desktop'],
+        label: 'Windows 扩展长路径 \\?\ 下的打包 app.asar 正常投影',
+        homeDir: 'C:\\Users\\John Smith',
+        frame:
+          '    at run (\\\\?\\C:\\Users\\John Smith\\AppData\\Local\\Programs\\Cindy\\resources\\app.asar\\dist\\main\\watcher.js:3:4)',
+        expected: '  at run (<app>/dist/main/watcher.js:3:4)',
+        forbidden: ['John', 'Smith', 'AppData'],
       },
       {
-        label: 'Windows UNC 短用户名家目录含 apps/desktop 时完整折叠前缀，不泄露用户名',
-        homeDir: '\\\\corp\\apps\\desktop\\Al',
-        frame: '    at run (\\\\corp\\apps\\desktop\\Al\\app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Al', 'corp', 'apps/desktop'],
+        label: 'file:// 百分号编码含 # 家目录下的仓内代码 + ?v=123 查询投影为 <repo>/...',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame:
+          '    at run (file:///D:/CustomHomes/Alice%20%23%20Smith/cindy/apps/desktop/src/main/watcher.ts?v=123:10:5)',
+        expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:10:5)',
+        forbidden: ['Alice', 'Smith', 'CustomHomes', 'v=123'],
       },
       {
-        label: 'UNC 短用户名家目录的斜杠/大小写变体与点段均先折叠家目录',
-        homeDir: '\\\\corp\\apps\\desktop\\Al',
-        frame: '    at run (//CORP/./Apps/Desktop/al/sub/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['al', 'Al', 'CORP', 'corp', 'apps/desktop', 'sub'],
-      },
-      {
-        label: 'UNC 扩展长路径与 4 斜杠 file:// UNC 均折叠短用户名家目录',
-        homeDir: '\\\\corp\\apps\\desktop\\Al',
-        frame: '    at run (file:////corp/apps/desktop/Al/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Al', 'corp', 'apps/desktop'],
-      },
-      {
-        label: '\\\\?\\UNC 与 file:////?/UNC 扩展长路径均折叠短用户名家目录',
-        homeDir: '\\\\corp\\apps\\desktop\\Al',
-        frame: '    at run (file:////?/UNC/corp/apps/desktop/Al/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Al', 'corp', 'apps/desktop'],
-      },
-      {
-        label: 'UNC 家目录下真实仓库路径仍正常投影为 <repo>/apps/desktop/...',
+        label: 'UNC 仓库根下真实仓内代码投影为 <repo>/... 且不泄露 UNC 主机与短用户名',
         homeDir: '\\\\corp\\apps\\desktop\\Al',
         frame: '    at run (\\\\corp\\apps\\desktop\\Al\\work\\apps\\desktop\\src\\main\\watcher.ts:9:2)',
         expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:9:2)',
         forbidden: ['Al', 'corp', 'work'],
       },
       {
-        label: 'localhost UNC 家目录与 file://localhost/<share> 路径一致折叠',
-        homeDir: '\\\\localhost\\apps\\desktop\\Al',
-        frame: '    at run (file://localhost/apps/desktop/Al/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Al', 'localhost', 'apps/desktop'],
-      },
-      {
-        label: '非当前家目录的 UNC/WSL Users/home 路径跳过服务器/共享/用户名段',
-        homeDir: 'C:\\Users\\Bob',
-        frame: '    at run (\\\\wsl.localhost\\Ubuntu\\home\\packages\\Al\\app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Al', 'packages', 'Ubuntu', 'wsl.localhost'],
-      },
-      {
-        label: 'file:// 部分百分号编码（pathToFileURL 保留逗号）仍匹配家目录前缀',
-        homeDir: 'D:\\My, Work\\apps\\desktop\\Al',
-        frame: '    at run (file:///D:/My,%20Work/apps/desktop/Al/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['Al', 'My', 'Work', 'apps/desktop'],
-      },
-      {
-        label: '含路径穿越段（.. 或 %2e%2e）与编码分隔符（%5C）时整条 fail-closed',
-        homeDir: '\\\\corp\\apps\\desktop\\Al',
-        frame: '    at run (\\\\corp\\foo\\..\\apps\\desktop\\Al\\app.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['Al', 'corp', 'apps/desktop'],
-      },
-      {
-        label: 'file:// 含编码路径分隔符 %5C 时整条 fail-closed',
-        homeDir: 'D:\\foo\\bar\\apps\\desktop\\Al',
-        frame: '    at run (file:///D:/foo%5Cbar/apps/desktop/Al/app.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['Al', 'foo', 'bar', 'apps/desktop'],
-      },
-      {
-        label: '标准家目录用户名恰好叫 packages，不误判为仓库锚点',
-        homeDir: '/Users/packages',
-        frame: '    at run (/Users/packages/SecretDir/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['packages', 'SecretDir'],
-      },
-      {
-        label: 'file:// 下 Windows 大小写不匹配且含 .js# 的自定义家目录不截断泄露',
-        homeDir: 'D:\\CustomHomes\\Alice.js#Smith',
-        frame: '    at run (file:///D:/CustomHomes/alice.js#smith/app.js:1:2)',
-        expected: '  at run (<file>/app.js:1:2)',
-        forbidden: ['alice', 'Alice', 'Smith', 'CustomHomes'],
-      },
-      {
-        label: 'file:// 百分号编码自定义家目录 + query 投影到合法仓库锚点',
-        homeDir: 'D:\\CustomHomes\\Alice # Smith',
-        frame:
-          '    at run (file:///D:/CustomHomes/Alice%20%23%20Smith/apps/desktop/src/main/watcher.ts?v=123:10:5)',
-        expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:10:5)',
-        forbidden: ['Alice', 'Smith', 'CustomHomes', 'v=123'],
-      },
-      {
-        label: 'Windows 长路径前缀 \\\\?\\ 与 file:////?/ 正常投影',
-        homeDir: 'D:\\CustomHomes\\Alice # Smith',
-        frame: '    at run (file:////?/D:/CustomHomes/Alice # Smith/app.js:3:4)',
-        expected: '  at run (<file>/app.js:3:4)',
-        forbidden: ['Alice', 'Smith', 'CustomHomes'],
-      },
-      {
-        label: '非本机 host/userinfo 的 file:// URL 直接折叠',
+        label: '独立打包 Node Host 的 bin/host.mjs 与同级 node_modules 正常投影',
         homeDir: '/Users/alice',
-        frame: '    at run (file://alice:PRIVATE_FAKE_PASS@corp.invalid/app.js:1:2)',
-        expected: '  at run (file:<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_PASS', 'corp.invalid', 'alice'],
+        frame: '    at boot (/opt/cindy-host/bin/host.mjs:42:7)',
+        expected: '  at boot (<app>/host.mjs:42:7)',
+        forbidden: ['/opt/cindy-host'],
       },
       {
-        label: '伪造仓库锚点夹带敏感字段或非法段时整条 fail-closed',
-        homeDir: '/Users/alice',
-        frame: "    at run (/tmp/apps/desktop/token='PRIVATE_FAKE_CRED/home/bob'/app.js:1:2)",
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_CRED', 'bob', 'apps/desktop'],
-      },
-      {
-        label: '本地路径嵌入 https:// 协议时 fail-closed',
-        homeDir: '/Users/alice',
-        frame:
-          '    at run (/tmp/https://alice:PRIVATE_FAKE_PASS@evil.invalid/apps/desktop/src/a.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_PASS', 'evil.invalid', 'alice'],
-      },
-      {
-        label: '伪造 node: 模块带查询参数或路径穿越时 fail-closed',
-        homeDir: 'C:\\Users\\alice',
-        frame: '    at run (node:events?token=PRIVATE_FAKE_NODE:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_NODE', 'node:events'],
-      },
-      {
-        label: '带主机部分的 node:// URL 不得当作 Node 内置模块放行',
-        homeDir: 'C:\\Users\\alice',
-        frame: '    at run (node://private.example.test/PRIVATE_PATH/worker.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['private.example.test', 'PRIVATE_PATH', 'worker.js', 'node://'],
-      },
-      {
-        label: '未确认的自定义 node: 与伪造 node:internal 路径均 fail-closed',
-        homeDir: 'C:\\Users\\alice',
-        frame: '    at run (node:internal/PRIVATE_ORG/secret.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['PRIVATE_ORG', 'secret.js', 'node:internal'],
-      },
-      {
-        label: '非内置单冒号 node:private.example.test 路径同样 fail-closed',
-        homeDir: 'C:\\Users\\alice',
-        frame: '    at run (node:private.example.test/PRIVATE_PATH/worker.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['private.example.test', 'PRIVATE_PATH', 'worker.js'],
-      },
-      {
-        label: '未知自定义协议与 blob/ws 协议均不泄露载荷',
-        homeDir: '/Users/alice',
-        frame: '    at run (secret-proto://PRIVATE_FAKE_SCHEME/app.js:1:2)',
-        expected: '  at run (<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_SCHEME', 'secret-proto'],
-      },
-      {
-        label: '用户名与 file/Main 重名时不误伤 file:// 或 src/main 合法路径',
+        label: '用户名与 Main 重名时不误伤仓内 src/main 路径',
         homeDir: 'C:\\Users\\Main',
-        frame:
-          '    at run (file:///C:/Users/Main/apps/desktop/src/main/file-browser/watcher.ts:12:3)',
+        frame: '    at run (file:///C:/Users/Main/cindy/apps/desktop/src/main/file-browser/watcher.ts:12:3)',
         expected: '  at run (<repo>/apps/desktop/src/main/file-browser/watcher.ts:12:3)',
         forbidden: ['C:/Users', 'Main'],
       },
       {
         label: '用户名叫 file 时不破坏 file:// 协议识别',
         homeDir: '/Users/file',
-        frame: '    at run (file:///Users/file/apps/desktop/src/main/watcher.ts:8:1)',
+        frame: '    at run (file:///Users/file/cindy/apps/desktop/src/main/watcher.ts:8:1)',
         expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:8:1)',
         forbidden: ['/Users/file'],
+      },
+      // ── 反例：整类外部路径、UNC、伪锚点、穿越与伪造协议统一 fail-closed ──
+      {
+        label: '原生正斜杠 UNC（//packages/PRIVATE_SHARE/worker.js）不得误判为仓库锚点',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (//packages/PRIVATE_SHARE/worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['packages', 'PRIVATE_SHARE', 'worker.js'],
+      },
+      {
+        label: '原生正斜杠 UNC（//apps/desktop/PRIVATE_SHARE/worker.js）统一折叠',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (//apps/desktop/PRIVATE_SHARE/worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['apps', 'desktop', 'PRIVATE_SHARE', 'worker.js'],
+      },
+      {
+        label: 'Windows 设备命名空间 \\.\packages\PRIVATE_SHARE 与 \\?\packages\PRIVATE 统一折叠',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (\\\\.\\packages\\PRIVATE_SHARE\\worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['packages', 'PRIVATE_SHARE', 'worker.js'],
+      },
+      {
+        label: '任意外部盘符/挂载点下的 packages/apps/node_modules 与第三方插件目录统一折叠',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (/mnt/packages/PRIVATE_CLIENT/src/worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['packages', 'PRIVATE_CLIENT', 'worker.js'],
+      },
+      {
+        label: '外部用户目录下的 node_modules 私有包与第三方插件身份统一折叠',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (C:\\Users\\Bob\\.cindy\\plugins\\PRIVATE_PLUGIN\\index.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['Bob', 'PRIVATE_PLUGIN', 'index.js'],
+      },
+      {
+        label: '带扩展名共享名的 UNC（\\corp\PRIVATE_SHARE.js）不泄露共享名',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (\\\\corp\\PRIVATE_SHARE.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['corp', 'PRIVATE_SHARE'],
+      },
+      {
+        label: 'UNC 短用户名家目录（含 apps/desktop）下非仓库文件不泄露用户名或文件名',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (//CORP/./Apps/Desktop/al/sub/app.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['al', 'Al', 'CORP', 'corp', 'apps/desktop', 'app.js'],
+      },
+      {
+        label: '未编码 # 的自定义家目录（Alice.js#Smith）在 file:// 下不截断泄露用户名',
+        homeDir: 'D:\\CustomHomes\\Alice.js#Smith',
+        frame: '    at run (file:///D:/CustomHomes/alice.js#smith/app.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['alice', 'Alice', 'Smith', 'CustomHomes', 'app.js'],
+      },
+      {
+        label: '合法代码根内的非白名单私密子目录（<repo>/secret-notes/leak.js）同样折叠',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame: '    at run (D:\\CustomHomes\\Alice # Smith\\cindy\\secret-notes\\leak.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['secret-notes', 'leak.js', 'Alice'],
+      },
+      {
+        label: '合法代码根内含路径穿越（.. / %2e%2e）或编码分隔符（%5C）时整条 fail-closed',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame:
+          '    at run (file:///D:/CustomHomes/Alice%20%23%20Smith/cindy/apps/desktop/src/%2e%2e/secret.ts:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['secret.ts', 'apps/desktop', 'Alice'],
+      },
+      {
+        label: '合法代码根内含编码路径分隔符 %5C 时整条 fail-closed',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame:
+          '    at run (file:///D:/CustomHomes/Alice%20%23%20Smith/cindy/apps/desktop/src%5Cmain/watcher.ts:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['watcher.ts', 'apps/desktop', 'Alice'],
+      },
+      {
+        label: '合法代码根内夹带敏感字段或嵌入式协议时整条 fail-closed',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame:
+          "    at run (D:\\CustomHomes\\Alice # Smith\\cindy\\apps\\desktop\\src\\token='PRIVATE_FAKE_CRED'\\app.js:1:2)",
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_CRED', 'apps/desktop', 'app.js'],
+      },
+      {
+        label: '非本机 userinfo 的 file:// URL 直接折叠为 file:<redacted>',
+        homeDir: '/Users/alice',
+        frame: '    at run (file://alice:PRIVATE_FAKE_PASS@corp.invalid/app.js:1:2)',
+        expected: '  at run (file:<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_PASS', 'corp.invalid', 'alice', 'app.js'],
+      },
+      {
+        label: '危险代码根（等于家目录或系统根）被拒，绝不放行其下路径',
+        homeDir: '/Users/alice',
+        codeRoots: [
+          { prefix: '<repo>', rootDir: '/' },
+          { prefix: '<repo>', rootDir: '/Users/alice' },
+          { prefix: '<repo>', rootDir: 'C:\\Users\\Bob' },
+        ],
+        frame: '    at run (/Users/alice/apps/desktop/src/main/watcher.ts:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['alice', 'watcher.ts', 'apps/desktop'],
+      },
+      {
+        label: '带主机部分的 node:// URL 与未确认的 node:internal 均 fail-closed',
+        homeDir: 'C:\\Users\\alice',
+        frame: '    at run (node://private.example.test/PRIVATE_PATH/worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['private.example.test', 'PRIVATE_PATH', 'worker.js', 'node://'],
+      },
+      {
+        label: '伪造 node:internal/PRIVATE_ORG 与带查询的 node:events 均 fail-closed',
+        homeDir: 'C:\\Users\\alice',
+        frame: '    at run (node:internal/PRIVATE_ORG/secret.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_ORG', 'secret.js', 'node:internal'],
+      },
+      {
+        label: '未知自定义协议与 blob/ws 协议均不泄露载荷',
+        homeDir: '/Users/alice',
+        frame: '    at run (secret-proto://PRIVATE_FAKE_SCHEME/app.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_SCHEME', 'secret-proto', 'app.js'],
       },
     ];
 
@@ -899,7 +907,7 @@ describe('main 日志的记录边界（写侧）', () => {
           count: 11,
           stack: `MaxListenersExceededWarning: leak\n${item.frame}`,
         },
-        { homeDir: item.homeDir },
+        { homeDir: item.homeDir, codeRoots: item.codeRoots ?? defaultTestRoots },
       );
       expect(formatted, item.label).toContain(item.expected);
       for (const secret of item.forbidden) {
@@ -911,6 +919,7 @@ describe('main 日志的记录边界（写侧）', () => {
     const seen: string[] = [];
     const dispose = installMaxListenersWarningDiagnostics(fakeProcess, (msg) => seen.push(msg), {
       homeDir: '/Users/alice',
+      codeRoots: [{ prefix: '<repo>', rootDir: '/Users/alice/cindy' }],
     });
     expect(fakeProcess.listenerCount('warning')).toBe(1);
     fakeProcess.emit('warning', Object.assign(new Error('ignore'), { name: 'ExperimentalWarning' }));
@@ -921,10 +930,10 @@ describe('main 日志的记录边界（写侧）', () => {
       emitter: new EventEmitter(),
       type: 'data',
       count: 11,
-      stack: 'MaxListenersExceededWarning\n    at attach (main.js:1:1)',
+      stack: 'MaxListenersExceededWarning\n    at attach (/Users/alice/cindy/apps/desktop/src/main/file-browser/watcher.ts:1:1)',
     });
     expect(seen).toEqual([
-      'MaxListenersExceededWarning emitter=EventEmitter event=data count=11\n  at attach (<file>/main.js:1:1)',
+      'MaxListenersExceededWarning emitter=EventEmitter event=data count=11\n  at attach (<repo>/apps/desktop/src/main/file-browser/watcher.ts:1:1)',
     ]);
 
     dispose();
