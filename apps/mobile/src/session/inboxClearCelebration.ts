@@ -1,25 +1,40 @@
 /**
- * Mobile inbox clear celebration tracker (aligned with desktop TaskInbox / task-inbox.md):
- * only celebrates when explicit Done / archive / Snooze actions settle successfully and
- * every task that left Pending in this clearing cycle came from those actions.
+ * Mobile inbox clear celebration adapter over the shared state machine
+ * (@cindy/maker-shared/inbox-clear-celebration).
  */
-export const INBOX_DISPOSITION_TTL_MS = 30_000;
+import {
+  INBOX_DISPOSITION_TTL_MS,
+  INBOX_PENDING_DISPOSITION_TTL_MS,
+  createInboxClearTracker,
+  type InboxClearOrigin,
+  type InboxClearResult,
+  type InboxDisposition,
+} from '@cindy/maker-shared/inbox-clear-celebration';
 
-export interface InboxClearOrigin {
-  x: number;
-  y: number;
-}
-
-export type InboxDisposition = {
-  at: number;
-  status: 'pending' | 'success';
-  origin: InboxClearOrigin | null;
-  skipCelebrationHaptic?: true;
+export {
+  INBOX_DISPOSITION_TTL_MS,
+  type InboxClearOrigin,
+  type InboxClearResult,
+  type InboxDisposition,
 };
 
-const dispositions = new Map<string, InboxDisposition>();
+const tracker = createInboxClearTracker();
 let nextTouchOrigin: InboxClearOrigin | null = null;
-const listeners = new Set<() => void>();
+
+export interface MobileInboxCelebrationContext {
+  accountGeneration: number;
+  eligible: boolean;
+  /** True while a visible HomeSurface is observing clears on screen (Home or persistent split pane). */
+  homeObserving: boolean;
+  readLivePendingKeys: () => readonly string[];
+}
+
+const inboxSurfaceContexts = new Map<symbol, MobileInboxCelebrationContext>();
+const outboxReplyDispositions = new Map<
+  string,
+  { rowKey: string; attempt: InboxDisposition }
+>();
+const sessionReplyStartListeners = new Set<(rowKey: string, attempt: InboxDisposition) => void>();
 
 export function inboxCelebrationRowKey(session: {
   id: string;
@@ -33,19 +48,155 @@ export function recordInboxOrigin(origin: InboxClearOrigin | null): void {
   nextTouchOrigin = origin;
 }
 
+export function publishMobileInboxCelebrationContext(
+  token: symbol,
+  context: MobileInboxCelebrationContext,
+): void {
+  // Re-insert so the most recently updated surface stays last.
+  inboxSurfaceContexts.delete(token);
+  inboxSurfaceContexts.set(token, context);
+}
+
+export function clearMobileInboxCelebrationContext(token: symbol): void {
+  inboxSurfaceContexts.delete(token);
+}
+
+/**
+ * Returns the active inbox surface context for the current account.
+ * Prefers any visibly observing HomeSurface (Home / persistent iPad split view)
+ * so session screens never double-fire alongside a visible sidebar.
+ */
+export function getMobileInboxCelebrationContext(
+  accountGeneration: number,
+): MobileInboxCelebrationContext | null {
+  let fallbackEligible: MobileInboxCelebrationContext | null = null;
+  for (const context of inboxSurfaceContexts.values()) {
+    if (context.accountGeneration !== accountGeneration) continue;
+    if (context.homeObserving) return context;
+    if (context.eligible) fallbackEligible = context;
+  }
+  return fallbackEligible;
+}
+
+export function subscribeMobileSessionReplyStarts(
+  listener: (rowKey: string, attempt: InboxDisposition) => void,
+): () => void {
+  sessionReplyStartListeners.add(listener);
+  return () => {
+    sessionReplyStartListeners.delete(listener);
+  };
+}
+
+export function notifyMobileSessionReplyStarted(
+  rowKey: string,
+  attempt: InboxDisposition,
+): void {
+  for (const listener of sessionReplyStartListeners) listener(rowKey, attempt);
+}
+
+export function watchMobileInboxReplyClear(
+  rowKey: string,
+  attempt: InboxDisposition,
+  readPendingKeys: () => readonly string[] | null,
+  subscribePendingKeys: (listener: () => void) => () => void,
+  onClear: (origin: InboxClearOrigin | null) => void,
+  onStop: () => void,
+): (() => void) | null {
+  const initialKeys = readPendingKeys();
+  if (!initialKeys?.includes(rowKey)) return null;
+  let previousKeys = initialKeys;
+  const departures = new Map<string, InboxDisposition | null>();
+  let deadline: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    unsubscribePendingKeys();
+    unsubscribeDispositions();
+    onStop();
+  };
+  const updateDeadline = (now: number) => {
+    const nextDeadline = tracker.deadline(rowKey, attempt);
+    if (nextDeadline === null || now > nextDeadline) return false;
+    if (deadline !== nextDeadline) {
+      deadline = nextDeadline;
+      clearTimeout(timer);
+      timer = setTimeout(stop, nextDeadline - now + 1);
+    }
+    return true;
+  };
+  const evaluate = () => {
+    if (stopped) return;
+    const now = Date.now();
+    if (!updateDeadline(now)) return stop();
+    const nextKeys = readPendingKeys();
+    if (!nextKeys) return stop();
+    const clear = tracker.observe(departures, previousKeys, nextKeys, now);
+    previousKeys = nextKeys;
+    if (clear?.status === 'success') {
+      stop();
+      onClear(clear.origin);
+    } else if (clear?.status === 'invalid' || (departures.size === 0 && !nextKeys.includes(rowKey))) {
+      stop();
+    }
+  };
+  if (!updateDeadline(Date.now())) return null;
+  const unsubscribePendingKeys = subscribePendingKeys(evaluate);
+  const unsubscribeDispositions = tracker.subscribe(evaluate);
+  return stop;
+}
+
+export function trackMobileOutboxReplyDisposition(
+  clientId: string,
+  rowKey: string,
+  attempt: InboxDisposition,
+  now = Date.now(),
+): void {
+  for (const [id, entry] of outboxReplyDispositions) {
+    if (now - entry.attempt.at > INBOX_PENDING_DISPOSITION_TTL_MS) {
+      outboxReplyDispositions.delete(id);
+    }
+  }
+  outboxReplyDispositions.set(clientId, { rowKey, attempt });
+}
+
+export function settleMobileOutboxReplyDisposition(
+  clientId: string,
+  succeeded: boolean,
+  now = Date.now(),
+): void {
+  const entry = outboxReplyDispositions.get(clientId);
+  if (!entry) return;
+  outboxReplyDispositions.delete(clientId);
+  settleInboxDisposition(
+    entry.rowKey,
+    entry.attempt,
+    succeeded,
+    undefined,
+    now,
+  );
+}
+
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
 export function markInboxDisposition(
   rowKey: string,
-  { origin, skipCelebrationHaptic }: { origin?: InboxClearOrigin | null; skipCelebrationHaptic?: true } = {},
+  origin?: InboxClearOrigin | null,
   now = Date.now(),
 ): InboxDisposition {
-  for (const [key, entry] of dispositions) {
-    if (now - entry.at > INBOX_DISPOSITION_TTL_MS) dispositions.delete(key);
-  }
   const resolvedOrigin = origin !== undefined ? origin : nextTouchOrigin;
   nextTouchOrigin = null;
-  const disposition: InboxDisposition = { at: now, status: 'pending', origin: resolvedOrigin, skipCelebrationHaptic };
-  dispositions.set(rowKey, disposition);
+  return tracker.mark(rowKey, resolvedOrigin, now);
+}
+
+export function markInboxSwipeDisposition(
+  rowKey: string,
+  origin?: InboxClearOrigin | null,
+  now = Date.now(),
+): InboxDisposition {
+  const disposition = markInboxDisposition(rowKey, origin, now);
+  disposition.skipCelebrationHaptic = true;
   return disposition;
 }
 
@@ -55,53 +206,29 @@ export function settleInboxDisposition(
   attempt: InboxDisposition,
   succeeded: boolean,
   origin?: InboxClearOrigin | null,
+  now = Date.now(),
 ): void {
-  const disposition = dispositions.get(rowKey);
-  if (disposition !== attempt) return;
-  if (succeeded) {
-    disposition.status = 'success';
-    if (origin !== undefined) disposition.origin = origin;
-  } else {
-    dispositions.delete(rowKey);
-  }
-  for (const listener of listeners) listener();
+  tracker.settle(rowKey, attempt, succeeded, {
+    ...(origin !== undefined ? { origin } : {}),
+    now,
+  });
 }
 
 export function subscribeInboxDispositions(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return tracker.subscribe(listener);
 }
 
 /** A row returning to Pending starts a new lifecycle and cannot reuse an old success. */
 export function forgetInboxDisposition(rowKey: string): void {
-  dispositions.delete(rowKey);
-}
-
-function currentDisposition(rowKey: string, now: number): InboxDisposition | null {
-  const entry = dispositions.get(rowKey);
-  return entry && now - entry.at <= INBOX_DISPOSITION_TTL_MS ? entry : null;
+  tracker.forget(rowKey);
 }
 
 /** Called while Pending is empty. Wait for in-flight writes; reject any unrelated departure. */
 export function takeInboxClear(
   departedKeys: readonly string[],
   now = Date.now(),
-): { status: 'waiting' | 'invalid' } | { status: 'success'; origin: InboxClearOrigin | null; skipCelebrationHaptic?: true } {
-  if (departedKeys.length === 0) return { status: 'invalid' };
-  const entries = departedKeys.map((key) => currentDisposition(key, now));
-  if (entries.some((entry) => !entry)) {
-    return { status: 'invalid' };
-  }
-  if (entries.some((entry) => entry?.status === 'pending')) {
-    return { status: 'waiting' };
-  }
-  const last = entries.reduce((latest, entry) => (entry!.at >= latest!.at ? entry : latest))!;
-  for (const key of departedKeys) dispositions.delete(key);
-  return last.skipCelebrationHaptic
-    ? { status: 'success', origin: last.origin, skipCelebrationHaptic: true }
-    : { status: 'success', origin: last.origin };
+): InboxClearResult {
+  return tracker.takeClear(departedKeys, now);
 }
 
 export function observeInboxClear(
@@ -109,36 +236,14 @@ export function observeInboxClear(
   previousKeys: readonly string[],
   pendingKeys: readonly string[],
   now = Date.now(),
-): ReturnType<typeof takeInboxClear> | null {
-  const pending = new Set(pendingKeys);
-  const previous = new Set(previousKeys);
-  for (const key of pending) {
-    if (!previous.has(key)) {
-      departures.delete(key);
-      forgetInboxDisposition(key);
-    }
-  }
-  for (const key of previous) {
-    if (!pending.has(key)) departures.set(key, currentDisposition(key, now));
-  }
-  for (const [key, attempt] of departures) {
-    if (!attempt || currentDisposition(key, now) !== attempt) {
-      departures.set(key, null);
-    } else if (pending.size > 0 && attempt.status === 'success') {
-      departures.delete(key);
-      forgetInboxDisposition(key);
-    }
-  }
-  if (pending.size > 0) return null;
-  const clear = [...departures.values()].includes(null)
-    ? { status: 'invalid' as const }
-    : takeInboxClear([...departures.keys()], now);
-  if (clear.status !== 'waiting') departures.clear();
-  return clear;
+): InboxClearResult | null {
+  return tracker.observe(departures, previousKeys, pendingKeys, now);
 }
 
 export function resetInboxClearCelebrationForTest(): void {
-  dispositions.clear();
+  tracker.reset();
   nextTouchOrigin = null;
-  listeners.clear();
+  inboxSurfaceContexts.clear();
+  outboxReplyDispositions.clear();
+  sessionReplyStartListeners.clear();
 }

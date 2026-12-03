@@ -54,6 +54,7 @@ import {
   type RemoteResource,
   type RemoteResourceRef,
 } from '@cindy/device-link';
+import type { DeviceConnectionReading } from '@/device-link/deviceManagementConnection';
 import type { MobileUser } from '@/auth/AuthContext';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { refreshRemoteProjectAliases, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
@@ -219,6 +220,21 @@ let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
 
+// Extra computers belong to the management screen and its detail route only.
+const managementSamples = [
+  { deviceId: 'visual-manage-linux', name: 'Build Station', platform: 'linux', route: { path: 'relay', transport: 'udp', rttMs: 72 } },
+  { deviceId: 'visual-manage-windows', name: 'Windows Studio', platform: 'win32', route: { path: 'direct', transport: 'webrtc', rttMs: 156 } },
+  { deviceId: 'cloud-device-0102030405060708090a0b0c', name: 'Cloud Runner', platform: 'linux', route: { path: 'relay', transport: 'websocket', rttMs: 286 } },
+  { deviceId: 'visual-manage-legacy', name: 'Office Workstation', platform: null, route: { path: 'deviceLink', transport: 'websocket', rttMs: null } },
+] satisfies { deviceId: string; name: string; platform: string | null; route: DeviceConnectionReading }[];
+
+const mockConnectionRoutes = new Map<string, DeviceConnectionReading>([
+  [VISUAL_MOCK_DEVICE_ID, { path: 'direct', transport: 'udp', rttMs: 18 }],
+  [VISUAL_MOCK_WINDOWS_DEVICE_ID, { path: 'relay', transport: 'webrtc', rttMs: 115 }],
+  [VISUAL_MOCK_LAPTOP_DEVICE_ID, { path: 'direct', transport: 'udp', rttMs: 26 }],
+  ...managementSamples.map(({ deviceId, route }) => [deviceId, route] as const),
+]);
+
 const mockUpdatedVersions = new Map<string, string>();
 const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
 
@@ -306,7 +322,7 @@ function visualMockPeerUpdateStatus(deviceId: string): PeerAppUpdateStatus {
   };
 }
 
-export function visualMockDevices(): DeviceView[] {
+export function visualMockDevices(includeManagementSamples = false): DeviceView[] {
   const realData = realDataSnapshot;
   const awaitingRealData = MOBILE_VISUAL_MOCK_REALDATA_URL && !didWarnRealDataLoad;
   const desktopDevice = realData
@@ -389,6 +405,10 @@ export function visualMockDevices(): DeviceView[] {
         isSelf: false,
       },
     ] : []),
+    ...(includeManagementSamples && !realData && !awaitingRealData ? managementSamples.map(({ deviceId, name, platform }) => ({
+      deviceId, name, platform, appVersion: '0.0.0-visual-mock', lastSeenAt: ISO_NOW,
+      online: true, busy: false, remoteControlEnabled: true, isSelf: false,
+    })) : []),
     // Opt-in six-computer glance scene; regular mocks and imported data stay unchanged.
     ...(!realData && !awaitingRealData && process.env.EXPO_PUBLIC_CINDY_GLANCE_MULTI_DEVICE_DEMO === '1'
       ? ['Studio', 'MacBook Pro', 'Windows PC', 'Mac mini', 'Linux Desktop'].map((name, index) => ({
@@ -588,6 +608,15 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     status: 'online',
     recoveringDeviceIds: new Set(),
     readDeviceList: async () => ({ devices: visualMockDevices() }),
+    getDeviceConnections(ids) {
+      const readings = new Map<string, DeviceConnectionReading>();
+      if (realData || awaitingRealData) return readings;
+      for (const id of ids) {
+        const route = mockConnectionRoutes.get(id);
+        if (route) readings.set(id, route);
+      }
+      return readings;
+    },
     connectionIssue: null,
     presenceVersion: 1,
     connectionEpoch: 1,
@@ -1435,11 +1464,11 @@ async function visualMockInvoke<T = unknown>(
   }
 }
 
-export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>): Promise<T> {
+export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
   await loadVisualRealDataSnapshot();
-  if (path === '/api/device-link/devices') return { devices: visualMockDevices() } as T;
+  if (path === '/api/device-link/devices') return { devices: visualMockDevices(includeManagementSamples) } as T;
   if (path.startsWith('/api/device-link/devices/')) {
-    const device = visualMockDevices().find((item) => path === `/api/device-link/devices/${encodeURIComponent(item.deviceId)}`);
+    const device = visualMockDevices(includeManagementSamples).find((item) => path === `/api/device-link/devices/${encodeURIComponent(item.deviceId)}`);
     if (!device) throw new ApiError('NOT_FOUND', 404, 'Device not found');
     if (options?.method === 'DELETE') {
       if (device.online) throw new ApiError('ALREADY_EXISTS', 409, 'Device is online');

@@ -1132,9 +1132,9 @@ process.stdin.on('end', () => process.exit(0));
     await expect(git(meta.path, 'merge', '--autostash', 'conflict-other')).rejects.toThrow();
     const mergeStash = await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH');
 
-    // Preview treats conflicted worktrees uniformly as dirty (no special unmerged-preserve flag).
+    // Preview classifies conflicted worktrees as an active Git operation (not mere file edits).
     expect(await getRemovalPreview(meta.sessionId)).toEqual({
-      hasWorktree: true, dirty: true, canDiscardChanges: true,
+      hasWorktree: true, dirty: true, state: 'git-operation', canDiscardChanges: true,
     });
 
     const originalMarkers = await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8');
@@ -1262,7 +1262,7 @@ process.stdin.on('end', () => process.exit(0));
       await git(noCommitMeta.path, 'commit', '-am', 'same content');
       await git(noCommitMeta.path, 'merge', '--no-commit', '--no-ff', 'merge-other');
       expect(await getRemovalPreview(noCommitMeta.sessionId)).toEqual({
-        hasWorktree: true, dirty: true, canDiscardChanges: true,
+        hasWorktree: true, dirty: true, state: 'git-operation', canDiscardChanges: true,
       });
       await requestWorktreeRecycle(noCommitMeta.sessionId, [noCommitMeta.path]);
       await requestWorktreeRecycle(noCommitMeta.sessionId, [noCommitMeta.path], true);
@@ -1366,5 +1366,126 @@ process.stdin.on('end', () => process.exit(0));
     await git(repo, 'gc', '--prune=now');
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
     expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(uniqueHead);
+  }, 30_000);
+
+  // Regressions for archive preflight false dirty on completed rebase (orphan REBASE_HEAD),
+  // clean-tree paused interactive rebase protection, and bounded timeout process-tree cleanup.
+  it('treats completed rebase orphan REBASE_HEAD as clean in preview while preserving it across recycle, GC, and restore', async () => {
+    const baseBranch = 'orphan-rebase-base';
+    const otherWt = path.join(state.root, 'orphan-rebase-other');
+    await git(repo, 'worktree', 'add', '-b', baseBranch, otherWt, 'main');
+    await fs.writeFile(path.join(otherWt, 'tracked.txt'), 'upstream-v2\n');
+    await git(otherWt, 'commit', '-am', 'upstream v2');
+    await git(repo, 'worktree', 'remove', '--force', otherWt);
+
+    try {
+      const meta = await createFixture('orphan-rebase-head');
+      await fs.rm(path.join(meta.path, 'draft.txt'));
+      await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'local-v2\n');
+      await git(meta.path, 'commit', '-am', 'local v2');
+      const preRebaseHead = await git(meta.path, 'rev-parse', 'HEAD');
+
+      // Hit a real conflict, resolve, and finish `rebase --continue`. Git removes `rebase-merge/`
+      // while leaving `<gitdir>/REBASE_HEAD` pointing at the pre-rebase commit.
+      await expect(git(meta.path, 'rebase', baseBranch)).rejects.toThrow();
+      await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'resolved-v2\n');
+      await git(meta.path, 'add', 'tracked.txt');
+      await git(meta.path, '-c', 'core.editor=true', 'rebase', '--continue');
+
+      const gitDir = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
+      const rebaseHeadPath = path.join(gitDir, 'REBASE_HEAD');
+      // Ensure the orphan REBASE_HEAD fixture exists (Git 2.54 leaves it naturally; write if an older Git deleted it).
+      const rebaseHeadBefore = await fs.readFile(rebaseHeadPath, 'utf8').catch(async () => {
+        await fs.writeFile(rebaseHeadPath, `${preRebaseHead}\n`);
+        return `${preRebaseHead}\n`;
+      });
+      expect(rebaseHeadBefore.trim()).toBe(preRebaseHead);
+      await expect(fs.lstat(path.join(gitDir, 'rebase-merge'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+
+      // Preview MUST report clean (no false dirty warning) and MUST NOT delete REBASE_HEAD.
+      expect(await getRemovalPreview(meta.sessionId)).toEqual({
+        hasWorktree: true,
+        dirty: false,
+        state: 'clean',
+        orphanRebaseHead: true,
+      });
+      expect(await fs.readFile(rebaseHeadPath, 'utf8')).toBe(rebaseHeadBefore);
+
+      // Recycling MUST preserve REBASE_HEAD and pin its commit OID against aggressive GC.
+      expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      const removed = (await readRecycleRecord(meta.path))!;
+      expect(removed.snapshot?.conflictTree).toMatch(/^[a-f0-9]{40,64}$/);
+
+      await git(repo, 'reflog', 'expire', '--expire=now', '--all');
+      await git(repo, 'gc', '--prune=now');
+      expect(await git(repo, 'cat-file', '-t', preRebaseHead)).toBe('commit');
+
+      // Restoring brings back the exact REBASE_HEAD marker and working tree.
+      expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+      const restoredGitDir = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
+      expect(await fs.readFile(path.join(restoredGitDir, 'REBASE_HEAD'), 'utf8')).toBe(rebaseHeadBefore);
+      expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('resolved-v2\n');
+    } finally {
+      await git(repo, 'branch', '-D', baseBranch).catch(() => undefined);
+    }
+  }, 30_000);
+
+  it('protects a clean-tree paused interactive rebase and bounds a stalling git status with process-tree cleanup', async () => {
+    const meta = await createFixture('paused-rebase-and-timeout');
+    await fs.rm(path.join(meta.path, 'draft.txt'));
+    await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'editable commit\n');
+    await git(meta.path, 'commit', '-am', 'editable commit');
+
+    // 1. Paused interactive rebase (`edit`) with completely clean working tree must report git-operation.
+    const seqScript = path.join(state.root, 'seq-edit.mjs');
+    await fs.writeFile(
+      seqScript,
+      'import fs from "node:fs"; const p = process.argv[2]; fs.writeFileSync(p, fs.readFileSync(p, "utf8").replace(/^pick\\b/m, "edit"));\n',
+    );
+    const seqEditor = `"${process.execPath.replace(/\\/g, '/')}" "${seqScript.replace(/\\/g, '/')}"`;
+    await gitExec(['rebase', '-i', 'HEAD~1'], meta.path, {
+      extraEnv: { GIT_SEQUENCE_EDITOR: seqEditor },
+    });
+    expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+    expect(await getRemovalPreview(meta.sessionId)).toEqual({
+      hasWorktree: true,
+      dirty: true,
+      state: 'git-operation',
+      canDiscardChanges: true,
+    });
+    await git(meta.path, 'rebase', '--continue');
+
+    // 2. Stalling git status (simulated via worktree-local core.fsmonitor) must time out inside
+    // budget, return timed-out without canDiscardChanges, and terminate the spawned helper process.
+    const pidFile = path.join(state.root, 'stalled-fsmonitor.pid');
+    const stallScript = path.join(state.root, 'stall-fsmonitor.mjs');
+    await fs.writeFile(
+      stallScript,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);\n`,
+    );
+    const fsmonitorCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
+    await git(meta.path, 'config', '--local', 'core.fsmonitor', fsmonitorCmd);
+    try {
+      const startedAt = performance.now();
+      const preview = await getRemovalPreview(meta.sessionId, { budgetMs: 300 });
+      const elapsedMs = performance.now() - startedAt;
+      expect(preview).toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'timed-out',
+      });
+      // Must settle promptly (budget + bounded cleanup), never waiting the 30s helper lifetime.
+      expect(elapsedMs).toBeLessThan(10_000);
+      expect(syncFs.existsSync(pidFile)).toBe(true);
+      const helperPid = Number(syncFs.readFileSync(pidFile, 'utf8').trim());
+      expect(Number.isFinite(helperPid)).toBe(true);
+      let alive = true;
+      try { process.kill(helperPid, 0); } catch { alive = false; }
+      expect(alive).toBe(false);
+    } finally {
+      await git(meta.path, 'config', '--local', '--unset', 'core.fsmonitor').catch(() => undefined);
+    }
   }, 30_000);
 });

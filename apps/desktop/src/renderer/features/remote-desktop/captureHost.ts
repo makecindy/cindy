@@ -144,6 +144,17 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       return;
     }
     if (command.op === 'ice') {
+      if (command.retire) {
+        if (!command.attemptId || (activeLease !== null &&
+            (command.lease !== activeLease || command.attemptId !== attemptId))) {
+          void api.reply(command.id, { error: 'DESKTOP_VIDEO_STOPPED' }).catch(() => {});
+          return;
+        }
+        // Keep the Wayland portal grant, but retire the peer before acknowledging.
+        stop();
+        void api.reply(command.id, { attemptId: command.attemptId, candidates: [], next: 0, complete: true }).catch(() => {});
+        return;
+      }
       const rtc = peer,
         current = generation;
       if (exchanging) {

@@ -250,6 +250,7 @@ import {
   shouldKeepOlderMessagesAffordance,
 } from '@/session/messagePaging';
 import type { InputProjection, PendingInteraction, RemoteMessage } from '@/session/types';
+import { NO_DEVICE_CONNECTIONS, readDeviceConnections, type ReadDeviceConnections } from './deviceManagementConnection';
 import { prepareVisualMockDeviceLinkContext } from '@/debug/visualMock';
 import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLinkTraffic';
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
@@ -286,6 +287,8 @@ export interface DeviceLinkContextValue {
   /** The official connection used by shared tasks; the primary connection in official mode. */
   sharedTaskConnection?: DeviceLinkConnectionState;
   getConnectionState?(deviceId: string): DeviceLinkConnectionState;
+  /** Read current peer routes and RTT from local transport state without opening a link. */
+  getDeviceConnections: ReadDeviceConnections;
   /** Live ref-backed connection epoch for async handoffs that outlive a screen. */
   getConnectionEpoch?(deviceId: string): number;
   /** Current online relay capability; undefined while not connected. */
@@ -596,6 +599,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
    * of that connection for a peer on its session, so identity checks and per-connection epochs use this one.
    */
   const routedRef = useRef<RoutedDeviceLinkClient | null>(null);
+  const readConnectionsRef = useRef<ReadDeviceConnections | null>(null);
+  const getDeviceConnections = useCallback<ReadDeviceConnections>(
+    ids => readConnectionsRef.current?.(ids) ?? NO_DEVICE_CONNECTIONS, [],
+  );
   const registryRef = useRef(new DeviceLinkTopicRegistry());
   const [subscriptionVersion, setSubscriptionVersion] = useState(0);
   const remoteSubscribedTopicsRef = useRef(new SubscriptionAcknowledgements(
@@ -1612,6 +1619,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     meterDeviceLinkInvokes(client);
     clientRef.current = client;
     routedRef.current = routed;
+    readConnectionsRef.current = ids => readDeviceConnections(
+      ids, routed.getPeerLinkSnapshots(),
+      id => (primaryEncrypted && routed.connectionFor(id) === routed)
+        || (sessionLinks !== null && outboundOnSession(routed, sessionLinks, id)),
+      id => mobileAgentNetPeerRoute(id, 'passive'),
+    );
     const stopSharing = bindMobileAgentNetSharing(routed, connectionOptions, { deviceId: auth.deviceId ?? '', apiFetch: auth.apiFetch });
     const catalogRefresh = createDeviceCatalogRefresh({
       connectionEpoch: connectionEpochFor,
@@ -2378,7 +2391,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       client.stop();
       useMobileAgentNetSessions(null);
       offFileStreams();
-      if (routedRef.current === routed) routedRef.current = null;
+      if (routedRef.current === routed) {
+        routedRef.current = null;
+        readConnectionsRef.current = null;
+      }
       rosterConsumerRef.current = null;
       rosterRequestRef.current = null;
       peerRecoverySchedulerRef.current?.clear();
@@ -2649,6 +2665,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     sharedTaskAvailable,
     sharedTaskConnection,
     getConnectionState,
+    getDeviceConnections,
     getConnectionEpoch: connectionEpochFor,
     recoveringDeviceIds,
     connectionIssue,
@@ -2696,6 +2713,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     sharedTaskAvailable,
     sharedTaskConnection,
     getConnectionState,
+    getDeviceConnections,
     connectionEpochFor,
     subscribe,
     unsubscribe,
