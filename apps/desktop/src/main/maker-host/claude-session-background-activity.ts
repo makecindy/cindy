@@ -32,8 +32,9 @@
  * 状态栏、任务列表、「全部停止」与归档守卫因此照常生效;从没有回合外工作的插件
  * 不会触发。判定在上式之外再并上两条(仍要求 !turnRunning && lastTurnEndAt > 0):
  *      engineActivityAt >= lastTurnEndAt && now - engineActivityAt <= ACTIVITY_WINDOW_MS
- *   || 有未完成的工具调用 && now - max(engineActivityAt, 该调用的 waitSince) <= PLUGIN_ENGINE_OPEN_WORK_CAP_MS
- * (其中 waitSince 锚定在该调用进入回合外等待的时刻,超时即逐出,不被后续新回合顺延或复活。)
+ *   || 有未完成的工具调用 && now - 该调用的 waitSince <= PLUGIN_ENGINE_OPEN_WORK_CAP_MS
+ * (其中每个调用的 waitSince 独立锚定在其进入回合外等待的时刻,不受其他无关后台事件顺延,
+ * 超时即逐出,不被后续新回合顺延或复活。)
  * 回合外事件本身就是确定信号,不需要 proxy 那段收尾宽限。插件引擎的这部分另外通知
  * Agent Island(setPluginEngineBackgroundWorkListener),其他设备与手机的任务列表也显示运行中;
  * 内置引擎不经过这条通知。
@@ -202,16 +203,16 @@ function ensureState(sessionId: string): SessionActivityState {
 }
 
 /** 单个未完成工具调用在回合外可撑住「后台活动」的截止时刻;仍在发起回合内(null)返回 0。 */
-function openToolActiveUntil(waitSince: number | null, engineActivityAt: number): number {
+function openToolActiveUntil(waitSince: number | null): number {
   if (waitSince === null) return 0;
-  return Math.max(waitSince, engineActivityAt) + PLUGIN_ENGINE_OPEN_WORK_CAP_MS;
+  return waitSince + PLUGIN_ENGINE_OPEN_WORK_CAP_MS;
 }
 
 /** 清理已超过静默上限的陈旧未完成工具调用,防止它们在后续新回合结束时再次点亮 31 分钟。 */
 function pruneExpiredEngineOpenTools(st: SessionActivityState, now: number): void {
   if (st.engineOpenTools.size === 0) return;
   for (const [id, entry] of st.engineOpenTools) {
-    if (entry.waitSince !== null && now > openToolActiveUntil(entry.waitSince, st.engineActivityAt)) {
+    if (entry.waitSince !== null && now > openToolActiveUntil(entry.waitSince)) {
       st.engineOpenTools.delete(id);
     }
   }
@@ -268,7 +269,7 @@ function engineActiveUntil(st: SessionActivityState): number {
     until = st.engineActivityAt + ACTIVITY_WINDOW_MS;
   }
   for (const entry of st.engineOpenTools.values()) {
-    const toolUntil = openToolActiveUntil(entry.waitSince, st.engineActivityAt);
+    const toolUntil = openToolActiveUntil(entry.waitSince);
     if (toolUntil > until) until = toolUntil;
   }
   return until;
@@ -408,6 +409,17 @@ export function observePluginEngineEvent(sessionId: string, event: AgentEvent): 
     // 与 maker-core/session.ts 及 messagePersistBroadcaster 同口径,两类结果均视为收口。
     const ids = Array.isArray(data.toolUseIds) ? data.toolUseIds : [data.toolUseId];
     for (const id of ids) if (typeof id === 'string') st.engineOpenTools.delete(id);
+  } else if (event.type === 'agent_task_update' && st && data.provider === 'acp' && typeof data.taskId === 'string') {
+    // 独立 ACP 子代理的进度只刷新其自身的等待起点,不延长其他无关未完成调用的 31 分钟上限;
+    // 子代理进入终态时直接收口。
+    const entry = st.engineOpenTools.get(data.taskId);
+    if (entry?.subagent) {
+      if (data.status === 'running') {
+        if (entry.waitSince !== null) entry.waitSince = now;
+      } else if (data.status === 'completed' || data.status === 'failed' || data.status === 'stopped') {
+        st.engineOpenTools.delete(data.taskId);
+      }
+    }
   } else if (st) {
     const clearScope = terminalClearScopeForPluginEngineEvent(event, data);
     if (clearScope === 'runtime') {

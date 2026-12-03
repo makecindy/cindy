@@ -641,6 +641,69 @@ describe('claude-session-background-activity', () => {
       });
       expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
     });
+
+    // 2026-12-03 回归(PR #15139 P1: session 级 engineActivityAt 不得顺延无关陈旧未完成调用的 31 分钟上限):
+    // - 生产入口与可观察结果: 旧工具 A 遗留未收口期间,无关后台输出(text / 工具 B)跨越 A 的 31 分钟原截止时刻
+    //   后结束时,A 已按自身 waitSince 到期逐出,仅在 B 的 30s 静默窗后即熄灭,不会被 A 再续亮 31 分钟;
+    //   同时独立 acp:subagent 的 agent_task_update(running) 只刷新其自身上限、不刷新 A。
+    // - 现有覆盖缺口: 上方多工具用例未在 A 过期前后穿插无关后台输出事件。
+    // - 最小失败输入: A 遗留 → +20min/+35min 无关后台输出结束 → 30s 后断言 active === false。
+    // - tier: unit。
+    it('无关后台输出不顺延陈旧工具上限;独立子代理进度只刷新自身上限', () => {
+      const sid = 'acp-unrelated-bg-no-extend';
+      noteClaudeSessionTurnState(sid, true);
+      observePluginEngineEvent(sid, toolUse('stale-tool-a'));
+      noteClaudeSessionTurnState(sid, false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // +20min: 无关后台工具 B 启动并发出后台文本输出(推动 session 级 engineActivityAt)。
+      vi.advanceTimersByTime(20 * 60_000);
+      observePluginEngineEvent(sid, toolUse('bg-tool-b', 'background'));
+      observePluginEngineEvent(sid, {
+        type: 'text',
+        turnScope: 'background',
+        data: { text: 'working on B', isFinal: true },
+      });
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // +15min(距 A 已 35min,超过 A 原 31min 截止;距 B 仅 15min): B 结束。
+      vi.advanceTimersByTime(15 * 60_000);
+      observePluginEngineEvent(sid, toolResult('bg-tool-b', 'background'));
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // B 结束后的 30s 静默窗过完即熄灭(A 已被按自身 waitSince 逐出,不得再撑 31 分钟)。
+      vi.advanceTimersByTime(ACTIVITY_WINDOW_MS + 100);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+
+      // 独立子代理 B 持续上报 agent_task_update(running) 只刷新自身上限,不刷新陈旧工具 A。
+      const sidSub = 'acp-subagent-own-progress';
+      noteClaudeSessionTurnState(sidSub, true);
+      observePluginEngineEvent(sidSub, toolUse('stale-tool-a'));
+      observePluginEngineEvent(sidSub, {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-subagent-b', toolName: 'acp:subagent', input: { name: 'LongWorker' } },
+      });
+      noteClaudeSessionTurnState(sidSub, false);
+      expect(getClaudeSessionBackgroundActivity(sidSub)).toBe(true);
+
+      // +20min: 子代理 B 上报 running 进度(仅刷新 B 的 waitSince 至 +20min;A 仍锚定在 0)。
+      vi.advanceTimersByTime(20 * 60_000);
+      observePluginEngineEvent(sidSub, {
+        type: 'agent_task_update',
+        data: { provider: 'acp', taskId: 'acp-subagent-b', status: 'running' },
+      });
+
+      // +15min(距起点 35min): A 已超 31min 逐出,B 距上次进度仅 15min 仍保持活跃。
+      vi.advanceTimersByTime(15 * 60_000);
+      expect(getClaudeSessionBackgroundActivity(sidSub)).toBe(true);
+
+      // B 上报完成终态后立即熄灭(确认 A 已被逐出,不再继续点亮)。
+      observePluginEngineEvent(sidSub, {
+        type: 'agent_task_update',
+        data: { provider: 'acp', taskId: 'acp-subagent-b', status: 'completed' },
+      });
+      expect(getClaudeSessionBackgroundActivity(sidSub)).toBe(false);
+    });
   });
 
   // 「后台命令仍在工作」:回合收尾时测试、构建这类命令没跑完,任务列表要显示运行中而不是已结束
