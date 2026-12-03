@@ -53,8 +53,8 @@ export interface RemoteSession {
   fastMode: boolean | 'ultrafast';
   /** Temporary host runtime route; optional for older controlled Desktop versions. */
   runtimeGeneration?: number;
-  runtimeBaseline?: RemoteSessionRuntimeProfile;
-  runtimeEffective?: RemoteSessionRuntimeProfile;
+  runtimeBaseline?: RemoteSessionRuntimeProfile | null;
+  runtimeEffective?: RemoteSessionRuntimeProfile | null;
   runtimePending?: RemoteSessionRuntimePending | null;
   /** 计划模式一级开关(#494,与 permissionMode 正交)。被控端 sessionToCamel 带出,
    *  一次性消耗(plan_mode_changed)后经 sessions:patched 回流置 false;老被控端缺省。 */
