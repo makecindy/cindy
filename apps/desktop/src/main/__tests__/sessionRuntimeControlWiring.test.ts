@@ -322,7 +322,7 @@ describe.each([
     const bindings = { sessionService: { update: h.persist }, window: { electronAPI: { maker: {
       setEffort: h.run, setFastMode: h.run,
     } } }, log: { warn: vi.fn() }, getStickySessionDeviceId: () => undefined, setState: vi.fn(),
-      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn() };
+      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn(), isPendingManagedRoute: false };
     if (field === 'fastMode') await compile(fastSetter.getText(rendererStoreAst), bindings)('archived-task', true);
     else {
       const coordinator = createEffortChangeCoordinator();
