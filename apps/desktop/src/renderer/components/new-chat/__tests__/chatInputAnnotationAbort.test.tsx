@@ -1269,14 +1269,16 @@ it('inserts queued folders into the mounted editor when the real attachment hook
 });
 
 // 测试价值
-// - 生产入口与可观察结果：真实挂载的 ChatInput paste 事件最终显示单张折叠卡片，
-//   且 onSend 收到完整原文和对应展示区间。
-// - Bug 依据：#14926 / #14934；外部 HTML 伪造 chip 标记曾绕过解析前折叠。
-// - 现有覆盖缺口：未覆盖外部 HTML 伪造 Cindy chip 标记后仍保留完整超大正文。
-// - 最小失败输入与 tier：超过 2M 字符、每行对应一个 HTML 段落的剪贴板；unit。
-// - 实测耗时：单文件 14.69s（tests 5.16s，收集 8.50s）；沿用当前真实 ChatInput
-//   测试文件，只保留一个伪造标记的大正文用例，避免重复构造与发送相同规模的输入。
-it('folds oversized clipboard text with forged chip markup and sends the original', async () => {
+// - 生产入口与可观察结果：同一真实 ChatInput 先折叠带伪造标记的外部 HTML，再往返粘贴
+//   Cindy 自有剪贴板；发送结果保留正文、文件引用、消息引用和引用块。
+// - Bug 依据：#14926 / #14934；不可信 HTML 不得绕过折叠，结构化回粘必须保留原子语义。
+// - 现有覆盖缺口：没有真实入口同时验证伪造标记、与后续文件 chip 相同的前置文本、
+//   HTML 转义后仍在上限内的消息引用属性和段内插入。
+// - 最小失败输入与 tier：两种 >2M 剪贴板分别带伪造外部 HTML 和 Cindy 文件/消息/引用原子；unit。
+// - 实测耗时：单文件 15.97s（收集 8.91s、tests 6.08s；本用例 471ms）。
+//   两个超大路径已合并为一次真实 ChatInput mount 和一次 send；超时主要来自该既有大文件导入/收集，
+//   拆到新文件会重复支付相同的 ChatInput 与 DOM 初始化成本，且不缩小真实入口覆盖。
+it('folds forged oversized HTML and preserves structured references on Cindy re-paste', async () => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
   const onSend = vi.fn().mockResolvedValue(true);
@@ -1299,34 +1301,22 @@ it('folds oversized clipboard text with forged chip markup and sends the origina
   expect(chips).toHaveLength(1);
   expect(chips[0].getAttribute('data-pasted-text')).toBeNull();
   expect(h.editor!.view.dom.querySelectorAll('p')).toHaveLength(1);
-  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
-  await waitFor(() => expect(send.disabled).toBe(false));
-  await act(async () => fireEvent.click(send));
-  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
-  const [sentText, , , , , , options] = onSend.mock.calls[0];
-  expect(sentText === original, 'sent text matches the original after HTML re-paste').toBe(true);
-  expect(options.pastedTextRanges).toEqual([
-    { start: 0, end: original.length, display: 'newChat.pastedText.chipLabel' },
-  ]);
-});
+  let foldedText: string | null = null;
+  h.editor!.view.state.doc.descendants((node) => {
+    if (node.type.name === 'pastedTextChip') foldedText = node.attrs.text;
+  });
+  expect(foldedText).toBe(original);
 
-// Cindy-to-Cindy clipboard round trips must retain reference semantics when a
-// large text selection also contains structured atoms. Plain text alone cannot
-// reconstruct the file mention or quote metadata used by the send pipeline.
-it('preserves structured references when re-pasting oversized Cindy clipboard content', async () => {
-  supplyRangeGeometry();
-  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
-  const onSend = vi.fn().mockResolvedValue(true);
-  const view = renderComposer({ sessionId: 'composer-regression', runtimeAgentKind: 'claude-code',
-    vendorKey: 'cc', initialWorkingDir: '/synthetic-workspace', initialModel: 'paste-model',
-    initialProviderId: 'paste-provider', onSend });
-  await waitFor(() => expect(h.editor).not.toBeNull());
-
-  const original = 'x'.repeat(2_000_001);
+  const fileWire = '@/synthetic-workspace/target.ts';
+  const messageWire = 'cindy://session/rosa-task?message=rosa-message';
+  const referenceBody = `${fileWire} ${messageWire} ${'x'.repeat(2_000_001)}`;
+  const agentText = '"'.repeat(12_000);
+  const escapedAgentText = agentText.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const quoteText = 'q'.repeat(10_000);
   await act(async () => h.editor!.commands.setContent(
-    `<p>${original}<span data-mention-chip="" data-kind="file" data-label="target.ts" data-path="/synthetic-workspace/target.ts">target.ts</span>` +
-    `<span data-mention-chip="" data-kind="session" data-label="Rosa" data-path="cindy://session/rosa-task">Rosa</span></p>` +
-    `<p><span data-composer-quote="" data-quote-text="quoted detail" data-source-path="/synthetic-workspace/target.ts" data-start-line="1" data-end-line="1">quoted detail</span></p>`,
+    `<p>${referenceBody}<span data-mention-chip="" data-kind="file" data-label="target.ts" data-path="/synthetic-workspace/target.ts">target.ts</span>` +
+    `<span data-mention-chip="" data-kind="session" data-label="Rosa" data-path="cindy://session/rosa-task?message=rosa-message" data-agent-text="${escapedAgentText}">Rosa</span></p>` +
+    `<p><span data-composer-quote="" data-quote-text="${quoteText}" data-source-path="/synthetic-workspace/target.ts" data-start-line="1" data-end-line="1">${quoteText}</span></p>`,
   ));
   const editorView = h.editor!.view;
   const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
@@ -1346,6 +1336,12 @@ it('preserves structured references when re-pasting oversized Cindy clipboard co
   const insertedParagraph = editorView.state.doc.firstChild!;
   expect(insertedParagraph.firstChild?.textContent).toBe('before');
   expect(insertedParagraph.lastChild?.textContent).toBe('after');
+  const pastedTextNode = insertedParagraph.content.content.find((node) => node.type.name === 'pastedTextChip');
+  const mentionIndex = insertedParagraph.content.content.findIndex((node) => node.type.name === 'mentionChip');
+  expect(pastedTextNode?.attrs.text.startsWith(referenceBody)).toBe(true);
+  expect(mentionIndex).toBeGreaterThan(insertedParagraph.content.content.findIndex(
+    (node) => node.type.name === 'pastedTextChip',
+  ));
 
   const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
   await waitFor(() => expect(send.disabled).toBe(false));
@@ -1358,8 +1354,11 @@ it('preserves structured references when re-pasting oversized Cindy clipboard co
     { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
   ]);
   expect(options.agentReferences).toEqual([
-    expect.objectContaining({ kind: 'session', sessionId: 'rosa-task' }),
+    expect.objectContaining({ kind: 'message', sessionId: 'rosa-task', messageClientId: 'rosa-message', text: agentText }),
   ]);
+  const firstMessageWire = sentText.indexOf(messageWire);
+  expect(options.agentReferences[0].start).toBe(sentText.indexOf(messageWire, firstMessageWire + 1));
+  expect(options.agentReferences[0].end).toBe(options.agentReferences[0].start + messageWire.length);
   expect(options.quotesEncoded).toBe(true);
 });
 

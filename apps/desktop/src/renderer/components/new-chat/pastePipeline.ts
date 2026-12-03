@@ -46,16 +46,36 @@ export function htmlCarriesOwnChipMarkup(html: string): boolean {
 }
 
 /**
- * Find a text projection only when it identifies one exact clipboard position.
- * Repeated projections are ambiguous: assigning atom metadata to the first
- * match can move a reference from its actual occurrence, so callers should
- * preserve the clipboard as plain text in that case.
+ * Resolve a text projection by its unique plain-text occurrence or by a
+ * matching visible HTML prefix. If neither identifies its position, callers
+ * should preserve the clipboard as plain text rather than misplace atom data.
  */
-export function findUniquePasteAtomOffset(text: string, projection: string, from = 0): number | null {
+export function findPasteAtomOffset(
+  text: string,
+  projection: string,
+  from: number,
+  htmlText?: string,
+  htmlOffset?: number,
+): number | null {
   if (!projection) return null;
   const first = text.indexOf(projection, from);
-  if (first < 0 || text.indexOf(projection, first + 1) >= 0) return null;
-  return first;
+  if (first >= 0 && text.indexOf(projection, first + 1) < 0) return first;
+
+  // A duplicated text projection is ambiguous in plain text alone. Cindy's
+  // clipboard HTML can disambiguate it when the visible HTML prefix exactly
+  // matches the same prefix in text/plain and the projection starts at the
+  // recorded atom position.
+  if (
+    typeof htmlText !== 'string' ||
+    typeof htmlOffset !== 'number' ||
+    !Number.isInteger(htmlOffset) ||
+    htmlOffset < from ||
+    text.slice(0, htmlOffset) !== htmlText.slice(0, htmlOffset) ||
+    !text.startsWith(projection, htmlOffset)
+  ) {
+    return null;
+  }
+  return htmlOffset;
 }
 
 

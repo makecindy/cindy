@@ -261,7 +261,7 @@ import {
   isLongPasteText,
   countPasteLines,
   htmlCarriesOwnChipMarkup,
-  findUniquePasteAtomOffset,
+  findPasteAtomOffset,
   LONG_PASTE_MAX_CHARS,
   segmentPastedContent,
   pastedProjectChipAttrs,
@@ -1242,7 +1242,10 @@ function resolveModelThinkingIntent(input: {
 const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 8_000_000;
 const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
 const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
-const MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH = 8_192;
+// The supported session-message reference payload is 12K characters. Its
+// clipboard HTML may expand each character several-fold through entity
+// escaping, so the per-tag cap must cover that payload while remaining bounded.
+const MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH = 96_000;
 const MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES = 128_000;
 
 interface ClipboardHTMLTag {
@@ -1382,12 +1385,36 @@ function parseOversizedStructuredClipboard(
   if (!html || html.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS || !editor) return null;
 
   const atomTags: string[] = [];
+  const atomHtmlOffsets: number[] = [];
+  const clipboardTextParts: string[] = [];
+  const pendingClipboardText: string[] = [];
+  let clipboardTextLength = 0;
+  let paragraphCount = 0;
+  let clipboardTextDecoder: HTMLTextAreaElement | null = null;
+  const flushClipboardText = (): boolean => {
+    if (pendingClipboardText.length === 0) return true;
+    try {
+      const decoder = clipboardTextDecoder ?? (clipboardTextDecoder = document.createElement('textarea'));
+      decoder.innerHTML = pendingClipboardText.join('');
+      const decoded = decoder.value;
+      clipboardTextParts.push(decoded);
+      clipboardTextLength += decoded.length;
+      pendingClipboardText.length = 0;
+      return true;
+    } catch {
+      return false;
+    }
+  };
   let atomBytes = 0;
   let tagCount = 0;
   let index = 0;
   while (index < html.length) {
     const start = html.indexOf('<', index);
-    if (start < 0) break;
+    if (start < 0) {
+      pendingClipboardText.push(html.slice(index));
+      break;
+    }
+    if (start > index) pendingClipboardText.push(html.slice(index, start));
     if (html.startsWith('<!--', start)) {
       const endComment = html.indexOf('-->', start + 4);
       if (endComment < 0) return null;
@@ -1399,6 +1426,12 @@ function parseOversizedStructuredClipboard(
     index = tag.end;
     tagCount += 1;
     if (tagCount > MAX_OVERSIZED_CLIPBOARD_TAGS) return null;
+    if (!tag.closing && tag.name === 'p') {
+      if (paragraphCount > 0) pendingClipboardText.push('\n');
+      paragraphCount += 1;
+    } else if (!tag.closing && tag.name === 'br') {
+      pendingClipboardText.push('\n');
+    }
     if (tag.closing || (tag.name !== 'span' && tag.name !== 'div')) continue;
 
     const isMention = /\bdata-mention-chip(?:\s|=|\/|>)/i.test(tag.raw);
@@ -1422,12 +1455,16 @@ function parseOversizedStructuredClipboard(
     const safeTag = `<span${safeAttributes}></span>`;
     atomBytes += safeTag.length;
     atomTags.push(`<p>${safeTag}</p>`);
+    if (!flushClipboardText()) return null;
+    atomHtmlOffsets.push(clipboardTextLength);
     if (atomTags.length > MAX_OVERSIZED_CLIPBOARD_ATOMS || atomBytes > MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES) {
       return null;
     }
   }
 
   if (atomTags.length === 0) return null;
+  if (!flushClipboardText()) return null;
+  const htmlClipboardText = clipboardTextParts.join('');
   let atomSlice: Slice;
   try {
     const container = document.createElement('div');
@@ -1450,7 +1487,7 @@ function parseOversizedStructuredClipboard(
     return nodeType ? nodeType.create({ text: value, display: displayForText(value) }) : null;
   };
   let cursor = 0;
-  for (const atom of atoms) {
+  for (const [atomIndex, atom] of atoms.entries()) {
     const paragraph = schema.nodes.paragraph?.create(null, atom);
     if (!paragraph) return null;
     let projection: string;
@@ -1460,7 +1497,13 @@ function parseOversizedStructuredClipboard(
       return null;
     }
     if (!projection) return null;
-    const atomStart = findUniquePasteAtomOffset(text, projection, cursor);
+    const atomStart = findPasteAtomOffset(
+      text,
+      projection,
+      cursor,
+      htmlClipboardText,
+      atomHtmlOffsets[atomIndex],
+    );
     if (atomStart === null) return null;
 
     let textEnd = atomStart;

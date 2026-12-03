@@ -4,7 +4,7 @@ import {
   isLongPasteText,
   countPasteLines,
   htmlCarriesOwnChipMarkup,
-  findUniquePasteAtomOffset,
+  findPasteAtomOffset,
   segmentPastedContent,
   trimPathCandidate,
   toWorkdirRelativePath,
@@ -49,13 +49,16 @@ describe('isLongPasteText / countPasteLines', () => {
   // 测试价值
   // - 生产入口与可观察结果：ChatInput 用此定位器决定是否重建剪贴板结构引用。
   // - Bug 依据：同一 `@/repo/a` 既可能是前面的普通文本，也可能是后面的文件 chip。
-  // - 覆盖缺口：没有唯一投影时必须拒绝绑定，避免把引用元数据挪到错误文本。
+  // - 覆盖缺口：重复投影必须按 HTML 顺序定位；HTML 前缀无法精确对应时不得错绑。
   // - 最小失败输入与 tier：重复投影字符串；unit。
-  it('rejects ambiguous structured-atom text offsets', () => {
+  it('uses clipboard ordering to resolve repeated structured-atom text projections', () => {
     const projection = '@/repo/a';
-    expect(findUniquePasteAtomOffset(`literal ${projection} then ${projection}`, projection)).toBeNull();
-    expect(findUniquePasteAtomOffset(`literal ${projection}`, projection)).toBe(8);
-    expect(findUniquePasteAtomOffset(`prefix ${projection} suffix`, projection, 7)).toBe(7);
+    const htmlPrefix = `literal ${projection} then `;
+    const clipboardText = `${htmlPrefix}${projection}`;
+    expect(findPasteAtomOffset(clipboardText, projection, 0)).toBeNull();
+    expect(findPasteAtomOffset(clipboardText, projection, 0, clipboardText, htmlPrefix.length)).toBe(htmlPrefix.length);
+    expect(findPasteAtomOffset(`literal ${projection}`, projection, 0)).toBe(8);
+    expect(findPasteAtomOffset(clipboardText, projection, 0, 'unmatched HTML text', htmlPrefix.length)).toBeNull();
   });
 
   it('falls back to default paste beyond the max cap (DOM attr payload guard)', () => {
