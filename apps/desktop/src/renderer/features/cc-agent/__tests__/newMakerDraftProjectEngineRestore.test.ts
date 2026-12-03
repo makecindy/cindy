@@ -69,7 +69,7 @@ function historyRow(over: Record<string, unknown> = {}) {
   };
 }
 
-function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] = []) {
+function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] = [], leavingCatalog: unknown[] = [], sshCatalog: unknown[] = []) {
   const draft = getDraft();
   const prefs = draft.lastByVendor[draft.vendor];
   const noop = () => {};
@@ -77,7 +77,9 @@ function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] =
   const fn = applyDraftTarget({
     draft,
     currentPrefs: prefs,
-    agentCatalogProviders: catalog,
+    agentCatalogProviders: leavingCatalog,
+    localProviders: catalog,
+    sshCodexDraft: { providers: sshCatalog, status: 'idle' },
     effectiveDeviceLinkDeviceId: draft.deviceLinkDeviceId,
     effectiveRemoteHostId: draft.remoteHostId,
     effectiveAgentDeviceId: draft.agentDeviceId,
@@ -197,18 +199,18 @@ describe('#14669 恢复值进入真实读路径', () => {
   });
 
   it('providerId 与模型成对恢复：目录提供该模型时保留历史来源', () => {
-    run([historyRow({ providerId: 'source-b' })], TO_SSH, [provider('source-b', [MODEL])]);
+    run([historyRow({ providerId: 'source-b' })], TO_SSH, [], [], [provider('source-b', [MODEL])]);
     expect(getDraft().lastByVendor.pi.providerId).toBe('source-b');
     expect(getDraft().lastByVendor.pi.model).toBe(MODEL);
   });
 
   it('目录能证明历史来源不提供该模型时 providerId 归 null，不静默换成别的来源', () => {
-    run([historyRow({ providerId: 'source-b' })], TO_SSH, [provider('source-b', [])]);
+run([historyRow({ providerId: 'source-b' })], TO_SSH, [], [], [provider('source-b', [])]);
     expect(getDraft().lastByVendor.pi.providerId).toBeNull();
   });
 
   it('档位/Fast 写进 providerModelMemory 预设（getProviderModelEffort/Fast 的读源）', () => {
-    run([historyRow({ providerId: 'source-b' })], TO_SSH, [provider('source-b', [MODEL])]);
+    run([historyRow({ providerId: 'source-b' })], TO_SSH, [], [], [provider('source-b', [MODEL])]);
     expect(getProviderModelEffort('pi', 'source-b', MODEL)).toBe('high');
     expect(getProviderModelFast('pi', 'source-b', MODEL)).toBe('ultrafast');
   });
@@ -271,5 +273,43 @@ describe('#14669 SSH Codex 恢复播种', () => {
       patchSshDraftSelection: patch,
     })();
     expect(patch).not.toHaveBeenCalled();
+  });
+});
+describe('#14669 恢复的作用域与目标侧目录裁决', () => {
+  beforeEach(() => {
+    clearDraft();
+    patchDraft({ vendor: 'cc', workingDir: '/Users/me/local', remoteHostId: null, deviceLinkDeviceId: null });
+    patchVendorPrefs('cc', { model: 'claude-opus-5-5', effort: 'medium', providerId: 'source-a' });
+  });
+
+  it('回本机时用本机目录裁决来源,不用离开设备的目录(否则有效历史来源被清 null)', () => {
+    run(
+      [historyRow({ workingDir: '/Users/me/other', remoteHostId: null, providerId: 'source-b' })],
+      { deviceId: null, deviceName: null, workingDir: '/Users/me/other', remoteHostId: null },
+      [provider('source-b', [MODEL])],
+      [provider('source-b', [])],
+    );
+    expect(getDraft().lastByVendor.pi.providerId).toBe('source-b');
+  });
+
+  it('device-link 目标不读本机历史、不写本机偏好(选择权在远程 holder)', () => {
+    run(
+      [historyRow({ workingDir: SSH_PROJECT, remoteHostId: null, deviceLinkDeviceId: 'device-a' })],
+      { deviceId: 'device-a', deviceName: 'A', workingDir: SSH_PROJECT, remoteHostId: null },
+    );
+    const draft = getDraft();
+    expect(draft.vendor).toBe('cc');
+    expect(draft.lastByVendor.cc.model).toBe('claude-opus-5-5');
+  });
+
+  it('Agent 在另一台电脑的目标同样跳过本机偏好写入', () => {
+    patchDraft({ agentDeviceId: 'agent-b' });
+    run(
+      [historyRow({ workingDir: SSH_PROJECT, remoteHostId: null, agentDeviceId: 'agent-b' })],
+      { deviceId: null, deviceName: null, workingDir: SSH_PROJECT, remoteHostId: null },
+    );
+    const draft = getDraft();
+    expect(draft.vendor).toBe('cc');
+    expect(draft.lastByVendor.cc.model).toBe('claude-opus-5-5');
   });
 });

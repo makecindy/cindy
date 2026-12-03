@@ -3671,7 +3671,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 被带进 SSH 项目(root + 完全访问时首轮即失败)。无历史时保持当前选择。
       // 草稿**没有**顶层 model/effort/fastMode —— 页面从 lastByVendor 与逐模型偏好取值,
       // 所以恢复必须走 store 的规范写入,塞进 patchDraft 不会生效。
-      const engineRestore = req.workingDir != null
+      // 恢复只作用于草稿自己拥有选择权的目标(本机 / SSH)。device-link 与「Agent 在另一台
+      // 电脑」的显示/提交读 dlSel / recallAgentDeviceSelection 等远程 holder,本机偏好写入
+      // 既到不了读源又会污染本机默认 —— 那些目标保持当前选择,由各自的跟随/镜像语义负责。
+      const remoteOwnedTarget = req.deviceId != null
+        || (req.remoteHostId == null && effectiveAgentDeviceId != null);
+      const engineRestore = !remoteOwnedTarget && req.workingDir != null
         ? projectEngineRestorePatch(
             {
               vendor: draft.vendor,
@@ -3717,10 +3722,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         suppressRemoteFollowRef.current = true;
         // 来源与模型成对恢复:目录能证明历史来源不提供该模型时才归 null(跟随默认路由),
         // 否则保留历史来源 —— 浅合并留下旧来源会造出「显式但不可路由」的组合,发送入口直接拒。
+        // 校验目录必须取**目标侧**:离开 device-link 回本机时 agentCatalogProviders 仍是
+        // 对端目录,用它裁决会把本机有效的历史来源清成 null,进而静默换账号/计费路径。
         const restoredSource = resolveDraftProviderForModel(
           engineRestore.providerId,
           engineRestore.model,
-          req.remoteSnapshot?.providers ?? agentCatalogProviders,
+          req.remoteSnapshot?.providers
+            ?? (req.remoteHostId != null ? sshCodexDraft.providers : localProviders),
           dbToMakerAgentKind(engineRestore.vendor),
         );
         patchVendorPrefs(
@@ -3758,7 +3766,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draft.vendor,
       draft.lastByVendor,
       draft.effortByModel,
-      agentCatalogProviders,
+      localProviders,
+      sshCodexDraft.providers,
       capabilityAgentKind,
       stripProjectRelativeMentions,
     ],
