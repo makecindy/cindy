@@ -331,8 +331,13 @@ Swift/Python escaping, so identifiers containing `/` or U+2028 hash to the same 
 
 Secrets are AES-GCM encrypted under a per-binding Keystore key, with the full binding
 as AAD, in `noBackupFilesDir`; non-secret settings (pin, binding, biometric preference)
-sit beside them. Without biometric verification the key needs no prompt, like the iOS
-passcode-protected item, and reads require a secure lock screen. Biometric verification
+sit beside them. Every key requires user authentication, so removing or resetting the
+screen lock invalidates it irreversibly, like an iOS `WhenPasscodeSetThisDeviceOnly`
+item; setting a new lock does not bring the old secret back. Without biometric
+verification a screen unlock in the last 10 minutes authorizes the key with no prompt;
+once that window expires the system asks once for the PIN, pattern, password or strong
+biometric (before Android 11, any biometric the support library offers; a biometric
+that does not authorize the key fails closed). Biometric verification
 uses a strong-biometric-only key invalidated by new enrollment (no device-credential
 fallback), so the successful prompt decrypts the actual secret. Changing the option
 re-encrypts under a new protection version before replacing settings; turning automatic
