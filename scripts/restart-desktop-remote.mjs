@@ -22,6 +22,10 @@ import {
   restartContextFromArgv,
   SHARED_USERDATA_ARG,
 } from './desktop-dev-verdict.mjs';
+import {
+  HANDOFF_CLEANUP_ENV, commandHasHandoffArgs, handoffElectronArgs, handoffLaunchId, handoffRestartProfile,
+  handoffSourceBinary, isHandoffCheckout, readHandoffProcess, reserveHandoffCheckout, sameHandoffProcess,
+} from './shared/desktop-handoff-test.mjs';
 import { PROCESS_TABLE_MAX_BYTES, collectDesktopWhoamiReport, identifyDesktopProcesses } from './desktop-whoami.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -603,6 +607,82 @@ async function waitForDesktopDevProcessesToExit(timeoutMs, filter = () => true) 
   }
 
   return remaining;
+}
+
+async function waitForHandoffProcessExit(timeout, isAlive) {
+  const deadline = Date.now() + timeout;
+  while (isAlive()) {
+    if (Date.now() >= deadline) return false;
+    await sleep(pollIntervalMs);
+  }
+  return true;
+}
+
+export async function stopHandoffDesktop(checkout, profile, launchId, cleanup, {
+  readProcess = readHandoffProcess,
+  scanProcesses = scanRestartProcessTable,
+  sendSignal = process.kill,
+  waitForExit = waitForHandoffProcessExit,
+} = {}) {
+  if (cleanup?.refused === true) {
+    throw new Error('Desktop handoff cleanup preserved the profile because the direct stop could not re-verify its process');
+  }
+  if (cleanup?.refused !== false || !Object.hasOwn(cleanup, 'identity')) {
+    throw new Error('Desktop handoff cleanup requires a process receipt or explicit pre-attach ownership check');
+  }
+  const binary = handoffSourceBinary(checkout);
+  const belongsToLaunch = ({ command }) => typeof command === 'string'
+    && command.startsWith(binary + ' ') && commandHasHandoffArgs(command, profile, launchId);
+  const candidates = () => scanProcesses().filter(belongsToLaunch);
+  let identity = cleanup.identity;
+  if (identity === null) {
+    // Startup can fail before CDP is ready. Pin one exact browser once, without
+    // adopting anything that appears later in the cleanup.
+    const matches = candidates();
+    if (matches.length > 1) throw new Error('Desktop handoff cleanup found multiple matching processes; all were preserved');
+    if (matches.length === 1) {
+      const [candidate] = matches;
+      identity = readProcess(candidate.pid);
+      if (identity && identity.command !== candidate.command) {
+        throw new Error('Desktop handoff process changed during startup cleanup; it was preserved');
+      }
+    }
+  }
+  if (identity) {
+    if (!Number.isSafeInteger(identity.pid) || identity.pid <= 0
+      || typeof identity.started !== 'string' || !belongsToLaunch(identity)) {
+      throw new Error('Desktop handoff cleanup receipt does not match the launch and profile');
+    }
+    const isOriginalAlive = () => {
+      const observed = readProcess(identity.pid);
+      if (observed && !sameHandoffProcess(identity, observed)) {
+        throw new Error('Desktop handoff process identity changed; the replacement and profile were preserved');
+      }
+      return observed !== null;
+    };
+    const signalOriginal = (signal) => {
+      if (!isOriginalAlive()) return false;
+      try {
+        sendSignal(identity.pid, signal);
+        return true;
+      } catch (error) {
+        if (error.code === 'ESRCH') return false;
+        throw error;
+      }
+    };
+    if (signalOriginal('SIGTERM') && !(await waitForExit(gracefulTimeoutMs, isOriginalAlive))
+      && signalOriginal('SIGKILL') && !(await waitForExit(forceTimeoutMs, isOriginalAlive))) {
+      throw new Error('Desktop handoff process did not exit; the profile was preserved');
+    }
+  }
+  if (candidates().length > 0) {
+    throw new Error('Desktop handoff cleanup found an unconfirmed process; it and the profile were preserved');
+  }
+  // A failed readiness verdict can exit the coordinator before its borrowed
+  // PTY runner or Forge exits. Scanning for Electron cannot prove they stopped.
+  if (cleanup.ready !== true) {
+    throw new Error('Desktop handoff could not confirm exit of the startup chain after failed readiness; the profile was preserved');
+  }
 }
 
 /**
@@ -1360,14 +1440,14 @@ function launchInSystemTerminal(mode, startupArgs) {
   return null;
 }
 
-function startDesktopDev(mode, reuseTerminal = false, startupArgs = []) {
+function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
   if (shouldLaunchInSystemTerminal({ reuseTerminal })) {
     return launchInSystemTerminal(mode, startupArgs) ?? null;
   }
 
-  const logPath = reuseTerminal ? desktopDevTerminalLogPath() : null;
+  const logPath = reuseTerminal ? (handoffLogPath ?? desktopDevTerminalLogPath()) : null;
   const child = reuseTerminal
     ? launchDarwinDevInCurrentTerminal(packageManagerCommand(mode, startupArgs), logPath)
     : spawn(process.execPath, [path.join(rootDir, 'scripts', 'desktop-dev-runner.mjs'), mode, ...startupArgs], {
@@ -1517,6 +1597,17 @@ async function main() {
   // These capabilities are granted below only for this invocation's accepted --isolated-auth.
   clearInheritedIsolatedAuthAuthorization();
   let argv = normalizeDesktopRestartArgv(process.argv.slice(2), process.env);
+  const handoffProfile = handoffRestartProfile(argv);
+  const handoffId = handoffProfile ? handoffLaunchId(argv) : null;
+  const killOnly = argv.includes('--kill-only');
+  if (handoffProfile) {
+    reserveHandoffCheckout(rootDir, { cleanup: killOnly });
+    if (killOnly) {
+      const cleanup = JSON.parse(process.env[HANDOFF_CLEANUP_ENV] ?? 'null');
+      await stopHandoffDesktop(rootDir, handoffProfile, handoffId, cleanup);
+      return;
+    }
+  } else if (isHandoffCheckout(rootDir)) throw new Error('This checkout is reserved for the desktop handoff fixture');
   const sharedArgvConflict = desktopRestartArgvConflictMessage(argv, process.env);
   if (sharedArgvConflict) throw new Error(sharedArgvConflict);
   // --mock: dev main seeds the shared UI mock tasks into this isolated sandbox
@@ -1532,7 +1623,6 @@ async function main() {
     argv = argv.map((arg) => (arg === rawIsolatedArg ? isolatedArg : arg));
     console.log(`==> Isolated sandbox from worktree: ${parseIsolationName(isolatedArg)}`);
   }
-  const killOnly = argv.includes('--kill-only');
   const waitReady = argv.includes('--wait-ready');
   const { reuseTerminal, coldBuildTimeoutMs } = resolveDesktopLaunchPolicy(argv);
   // Fail before the stop stage if the requested terminal has disappeared.
@@ -1579,6 +1669,9 @@ async function main() {
   }
   if (replaceRunningRoot && !preserveRunning) {
     throw new Error('--replace-running-root requires --preserve-running');
+  }
+  if (replaceRunningRoot && isHandoffCheckout(replaceRunningRoot)) {
+    throw new Error('Cannot replace a dedicated desktop handoff checkout');
   }
   if (replaceRunningArg && !replaceRunningArg.slice('--replace-running-root='.length)) {
     throw new Error('--replace-running-root requires an absolute registered worktree path');
@@ -1698,10 +1791,19 @@ async function main() {
     isolatedAuthAuthorizedByRestart = true;
     console.log('==> Isolated auth: this sandbox will NOT share codex OAuth credentials with ~/.codex.');
   }
-  if (startupConfig) ensureDesktopEnv();
-
   const checkoutPaths = repositoryWorktreePaths();
   const belongsToThisCheckout = (proc) => commandBelongsToCheckout(proc.command, rootDir, checkoutPaths);
+  if (handoffProfile) {
+    // A cold-start runner can hold the checkout before Forge or Electron exists.
+    const runner = path.join(rootDir, 'scripts', 'desktop-dev-runner.mjs');
+    const occupied = scanRestartProcessTable().some(proc => proc.pid !== process.pid && (
+      (belongsToThisCheckout(proc) && isRepositoryDesktopDevProcess(proc, checkoutPaths))
+      || proc.command.includes(runner + ' ')
+      || proc.command.includes(shellSingleQuote(runner))
+    ));
+    if (occupied) throw new Error('Desktop handoff requires an idle dedicated checkout; existing processes were preserved');
+  }
+  if (startupConfig) ensureDesktopEnv();
   const devAncestor = findDevAncestor();
   if (shouldRefuseHostedRestart(devAncestor, {
     preserveRunning,
@@ -1751,6 +1853,9 @@ async function main() {
     isolatedName: process.env.XDT_ISOLATED_NAME,
     selectedRegion,
   });
+  if (handoffProfile && handoffProfile !== targetUserDataDir) {
+    throw new Error('The desktop handoff target does not match its temporary profile');
+  }
   if (
     hasIsolationIntent(argv, process.env)
     && isOfficialProductionUserDataDir(targetUserDataDir)
@@ -1803,7 +1908,7 @@ async function main() {
   }
 
   const allTargets = listDesktopDevProcesses();
-  if (argv.includes('--refuse-running')) assertNoRestartTargets(allTargets, rootDir, checkoutPaths);
+  if (handoffProfile || argv.includes('--refuse-running')) assertNoRestartTargets(allTargets, rootDir, checkoutPaths);
   // kill 作用域 = 当前 checkout。其他 worktree / 命名沙箱的实例一律保留。
   const ownScope = partitionDesktopDevProcesses(allTargets, rootDir, checkoutPaths);
   const targets = replaceRunningRoot
@@ -1883,8 +1988,7 @@ async function main() {
 
     // 等待/强杀同样限定在本 checkout —— 不带过滤器会把其他 checkout 仍在跑的
     // 实例当成"顽固进程"逐个 SIGKILL 掉。
-    const matchesOwnRoot = belongsToThisCheckout;
-    const remainingAfterTerm = await waitForDesktopDevProcessesToExit(gracefulTimeoutMs, matchesOwnRoot);
+    const remainingAfterTerm = await waitForDesktopDevProcessesToExit(gracefulTimeoutMs, belongsToThisCheckout);
     if (remainingAfterTerm.length > 0) {
       console.log(`==> Force stopping ${remainingAfterTerm.length} stubborn Cindy desktop dev process(es)...`);
       for (const target of remainingAfterTerm) {
@@ -1893,7 +1997,7 @@ async function main() {
       }
     }
 
-    const remainingAfterForce = await waitForDesktopDevProcessesToExit(forceTimeoutMs, matchesOwnRoot);
+    const remainingAfterForce = await waitForDesktopDevProcessesToExit(forceTimeoutMs, belongsToThisCheckout);
     if (remainingAfterForce.length > 0) {
       exitWithFailure(
         'STARTUP_FAILED',
@@ -1932,7 +2036,9 @@ async function main() {
   const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
     ? [`--endpoints-file=${path.resolve(rootDir, startupConfig.endpointManifestFile)}`]
     : [];
-  const terminalLogPath = startDesktopDev(mode, reuseTerminal, startupArgs);
+  if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
+  const terminalLogPath = startDesktopDev(mode, reuseTerminal, startupArgs,
+    handoffProfile ? path.join(handoffProfile, 'dev-terminal-' + handoffId + '.log') : undefined);
   // 所有非 ready 的结论（启动失败、超时、ready 后进程退出导致的 WHOAMI_MISMATCH）
   // 都先打印终端日志末尾，并在 verdict 里带上 log=。
   const printFailedVerdict = (verdict) => {

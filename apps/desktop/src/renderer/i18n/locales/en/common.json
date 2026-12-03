@@ -1362,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
+    "DEVICE_LINK_NOT_CONNECTED": "Remote connection is not ready. Check your network and try again.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "This SSH task cannot switch Harness. Choose a model in its current Harness, or create a new SSH task with the Harness you need.",
@@ -9601,8 +9602,8 @@
         "subscribeStartTask": "Can choose the model for new tasks",
         "subscribeStartTaskDetail": "When a new task uses a model it provides, it reads the first message and picks one of your connected models. This entry point runs only before the first message.",
         "card": "Renders message cards",
-        "cardExternalLink": "Cards may declare external links that open your browser after confirmation",
-        "cardExternalLinkDetail": "Clicking a card link shows a confirmation dialog; the URL opens in your system browser only after you approve. Only http/https addresses are allowed.",
+        "cardExternalLink": "Clicking external links in cards opens your browser directly",
+        "cardExternalLinkDetail": "Clicking a card link opens the URL directly in your system browser. Only http/https addresses are allowed.",
         "notify": "Can show system tips (light banner at the top of the screen)",
         "notifyDetail": "Tip text is provided by this plugin and labeled with its name; tips fade automatically and never block your work.",
         "badge": "Can light an unread mark on the Plugins entry",
@@ -13534,6 +13535,7 @@
         "settings": {
           "assistantComputer": "Execution computer",
           "chooseComputer": "Choose a computer",
+          "thisComputer": "This computer",
           "notifications": {
             "title": "Message notifications",
             "all": "All messages",
@@ -25009,7 +25011,11 @@
       "lessBusy": "Other sources are running tasks, so this idle one goes first",
       "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go",
       "paygReserve": "Pay-as-you-go reserve; used only when other sources are unavailable",
-      "standbyQuotaNeutral": "{{left}}% of its quota is left and resets {{reset}}; not picked this time"
+      "standbyQuotaNeutral": "{{left}}% of its quota is left and resets {{reset}}; not picked this time",
+      "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
+      "secondaryReserve": "Backup tier; kept in reserve while primary sources are available",
+      "tierFallback": "Primary and backup sources are unavailable, using fallback source",
+      "tierReserve": "Fallback tier; used only when higher tiers are unavailable"
     },
     "settings": {
       "autoSwitch": {
@@ -25094,7 +25100,17 @@
         "needOtherRoute": "Create another route to switch to it by time of day."
       },
       "sourceEffortFollow": "Follow route",
-      "sourceEffort": "Reasoning effort for this source"
+      "sourceEffort": "Reasoning effort for this source",
+      "tier": "Priority tier",
+      "tierAria": "Priority tier for “{{name}}”",
+      "tierHint": "Uses Primary, then Backup, then Fallback. Within a tier, picks by quota and load.",
+      "tierDefault": "Default",
+      "tierFollowSource": "Follow source",
+      "tierOptions": {
+        "primary": "Primary",
+        "secondary": "Backup",
+        "fallback": "Fallback"
+      }
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",

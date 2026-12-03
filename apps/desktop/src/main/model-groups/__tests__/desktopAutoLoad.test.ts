@@ -58,6 +58,8 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
+  providerGroups: new Set<string>(),
+  providerGroupChangedListeners: new Set<(providerId: string) => void>(),
 }));
 
 vi.mock('../../agent-island/service.js', () => ({
@@ -104,7 +106,13 @@ vi.mock('../../provider-group/localOpenAiAccounts.js', () => ({
 }));
 vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupRouter: () => ({ pick: host.providerGroupPick }) }));
 vi.mock('../../provider-group/store.js', () => ({
-  readProviderGroup: (providerId: string) => providerId === 'openai' ? host.openAiGroup : null,
+  readProviderGroup: (providerId: string) => providerId === 'openai'
+    ? host.openAiGroup
+    : host.providerGroups.has(providerId) ? { providerId, members: [] } : null,
+  onProviderGroupChanged: (listener: (providerId: string) => void) => {
+    host.providerGroupChangedListeners.add(listener);
+    return () => host.providerGroupChangedListeners.delete(listener);
+  },
 }));
 vi.mock('../../quota-overview/service.js', () => ({
   getQuotaOverviewService: () => ({
@@ -204,7 +212,7 @@ afterEach(() => {
   host.coolingAccountScopes.clear();
   host.cachedPoolUsage.clear();
   host.poolScheduling.mockReset().mockResolvedValue(null);
-  host.providerGroupPick.mockReset();
+  host.providerGroupPick.mockReset().mockResolvedValue({ kind: 'none' });
   host.openAiGroup = null;
   host.engines = [];
   host.pluginPoolSources.clear();
@@ -220,6 +228,7 @@ afterEach(() => {
   host.remotePluginEngines.clear();
   host.binding = null;
   host.sessionRow = null;
+  host.providerGroups.clear();
   host.activities.mockReset().mockReturnValue([]);
   desktopModelGroupRuntime.dispose();
 });
@@ -949,4 +958,46 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
   } finally {
     host.pluginProbeOverride = null;
   }
+});
+
+// 测试价值：desktopResolver.innerQuota 不应把供应商组的 unavailable/limited 结果缓存 60 秒，
+// 且供应商组发生变更(onProviderGroupChanged)时须立即清空缓存，避免恢复后长达 1 分钟仍误判不可用。tier: unit。
+it('does not pin unavailable inner provider-group probes and invalidates cache on provider-group changes', async () => {
+  host.providerGroups.add(sources[0]);
+  const member: ProviderGroupMember = {
+    kind: 'device', key: 'device:mac-mini:first-source', agentDeviceId: 'mac-mini', providerId: sources[0],
+    limit: 1, weight: 1, paused: false,
+  };
+  host.route = {
+    ...route,
+    id: 'inner-group-cache-recovery',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+      { agentKind: 'codex', providerId: sources[1], model: 'gpt-6' },
+    ],
+  };
+  const selection = { type: 'route', id: 'inner-group-cache-recovery' } as const;
+
+  // 1) Unavailable probe is evicted once settled so recovery is observed immediately on next resolve.
+  host.providerGroupPick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [] });
+  const whileUnavailable = await resolver.resolve({ selection, dryRun: true });
+  expect(whileUnavailable).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
+  expect(whileUnavailable.trace[0]).toMatchObject({ providerId: sources[0], state: 'skipped', why: 'limited' });
+
+  host.providerGroupPick.mockResolvedValueOnce({ kind: 'member', member, label: 'Mac mini', resolved: [] });
+  const afterRecovery = await resolver.resolve({ selection, dryRun: true });
+  expect(afterRecovery).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(host.providerGroupPick).toHaveBeenCalledTimes(2);
+
+  // 2) Healthy probe is cached until onProviderGroupChanged invalidates that providerId.
+  const cachedHealthy = await resolver.resolve({ selection, dryRun: true });
+  expect(cachedHealthy).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(host.providerGroupPick).toHaveBeenCalledTimes(2);
+
+  for (const listener of host.providerGroupChangedListeners) listener(sources[0]);
+  host.providerGroupPick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [] });
+  const afterGroupChange = await resolver.resolve({ selection, dryRun: true });
+  expect(afterGroupChange).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
+  expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
 });

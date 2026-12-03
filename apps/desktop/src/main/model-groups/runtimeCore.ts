@@ -64,6 +64,7 @@ export interface ModelGroupRuntimePorts {
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
   onCommitPick?(candidate: { providerId: string; agentDeviceId?: string | null; model: string }): void;
+  onCatalogInvalidated?(): void;
   onDispose?(): void;
   remoteInvocable?: ModelGroupResolverDeps['remoteInvocable'];
   locations?(): Promise<{
@@ -139,6 +140,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   function invalidateLocalCatalog(): void {
     localCatalogInvalidated = true;
     refreshedAt = 0;
+    ports.onCatalogInvalidated?.();
   }
 
   /**
@@ -150,6 +152,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: -Infinity, provisional: true };
     if (remoteReading?.scope === ports.scope()) remoteReading.invalidated = true;
     refreshedAt = 0;
+    ports.onCatalogInvalidated?.();
   }
 
   function readRemoteCatalogs(waitForStartup = false): Promise<void> {
@@ -258,11 +261,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   }
 
   function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean } = {}): Promise<void> {
-    const hasRemoteReader = Boolean(ports.locations && (ports.remoteViews || ports.remotePluginEngines));
-    const remoteMissing = Boolean(options.waitRemote && hasRemoteReader && (remoteCatalogs?.scope !== ports.scope() || remoteCatalogs.provisional));
-    if (!refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS) return remoteMissing ? readRemoteCatalogs(true) : Promise.resolve();
-    refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; });
-    return remoteMissing ? refreshing.then(() => readRemoteCatalogs(true)) : refreshing;
+    const refresh = !refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
+      ? Promise.resolve()
+      : (refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; }));
+    // Reuse the existing in-flight read or its TTL. A previous non-provisional
+    // snapshot is not evidence that the background refresh has published yet.
+    return options.waitRemote ? refresh.then(() => readRemoteCatalogs(true)) : refresh;
   }
 
   const { sshFilter, sshCodexViews } = createSshModelGroupSupport({

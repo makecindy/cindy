@@ -27,7 +27,7 @@ import { coolingScope } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
-import { readProviderGroup } from '../provider-group/store.js';
+import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { quotaWindowsScheduleState } from '../provider-group/usage.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
@@ -79,6 +79,17 @@ const QUOTA_LOCAL_SWITCH_MAX_AGE_MS = 5_000;
 const INNER_GROUP_TTL_MS = 60_000;
 const innerGroups = new Map<string, { at: number; value: Promise<ModelGroupInnerQuota | null> }>();
 const buildByQuotaMap = new WeakMap<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>, QuotaOverviewBuild | null>();
+
+function clearInnerGroupCache(providerId?: string): void {
+  if (!providerId) {
+    innerGroups.clear();
+    return;
+  }
+  const needle = `\u0000${providerId}\u0000`;
+  for (const key of innerGroups.keys()) {
+    if (key.includes(needle)) innerGroups.delete(key);
+  }
+}
 
 const autoUsageProfileStore = createAutoUsageProfileStore({
   scope: () => activeOwnerScopeKey(),
@@ -531,7 +542,15 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
           };
         })
         .catch(() => null);
-      innerGroups.set(key, { at: Date.now(), value });
+      const entryRecord = { at: Date.now(), value };
+      innerGroups.set(key, entryRecord);
+      // Do not pin unavailable/null inner-group results for 60s: concurrent calls share
+      // the in-flight probe, then evict once settled so provider recovery is seen immediately.
+      void value.then((resolved) => {
+        if ((!resolved || resolved.limited) && innerGroups.get(key) === entryRecord) {
+          innerGroups.delete(key);
+        }
+      });
       for (const [entry, item] of innerGroups) {
         if (Date.now() - item.at >= INNER_GROUP_TTL_MS || (entry !== key && entry.startsWith(`${prefix}\u0000`))) innerGroups.delete(entry);
       }
@@ -566,7 +585,11 @@ function ensurePluginEnginesSubscription(): void {
   pluginEnginesIpc.onPluginEnginesChanged?.(() => {
     desktopModelGroupRuntime.refreshLocalPluginEngines();
   });
+  onProviderGroupChanged((providerId) => {
+    clearInnerGroupCache(providerId);
+  });
   onSubscriptionAccountsChanged(() => {
+    clearInnerGroupCache();
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
   onPluginEngineAccountsChanged(() => {
@@ -574,10 +597,12 @@ function ensurePluginEnginesSubscription(): void {
   });
   onProviderShareReceivedChanged((changed) => {
     if (!changed) return;
+    clearInnerGroupCache();
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
   onReceivedShareCatalogChanged(() => {
+    clearInnerGroupCache();
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
@@ -636,7 +661,11 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
   runningSessions: () => runningSessions(),
   onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
-  onDispose: () => autoUsageProfileStore.dispose(),
+  onCatalogInvalidated: () => clearInnerGroupCache(),
+  onDispose: () => {
+    clearInnerGroupCache();
+    autoUsageProfileStore.dispose();
+  },
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
