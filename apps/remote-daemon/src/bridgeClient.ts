@@ -320,6 +320,20 @@ export class RemoteDaemonBridgeClient {
     return (await res.json()) as DaemonStatusSnapshot;
   }
 
+  async stopRemoteDesktopLease(lease: string): Promise<boolean> {
+    if (!this.endpoint || !this.isConnected) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    const res = await fetch(`${this.endpoint.url}/api/remote-desktop/stop-lease`, {
+      method: 'POST',
+      headers: { ...this.authHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ lease }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) throw new Error(`REMOTE_DAEMON_STOP_DESKTOP_FAILED: ${res.status}`);
+    const payload = (await res.json()) as { stopped: boolean };
+    return payload.stopped === true;
+  }
+
   async stageDaemonUpgrade(request: StageUpgradeRequest): Promise<UpgradeStateSnapshot> {
     if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
     const res = await fetch(`${this.endpoint.url}/api/upgrade/stage`, {

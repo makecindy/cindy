@@ -607,6 +607,16 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/stop-lease') {
+        const { lease } = await readJsonBody(req, 1024);
+        if (typeof lease !== 'string' || !lease) {
+          sendJson(400, { error: 'INVALID_DESKTOP_LEASE' });
+          return;
+        }
+        sendJson(200, { stopped: this.remoteDesktop.stopLeaseByUser(lease) });
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/edge/config') {
         if (!this.edgeManager) {
           sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });

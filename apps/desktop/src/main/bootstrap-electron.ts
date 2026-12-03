@@ -743,6 +743,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
@@ -11764,6 +11765,7 @@ app.on('ready', async () => {
         return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
       },
       getEdgeConfig: buildDesktopRemoteDaemonEdgeConfig,
+      onRemoteDesktopChanged: syncControlledOverlay,
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });

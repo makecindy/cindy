@@ -48,6 +48,7 @@ describe('desktop auth session-expiry detection', () => {
     ['torn-down', true],
     ['boundary', true],
     ['online', true],
+    ['daemon', true],
   ] as const)(
     'token refresh reconnects only current rejected official connections (%s, separate=%s)',
     (mode, separate) => {
@@ -58,7 +59,10 @@ describe('desktop auth session-expiry detection', () => {
         connectNow: vi.fn(),
         crossAccountConnection: (): unknown => (separate ? crossAccount : client),
       };
+      const syncDesktopEdgeConfigToDaemon = vi.fn();
       const run = new Function(
+        'delegatedToDaemon',
+        'syncDesktopEdgeConfigToDaemon',
         'client',
         'linkTornDown',
         'isAppSessionBoundaryPending',
@@ -66,6 +70,8 @@ describe('desktop auth session-expiry detection', () => {
         'activeSelfHostedRelay',
         reconnectCode + '\nreturn reconnectAfterAccessTokenRefresh;',
       )(
+        mode === 'daemon',
+        syncDesktopEdgeConfigToDaemon,
         client,
         mode === 'torn-down',
         () => mode === 'boundary',
@@ -73,6 +79,7 @@ describe('desktop auth session-expiry detection', () => {
         () => mode === 'self-hosted',
       );
       run();
+      expect(syncDesktopEdgeConfigToDaemon).toHaveBeenCalledTimes(mode === 'daemon' ? 1 : 0);
       expect(client.connectNow).toHaveBeenCalledTimes(mode === 'official' ? 1 : 0);
       expect(crossAccount.connectNow).toHaveBeenCalledTimes(
         separate && ['official', 'self-hosted'].includes(mode) ? 1 : 0,

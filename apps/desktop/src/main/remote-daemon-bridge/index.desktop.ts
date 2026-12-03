@@ -277,7 +277,9 @@ async function connectDesktopBridge(
     kind: 'desktop',
     appVersion: app.getVersion(),
     onInvoke: options.onInvoke,
-    onRemoteDesktopChanged: options.onRemoteDesktopChanged,
+    onRemoteDesktopChanged: (active) => {
+      if (activeClient === client) options.onRemoteDesktopChanged?.(active);
+    },
     onUpgradeStateChanged: options.onUpgradeStateChanged,
     onEdgeStateChanged: (edge) => {
       if (activeClient !== client) return;
@@ -286,6 +288,7 @@ async function connectDesktopBridge(
     },
     onDisconnected: (reason) => {
       if (activeClient !== client) return;
+      options.onRemoteDesktopChanged?.(null);
       log.info('detached from independent remote daemon', { reason });
       if (reason === 'daemon-shutdown') {
         void waitForBridgeConnect(() => connectDesktopBridge(options, rootDir, client)).then((next) => {
@@ -318,6 +321,7 @@ async function connectDesktopBridge(
   activeClient = client;
   activeEdgeState = client.currentEdgeState;
   options.onDelegationChanged?.(true);
+  options.onRemoteDesktopChanged?.(client.currentRemoteDesktop);
   if (activeEdgeState) {
     options.onEdgeStateChanged?.(activeEdgeState);
   }

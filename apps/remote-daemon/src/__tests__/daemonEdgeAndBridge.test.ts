@@ -121,6 +121,8 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
 
     const noAuth = await fetch(`${endpoint.url}/api/status`);
     expect(noAuth.status).toBe(401);
+    const unauthenticatedStop = await fetch(`${endpoint.url}/api/remote-desktop/stop-lease`, { method: 'POST' });
+    expect(unauthenticatedStop.status).toBe(401);
 
     // Multi-byte UTF-8 token of equal UTF-16 length must never throw RangeError / crash daemon.
     const utf8BadToken = await fetch(`${endpoint.url}/api/status`, {
@@ -157,6 +159,31 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
       },
     });
     expect(okRes.status).toBe(200);
+  });
+
+  it('local Disconnect stops only the named lease and blocks automatic viewer resume (#15119)', async () => {
+    const rootDir = path.join(tmpRoot, 'stop-lease');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform,
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+    } });
+    daemon = server;
+    await server.start();
+    desktopV1 = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null });
+    await desktopV1.connect();
+
+    const start = (extra = {}) => server.routeInboundInvoke('same-viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', ...extra },
+    ]) as Promise<{ lease: string }>;
+    const first = await start();
+    const current = await start({ takeover: true });
+    expect(current.lease).not.toBe(first.lease);
+    await expect(desktopV1.stopRemoteDesktopLease(first.lease)).resolves.toBe(false);
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(current.lease);
+    await expect(desktopV1.stopRemoteDesktopLease(current.lease)).resolves.toBe(true);
+    expect(server.getStatus().activeRemoteDesktop).toBeNull();
+    await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });
 
   it('waits for upstream work to finish and a full quiet period even after the caller times out', async () => {

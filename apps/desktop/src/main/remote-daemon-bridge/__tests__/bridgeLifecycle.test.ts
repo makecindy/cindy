@@ -107,9 +107,11 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     const bundled = await mod.resolveBundledRemoteDaemonRelease({ packagedDir });
     expect(bundled).toEqual({ ...fixture, sourceDir: path.join(packagedDir, 'release') });
 
+    const onRemoteDesktopChanged = vi.fn();
     const attached = await mod.attachToIndependentRemoteDaemon({
       rootDir: daemonRoot,
       onInvoke: async (_src, channel) => ({ ok: true, channel }),
+      onRemoteDesktopChanged,
       getSettings: () => ({
         remoteControlEnabled: true,
         remoteDesktopEnabled: true,
@@ -119,6 +121,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(attached).toBe(true);
     expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
+    expect(onRemoteDesktopChanged).toHaveBeenLastCalledWith(expect.objectContaining({ lease: started.lease }));
 
     // Wait briefly via event loop for async stage + settings-sync frames to land.
     await vi.waitFor(() => {

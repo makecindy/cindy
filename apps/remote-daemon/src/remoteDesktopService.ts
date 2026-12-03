@@ -446,6 +446,12 @@ export class RemoteDesktopService {
     this.controller.signalingLost(peer);
   }
 
+  stopLeaseByUser(lease: string): boolean {
+    if (!lease || !this.controller.hasLease(lease)) return false;
+    this.controller.stopByUser();
+    return true;
+  }
+
   stop(peer?: string, lockScreen?: boolean, reason: DesktopStopReason = 'host-stop'): void {
     this.controller.stop(peer, lockScreen, reason);
     if (peer) {
