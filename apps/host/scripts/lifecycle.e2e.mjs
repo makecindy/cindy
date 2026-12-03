@@ -120,11 +120,12 @@ esac
   const accessToken = 'synthetic-lifecycle-access';
   const refreshToken = 'synthetic-lifecycle-refresh';
   const keyFile = path.join(profile, 'fixture-key.pem');
+  // This helper runs before any tracked Host process. Bound the wait even if it ignores SIGTERM.
   await promisify(execFile)('openssl', [
     'req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
     '-keyout', keyFile, '-out', ca, '-subj', '/CN=localhost',
     '-addext', 'subjectAltName=IP:127.0.0.1',
-  ]);
+  ], { timeout: 10_000, killSignal: 'SIGKILL' });
   const cert = { key: await fs.readFile(keyFile), cert: await fs.readFile(ca) };
   let refreshed = 0;
   const server = createServer(cert, async (req, res) => {
