@@ -480,6 +480,24 @@ describe('plugin engine account pool', () => {
     await Promise.all([handle.close(), other.handle.close(), afterLogin.handle.close()]);
   });
 
+  // Unit #14837: another turn's verification error is not a confirmed sign-out.
+  it('restores the surviving turn’s quota group after an auth error confirms the same login', async () => {
+    h.status.set(A, { state: 'signed-in', fingerprint: 'login-a' });
+    const claude = await startQuotaHandle('claude-sonnet');
+    const gemini = await startQuotaHandle('gemini-neon', 'gemini-verification-task');
+    await claude.handle.send({ type: 'user', content: 'Claude still running' });
+    await gemini.handle.send({ type: 'user', content: 'Gemini requires verification' });
+    await gemini.emit({ type: 'error', data: {
+      message: 'Google account verification is still required.', reason: 'acp-auth-required', isTerminal: true,
+    } });
+    expect(claude.models()).toEqual([]);
+    await readPluginEnginePoolView(PROVIDER);
+    expect(claude.models()).toEqual(['claude-sonnet']);
+    await claude.publish('claude-sonnet');
+    expect(claude.models()).toEqual(['claude-sonnet']);
+    await Promise.all([claude.handle.close(), gemini.handle.close()]);
+  });
+
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     const starts: Array<string | undefined> = [];

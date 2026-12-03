@@ -1003,11 +1003,12 @@ export async function acquirePluginEngineAccount(
       }
       state.coolingRecordedAt.set(key, nextRecorded);
       persistCooling(state, engineKey, selected);
-      // A sign-in failure means the plugin's last status is stale.
+      // Verification can fail without signing out. Force a fresh probe without treating
+      // the failure as a different login, just as with an unsuccessful status read.
       if (decision.cause === 'auth') {
-        const login = state.status.get(key)?.quotaLogin;
-        if (login) login.recent = undefined;
-        state.status.delete(key);
+        const quotaLogin = state.status.get(key)?.quotaLogin;
+        if (quotaLogin) state.status.set(key, { status: null, failed: true, at: 0, requestedAt: now, quotaLogin });
+        else state.status.delete(key);
       }
       changed(engineKey);
       return true;
