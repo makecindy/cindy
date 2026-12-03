@@ -10,6 +10,7 @@ import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
 import { prewarmMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
 import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
 import { getMobileVoiceInputHistoryForHost } from '@/session/mobileVoiceHistoryStore';
+import { bindMobileVoiceFailureRecording, mobileVoiceFailureRecording } from './mobileVoiceFailureRecording';
 import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
@@ -185,7 +186,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
       connectedWhileParked = null;
     }
   });
-  return {
+  return bindMobileVoiceFailureRecording({
     start(): Promise<void> {
       if (!firstStartConsumed) {
         firstStartConsumed = true;
@@ -245,7 +246,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
       if (typeof innerRotate !== 'function') return undefined;
       return () => innerRotate.call(provider);
     },
-  };
+  }, mobileVoiceFailureRecording(provider));
 }
 
 export const __testing = {

@@ -36,6 +36,7 @@ export type MobileCindyVoiceAsrHandshakeMode = 'ticket' | 'direct-upgrade';
  * single-step WS Upgrade endpoint can drop straight in without provider rewrites.
  */
 export type MobileCindyVoiceAsrConnection = {
+  sessionId?: string;
   websocketUrl: string;
   authorizationToken: string;
   headers?: Record<string, string>;
@@ -124,7 +125,7 @@ export class MobileCindyVoiceRunContext {
     if (typeof session.maxSessionMs === 'number' && Number.isFinite(session.maxSessionMs) && session.maxSessionMs > 0) {
       this.latestMaxSessionMs = Math.round(session.maxSessionMs);
     }
-    return { websocketUrl: session.asr.websocketUrl, authorizationToken: session.ticket };
+    return { websocketUrl: session.asr.websocketUrl, authorizationToken: session.ticket, sessionId: session.sessionId };
   }
 
   /**
