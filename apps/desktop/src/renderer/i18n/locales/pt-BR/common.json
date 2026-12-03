@@ -7883,7 +7883,7 @@
         "hostNote": "Atualize o serviço em segundo plano do Cindy pelo gerenciador de pacotes ou pela linha de comando do computador. Para atualizar o kernel Pi, abra as configurações remotas.",
         "openRemoteSettings": "Abrir configurações remotas",
         "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora baixa a versão neste dispositivo e reinicia o Cindy.",
-        "busyHint": "Este dispositivo tem tarefas em execução ou trabalho em segundo plano. Atualizar agora irá interrompê-los.",
+        "busyHint": "Este dispositivo tem tarefas ou trabalhos em segundo plano ativos. Atualizar agora vai interrompê-los; tarefas de conversa podem ser retomadas depois em “Continuar tarefa”.",
         "downloadingNote": "Baixando {{version}} neste dispositivo. O Cindy reiniciará automaticamente ao concluir. Você pode fechar esta janela.",
         "relaunchingNote": "Reiniciando para aplicar {{version}}. A conexão será brevemente interrompida.",
         "upToDateNote": "A versão {{version}} já é a mais recente no canal deste dispositivo.",
@@ -7896,7 +7896,15 @@
         "legacyPolicyNote": "Atualize o Cindy neste dispositivo para uma versão mais recente para gerenciar atualizações automáticas e janelas remotamente.",
         "policySaveFailed": "Não foi possível salvar as configurações de atualização automática",
         "installNow": "Atualizar agora para {{version}}",
-        "done": "Concluído"
+        "done": "Concluído",
+        "activityIdle": "Nenhuma tarefa em andamento. Pronto para atualizar.",
+        "activityTasksOnly_one": "Há {{count}} tarefa em andamento. Reiniciar para atualizar vai pausá-la temporariamente; você pode clicar em “Continuar tarefa” após a atualização.",
+        "activityTasksOnly_other": "Há {{count}} tarefas em andamento. Reiniciar para atualizar vai pausá-las temporariamente; você pode clicar em “Continuar tarefa” em cada tarefa após a atualização.",
+        "activityTasksAndBackground_one": "Há {{count}} tarefa em andamento e trabalhos em segundo plano (comandos, geração ou agendamentos). A tarefa pode ser retomada após atualizar, mas comandos em segundo plano e gerações em curso serão encerrados.",
+        "activityTasksAndBackground_other": "Há {{count}} tarefas em andamento e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão encerrados.",
+        "activityBackgroundOnly": "Não há tarefas de conversa em andamento, mas há comandos, gerações ou execuções agendadas em segundo plano que serão encerrados ao reiniciar.",
+        "activityTasksOnly_many": "Há {{count}} tarefas em andamento. Reiniciar para atualizar vai pausá-las temporariamente; você pode clicar em “Continuar tarefa” em cada tarefa após a atualização.",
+        "activityTasksAndBackground_many": "Há {{count}} tarefas em andamento e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão encerrados."
       }
     },
     "imBot": {
@@ -10986,9 +10994,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} está visualizando tarefas neste computador",
+      "tooltipViewingMany": "{{count}} dispositivos (incluindo {{name}}) estão visualizando tarefas neste computador",
+      "tooltipExecutingOne": "{{name}} está executando uma tarefa neste computador",
+      "tooltipExecutingMany": "{{count}} dispositivos (incluindo {{name}}) estão executando tarefas neste computador"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -11023,15 +11033,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Visualizando aqui",
+        "viewingBadge": "Visualizando",
+        "executingThisMac": "Executando aqui",
+        "executingBadge": "Executando aqui"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Visualizando tarefas neste computador",
+        "executingThisMac": "Executando uma tarefa neste computador"
       },
       "thisDeviceTitle": "Este dispositivo",
       "thisDeviceDisabledHint": "Ative o controle remoto acima para configurar a Área de Trabalho Remota e o acesso SSH.",

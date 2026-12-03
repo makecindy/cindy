@@ -7773,7 +7773,7 @@
         "hostNote": "Cindy 백그라운드 서비스는 해당 컴퓨터의 패키지 관리자 또는 명령줄에서 업데이트하세요. Pi 커널은 원격 설정에서 업데이트할 수 있습니다.",
         "openRemoteSettings": "원격 설정 열기",
         "availableNote": "{{current}}에서 {{target}}(으)로 업데이트할 수 있습니다. 지금 업데이트하면 해당 기기에서 다운로드 후 Cindy를 재시작합니다.",
-        "busyHint": "이 기기에 실행 중인 작업 또는 백그라운드 작업이 있습니다. 지금 업데이트하면 중단됩니다.",
+        "busyHint": "이 기기에서 진행 중인 작업이나 백그라운드 작업이 있습니다. 지금 업데이트하면 일시 중단되며, 대화 작업은 업데이트 후 “작업 계속”으로 이어갈 수 있습니다.",
         "downloadingNote": "이 기기에서 {{version}}을(를) 다운로드 중입니다. 완료되면 자동으로 재시작됩니다. 창을 닫아도 계속 진행됩니다.",
         "relaunchingNote": "{{version}}을(를) 적용하기 위해 재시작 중입니다. 연결이 잠시 끊어집니다.",
         "upToDateNote": "현재 {{version}} 버전이 이 기기 업데이트 채널의 최신 버전입니다.",
@@ -7786,7 +7786,13 @@
         "legacyPolicyNote": "이 기기의 Cindy를 최신 버전으로 업데이트하면 여기에서 유휴 자동 업데이트와 시간대를 직접 설정할 수 있습니다.",
         "policySaveFailed": "이 기기의 자동 업데이트 설정을 저장하지 못했습니다",
         "installNow": "지금 {{version}}(으)로 업데이트",
-        "done": "완료"
+        "done": "완료",
+        "activityIdle": "현재 진행 중인 작업이 없습니다. 바로 업데이트할 수 있습니다.",
+        "activityTasksOnly_one": "현재 {{count}}개의 작업이 진행 중입니다. 업데이트 재시작 시 잠시 중단되며, 완료 후 해당 작업에서 “작업 계속”을 눌러 이어갈 수 있습니다.",
+        "activityTasksOnly_other": "현재 {{count}}개의 작업이 진행 중입니다. 업데이트 재시작 시 잠시 중단되며, 완료 후 각 작업에서 “작업 계속”을 눌러 이어갈 수 있습니다.",
+        "activityTasksAndBackground_one": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "activityTasksAndBackground_other": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "activityBackgroundOnly": "진행 중인 대화 작업은 없지만 백그라운드 명령·생성·예약 작업이 실행 중이며, 재시작 시 중단됩니다."
       }
     },
     "imBot": {
@@ -10864,9 +10870,11 @@
     "indicator": {
       "tooltipOnline": "상태 · {{count}}대 온라인",
       "tooltipNone": "상태 · 온라인인 다른 기기 없음",
-      "tooltipControllingOne": "{{name}}이(가) 이 컴퓨터에 연결됨",
-      "tooltipControllingMany": "{{name}} 외 {{count}}대가 이 컴퓨터에 연결됨",
-      "tooltipManage": "클릭하여 기기 관리 열기"
+      "tooltipManage": "클릭하여 기기 관리 열기",
+      "tooltipViewingOne": "{{name}}이(가) 이 컴퓨터의 작업을 보는 중",
+      "tooltipViewingMany": "{{name}} 포함 {{count}}대가 이 컴퓨터의 작업을 보는 중",
+      "tooltipExecutingOne": "{{name}}이(가) 이 컴퓨터에서 작업을 실행 중",
+      "tooltipExecutingMany": "{{name}} 포함 {{count}}대가 이 컴퓨터에서 작업을 실행 중"
     },
     "newDeviceNotice": {
       "title": "새 기기 연결됨",
@@ -10901,15 +10909,19 @@
         "connected": "연결됨",
         "revoked": "접근 취소됨",
         "remoteControlOff": "원격 꺼짐",
-        "controllingThisMac": "본 기기 연결 중",
         "newBadge": "신규",
-        "controllingBadge": "본 기기 연결 중"
+        "viewingThisMac": "보는 중",
+        "viewingBadge": "보는 중",
+        "executingThisMac": "여기서 실행 중",
+        "executingBadge": "여기서 실행 중"
       },
       "drawer": {
         "ariaLabel": "기기 상세: {{name}}",
         "close": "상세 닫기",
         "status": "상태",
-        "permissions": "접근 권한"
+        "permissions": "접근 권한",
+        "viewingThisMac": "이 컴퓨터의 작업을 보는 중",
+        "executingThisMac": "이 컴퓨터에서 작업을 실행 중"
       },
       "thisDeviceTitle": "이 기기 설정",
       "thisDeviceDisabledHint": "위에서 원격 제어 허용을 켜면 원격 데스크톱 및 SSH 액세스를 설정할 수 있습니다.",

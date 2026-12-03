@@ -7816,7 +7816,7 @@
         "hostNote": "Aktualisieren Sie den Cindy-Hintergrunddienst über den Paketmanager oder die Kommandozeile des Computers. Den Pi-Kernel verwalten Sie in den Remote-Einstellungen.",
         "openRemoteSettings": "Remote-Einstellungen öffnen",
         "availableNote": "Update von {{current}} auf {{target}} verfügbar. Jetzt aktualisieren lädt die Version herunter und startet Cindy neu.",
-        "busyHint": "Auf diesem Gerät laufen gerade Aufgaben oder Hintergrundprozesse. Ein sofortiges Update unterbricht sie.",
+        "busyHint": "Auf diesem Gerät laufen derzeit Aufgaben oder Hintergrundarbeiten. Ein sofortiges Update unterbricht sie; Gesprächsaufgaben lassen sich danach über „Aufgabe fortsetzen“ weiterführen.",
         "downloadingNote": "{{version}} wird auf diesem Gerät heruntergeladen. Cindy startet danach automatisch neu. Sie können dieses Fenster schließen.",
         "relaunchingNote": "Neustart zur Installation von {{version}}. Die Verbindung wird kurz unterbrochen.",
         "upToDateNote": "Version {{version}} ist bereits aktuell im Update-Kanal dieses Geräts.",
@@ -7829,7 +7829,13 @@
         "legacyPolicyNote": "Aktualisieren Sie Cindy auf diesem Gerät auf eine neuere Version, um automatische Updates und Zeitfenster aus der Ferne zu verwalten.",
         "policySaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
         "installNow": "Jetzt auf {{version}} aktualisieren",
-        "done": "Fertig"
+        "done": "Fertig",
+        "activityIdle": "Derzeit laufen keine Aufgaben. Bereit für das Update.",
+        "activityTasksOnly_one": "Derzeit ist {{count}} Aufgabe in Bearbeitung. Durch den Neustart wird sie kurz unterbrochen und lässt sich nach dem Update über „Aufgabe fortsetzen“ weiterführen.",
+        "activityTasksOnly_other": "Derzeit sind {{count}} Aufgaben in Bearbeitung. Durch den Neustart werden sie kurz unterbrochen und lassen sich nach dem Update jeweils über „Aufgabe fortsetzen“ weiterführen.",
+        "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Die Aufgabe lässt sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
+        "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Aufgaben lassen sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
+        "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet."
       }
     },
     "imBot": {
@@ -10908,9 +10914,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} sieht Aufgaben auf diesem Computer an",
+      "tooltipViewingMany": "{{count}} Geräte (einschließlich {{name}}) sehen Aufgaben auf diesem Computer an",
+      "tooltipExecutingOne": "{{name}} führt eine Aufgabe auf diesem Computer aus",
+      "tooltipExecutingMany": "{{count}} Geräte (einschließlich {{name}}) führen Aufgaben auf diesem Computer aus"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10945,15 +10953,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Sieht hier an",
+        "viewingBadge": "Ansicht",
+        "executingThisMac": "Führt hier aus",
+        "executingBadge": "Führt hier aus"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Sieht Aufgaben auf diesem Computer an",
+        "executingThisMac": "Führt eine Aufgabe auf diesem Computer aus"
       },
       "thisDeviceTitle": "Dieses Gerät",
       "thisDeviceDisabledHint": "Aktiviere oben die Fernsteuerung, um Remote-Desktop und SSH-Zugriff zu konfigurieren.",

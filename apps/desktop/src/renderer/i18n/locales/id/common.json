@@ -7815,7 +7815,7 @@
         "hostNote": "Perbarui layanan latar belakang Cindy melalui pengelola paket atau baris perintah komputer. Untuk memperbarui kernel Pi, buka Pengaturan jarak jauh.",
         "openRemoteSettings": "Buka pengaturan jarak jauh",
         "availableNote": "Perbarui dari {{current}} ke {{target}}. Memperbarui sekarang akan mengunduh rilis di perangkat ini dan memulai ulang Cindy.",
-        "busyHint": "Perangkat ini sedang memiliki tugas berjalan atau pekerjaan latar belakang. Memperbarui sekarang akan menghentikannya sementara.",
+        "busyHint": "Perangkat ini sedang menjalankan tugas atau proses latar belakang. Memperbarui sekarang akan menjedanya; tugas percakapan dapat dilanjutkan setelah pembaruan dengan “Lanjutkan tugas”.",
         "downloadingNote": "Mengunduh {{version}} di perangkat ini. Cindy akan memulai ulang otomatis setelah siap. Anda dapat menutup dialog ini.",
         "relaunchingNote": "Memulai ulang untuk menerapkan {{version}}. Koneksi akan terputus sebentar.",
         "upToDateNote": "Versi {{version}} sudah merupakan rilis terbaru di kanal perangkat ini.",
@@ -7828,7 +7828,13 @@
         "legacyPolicyNote": "Perbarui Cindy di perangkat ini ke rilis lebih baru untuk mengelola pembaruan otomatis saat diam dan jendela pembaruan dari jarak jauh.",
         "policySaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis untuk perangkat ini",
         "installNow": "Perbarui sekarang ke {{version}}",
-        "done": "Selesai"
+        "done": "Selesai",
+        "activityIdle": "Tidak ada tugas yang sedang berlangsung. Siap diperbarui.",
+        "activityTasksOnly_one": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” setelah selesai.",
+        "activityTasksOnly_other": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” di tiap tugas setelah selesai.",
+        "activityTasksAndBackground_one": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
+        "activityTasksAndBackground_other": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
+        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang."
       }
     },
     "imBot": {
@@ -10888,9 +10894,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} sedang melihat tugas di komputer ini",
+      "tooltipViewingMany": "{{count}} perangkat (termasuk {{name}}) sedang melihat tugas di komputer ini",
+      "tooltipExecutingOne": "{{name}} sedang menjalankan tugas di komputer ini",
+      "tooltipExecutingMany": "{{count}} perangkat (termasuk {{name}}) sedang menjalankan tugas di komputer ini"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10925,15 +10933,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Melihat di sini",
+        "viewingBadge": "Melihat",
+        "executingThisMac": "Menjalankan di sini",
+        "executingBadge": "Menjalankan di sini"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Melihat tugas di komputer ini",
+        "executingThisMac": "Menjalankan tugas di komputer ini"
       },
       "thisDeviceTitle": "Perangkat ini",
       "thisDeviceDisabledHint": "Aktifkan kontrol jarak jauh di atas untuk mengatur Desktop Jarak Jauh dan akses SSH.",

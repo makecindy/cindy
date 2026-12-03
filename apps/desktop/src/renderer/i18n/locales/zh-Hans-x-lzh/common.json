@@ -7773,7 +7773,7 @@
         "hostNote": "Cindy 后台服务须于本机以套件管治或命令行更新；若欲更 Pi 核心，请赴远端设定。",
         "openRemoteSettings": "启远端设定",
         "availableNote": "可自 {{current}} 升至 {{target}}。即刻更新将下载安装包并重启彼端 Cindy。",
-        "busyHint": "彼器尚有方行差事，即刻更新将中断之。",
+        "busyHint": "此机方有事务或幕后之务在行，即刻更新将暂止之。对话事务待更新毕可点「续行」复续。",
         "downloadingNote": "方于彼器下载 {{version}}，竣后自重启，可先阖此窗。",
         "relaunchingNote": "方重启以施 {{version}}，连线将暂断。",
         "upToDateNote": "今已装 {{version}}，乃该道最新之版。",
@@ -7786,7 +7786,13 @@
         "legacyPolicyNote": "待彼器 Cindy 升至新版后，即可于此遥定自动更新与时辰。",
         "policySaveFailed": "未能存彼器之自动更新设定",
         "installNow": "即刻升至 {{version}}",
-        "done": "毕"
+        "done": "毕",
+        "activityIdle": "此机今无在行事务，可径行更新。",
+        "activityTasksOnly_one": "此机方有 {{count}} 项事务在行。重启更新将暂止之，更新毕可于该事务中点「续行」复续。",
+        "activityTasksOnly_other": "此机方有 {{count}} 项事务在行。重启更新将暂止之，更新毕可于各事务中点「续行」复续。",
+        "activityTasksAndBackground_one": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
+        "activityTasksAndBackground_other": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
+        "activityBackgroundOnly": "此机无在行对话事务，然有幕后指令、生成或定时之务方行，重启将径止之。"
       }
     },
     "imBot": {
@@ -10864,9 +10870,11 @@
     "indicator": {
       "tooltipOnline": "状态 · {{count}} 台设备在线",
       "tooltipNone": "状态 · 暂无其他设备在线",
-      "tooltipControllingOne": "{{name}} 正在连接本机",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在连接本机",
-      "tooltipManage": "点击打开设备管理"
+      "tooltipManage": "点击打开设备管理",
+      "tooltipViewingOne": "{{name}} 方阅本机差事",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 台方阅本机差事",
+      "tooltipExecutingOne": "{{name}} 方于本机行差事",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 台方于本机行差事"
     },
     "newDeviceNotice": {
       "title": "新设备已连接",
@@ -10901,15 +10909,19 @@
         "connected": "已连接",
         "revoked": "已撤销访问",
         "remoteControlOff": "未开远控",
-        "controllingThisMac": "连入本机",
         "newBadge": "新设备",
-        "controllingBadge": "连入本机"
+        "viewingThisMac": "阅本机",
+        "viewingBadge": "方阅",
+        "executingThisMac": "本机方行",
+        "executingBadge": "本机方行"
       },
       "drawer": {
         "ariaLabel": "设备详情：{{name}}",
         "close": "关闭详情",
         "status": "状态",
-        "permissions": "访问权限"
+        "permissions": "访问权限",
+        "viewingThisMac": "方阅本机差事",
+        "executingThisMac": "方于本机行差事"
       },
       "thisDeviceTitle": "本器之设",
       "thisDeviceDisabledHint": "启上方「许同籍诸器遥御本器」后，方可续设遥观桌面与 SSH 之途。",
