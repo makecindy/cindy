@@ -340,6 +340,61 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['live', 'restored'])('wakes a %s shared-provider wait only for its current authorized peer', async (mode) => {
+    let peer: string | null = null;
+    const deviceId = 'share:provider-a';
+    const h = createHarness({
+      getAgentDeviceId: async () => deviceId,
+      resolveRemoteDevicePeer: () => peer,
+      isRemoteDeviceReachable: (target: string) => target === 'current-peer',
+    });
+    const token = h.nextToken();
+    if (mode === 'restored') {
+      h.current.add(token);
+      expect(h.service.restore('shared', token, {
+        reason: 'remote-device', agentDeviceId: deviceId, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      })).toBe(true);
+    } else {
+      expect(await h.service.onRecoverableError('shared', { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, token)).toBe(true);
+    }
+    h.service.notifyRemoteDeviceOnline('previous-peer');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    peer = 'current-peer';
+    h.service.notifyRemoteDeviceOnline('current-peer');
+    await h.advanceBy(500);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the share route before dispatching a wait detected by the periodic check', async () => {
+    let peer: string | null = 'old-peer';
+    const eligibility = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      resolveRemoteDevicePeer: () => peer,
+      isRemoteDeviceReachable: (target) => target === 'old-peer' || target === 'new-peer',
+      isEligible: vi.fn().mockReturnValueOnce(eligibility.promise).mockResolvedValue(true),
+    });
+    const token = h.nextToken();
+    h.current.add(token);
+    h.service.restore('shared', token, {
+      reason: 'remote-device', agentDeviceId: 'share:provider-a', firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.isEligible).toHaveBeenCalledOnce();
+    peer = null;
+    eligibility.resolve(true);
+    await h.flushMicrotasks();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    peer = 'new-peer';
+    h.service.notifyRemoteDeviceOnline('new-peer');
+    await h.advanceBy(500);
+    expect(h.deps.continueSession).toHaveBeenCalledWith('shared', token, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+  });
+
   it('enforces the 24-hour cap across restarts and stops after 3 online failures without progress', async () => {
     const h = createHarness({
       probeConnectivity: vi.fn(async () => true),

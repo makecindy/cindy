@@ -217,8 +217,10 @@ export interface NetworkRecoveryAutoResumeDeps {
   clearTimer(handle: unknown): void;
   /** Whether this session is eligible for network-recovery waiting (excludes shared tasks, goal mode, paused, etc.). */
   isEligible(sessionId: string): Promise<boolean>;
-  /** Resolve the executing remote device id for this session, if any. */
+  /** Read the persisted remote execution location for this session, if any. */
   getAgentDeviceId?(sessionId: string): Promise<string | null>;
+  /** Map a stored location to its current peer, without refreshing the directory. */
+  resolveRemoteDevicePeer?(agentDeviceId: string): string | null;
   /** Fast synchronous hint whether local OS/transport is known offline. */
   isLocallyOffline?(): boolean;
   /** Single shared lightweight connectivity probe (returns true when outbound connectivity works). */
@@ -486,7 +488,7 @@ export class NetworkRecoveryAutoResume {
     if (this.disposed || !agentDeviceId || this.waits.size === 0) return;
     let matched = false;
     for (const wait of this.waits.values()) {
-      if (wait.reason === 'remote-device' && (!wait.agentDeviceId || wait.agentDeviceId === agentDeviceId)) {
+      if (wait.reason === 'remote-device' && (!wait.agentDeviceId || this.resolveRemoteDevicePeer(wait.agentDeviceId) === agentDeviceId)) {
         matched = true;
         break;
       }
@@ -494,6 +496,15 @@ export class NetworkRecoveryAutoResume {
     if (!matched) return;
     this.deps.log('network-recovery remote device online', { agentDeviceId });
     this.scheduleProbeIn(500);
+  }
+
+  private resolveRemoteDevicePeer(agentDeviceId: string): string | null {
+    return this.deps.resolveRemoteDevicePeer ? this.deps.resolveRemoteDevicePeer(agentDeviceId) : agentDeviceId;
+  }
+
+  private isRemoteDeviceReachable(agentDeviceId: string): boolean {
+    const peer = this.resolveRemoteDevicePeer(agentDeviceId);
+    return peer !== null && this.deps.isRemoteDeviceReachable?.(peer) === true;
   }
 
   /** Called when any healthy outbound request succeeds (heartbeat, relay, model response). */
@@ -591,7 +602,7 @@ export class NetworkRecoveryAutoResume {
         if (wait.wakingTimer !== null || wait.firing) continue;
         if (wait.reason === 'remote-device') {
           if (wait.agentDeviceId && this.deps.isRemoteDeviceReachable) {
-            if (this.deps.isRemoteDeviceReachable(wait.agentDeviceId)) {
+            if (this.isRemoteDeviceReachable(wait.agentDeviceId)) {
               readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
             }
           } else {
@@ -665,6 +676,9 @@ export class NetworkRecoveryAutoResume {
         this.clearSessionWait(sessionId, wait);
         return;
       }
+
+      if (wait.reason === 'remote-device' && wait.agentDeviceId && this.deps.isRemoteDeviceReachable &&
+        !this.isRemoteDeviceReachable(wait.agentDeviceId)) return;
 
       const nextAttempt = countAsOnlineAttempt ? wait.onlineAttempts + 1 : wait.onlineAttempts;
       this.tracks.set(sessionId, {
