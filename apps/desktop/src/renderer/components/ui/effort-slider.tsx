@@ -38,6 +38,7 @@ export function EffortSlider({
   showBubble = true,
   endLabels = 'dragging',
   onPreviewChange,
+  externalDragPos = null,
   className,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高。长度必须 ≥2。 */
@@ -56,6 +57,8 @@ export function EffortSlider({
   endLabels?: 'dragging' | 'always';
   /** 拖动 / 按下期间预览到的档位(还没提交);松手或取消时回 null。 */
   onPreviewChange?: (effort: Effort | null) => void;
+  /** 外部手势(如触发按钮长按左右拖动)驱动的连续坐标(0..stops.length-1);非 null 时直接同步拖动预览态。 */
+  externalDragPos?: number | null;
   /** 外层容器的尺寸类。 */
   className?: string;
 }) {
@@ -77,12 +80,19 @@ export function EffortSlider({
 
   const lastIndex = Math.max(0, stops.length - 1);
   const valueIndex = Math.max(0, value ? stops.indexOf(value) : -1);
-  const activeIndex = dragPos === null ? valueIndex : Math.round(dragPos);
+  const externalActive = !disabled && externalDragPos !== null && externalDragPos !== undefined;
+  const clampedExternalPos = externalActive
+    ? Math.min(lastIndex, Math.max(0, externalDragPos))
+    : null;
+  const effectiveDragPos = dragPos ?? clampedExternalPos;
+  const effectiveDragging = dragging || externalActive;
+  const activeIndex = effectiveDragPos === null ? valueIndex : Math.round(effectiveDragPos);
   const activeStop = stops[Math.min(lastIndex, Math.max(0, activeIndex))] ?? stops[0];
-  const position = dragPos ?? valueIndex;
+  const position = effectiveDragPos ?? valueIndex;
   const percent = lastIndex > 0 ? (position / lastIndex) * 100 : 0;
-  const color = dragPos === null ? effortTierColor(activeStop) : effortTierColorAt(stops, dragPos);
-  const previewStop = dragPos === null ? null : (activeStop ?? null);
+  const color =
+    effectiveDragPos === null ? effortTierColor(activeStop) : effortTierColorAt(stops, effectiveDragPos);
+  const previewStop = effectiveDragPos === null ? null : (activeStop ?? null);
   const previewRef = useRef(onPreviewChange);
   previewRef.current = onPreviewChange;
   useEffect(() => {
@@ -174,7 +184,7 @@ export function EffortSlider({
     commit(Math.min(lastIndex, Math.max(0, valueIndex + delta)));
   };
 
-  const live = dragging && draggingRef.current;
+  const live = (dragging && draggingRef.current) || externalActive;
   const transition = live
     ? 'none'
     : 'left var(--motion-base) var(--motion-ease-out), width var(--motion-fast) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out)';
@@ -200,7 +210,7 @@ export function EffortSlider({
       <div
         ref={trackRef}
         role="slider"
-        data-dragging={dragging || undefined}
+        data-dragging={effectiveDragging || undefined}
         tabIndex={disabled ? -1 : 0}
         aria-label={t('newChat.modelSelector.effortLabel')}
         aria-valuemin={0}
@@ -256,7 +266,7 @@ export function EffortSlider({
                 'pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1',
                 'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)] opacity-0 transition-opacity duration-100',
                 'group-hover/effort:opacity-100',
-                dragging && 'opacity-100',
+                effectiveDragging && 'opacity-100',
               )}
             >
               {bubbleContent}
@@ -270,7 +280,7 @@ export function EffortSlider({
         className={cn(
           'pointer-events-none absolute inset-x-1 -bottom-0.5 flex justify-between text-10 text-[var(--text-tertiary)]',
           'transition-opacity duration-150',
-          dragging || endLabels === 'always' ? 'opacity-100' : 'opacity-0',
+          effectiveDragging || endLabels === 'always' ? 'opacity-100' : 'opacity-0',
         )}
       >
         <span>{t('newChat.modelSelector.unified.effortEndFast')}</span>
