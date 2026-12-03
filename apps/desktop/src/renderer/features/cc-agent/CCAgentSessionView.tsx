@@ -7,6 +7,7 @@ import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatSt
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
+import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
 import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSetupPrompt';
@@ -2134,6 +2135,7 @@ function CCAgentSessionContent({
     queueInteractionLocks,
     queueAbortPending,
     resumeQueue,
+    setQueueHold,
     moveQueueItem,
     setQueueEditLock,
     removeFromQueue,
@@ -4979,6 +4981,7 @@ function CCAgentSessionContent({
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
       annotationBurnFailure?: 'abort';
+      firstMessageIdentity?: { clientId: string; createdAt: string };
     };
     optimisticMessage: ChatMessage;
     restoreDraft: () => void;
@@ -5045,6 +5048,7 @@ function CCAgentSessionContent({
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
+        firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
       if (readOnly) return false;
@@ -5057,10 +5061,15 @@ function CCAgentSessionContent({
         const nowIso = new Date().toISOString();
         const attachmentPayload = buildUserMessageAttachmentPayload(files);
         const optimisticMessage: ChatMessage = {
-          clientId: `pending-send:${crypto.randomUUID()}`,
+          clientId: crypto.randomUUID(),
           role: 'user',
           content: message,
           createdAt: nowIso,
+          isPendingPersist: true,
+          ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+          ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+          ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+          ...(opts?.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
           ...(attachmentPayload.imageAttachments?.length ? { images: attachmentPayload.imageAttachments } : {}),
           ...(attachmentPayload.fileAttachments?.length ? { files: attachmentPayload.fileAttachments } : {}),
         };
@@ -5461,6 +5470,9 @@ function CCAgentSessionContent({
         ...(opts?.annotationBurnFailure
           ? { annotationBurnFailure: opts.annotationBurnFailure }
           : {}),
+        ...(opts?.firstMessageIdentity
+          ? { firstMessageIdentity: opts.firstMessageIdentity }
+          : {}),
       };
       if (deliveryMode === 'steer') {
         const followStartGeneration = readSendFollowCancelGeneration(sessionId);
@@ -5561,6 +5573,11 @@ function CCAgentSessionContent({
       return;
     }
     deferredCreationSendDispatchingRef.current = true;
+    const queuedCreatedAt = queued.optimisticMessage.createdAt ?? new Date().toISOString();
+    const effectiveCreatedAt =
+      session.createdAt && new Date(queuedCreatedAt).getTime() < new Date(session.createdAt).getTime()
+        ? session.createdAt
+        : queuedCreatedAt;
     void handleSendRef
       .current(
         queued.message,
@@ -5569,7 +5586,13 @@ function CCAgentSessionContent({
         (session.permissionMode as PermissionMode) || queued.permissionMode,
         queued.files,
         queued.mentions,
-        queued.opts,
+        {
+          ...queued.opts,
+          firstMessageIdentity: {
+            clientId: queued.optimisticMessage.clientId,
+            createdAt: effectiveCreatedAt,
+          },
+        },
       )
       .then((accepted) => {
         if (accepted === false) queued.restoreDraft();
@@ -6494,7 +6517,10 @@ function CCAgentSessionContent({
       return [clamped, ...visible];
     }
     if (!sideChatCreatedAt && firstMessagePreview && !visible.some(m => m.role === 'user') && pendingQueue.length === 0) {
-      return [firstMessagePreview, ...visible];
+      return [
+        firstMessagePreview.isPendingPersist ? firstMessagePreview : { ...firstMessagePreview, isPendingPersist: true },
+        ...visible,
+      ];
     }
     return visible;
   }, [firstMessagePreview, deferredCreationSend, messages, pendingQueue.length, sideChatCreatedAt]);
@@ -6559,6 +6585,10 @@ function CCAgentSessionContent({
     })),
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
+  // 停点下标必须与气泡的 index 同一投影(visible):气泡下标经过隐藏条目
+  // (已回答的异步问题、后台唤醒)过滤,拿完整队列算会错位 —— 停点行认不出
+  // 「继续发送」,菜单还把后面的行错标成暂停。
+  const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskSourceTarget = useMemo(() => {
     if (!pendingAskUser) return null;
@@ -6587,6 +6617,7 @@ function CCAgentSessionContent({
         .catch(() => toast.error(t('newChat.remoteOutbox.other')));
     };
     return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
+      stopIndex={queueStopIndex} onHold={setQueueHold} onReleaseHold={() => setQueueHold(null)}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
@@ -6751,8 +6782,7 @@ function CCAgentSessionContent({
                 outputLimit={outputLimit}
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}
-                queuedSendRecovery={queueHeadRetry && !remoteDeviceId && Boolean(session?.agentDeviceId
-                  && !isProviderShareAgentDeviceId(session.agentDeviceId))}
+                queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
                 onRetry={handleRetry}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
@@ -6784,6 +6814,28 @@ function CCAgentSessionContent({
             )}
 
   </>;
+  // 侧聊在创建完成前先挂载在临时 draftKey 上,创建落地后 sessionId 切到真实子会话 ID。
+  // 跨这次单向交接保持 SessionMessageStream 挂载不变,避免用户在乐观气泡里打开编辑框
+  // 等待落库时因 key 变化被卸载而丢失编辑内容;后续若切换到其他会话仍按 sessionId 重挂。
+  const initialCreationKeyRef = useRef<{ draftId: string; settledId?: string } | null>(
+    awaitingSessionCreation && sessionId ? { draftId: sessionId } : null,
+  );
+  if (
+    initialCreationKeyRef.current &&
+    !awaitingSessionCreation &&
+    !initialCreationKeyRef.current.settledId &&
+    sessionId &&
+    sessionId !== initialCreationKeyRef.current.draftId
+  ) {
+    initialCreationKeyRef.current.settledId = sessionId;
+  }
+  const messageStreamKey =
+    initialCreationKeyRef.current &&
+    (sessionId === initialCreationKeyRef.current.draftId ||
+      sessionId === initialCreationKeyRef.current.settledId)
+      ? initialCreationKeyRef.current.draftId
+      : sessionId;
+
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
@@ -6806,7 +6858,7 @@ function CCAgentSessionContent({
         )}
         {pendingMcpSetup ? <McpSetupPrompt key={pendingMcpSetup.requestId} request={pendingMcpSetup} teammate={!!botChatIdentity} /> : null}
       </>}
-      key={sessionId}
+      key={messageStreamKey}
       sessionId={sessionId}
       quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
       sessionTitle={session?.title ?? null}

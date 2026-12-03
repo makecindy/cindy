@@ -3,6 +3,7 @@ import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { useState } from 'react';
 import { appendPendingQueueItems } from '../../../src/renderer/components/chat/pendingQueueItems';
+import { findStopIndex } from '../../../src/renderer/components/new-chat/pendingQueueHold';
 import { mountPage } from '../../ui-page/harness';
 import { PendingQueueBubble } from '../../../src/renderer/components/chat/PendingQueueBubble';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
@@ -83,6 +84,41 @@ function Fixture() {
     </main>
   );
 }
+function HoldFixture() {
+  const [queue, setQueue] = useState<QueuedMessage[]>([
+    entry('before-a', '这条按计划先发出。'),
+    entry('before-b', '这一条也照常发出，先不动。'),
+    { ...entry('stop', '这条之后我先停一下，等你确认再发。') },
+    entry('after-a', '这部分也先不发，等你继续后再发。'),
+  ]);
+  const stopIndex = findStopIndex(queue);
+  const setHeld = (clientId: string | null) =>
+    setQueue((items) => items.map((item) => ({ ...item, held: item.clientId === clientId })));
+  return (
+    <main className="mx-auto flex max-w-[880px] flex-col gap-4 p-6">
+      {queue.map((item, index) => (
+        <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          key={item.clientId}
+          entry={item}
+          index={index}
+          count={queue.length}
+          editingClientId={null}
+          steeringClientIds={[]}
+          editLocks={[]}
+          interactionLocks={[]}
+          stopIndex={stopIndex}
+          onHold={(clientId) => setHeld(clientId)}
+          onReleaseHold={() => setHeld(null)}
+          onEdit={() => {}}
+          onSteer={async () => true}
+          onRemove={() => {}}
+          onMove={() => {}}
+        />
+      ))}
+    </main>
+  );
+}
+
 function UnsentFixture() {
   const [visible, setVisible] = useState(true);
   const old = entry('unsent-first', '把评审记录整理成三条待办。');
@@ -98,4 +134,8 @@ function UnsentFixture() {
   </main>;
 }
 
-void mountPage({ route: '/sessions/queue-fixture', render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture /> : <Fixture /> });
+void mountPage({
+  route: '/sessions/queue-fixture',
+  render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture />
+    : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture />,
+});

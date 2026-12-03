@@ -1772,3 +1772,118 @@ it('saves a dirty quote on Escape from Reset before allowing the drawer to close
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
   }
 });
+
+// Claude 1M models default to 400K working context while retaining 1M upstream capacity.
+// Model details must explain the 400K default and expose one-click presets (400K default / 700K / 1M)
+// where clicking the default preset clears the override instead of snapshotting 400_000.
+describe('Claude 400K default context hint and quick presets', () => {
+  const anthropicProvider = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code', 'pi'],
+    models: {},
+  } as ProviderView;
+  const claudeOpus: CatalogModel = {
+    id: 'claude-opus-5-5',
+    name: 'Opus 5.5',
+    group: 'anthropic',
+    contextWindow: 400_000,
+    contextWindowMax: 1_000_000,
+    contextWindowVerified: true,
+    maxOutput: 128_000,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    defaultEffort: 'medium',
+  };
+  const claudeHaiku: CatalogModel = {
+    id: 'claude-haiku-4-5',
+    name: 'Haiku 4.5',
+    group: 'anthropic',
+    contextWindow: 200_000,
+    contextWindowVerified: true,
+    maxOutput: 64_000,
+    efforts: [],
+    defaultEffort: null,
+  };
+
+  it('shows Claude 400K hint and one-click presets, setting 1M and resetting default without snapshotting', () => {
+    const row = {
+      id: claudeOpus.id,
+      name: claudeOpus.name,
+      avail: ['claude-code', 'pi'] as ('claude-code' | 'pi')[],
+      byAgent: { 'claude-code': claudeOpus, pi: claudeOpus },
+    };
+    const view = render(
+      <ModelAdvancedDrawer
+        provider={anthropicProvider}
+        row={row}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: 'settings.providers.models.advanced.contextLimitClaudeHint' }),
+    ).toBeTruthy();
+
+    const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-context-limit-preset]'));
+    expect(presetButtons.map((btn) => btn.getAttribute('data-context-limit-preset'))).toEqual([
+      '400000',
+      '700000',
+      '1000000',
+    ]);
+    expect(presetButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(presetButtons[2]?.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(presetButtons[2]!);
+    expect(mocks.setLimit).toHaveBeenCalledWith(1_000_000);
+    expect(mocks.reset).not.toHaveBeenCalled();
+
+    mocks.limit = 1_000_000;
+    view.rerender(
+      <ModelAdvancedDrawer
+        provider={anthropicProvider}
+        row={row}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />,
+    );
+    const updatedButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-context-limit-preset]'));
+    expect(updatedButtons[2]?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(updatedButtons[0]!);
+    expect(mocks.reset).toHaveBeenCalledTimes(1);
+    expect(mocks.setLimit).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits preset buttons and Claude 400K hint on 200K models', () => {
+    render(
+      <ModelAdvancedDrawer
+        provider={anthropicProvider}
+        row={{
+          id: claudeHaiku.id,
+          name: claudeHaiku.name,
+          avail: ['claude-code'],
+          byAgent: { 'claude-code': claudeHaiku },
+        }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: 'settings.providers.models.advanced.contextLimitClaudeHint' }),
+    ).toBeNull();
+    expect(document.querySelector('[data-context-limit-presets]')).toBeNull();
+  });
+});
