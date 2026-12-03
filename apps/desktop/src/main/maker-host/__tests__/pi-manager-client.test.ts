@@ -527,7 +527,7 @@ describe('withPiManagerRpc keeps the structured code when a daemon log tail is a
       subscribe: () => () => {},
       subscribeClose: () => () => {},
       dispose: () => {},
-    }));
+    } as unknown as RpcClient));
   }
 
   function makeRpcHost(): RemoteHost {
