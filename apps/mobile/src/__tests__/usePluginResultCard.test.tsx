@@ -173,6 +173,43 @@ describe('spawned plugin cards', () => {
   });
 });
 describe('plugin card lifecycle on Mobile', () => {
+  // #14908 review regression, unit: 200 cold child hooks previously issued
+  // 200 GETs at once, exceeding the real transport's 12+128 admission budget.
+  // Gate replies explicitly and assert observable complete restoration, plus
+  // no queued network work after leaving. Existing tests mounted at most two.
+  it.each(['stay', 'unmount', 'blur'])('bounds cold child reads and restores every result (%s)', async departure => {
+    const pending: Array<() => void> = [];
+    let active = 0, peak = 0;
+    h.get.mockImplementation((_invoke, _target, ref) => {
+      active += 1; peak = Math.max(peak, active);
+      const id = JSON.parse(ref.id)[1] as string;
+      return new Promise(resolve => pending.push(() => { active -= 1; resolve(result(id)); }));
+    });
+    function Child({ id }: { id: string }) {
+      const resource = usePluginResultCard('mac', 's', id);
+      return createElement('span', { 'data-ready': !!resource.blocks }, resource.blocks?.[0].fallbackMarkdown);
+    }
+    const host = document.createElement('div');
+    root = createRoot(host);
+    const content = () => createElement('div', null,
+      ...Array.from({ length: 200 }, (_, n) => createElement(Child, { key: n, id: `c::sp${n}` })),
+      createElement(Child, { key: 'shared-last-child', id: 'c::sp199' }));
+    try {
+      await act(async () => { root!.render(content()); });
+      expect(peak).toBeLessThanOrEqual(4);
+      if (departure === 'unmount') { act(() => root!.unmount()); root = undefined; }
+      if (departure === 'blur') { h.focused = false; await act(async () => { root!.render(content()); }); }
+      while (pending.length) {
+        const batch = pending.splice(0);
+        await act(async () => { for (const release of batch) release(); });
+      }
+      expect(peak).toBeLessThanOrEqual(4);
+      expect(h.get).toHaveBeenCalledTimes(departure === 'stay' ? 200 : 4);
+      if (departure === 'stay') expect(host.querySelectorAll('[data-ready="true"]')).toHaveLength(201);
+    } finally {
+      await act(async () => { root?.unmount(); root = undefined; for (const release of pending.splice(0)) release(); });
+    }
+  });
   // Unit: an open draft editor follows host replacement and submits against the
   // latest ID. Chat rows still hide old cards. Prior tests only checked hiding,
   // which left an already-open editor permanently bound to the obsolete ID.
