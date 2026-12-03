@@ -284,6 +284,10 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
+import {
+  markInboxDisposition,
+  settleInboxDisposition,
+} from './sidebar/inboxClearCelebration';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -3604,32 +3608,46 @@ function ExpandedView({
           if (session?.status === 'archived') return false;
           const isInbox = taskListModeRef.current === 'inbox';
           const action = isInbox ? 'complete' : 'archive';
-          void handleActionClick(sessionId, action, undefined, session).then((result) => {
-            if (result === 'handled') {
-              toast.info(
-                t(
-                  isInbox
-                    ? 'shortcuts.toast.taskCompleted'
-                    : 'shortcuts.toast.taskArchived',
-                ),
-                {
-                  duration: 5000,
-                  action: {
-                    label: t('shortcuts.toast.undo'),
-                    onClick: () => {
-                      void handleActionClick(sessionId, 'unarchive', undefined, session).then(
-                        () => {
-                          void handleSessionClick(sessionId);
-                        },
-                      );
+          const rowKey = sessionRowKey(session ?? { id: sessionId });
+          const attempt = isInbox ? markInboxDisposition(rowKey) : null;
+          void handleActionClick(sessionId, action, undefined, session).then(
+            (result) => {
+              if (attempt) {
+                settleInboxDisposition(
+                  rowKey,
+                  attempt,
+                  result === 'handled' || result === 'marked-read',
+                );
+              }
+              if (result === 'handled') {
+                toast.info(
+                  t(
+                    isInbox
+                      ? 'shortcuts.toast.taskCompleted'
+                      : 'shortcuts.toast.taskArchived',
+                  ),
+                  {
+                    duration: 5000,
+                    action: {
+                      label: t('shortcuts.toast.undo'),
+                      onClick: () => {
+                        void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                          () => {
+                            void handleSessionClick(sessionId);
+                          },
+                        );
+                      },
                     },
                   },
-                },
-              );
-            } else if (result === 'marked-read') {
-              toast.info(t('shortcuts.toast.taskMarkedDone'));
-            }
-          });
+                );
+              } else if (result === 'marked-read') {
+                toast.info(t('shortcuts.toast.taskMarkedDone'));
+              }
+            },
+            () => {
+              if (attempt) settleInboxDisposition(rowKey, attempt, false);
+            },
+          );
           return true;
         }
         if (command.type === 'session-next-attention') {

@@ -222,22 +222,23 @@ export function TaskInbox({
       departedPendingKeys.current = [];
       return;
     }
-    for (const key of lastPendingKeys.current) {
-      if (!pendingKeys.includes(key) && !departedPendingKeys.current.includes(key)) departedPendingKeys.current.push(key);
-    }
     if (pendingKeys.length > 0) {
       for (const key of pendingKeys) {
         if (!lastPendingKeys.current.includes(key)) {
           forgetInboxDisposition(key);
-          departedPendingKeys.current = departedPendingKeys.current.filter(departed => departed !== key);
         }
       }
+      // Earlier departures while Pending is still non-empty (e.g. handling tasks over >30s,
+      // replying to move a task to Working, or a background transition) must not block the
+      // celebration when the user explicitly clears the remaining Pending task(s).
+      departedPendingKeys.current = [];
       lastPendingKeys.current = pendingKeys;
       return;
     }
+    for (const key of lastPendingKeys.current) {
+      if (!departedPendingKeys.current.includes(key)) departedPendingKeys.current.push(key);
+    }
     lastPendingKeys.current = [];
-    // Keep all departures in this clearing cycle, including earlier partial moves. An unrelated
-    // background move among them makes the whole cycle ineligible for a celebration.
     const clear = takeInboxClear(departedPendingKeys.current);
     if (clear.status === 'waiting') return;
     departedPendingKeys.current = [];

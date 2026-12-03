@@ -41,8 +41,14 @@ import {
   resetSilencedSessionDoneStoreForTests,
   scheduleClearSilencedRun,
 } from '@/lib/silencedSessionDoneStore';
-import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
+import {
+  INBOX_DISPOSITION_TTL_MS,
+  markInboxDisposition,
+  resetInboxClearCelebrationForTest,
+  settleInboxDisposition,
+} from '../inboxClearCelebration';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
+import { sessionRowKey } from '../sessionRowKey';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
@@ -651,7 +657,7 @@ describe('clearing Pending', () => {
     expect(screen.queryByTestId('confetti')).toBeNull();
   });
 
-  it('stays quiet when a background move removed an earlier Pending task', async () => {
+  it('celebrates when an earlier Pending task moved to Working before the user explicitly completes the last one', async () => {
     const a = task('a');
     const b = task('b');
     const props = base([a, b], async () => 'handled' as const);
@@ -661,7 +667,73 @@ describe('clearing Pending', () => {
     fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
     await act(async () => {});
     view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} sessions={[a, { ...b, status: 'archived' }]} />);
+    expect(screen.queryByTestId('confetti')).not.toBeNull();
+  });
+
+  it('stays quiet when a background move removes a Pending task in the same clearing transition', async () => {
+    const a = task('a');
+    const b = task('b');
+    const props = base([a, b], async () => 'handled' as const);
+    const view = render(<TaskInbox {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
+    await act(async () => {});
+    const backgroundContext = { ...props.priorityContext, runningSessionIds: new Set(['a']) };
+    view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} sessions={[a, { ...b, status: 'archived' }]} />);
     expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates when clearing multiple Pending tasks takes longer than 30 seconds', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const a = task('a');
+      const b = task('b');
+      const props = base([a, b], async () => 'handled' as const);
+      const view = render(<TaskInbox {...props} />);
+      fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+      await act(async () => {});
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, b]} />);
+      expect(screen.queryByTestId('confetti')).toBeNull();
+
+      now += INBOX_DISPOSITION_TTL_MS + 15_000;
+      fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
+      await act(async () => {});
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, { ...b, status: 'archived' }]} />);
+      expect(screen.queryByTestId('confetti')).not.toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('celebrates when an archive confirmation stays open longer than 30 seconds before confirming', async () => {
+    let now = 2_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      let finish!: (result: 'handled') => void;
+      const a = task('a');
+      const props = base([a], () => new Promise<'handled'>(resolve => { finish = resolve; }));
+      const view = render(<TaskInbox {...props} />);
+      fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+      now += INBOX_DISPOSITION_TTL_MS + 10_000;
+      await act(async () => finish('handled'));
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }]} />);
+      expect(screen.queryByTestId('confetti')).not.toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('celebrates when the last Pending task is cleared via an external disposition (shortcut or header)', async () => {
+    const a = task('a');
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} />);
+    fireEvent.pointerDown(document.body, { clientX: 120, clientY: 340 });
+    fireEvent.keyDown(document.body, { key: 'e', metaKey: true });
+    const key = sessionRowKey(a);
+    const attempt = markInboxDisposition(key);
+    act(() => settleInboxDisposition(key, attempt, true));
+    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }]} />);
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
   });
 
   it('celebrates after both Pending tasks are explicitly handled', async () => {

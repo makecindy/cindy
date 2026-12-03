@@ -19,7 +19,7 @@ export function recordInboxKeyboard(): void {
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
 export function markInboxDisposition(rowKey: string, now = Date.now()): InboxDisposition {
   for (const [key, entry] of dispositions) {
-    if (now - entry.at > INBOX_DISPOSITION_TTL_MS) dispositions.delete(key);
+    if (entry.status !== 'pending' && now - entry.at > INBOX_DISPOSITION_TTL_MS) dispositions.delete(key);
   }
   const disposition: InboxDisposition = { at: now, status: 'pending', origin: lastInputOrigin };
   dispositions.set(rowKey, disposition);
@@ -27,10 +27,16 @@ export function markInboxDisposition(rowKey: string, now = Date.now()): InboxDis
 }
 
 /** Called for both success and every cancel, block and failure path. */
-export function settleInboxDisposition(rowKey: string, attempt: InboxDisposition, succeeded: boolean): void {
+export function settleInboxDisposition(
+  rowKey: string,
+  attempt: InboxDisposition,
+  succeeded: boolean,
+  now = Date.now(),
+): void {
   const disposition = dispositions.get(rowKey);
   if (disposition !== attempt) return;
   if (succeeded) {
+    disposition.at = now;
     disposition.status = 'success';
     disposition.origin = lastInputOrigin;
   } else {

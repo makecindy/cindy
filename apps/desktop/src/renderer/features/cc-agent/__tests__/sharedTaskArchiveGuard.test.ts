@@ -5,6 +5,11 @@ import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import {
+  markInboxDisposition,
+  settleInboxDisposition,
+} from '../sidebar/inboxClearCelebration';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
@@ -344,6 +349,9 @@ describe('archive preserves the current task until preflight and confirmation fi
       confirm: { sessionId: 'task', action: 'archive' },
       session, sessionId: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: undefined,
       confirmDialog,
+      sessionRowKey,
+      markInboxDisposition,
+      settleInboxDisposition,
     };
     return {
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
