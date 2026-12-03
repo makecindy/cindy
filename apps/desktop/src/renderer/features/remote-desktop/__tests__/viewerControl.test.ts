@@ -77,7 +77,7 @@ async function fixture(
     onActive: () => () => {},
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' }),
     clipboard,
     close: async () => {},
     fullscreen: async () => {},
@@ -635,7 +635,8 @@ it('coalesces rapid quality changes and waits for the current negotiation to pre
   expect(snapshot.settings.quality).toBe('auto');
 });
 
-it('expires stale bitrate and latency samples', async () => {
+// Unit, controller snapshot (§3.2): an FPS-only report must expire even without RTT or bytes.
+it('expires stale reception samples and clears video quality when the window is hidden', async () => {
   await fixture();
   present();
   runtime.post?.({
@@ -644,11 +645,23 @@ it('expires stale bitrate and latency samples', async () => {
     transport: 'direct',
     bytesPerSecond: 2048,
     latencyMs: 12,
+    decodedFps: 1.4,
+    packetLossPercent: 0,
   });
   expect(snapshot.receiveRate).toBe(2048);
+  expect(snapshot.videoQuality).toEqual({ decodedFps: 1.4, packetLossPercent: 0 });
+  controller.setHidden(true);
+  expect(snapshot.videoQuality).toBeNull();
+  const sample = { type: 'network', epoch: 'lease', transport: 'direct', decodedFps: 0 };
+  runtime.post?.(sample);
+  expect(snapshot.videoQuality).toBeNull();
+  controller.setHidden(false);
+  runtime.post?.(sample);
+  expect(snapshot.videoQuality?.decodedFps).toBe(0);
   await vi.advanceTimersByTimeAsync(6000);
   expect(snapshot.receiveRate).toBeNull();
   expect(snapshot.latency).toBeNull();
+  expect(snapshot.videoQuality).toBeNull();
 });
 
 it('does not let a fallback screenshot interrupt a pending video-settings negotiation', async () => {

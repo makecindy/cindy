@@ -9,6 +9,7 @@ import {
   normalizeSessionAgentSwitchIntent,
   readAgentSwitchLocationTarget,
   resolveAgentLocationPick,
+  resolveComposerModelPillCopy,
   sessionAgentKind,
   sessionAgentRunsOnOtherComputer,
   supportsMobileSessionAgentSwitch,
@@ -169,5 +170,137 @@ describe('remote Agent location (Agent runs on another computer)', () => {
       .toEqual({ kind: 'thisComputer' });
     expect(readAgentSwitchLocationTarget({ toAgentDeviceId: 'device-office-pc', toAgentDeviceName: ' ' }))
       .toEqual({ kind: 'otherComputer' });
+  });
+});
+
+// 依据：docs/product-rules/model-selector-unified.md §1.1（2026-11-30 裁决，PR #13993 桌面已落地）。
+// 覆盖缺口：移动端此前在待生效切换时给药丸加「下条消息」和引擎名前缀，且缺少药丸文案纯函数单测。
+// 最小失败输入 / tier：unit，传入无 preparation 的跨引擎或插件引擎待切换意图，断言药丸不含待生效或引擎名前缀、仅 preparing/failed 与默认模型保留对应前缀。
+describe('composer model pill copy (aligned with desktop §1.1)', () => {
+  const labels = {
+    preparation: (state: 'preparing' | 'failed') => (state === 'preparing' ? '准备中…' : '切换失败'),
+    nextAgentSwitch: (agent: string, model: string) => `下条切到 ${agent} · ${model}`,
+    nextModelSelection: (model: string) => `下条 · ${model}`,
+  };
+
+  it.each([
+    {
+      name: 'pending built-in cross-engine switch omits pending and engine prefixes on the pill',
+      input: {
+        builtinModelSummary: 'GPT-6 Astra · 高',
+        builtinSwitch: { targetAgentKind: 'codex' as const, switchesAgent: true },
+        nextAgentDeviceName: 'Mac Studio',
+      },
+      expected: {
+        label: 'GPT-6 Astra · 高',
+        accessibilityDetails: '下条切到 Codex · GPT-6 Astra · 高, Mac Studio',
+      },
+    },
+    {
+      name: 'pending built-in same-engine switch keeps next-message context only in accessibility',
+      input: {
+        builtinModelSummary: 'Opus 4.8 · 中',
+        builtinSwitch: { targetAgentKind: 'claude-code' as const, switchesAgent: false },
+      },
+      expected: {
+        label: 'Opus 4.8 · 中',
+        accessibilityDetails: '下条 · Opus 4.8 · 中',
+      },
+    },
+    {
+      name: 'pending plugin engine with concrete model omits both pending and engine/device prefixes',
+      input: {
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity · Mac Studio',
+          modelSummary: 'Gemini 4 Neon · 超高',
+          isDefaultModel: false,
+          pending: true,
+        },
+        builtinModelSummary: 'Opus 4.8',
+      },
+      expected: {
+        label: 'Gemini 4 Neon · 超高',
+        accessibilityDetails: '下条切到 Antigravity · Mac Studio · Gemini 4 Neon · 超高',
+      },
+    },
+    {
+      name: 'plugin engine with default model keeps engine name prefix in pending and steady states',
+      input: {
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity',
+          modelSummary: '默认模型',
+          isDefaultModel: true,
+          pending: true,
+        },
+        builtinModelSummary: 'Opus 4.8',
+      },
+      expected: {
+        label: 'Antigravity · 默认模型',
+        accessibilityDetails: '下条切到 Antigravity · 默认模型',
+      },
+    },
+    {
+      name: 'steady-state plugin engine with default model keeps engine name without next-switch wording',
+      input: {
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity',
+          modelSummary: '默认模型 · 高',
+          isDefaultModel: true,
+          pending: false,
+        },
+        builtinModelSummary: 'Opus 4.8',
+        nextAgentDeviceName: 'Mac Studio',
+      },
+      expected: {
+        label: 'Antigravity · 默认模型 · 高',
+        accessibilityDetails: 'Antigravity · 默认模型 · 高, Mac Studio',
+      },
+    },
+    {
+      name: 'preparing state still surfaces on both pill and accessibility',
+      input: {
+        preparation: 'preparing' as const,
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity',
+          modelSummary: 'Gemini 4 Neon',
+          isDefaultModel: false,
+          pending: true,
+        },
+        builtinModelSummary: 'Opus 4.8',
+      },
+      expected: {
+        label: '准备中… · Gemini 4 Neon',
+        accessibilityDetails: '准备中… · 下条切到 Antigravity · Gemini 4 Neon',
+      },
+    },
+    {
+      name: 'failed state still surfaces on both pill and accessibility',
+      input: {
+        preparation: 'failed' as const,
+        builtinModelSummary: 'GPT-6 Astra · 高',
+        builtinSwitch: { targetAgentKind: 'codex' as const, switchesAgent: true },
+      },
+      expected: {
+        label: '切换失败 · GPT-6 Astra · 高',
+        accessibilityDetails: '切换失败 · 下条切到 Codex · GPT-6 Astra · 高',
+      },
+    },
+    {
+      name: 'steady-state built-in task renders plain model summary',
+      input: {
+        builtinModelSummary: 'Opus 4.8 · 高',
+        builtinSwitch: null,
+      },
+      expected: {
+        label: 'Opus 4.8 · 高',
+        accessibilityDetails: 'Opus 4.8 · 高',
+      },
+    },
+  ])('$name', ({ input, expected }) => {
+    expect(resolveComposerModelPillCopy({ ...input, labels })).toEqual(expected);
   });
 });

@@ -53,6 +53,7 @@ interface ChatAccountSession {
   owner: string; realm: ReturnType<typeof getActiveMobileSessionRealm>; authOwner: ReturnType<typeof getMobileAuthOwner>; storeEpoch: number;
   auth: ChatAuth; identity: ChatAccountIdentity;
   current(): boolean; baseUrl(): string; endpoint(): Promise<string>; request: ChatRequest;
+  interruptDiscovery(): void;
   history(human: string): Promise<ChatHistory>;
   peekHistory(human: string): ChatHistory | undefined;
   noteRateLimit(error: unknown): number | undefined;
@@ -87,11 +88,11 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const endpoint = async () => {
     check();
     try { return baseUrl(); } catch { /* An older snapshot may predate the chat endpoint. */ }
-    discovering ??= loadMobileEndpointsForRealm(realm, { refresh: true })
+    const pending = discovering ??= loadMobileEndpointsForRealm(realm, { refresh: true })
       .then(() => { check(); return baseUrl(); })
       .catch(() => { check(); throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); })
-      .finally(() => { discovering = undefined; });
-    return discovering;
+      .finally(() => { if (discovering === pending) discovering = undefined; });
+    return pending;
   };
   const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
     check();
@@ -111,6 +112,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const userId = auth.user?.id ?? '';
   const peekHistory = (human: string) => resolvedHistories.get(human);
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
+    interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
     history(human) {
       let opened = histories.get(human);
@@ -204,7 +206,7 @@ export function useChatClient() {
         await putMobileAttachmentUploadFromFile(url, uri, file.mimeType, {}, { signedHeaders: headers });
       },
     }, file);
-    return { owner, realm, userId: auth.user?.id ?? '', current, baseUrl, endpoint, request, client, upload, uploadAvatar,
+    return { interruptDeliveryReads() { session.interruptDiscovery(); client.interruptPendingReads(); }, owner, realm, userId: auth.user?.id ?? '', current, baseUrl, endpoint, request, client, upload, uploadAvatar,
       knownSelfId: () => session.identity.known?.id,
       rateLimitRemainingMs: session.rateLimitRemainingMs,
       noteRateLimit: session.noteRateLimit,
@@ -404,15 +406,18 @@ function mergeTimelineMessages(
   existing: readonly ChatMessage[] | undefined,
   incoming: readonly ChatMessage[],
   threadRootId?: string,
+  minSequence?: string | null,
 ): ChatMessage[] {
   const byId = new Map<string, ChatMessage>();
   for (const message of existing ?? []) byId.set(message.id, message);
+  const floor = minSequence && /^\d+$/.test(minSequence) ? BigInt(minSequence) : null;
   for (const message of incoming) {
     const matches = threadRootId
       ? message.threadRootId === threadRootId || message.id === threadRootId
       : !message.threadRootId;
     if (!matches) continue;
     const prev = byId.get(message.id);
+    if (!prev && floor !== null && BigInt(message.seq) < floor) continue;
     if (!prev || (message.revision ?? 0) >= (prev.revision ?? 0)) {
       byId.set(message.id, prev ? { ...prev, ...message } : message);
     }
@@ -421,6 +426,22 @@ function mergeTimelineMessages(
     const sa = BigInt(a.seq), sb = BigInt(b.seq);
     return sa > sb ? -1 : sa < sb ? 1 : 0;
   });
+}
+
+function mergeMessageUpdates(
+  base: readonly ChatMessage[] | undefined,
+  incoming: readonly ChatMessage[] | undefined,
+): ChatMessage[] | undefined {
+  if (!base?.length && !incoming?.length) return undefined;
+  const byId = new Map<string, ChatMessage>();
+  for (const message of base ?? []) byId.set(message.id, message);
+  for (const message of incoming ?? []) {
+    const prev = byId.get(message.id);
+    if (!prev || (message.deleted && !prev.deleted) || (!prev.deleted && (message.revision ?? 0) >= (prev.revision ?? 0))) {
+      byId.set(message.id, prev ? { ...prev, ...message } : message);
+    }
+  }
+  return byId.size ? [...byId.values()] : undefined;
 }
 
 function hasLiveRoomWork(page: ChatPage | undefined): boolean {
@@ -445,12 +466,19 @@ function changeAffectsThreadAggregate(change: { type: string; data: unknown }, t
 }
 
 /** Reads and sends use the account's Chat Server identity, never its computer identity. */
-export function useChatServerGroup(groupId: string, enabled: boolean, threadRootId?: string) {
+export function useChatServerGroup(groupId: string, enabled: boolean, threadRootId?: string, notificationResponse?: string) {
   const api = useChatClient();
   const focused = useIsFocused();
   const { t } = useTranslation();
   const identity = `${api.owner}:${groupId}:${threadRootId ?? 'main'}`;
   const active = useRef(identity); active.current = identity;
+  const notificationKey = notificationResponse || '';
+  const notificationRef = useRef({ identity, key: notificationKey, triggeredKey: '', verifiedKey: '' });
+  if (notificationRef.current.identity !== identity) {
+    notificationRef.current = { identity, key: notificationKey, triggeredKey: '', verifiedKey: '' };
+  } else {
+    notificationRef.current.key = notificationKey;
+  }
   const stopOwner = useMemo(() => ({}), [identity, enabled, focused]);
   const stopOwnerRef = useRef(stopOwner); stopOwnerRef.current = stopOwner;
   const ledger = useSyncExternalStore(mobileDurableOutbox.subscribe, mobileDurableOutbox.getSnapshot);
@@ -465,7 +493,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (liveSnap && liveSnap.room.id === groupId && selfId) {
       const liveNewer = !saved || BigInt(liveSnap.cursor) > BigInt(saved.page.snapshot.cursor);
       if (liveNewer) {
-        const merged = mergeTimelineMessages(saved?.page.messages, liveSnap.messages, threadRootId);
+        const merged = mergeTimelineMessages(saved?.page.messages, liveSnap.messages, threadRootId, saved?.page.before);
         if (merged.length > 0 || saved) {
           return {
             version: 1 as const,
@@ -484,7 +512,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     }
     return saved;
   })();
-  const [state, setState] = useJsonSnapshotState<{ identity: string; value: BotGroupChatState; online: boolean; verified: boolean; loadingOlder: boolean }>(() => {
+  const [state, setState] = useJsonSnapshotState<{ identity: string; value: BotGroupChatState; online: boolean; verified: boolean; verifiedNotification?: string; loadingOlder: boolean }>(() => {
     // Not built through `view`, but the account's copy may be newer than anything read here: record its 群里的 Cindy value.
     if (cached) api.client.groupAssistant(cached.page.snapshot.room, cached.self);
     return { identity, value: cached ? { kind: 'ready', group: chatGroupView(cached.page, cached.self, cached.actors, 'group') } : { kind: 'loading' },
@@ -502,6 +530,66 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const opening = useRef({ identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false });
   if (opening.current.identity !== identity) opening.current = { identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false };
   const olderPending = useRef<Promise<void> | null>(null);
+  const readingIdsRef = useRef<{ identity: string; ids: Set<string> }>({ identity, ids: new Set() });
+  if (readingIdsRef.current.identity !== identity) readingIdsRef.current = { identity, ids: new Set() };
+  const readingUpdateSeqRef = useRef(0);
+  const bufferedReadingUpdatesRef = useRef<{
+    identity: string;
+    entries: Map<string, { message: ChatMessage; seq: number; historyRevision?: string; aggregate: boolean }>;
+  }>({ identity, entries: new Map() });
+  if (bufferedReadingUpdatesRef.current.identity !== identity) {
+    bufferedReadingUpdatesRef.current = { identity, entries: new Map() };
+  }
+  const recordReadingUpdates = useCallback((
+    messages: readonly ChatMessage[],
+    historyRevision: string | undefined,
+    aggregateIds?: ReadonlySet<string>,
+  ) => {
+    if (!messages.length) return;
+    const store = bufferedReadingUpdatesRef.current;
+    if (store.identity !== identity) {
+      store.identity = identity;
+      store.entries.clear();
+    }
+    for (const message of messages) {
+      const matches = threadRootId
+        ? message.threadRootId === threadRootId || message.id === threadRootId
+        : !message.threadRootId;
+      if (!matches) continue;
+      const prev = store.entries.get(message.id);
+      const sameRev = !!prev && prev.historyRevision === historyRevision;
+      const isAggregateDelta = !!aggregateIds?.has(message.id);
+      const nextAggregate = aggregateIds === undefined ? false : isAggregateDelta || (sameRev && prev.aggregate);
+      if (
+        sameRev
+        && !message.deleted
+        && (prev.message.deleted || (message.revision ?? 0) < (prev.message.revision ?? 0))
+      ) {
+        if (nextAggregate && !prev.aggregate) {
+          store.entries.set(message.id, { ...prev, seq: ++readingUpdateSeqRef.current, aggregate: true });
+        }
+        continue;
+      }
+      const mergedMessage = sameRev
+        ? {
+            ...prev.message,
+            ...message,
+            ...(isAggregateDelta && message.reactions === undefined ? { reactions: prev.message.reactions } : {}),
+          }
+        : message;
+      store.entries.delete(message.id);
+      store.entries.set(message.id, {
+        message: mergedMessage,
+        seq: ++readingUpdateSeqRef.current,
+        historyRevision,
+        aggregate: nextAggregate,
+      });
+      if (store.entries.size > 256) {
+        const oldestKey = store.entries.keys().next().value;
+        if (oldestKey !== undefined) store.entries.delete(oldestKey);
+      }
+    }
+  }, [identity, threadRootId]);
   const planAction = useRef<{ identity: string; key: string; operationId: string; pending: boolean; controller: AbortController } | null>(null);
   if (!enabled || !focused || planAction.current?.identity !== identity) {
     planAction.current?.controller.abort();
@@ -516,6 +604,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const valid = useCallback(() => api.current() && active.current === identity, [api, identity]);
   const loseAccess = useCallback(() => {
     accessGeneration.current++; freshRead.current = false; page.current = null;
+    readingIdsRef.current.ids.clear();
+    bufferedReadingUpdatesRef.current.entries.clear();
     if (recoveryControl.current?.identity === identity) recoveryControl.current.clear();
     forgetChatServerMediaRoom(groupId);
     if (valid()) { void forgetRemoteResource(api.userId, groupId); void forgetChatMessages(groupId); void api.client.clearHistory(groupId).catch(() => undefined); }
@@ -561,6 +651,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   useEffect(() => subscribeChatInvalidation(roomId => {
     if (roomId !== groupId || !valid()) return;
     accessGeneration.current++; freshRead.current = false; page.current = null;
+    readingIdsRef.current.ids.clear();
+    bufferedReadingUpdatesRef.current.entries.clear();
     setState({ identity, value: { kind: 'missing' }, online: false, verified: false, loadingOlder: false });
   }), [api, identity, groupId]);
   useEffect(() => {
@@ -593,13 +685,20 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const request = useRemoteSyncCoordinator(async run => {
     if (!enabled || !api.enabled) return;
     const generation = accessGeneration.current;
+    const requestNotification = notificationRef.current.key;
+    const needsNotificationRefresh = !!requestNotification && notificationRef.current.verifiedKey !== requestNotification;
+    if (needsNotificationRefresh) {
+      // A push notification implies a newer message may exist on the server; bypass the 30s local snapshot reuse.
+      notificationRef.current.triggeredKey = requestNotification;
+      api.client.invalidateHistory(groupId, true);
+    }
     // A complete read moments ago still describes the room if its cursor has not moved.
     // The account's own read position says nothing about the room; the handshake after a read
     // is trusted only while that read is recent. Either way the cursor comparison decides.
-    const verified = freshRead.current && fullRead.current.identity === identity && page.current?.identity === identity
+    const verified = !needsNotificationRefresh && freshRead.current && fullRead.current.identity === identity && page.current?.identity === identity
       && (run.reasons.every(reason => reason === 'reads')
         || run.reasons.every(reason => METADATA_READS.includes(reason)) && Date.now() - fullRead.current.at < FULL_READ_REUSE_MS) ? page.current : null;
-    const skipMetadata = run.reasons.every(reason => reason === 'push-message') && page.current?.identity === identity;
+    const skipMetadata = !needsNotificationRefresh && run.reasons.every(reason => reason === 'push-message') && page.current?.identity === identity;
     freshRead.current = false;
     const started = Date.now();
     try {
@@ -614,15 +713,23 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       // A list that failed to load is asked for again; only a successful read is reused.
       const knownActors = (verified || skipMetadata) && actorsRead.current.identity === identity && actorsRead.current.ok
         ? (verified?.actors ?? previousEntry?.actors ?? null) : null;
+      const loadSeq = readingUpdateSeqRef.current;
       const preserveNewerPush = (candidate: ChatPage): ChatPage => {
         const liveSnap = api.client.peekSnapshot(groupId);
         const current = page.current?.identity === identity ? page.current.page : null;
         const sameRevision = (rev: string | undefined) => !candidate.historyRevision || !rev || rev === candidate.historyRevision;
+        const newerBuffered = [...bufferedReadingUpdatesRef.current.entries.values()]
+          .filter(entry => entry.seq > loadSeq && sameRevision(entry.historyRevision)
+            && !(entry.aggregate && entry.message.reactions === undefined))
+          .map(entry => entry.message);
         const currentNewer = current && sameRevision(current.historyRevision)
           && BigInt(current.snapshot.cursor) > BigInt(candidate.snapshot.cursor) ? current : null;
         const liveNewer = liveSnap && sameRevision(liveSnap.cacheGeneration)
           && BigInt(liveSnap.cursor) > BigInt(candidate.snapshot.cursor) ? liveSnap : null;
-        if (!currentNewer && !liveNewer) return candidate;
+        const messageUpdates = mergeMessageUpdates(candidate.messageUpdates, newerBuffered);
+        if (!currentNewer && !liveNewer) {
+          return messageUpdates === candidate.messageUpdates ? candidate : { ...candidate, messageUpdates };
+        }
         const newestSnapshot = liveNewer && (!currentNewer || BigInt(liveNewer.cursor) >= BigInt(currentNewer.snapshot.cursor))
           ? liveNewer : currentNewer!.snapshot;
         return {
@@ -632,7 +739,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             candidate.messages,
             [...(currentNewer?.messages ?? []), ...(liveNewer?.messages ?? [])],
             threadRootId,
+            candidate.before,
           ),
+          ...(messageUpdates ? { messageUpdates } : {}),
         };
       };
       const onMessages = (partial: ChatPage) => {
@@ -642,11 +751,14 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         const actorsList = previousEntry?.actors ?? [];
         const mergedPartial = preserveNewerPush(partial);
         page.current = { identity, page: mergedPartial, self: selfId, actors: actorsList };
-        setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, loadingOlder: false }));
+        setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
       };
       const metadataVersionAtLoad = deferredMetadataVersion.current;
+      const shownMessageIds = readingIdsRef.current.ids.size ? [...readingIdsRef.current.ids] : undefined;
       const [loadedNext, self, actors] = await Promise.all([
-        api.client.load(groupId, oldest, threadRootId, 0, verified?.page, { previous: previous ?? undefined, skipMetadata, onMessages }),
+        api.client.load(groupId, oldest, threadRootId, 0, verified?.page, {
+          previous: previous ?? undefined, skipMetadata, onMessages, ...(shownMessageIds ? { shownMessageIds } : {}),
+        }),
         api.client.me(),
         knownActors ?? api.client.actors().then(value => { actorsRead.current = { identity, ok: true }; return value; },
           (): ChatActor[] => { actorsRead.current = { identity, ok: false }; return []; }),
@@ -654,6 +766,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       // Replace the reauthorized window; no stale history survives changed access.
       if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
+      if (loadedNext.messageUpdates?.length) {
+        recordReadingUpdates(loadedNext.messageUpdates, loadedNext.historyRevision);
+      }
       // A push deferred during this read still needs a metadata fetch after cooldown.
       const deferredDuringLoad = deferredMetadataVersion.current !== metadataVersionAtLoad;
       const next = preserveNewerPush(deferredDuringLoad ? { ...loadedNext, metadataIncomplete: true } : loadedNext);
@@ -674,11 +789,15 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       // A sent message waiting to be confirmed leaves the outbox only once this page is saved:
       // save now for it. An ordinary refresh is saved after the screen has drawn it.
       const confirming = mobileDurableOutbox.getSnapshot().some(row => row.chat?.roomId === groupId && !!row.chat.messageId);
-      void cacheChatMessages(groupId, { version: 1, page: next, self, actors }, !confirming).then(saved => {
+      const cachedPage = next.messageUpdates ? { ...next, messageUpdates: undefined } : next;
+      void cacheChatMessages(groupId, { version: 1, page: cachedPage, self, actors }, !confirming).then(saved => {
         if (saved && valid() && generation === accessGeneration.current) return settleChatOutbox(mobileDurableOutbox, groupId, new Set(next.messages.map(message => message.id)),
           new Set(Object.entries(chatThreadMetadata(next, self).shares).filter(([, share]) => share.bySelf).map(([replyId]) => replyId)));
       }).catch(() => undefined);
-      setState({ identity, value: { kind: 'ready', group: view(next, self, actors) }, online: true, verified: true, loadingOlder: false });
+      if (requestNotification && notificationRef.current.identity === identity) {
+        notificationRef.current.verifiedKey = requestNotification;
+      }
+      setState({ identity, value: { kind: 'ready', group: view(next, self, actors) }, online: true, verified: true, verifiedNotification: requestNotification, loadingOlder: false });
       void hydrate(page.current).catch(() => undefined);
       if (!complete && recoveryControl.current?.identity === identity) {
         if (deferredDuringLoad && !loadedNext.metadataRetryAt) recoveryControl.current.ensureScheduled();
@@ -688,7 +807,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       if (chatAccessLost(error)) loseAccess();
       else {
-        setState(old => ({ identity, value: old.identity === identity && old.value.kind === 'ready' ? old.value : { kind: 'error', message: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_READ_FAILED' }, online: false, verified: old.identity === identity && old.verified, loadingOlder: false }));
+        setState(old => ({ identity, value: old.identity === identity && old.value.kind === 'ready' ? old.value : { kind: 'error', message: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_READ_FAILED' }, online: false, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
         if (recoveryControl.current?.identity === identity) {
           recoveryControl.current.schedule(api.noteRateLimit(error));
         }
@@ -859,27 +978,48 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
               const currentEntry = page.current?.identity === identity ? page.current : null;
               let projectedDirectly = false;
               if (liveSnap && currentEntry) {
+                const aggregateIds = new Set(
+                  changes
+                    .filter(change => change.type === 'reaction.changed')
+                    .map(change => (change.data as { message?: ChatMessage } | null | undefined)?.message?.id)
+                    .filter((id): id is string => typeof id === 'string'),
+                );
                 const deltaMessages = changes
                   .map(change => (change.data as { message?: ChatMessage } | null | undefined)?.message)
                   .filter((message): message is ChatMessage => !!message && typeof message.id === 'string');
+                recordReadingUpdates(deltaMessages, liveSnap.cacheGeneration, aggregateIds);
+                const minFloor = currentEntry.page.before && /^\d+$/.test(currentEntry.page.before)
+                  ? BigInt(currentEntry.page.before) : null;
+                const readingUpdates = deltaMessages.filter(message => {
+                  const matches = threadRootId
+                    ? message.threadRootId === threadRootId || message.id === threadRootId
+                    : !message.threadRootId;
+                  if (!matches) return false;
+                  if (aggregateIds.has(message.id) && message.reactions === undefined) return false;
+                  return readingIdsRef.current.ids.has(message.id)
+                    || (minFloor !== null && BigInt(message.seq) < minFloor);
+                });
                 const merged = mergeTimelineMessages(
                   currentEntry.page.messages,
                   [...liveSnap.messages, ...deltaMessages],
                   threadRootId,
+                  currentEntry.page.before,
                 );
                 const nextPage: ChatPage = {
                   ...currentEntry.page,
                   snapshot: liveSnap,
                   messages: merged,
                   historyRevision: liveSnap.cacheGeneration,
+                  messageUpdates: readingUpdates.length ? readingUpdates : undefined,
                 };
                 page.current = { ...currentEntry, page: nextPage };
                 const confirming = mobileDurableOutbox.getSnapshot().some(row => row.chat?.roomId === groupId && !!row.chat.messageId);
-                void cacheChatMessages(groupId, { version: 1, page: nextPage, self: currentEntry.self, actors: currentEntry.actors }, !confirming).then(saved => {
+                const cachedPage = nextPage.messageUpdates ? { ...nextPage, messageUpdates: undefined } : nextPage;
+                void cacheChatMessages(groupId, { version: 1, page: cachedPage, self: currentEntry.self, actors: currentEntry.actors }, !confirming).then(saved => {
                   if (saved && valid() && generation === accessGeneration.current) return settleChatOutbox(mobileDurableOutbox, groupId, new Set(nextPage.messages.map(message => message.id)),
                     new Set(Object.entries(chatThreadMetadata(nextPage, currentEntry.self).shares).filter(([, share]) => share.bySelf).map(([replyId]) => replyId)));
                 }).catch(() => undefined);
-                setState(old => ({ identity, value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) }, online: true, verified: old.identity === identity && old.verified, loadingOlder: false }));
+                setState(old => ({ identity, value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
                 projectedDirectly = true;
                 if (hasAggregate) void hydrate(page.current).catch(() => undefined);
               }
@@ -923,7 +1063,13 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     // the app is put away or the screen is left.
     const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else { stop?.(); clearInterval(recovery); control.clear(); flushChatMessageCache(); } });
     return () => { stop?.(); clearInterval(recovery); control.clear(); if (recoveryControl.current === control) recoveryControl.current = null; foreground.remove(); flushChatMessageCache(); };
-  }, [api, enabled, groupId, hydrate, identity, loseAccess, reload, request, threadRootId, valid, view]));
+  }, [api, enabled, groupId, hydrate, identity, loseAccess, recordReadingUpdates, reload, request, threadRootId, valid, view]));
+  useEffect(() => {
+    if (!enabled || !api.enabled || !groupId || !focused || !notificationKey) return;
+    if (notificationRef.current.triggeredKey === notificationKey || AppState.currentState !== 'active') return;
+    notificationRef.current.triggeredKey = notificationKey;
+    reload();
+  }, [enabled, api.enabled, groupId, focused, notificationKey, reload]);
   const receipts = pending.filter(row => row.chat?.messageId).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
   const previousReceipts = useRef('');
   useEffect(() => { if (receipts || previousReceipts.current) reload(); previousReceipts.current = receipts; }, [receipts, reload]);
@@ -941,6 +1087,39 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       await mobileDurableOutbox.update(row, { state: 'queued', error: undefined });
     }
   }, [pending, valid]);
+  const loadReadingPage = useCallback(async (cursor: string, direction: 'after' | 'before' = 'after') => {
+    const entry = page.current;
+    const generation = accessGeneration.current;
+    if (!entry || entry.identity !== identity || !valid()) throw new Error('CHAT_UNAVAILABLE');
+    const readSeq = readingUpdateSeqRef.current;
+    try {
+      const result = await api.client.readingPage(groupId, entry.page, cursor, direction);
+      if (!valid() || accessGeneration.current !== generation || !page.current || page.current.page.historyRevision !== entry.page.historyRevision) throw new Error('STALE_HISTORY');
+      const currentRevision = page.current.page.historyRevision;
+      let needsAggregateRefresh = false;
+      const mergedMessages = result.page.messages.map(message => {
+        const buffered = bufferedReadingUpdatesRef.current.entries.get(message.id);
+        if (!buffered || buffered.seq <= readSeq) return message;
+        if (currentRevision && buffered.historyRevision && buffered.historyRevision !== currentRevision) return message;
+        if (buffered.aggregate) needsAggregateRefresh = true;
+        if (buffered.message.deleted || (!message.deleted && (buffered.message.revision ?? 0) >= (message.revision ?? 0))) {
+          return {
+            ...message,
+            ...buffered.message,
+            ...(buffered.aggregate && buffered.message.reactions === undefined ? { reactions: message.reactions } : {}),
+          };
+        }
+        return message;
+      });
+      for (const message of mergedMessages) readingIdsRef.current.ids.add(message.id);
+      if (needsAggregateRefresh) void request({ reason: 'push-message' });
+      const shown = view({ ...result.page, messages: mergedMessages }, entry.self, entry.actors);
+      return { messages: shown.messages, plans: shown.plans, next: result.next };
+    } catch (error) {
+      if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
+      throw error;
+    }
+  }, [api, groupId, identity, valid, view, loseAccess, request]);
   const loadOlder = useCallback(() => {
     const previous = page.current;
     if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
@@ -1206,8 +1385,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const threadMeta = useMemo(() => enabled && latest ? chatThreadMetadata(latest.page, latest.self) : undefined, [enabled, latest]);
   return { state: state.identity === identity ? state.value : { kind: 'loading' } as BotGroupChatState,
     listHidden: api.current() && api.client.personalList.hidden(groupId),
-    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified, reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
+    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
-    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment };
+    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment };
 }

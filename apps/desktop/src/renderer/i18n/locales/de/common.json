@@ -1228,6 +1228,7 @@
     "directConnection": "Direkt zum Computer",
     "videoRelay": "Videoübertragung über Server",
     "screenshotRelay": "Screenshot-Übertragung über Server",
+    "packetLoss": "Paketverlust {{value}}",
     "shortcut": {
       "open": "Remotedesktop öffnen",
       "checking": "Remotedesktop wird geprüft…",
@@ -1250,6 +1251,7 @@
       "controlMode": "Steuerung",
       "settings": "Steuerung",
       "sound": "Ton",
+      "showConnectionInfo": "Verbindungsinfos im Bild anzeigen",
       "fullscreen": "Vollbild",
       "exitFullscreen": "Vollbild beenden",
       "fps": "Bildrate",
@@ -1718,7 +1720,10 @@
       "resetExpires": "Gültig bis {{date}}",
       "resetAtLimit": "Bei Erreichen eines Nutzungslimits nutzbar",
       "device": "Computer",
-      "deviceSub": "Einer deiner anderen Computer"
+      "deviceSub": "Einer deiner anderen Computer",
+      "full": "Voll",
+      "notStarted": "Startet bei Nutzung",
+      "fromDevice": "Von {{name}}"
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -2881,7 +2886,39 @@
         "errorFailed": "Hochladen der Protokolle fehlgeschlagen. Prüfe deine Netzwerkverbindung und versuche es erneut",
         "unavailableNotConfigured": "Der Protokollupload ist in diesem Build nicht konfiguriert.",
         "unavailableNoConsent": "Du musst zuerst die Datenschutzerklärung akzeptieren.",
-        "consentPrompt": "Lies vor dem Hochladen die <policy>Datenschutzerklärung</policy> und wähle <accept>Zustimmen</accept>."
+        "consentPrompt": "Lies vor dem Hochladen die <policy>Datenschutzerklärung</policy> und wähle <accept>Zustimmen</accept>.",
+        "previewButton": "Vorschau",
+        "previewTooltip": "Schwärzte Laufzeitprotokolle und Gerätemetadaten vor dem Hochladen prüfen",
+        "errorPreviewExpired": "Die Vorschau ist abgelaufen oder das Konto hat gewechselt. Aktualisiert – bitte vor dem Hochladen erneut prüfen.",
+        "preview": {
+          "title": "Vorschau der Diagnosedaten",
+          "description": "Dies sind die exakt gefilterten und geschwärzten Einträge und Metadaten für den Upload. Die Vorschau bleibt lokal und sendet nichts.",
+          "loading": "Laufzeitprotokolle werden gesammelt und geschwärzt…",
+          "loadFailed": "Diagnosevorschau konnte nicht geladen werden",
+          "refresh": "Aktualisieren",
+          "confirmUpload": "Diese Protokolle hochladen",
+          "summaryKept": "{{count}} Einträge",
+          "summaryLookback": "Letzte {{days}} Tage",
+          "summaryFiltered": "{{count}} nicht zugelassene gefiltert",
+          "summaryTrimmed": "{{count}} wegen Limit gekürzt",
+          "metaAppVersion": "App-Version",
+          "metaPlatform": "Plattform",
+          "metaOsVersion": "OS-Version",
+          "metaRegion": "Region",
+          "metaLanguage": "Sprache",
+          "metaDeviceId": "Geräte-ID",
+          "metaUserId": "Konto-ID",
+          "metaSignedOut": "Abgemeldet (leer)",
+          "readOnlyNotice": "Nur lokale Vorschau – Hochladen ist derzeit nicht verfügbar.",
+          "empty": "Im aktuellen Zeitraum wurden keine zugelassenen Laufzeitprotokolle gefunden.",
+          "searchPlaceholder": "Nach Bereich, Stufe oder Text filtern…",
+          "levelFilterAria": "Nach Protokollstufe filtern",
+          "filterAll": "Alle ({{count}})",
+          "filterWarn": "Warnung ({{count}})",
+          "filterError": "Fehler ({{count}})",
+          "noMatches": "Keine passenden Einträge.",
+          "showMore": "Mehr anzeigen ({{count}} verbleibend)"
+        }
       },
       "openLogsDirError": "Protokollverzeichnis konnte nicht geöffnet werden",
       "autoUpdateLabel": "Updates bei Inaktivität installieren",
@@ -3099,7 +3136,13 @@
         "installFailed": "Die Installation von Pi ist fehlgeschlagen. Die vorherige Version ist weiterhin ausgewählt. Prüfe deine Verbindung und den verfügbaren Speicherplatz und versuch es erneut.",
         "openFailed": "Die Versionshinweise konnten nicht geöffnet werden.",
         "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren."
-      }
+      },
+      "autoUpdateWindowLabel": "Zeitfenster für automatische Updates",
+      "autoUpdateWindowDescription": "Startet Updates nur innerhalb dieses Zeitfensters neu, wenn der Computer inaktiv ist und keine Aufgaben laufen.",
+      "autoUpdateWindowDescriptionWithTimezone": "Nach Ortszeit ({{timeZone}}). Updates werden nur in diesem Fenster im Leerlauf ohne aktive Aufgaben angewendet.",
+      "autoUpdateWindowAnytime": "Jederzeit im Leerlauf",
+      "autoUpdateWindowDailyRange": "Täglich {{range}}",
+      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert"
     },
     "apiKey": {
       "showKey": "Schlüssel anzeigen",
@@ -4014,6 +4057,12 @@
           "editTitle": "Verbindungseinstellungen bearbeiten",
           "desc": "Einen OpenAI-/Anthropic-kompatiblen Anbieter konfigurieren."
         },
+        "keySync": {
+          "title": "Andere Engines dieser Verbindung ebenfalls aktualisieren",
+          "sameKey": "Zuvor derselbe Schlüssel",
+          "differentKey": "Derzeit ein anderer Schlüssel",
+          "help": "Beim Speichern wird nur der API-Schlüssel ersetzt. Adressen und Modelleinstellungen bleiben unverändert."
+        },
         "imageGenerationReload": {
           "title": "Codex neu laden",
           "description": "Das Anwenden dieser Änderung erfordert ein Neuladen von Codex und unterbricht die aktuell ausgeführten Codex-Aufgaben.",
@@ -4436,7 +4485,8 @@
           },
           "codexContextUnknown": "CLI-Konfiguration nicht verfügbar",
           "codexContextValues": "Gesamt {{total}} · Nutzbar {{usable}} · Automatische Komprimierung {{compact}} Tokens",
-          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab."
+          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab.",
+          "contextLimitClaudeHint": "Claude-1M-Modelle verwenden standardmäßig höchstens 400K Kontext, um den Verbrauch zu senken; hier kannst du bis zu 1M einstellen. Gilt bei nachfolgenden Ausführungen für alle verfügbaren Engines dieses Modells. Die tatsächliche Kapazität hängt vom Modelldienst ab."
         },
         "kindFilter": {
           "all": "Alle",
@@ -6515,7 +6565,7 @@
           "generating": "Link wird erstellt…",
           "scanHint": "Wer den Code mit dem Handy scannt, wird gebeten, ihn zuerst am Computer zu öffnen. Sobald dessen Computer beigetreten ist, sehen seine Handys dieses Relay automatisch.",
           "scanHintOwn": "Dein Handy kann beitreten, indem es den Code mit der Kamera scannt.",
-          "ownAccountOnly": "Dieses Relay funktioniert gerade nur für deine eigenen Geräte. Um es mit anderen Konten zu teilen, aktiviere zuerst Agent-Net (Beta) unter „Remote-Verbindung“; ein Relay auf deinem Server braucht außerdem die neueste Version.",
+          "ownAccountOnly": "Dieses Relay funktioniert gerade nur für deine eigenen Geräte. Um es mit anderen Konten zu teilen, aktiviere zuerst Agent-Net unter „Remote-Verbindung“; ein Relay auf deinem Server braucht außerdem die neueste Version.",
           "qrAlt": "QR-Code zum Teilen des Relays",
           "calloutIsolation": "Die andere Person erreicht nur ihre eigenen Geräte und sieht deine nicht. Damit sie deine Agents oder Modelle nutzen kann, musst du diese separat teilen.",
           "calloutPrivacy": "Verbindungen sind Ende-zu-Ende-verschlüsselt, du siehst keine Inhalte. Als Eigentümer des Relays siehst du aber, wann ihre Geräte kommunizieren und wie viele Daten sie übertragen.",
@@ -6631,7 +6681,7 @@
           "OWNER_UNAVAILABLE": "„{{device}}“ hat nicht geantwortet. Prüfe, ob Cindy dort geöffnet und online ist, oder lass dir einen Freigabelink schicken.",
           "RELAY_UNAVAILABLE": "„{{device}}“ verwendet dieses Relay nicht mehr.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Der Cindy-Kontodienst ist gerade nicht erreichbar, daher lassen sich die Relays deines Kontos nicht laden. Lass dir stattdessen einen Freigabelink schicken.",
-          "SHARE_UNSUPPORTED": "Dieses Relay gehört einem anderen Konto und kann noch nicht mit anderen Konten geteilt werden. Bitte die Person, Agent-Net (Beta) zu aktivieren (ein Relay auf ihrem Server braucht die neueste Version) und es erneut zu teilen."
+          "SHARE_UNSUPPORTED": "Dieses Relay gehört einem anderen Konto und kann noch nicht mit anderen Konten geteilt werden. Bitte die Person, Agent-Net zu aktivieren (ein Relay auf ihrem Server braucht die neueste Version) und es erneut zu teilen."
         },
         "deploy": {
           "title": "Auf meinem Server bereitstellen",
@@ -7155,10 +7205,10 @@
         "confirm": "Zugriff widerrufen"
       },
       "v2": {
-        "sectionTitle": "Experimentelles Agent-Netzwerk",
+        "sectionTitle": "Agent-Netzwerk",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Experimentelle Funktion. Die Nutzung wird derzeit nicht empfohlen. Zeigt die Verbindungstopologie und die letzte Aktivität. Verbindungen sind verschlüsselt, wenn Agent-Net auf beiden Geräten aktiviert ist und die Geräte über Agent-Net gekoppelt wurden. Andere Geräte verwenden die bisherige Verbindung. Gilt nur für diesen Computer."
+          "title": "Verbindungsprotokoll",
+          "hint": "Nutzt standardmäßig Agent-Net. Gilt nur für diesen Computer; Geräte mit anderem Protokoll bleiben automatisch kompatibel."
         },
         "empty": "Noch keine anderen Geräte. Melde dich auf einem anderen Computer oder Telefon mit demselben Konto an, dann erscheint es hier.",
         "stats": {
@@ -7481,6 +7531,13 @@
             "busy": "Oranger Punkt: Aufgabe aktiv / Gerät beschäftigt",
             "error": "Rot gepunktet: Keine Antwort oder pausiert"
           }
+        },
+        "protocolInfo": {
+          "title": "Unterschiede der Netzwerkprotokolle",
+          "defaultTag": "Standard",
+          "agentNet": "Bietet Ende-zu-Ende-Verschlüsselung (E2EE) und LAN-/P2P-Direktverbindungen für geringere Latenz sowie Live-Topologie, Latenz und letzte Aktivitäten.",
+          "deviceLink": "Leitet allen Datenverkehr ohne Ende-zu-Ende-Verschlüsselung über den Relay-Server. Nützlich zur Netzwerkanalyse oder für ältere Geräte; ohne Topologieansicht.",
+          "interopNote": "Gilt nur für diesen Computer. Verwenden zwei Geräte unterschiedliche Protokolle, weichen sie automatisch auf ein gemeinsames Protokoll aus."
         }
       },
       "sshAccess": {
@@ -7703,6 +7760,47 @@
         "deniedHint": "Ohne diese Berechtigung können sich Computer und Telefone im selben Netzwerk nicht direkt mit diesem Computer verbinden. Sie laufen über das Relay, was langsamer ist.",
         "promptedHint": "Klicke im macOS-Hinweis auf „Erlauben“. Wenn kein Hinweis erscheint, öffne die Systemeinstellungen.",
         "settingsHint": "Öffne unter „Datenschutz & Sicherheit“ den Punkt „Lokales Netzwerk“ und aktiviere Cindy. Fehlt Cindy in der Liste, füge diese App über „+“ hinzu — die Änderung gilt sofort."
+      },
+      "actions": {
+        "settings": "Remote-Einstellungen",
+        "settingsAria": "Remote-Einstellungen für {{name}} öffnen",
+        "update": "Updates",
+        "updateAria": "Updates für {{name}} prüfen und verwalten",
+        "offlineReason": "Gerät ist offline",
+        "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+      },
+      "updateDialog": {
+        "title": "Updates · {{name}}",
+        "currentVersionSubtitle": "Aktuelle Version {{version}}",
+        "subtitleFallback": "Updates für Remote-Gerät",
+        "versionSectionTitle": "Version & Updates",
+        "statusChecking": "Wird geprüft",
+        "statusHostManaged": "Cindy-Hintergrunddienst",
+        "statusAvailable": "Version {{version}}",
+        "statusDownloading": "Wird heruntergeladen",
+        "statusRelaunching": "Wird neu gestartet",
+        "statusUpToDate": "Aktuell",
+        "statusUnsupported": "Nicht unterstützt",
+        "statusUnavailable": "Nicht verfügbar",
+        "recheck": "Erneut prüfen",
+        "hostNote": "Aktualisieren Sie den Cindy-Hintergrunddienst über den Paketmanager oder die Kommandozeile des Computers. Den Pi-Kernel verwalten Sie in den Remote-Einstellungen.",
+        "openRemoteSettings": "Remote-Einstellungen öffnen",
+        "availableNote": "Update von {{current}} auf {{target}} verfügbar. Jetzt aktualisieren lädt die Version herunter und startet Cindy neu.",
+        "busyHint": "Auf diesem Gerät laufen gerade Aufgaben oder Hintergrundprozesse. Ein sofortiges Update unterbricht sie.",
+        "downloadingNote": "{{version}} wird auf diesem Gerät heruntergeladen. Cindy startet danach automatisch neu. Sie können dieses Fenster schließen.",
+        "relaunchingNote": "Neustart zur Installation von {{version}}. Die Verbindung wird kurz unterbrochen.",
+        "upToDateNote": "Version {{version}} ist bereits aktuell im Update-Kanal dieses Geräts.",
+        "unsupportedNote": "Dieses Gerät verwendet einen Entwicklungs- oder älteren Build ohne Remote-Update-Unterstützung.",
+        "unavailableNote": "Update-Status konnte nicht geprüft werden. Stellen Sie sicher, dass das Gerät online ist, und versuchen Sie es erneut.",
+        "policySectionTitle": "Richtlinie für automatische Updates",
+        "loadingPolicy": "Richtlinie wird geladen…",
+        "windowTimezoneHint": "Nach Ortszeit des Geräts ({{timeZone}}). Wird nur im Leerlauf ohne aktive Aufgaben angewendet.",
+        "windowLocalHint": "Nach Ortszeit des Geräts. Wird nur im Leerlauf ohne aktive Aufgaben angewendet.",
+        "legacyPolicyNote": "Aktualisieren Sie Cindy auf diesem Gerät auf eine neuere Version, um automatische Updates und Zeitfenster aus der Ferne zu verwalten.",
+        "policySaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
+        "installNow": "Jetzt auf {{version}} aktualisieren",
+        "done": "Fertig"
       }
     },
     "imBot": {
@@ -9438,6 +9536,8 @@
         "agentModelPreferencesDetail": "Kann die Modellfavoriten und zuletzt verwendeten Modelle auf diesem Computer lesen, einschließlich Denkintensität und Fast, und Favoriten hinzufügen, ändern oder entfernen. Änderungen erscheinen auch in der Modellauswahl von Cindy. Im Plugin gewählte Modelle werden nicht unter „Zuletzt verwendet“ erfasst. Modelle auf deinen anderen Computern oder mit dir geteilte Modelle sind nicht enthalten, und es werden keine Zugangsdaten weitergegeben.",
         "harnesses": "Stellt Ausführungs-Engines bereit: {{names}}",
         "harnessesDetail": "Kann in deinen Aufgaben das Arbeitsverzeichnis lesen und schreiben, Befehle ausführen und dieselben Cindy-Werkzeuge wie das integrierte Pi nutzen.",
+        "runtimeDefaultOn": "Standardmäßig für alle Aufgaben auf diesem Computer aktiv",
+        "runtimeDefaultOnDetail": "In allen Aufgaben auf diesem Computer kann es lesen und anpassen, was an das Modell gesendet wird, einschließlich Systemprompt und Gesprächsverlauf. Bei einem Fehler oder Timeout wird die Anfrage unverändert gesendet. Nach dem Deaktivieren oder Deinstallieren des Plugins gilt es nicht mehr.",
         "agentErrand": "Aufgaben erstellen, Arbeiten ausführen und Ergebnisse lesen",
         "agentErrandDetail": "Erstellte Aufgaben erscheinen in der Aufgabenliste von Cindy. Dort kannst du den Fortschritt ansehen und das Gespräch fortsetzen.",
         "agentSchedule": "Kann dich bitten, eine Automatisierung zu erstellen",
@@ -10278,7 +10378,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "Das Paket stimmt nicht mit dem Einreichungsziel überein. Prüfe die Plugin-ID und die Version.",
           "PUBLISH_STORAGE_UNAVAILABLE": "Der Dateispeicher ist vorübergehend nicht verfügbar. Bitte versuche es später erneut.",
           "PUBLISH_INTERNAL_ERROR": "Der Server konnte die Anfrage nicht verarbeiten. Bitte versuche es später erneut.",
-          "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Vervollständige ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein.",
+          "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Verfasse die Versionshinweise in einer Sprache in ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein. Erfasse Übersetzungen separat auf der Marktplatzplattform.",
           "VERSION_ALREADY_SUBMITTED": "Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
@@ -10729,7 +10829,88 @@
     "viewControllers": "Anzeigen",
     "collapseControlledNotice": "Fernsteuerungshinweis einklappen",
     "expandControlledNotice": "Fernsteuerungshinweis ausklappen: {{label}}",
-    "versionMismatch": "Versionskonflikt mit dem anderen Gerät; einige Funktionen sind möglicherweise eingeschränkt"
+    "versionMismatch": "Versionskonflikt mit dem anderen Gerät; einige Funktionen sind möglicherweise eingeschränkt",
+    "schedules": {
+      "title": "Geplante Aufgaben",
+      "description": "Geplante Aufgaben auf diesem Gerät ansehen, pausieren, fortsetzen oder sofort ausführen.",
+      "empty": "Noch keine geplanten Aufgaben auf diesem Gerät.",
+      "loadFailedTitle": "Geplante Aufgaben konnten nicht geladen werden",
+      "loadFailed": "Stellen Sie sicher, dass das Gerät online und für Fernsteuerung freigegeben ist.",
+      "actionFailed": "Aktion fehlgeschlagen. Bitte erneut versuchen.",
+      "triggered": "„{{name}}“ auf diesem Gerät gestartet",
+      "runNow": "Jetzt ausführen",
+      "runNowAria": "„{{name}}“ jetzt ausführen",
+      "toggleAria": "„{{name}}“ aktivieren oder pausieren",
+      "everyMinutes": "Alle {{minutes}} Min.",
+      "manualOnly": "Nur manuell",
+      "nextRun": "Nächste Ausführung {{time}}",
+      "lastRun": "Letzte Ausführung {{time}}",
+      "expired": "Abgelaufen",
+      "resumed": "„{{name}}“ fortgesetzt",
+      "paused": "„{{name}}“ pausiert"
+    },
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "Dieses Gerät",
+        "thisDeviceOn": "Ein",
+        "thisDeviceOff": "Aus"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "Dieses Gerät",
+      "thisDeviceDisabledHint": "Aktiviere oben die Fernsteuerung, um Remote-Desktop und SSH-Zugriff zu konfigurieren.",
+      "selfStrip": {
+        "allowControlShort": "Steuerung erlauben",
+        "configure": "Einstellungen",
+        "openAria": "Detaillierte Einstellungen für dieses Gerät öffnen (Remote-Desktop, SSH und Verbindung)",
+        "controlOff": "Steuerung aus"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "Konto löschen",
@@ -15300,6 +15481,7 @@
         "stepHint": "Nur die anfragende Person kann antworten. Tippe auf eine Option oder sende {{code}} gefolgt von deiner Antwort.",
         "stepSubmitHint": "Nur die anfragende Person kann antworten. Wähle aus und tippe dann auf „{{action}}“ – oder sende {{code}} gefolgt von deiner Antwort und danach {{code}} OK.",
         "stepTextHint": "Nur die anfragende Person kann antworten. Sende {{code}} gefolgt von deiner Antwort.",
+        "fallbackTitle": "Deine Antwort wird benötigt",
         "unanswered": "⚠️ Noch nicht beantwortet: Frage {{numbers}}. Beantworte alle Fragen und sende dann ab.",
         "unansweredSingle": "⚠️ Noch keine Antwort. Wähle zuerst eine Option oder gib eine Antwort ein.",
         "numberSeparator": ", "
@@ -16020,7 +16202,11 @@
       "editSaveAria": "Änderung speichern (Enter)",
       "editCancelAria": "Bearbeitung abbrechen (Esc)",
       "syntheticContinueLabel": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
-      "syntheticTriggerLabel": "Systemanweisung"
+      "syntheticTriggerLabel": "Systemanweisung",
+      "holdAction": "Senden pausieren",
+      "releaseHoldAction": "Senden fortsetzen",
+      "heldRowLabel": "Ab dieser Nachricht pausiert",
+      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt."
     },
     "newChatView": {
       "missing": {
@@ -17643,6 +17829,7 @@
       "editStopTimeout": "Zeitüberschreitung beim Warten auf das Beenden der Aufgabe – versuch es erneut",
       "editQueueNotEmpty": "Diese Sitzung hat Nachrichten in der Warteschlange – sende oder entferne sie vor dem Bearbeiten",
       "editNotLast": "In dieser Sitzung gibt es eine neuere Nachricht – diese ist nicht mehr die neueste und kann nicht bearbeitet werden",
+      "editPendingPersist": "Diese Nachricht wurde noch nicht gesendet und kann noch nicht bearbeitet werden",
       "editFailed": "Bearbeiten und erneutes Senden fehlgeschlagen. Versuch es erneut",
       "editCancel": "Abbrechen",
       "editSend": "Senden",
@@ -18068,6 +18255,7 @@
       "limitedUntil": "Das Abonnementkonto dieser Aufgabe hat sein Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}. Warte bis dahin oder wähle eine andere Modellquelle.",
       "loginRequired": "Das Abonnementkonto dieser Aufgabe erfordert eine erneute Anmeldung. Melde dich auf dem Computer, der die Aufgabe ausführt, erneut an und versuche es dann noch einmal.",
       "verificationRequired": "Das Google-Konto dieser Aufgabe muss bestätigt werden. Melde dich im Browser mit diesem Konto bei Google an, schließe die Bestätigung ab und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
+      "licenseRequired": "Das Google-Konto dieser Aufgabe hat keine Lizenz für diesen Dienst. Bei einem Arbeits- oder Schulkonto bitte deinen Administrator, dir eine Lizenz zuzuweisen. Bei einem privaten Konto aktualisiere Antigravity auf die neueste Version, melde dich erneut an und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
@@ -18673,6 +18861,8 @@
         "title": "Sitzung löschen",
         "description": "Diese Sitzung löschen? Das kann nicht rückgängig gemacht werden.",
         "dirtyWorktreeWarning": "Der Worktree dieser Sitzung enthält nicht committete Änderungen. Sie werden vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
+        "gitOperationWorktreeWarning": "Das Worktree dieser Sitzung enthält eine laufende Git-Operation oder ungelöste Konflikte. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
+        "unknownWorktreeWarning": "Der Worktree-Status dieser Sitzung konnte nicht überprüft werden. Eventuelle nicht committete Änderungen werden vor dem Löschen geschützt.",
         "confirm": "Bestätigen",
         "cancel": "Abbrechen"
       },
@@ -18681,6 +18871,9 @@
         "description": "Diese Sitzung archivieren? Sie wird aus der Liste entfernt.",
         "dirtyWorktreeWarning": "Diese Aufgabe enthält noch nicht committete Dateiänderungen. Beim Archivieren werden sie standardmäßig gespeichert. Du kannst sie später in der Aufgabe wiederherstellen.",
         "unmergedWorktreeWarning": "Diese Aufgabe enthält ungelöste Git-Merge-Konflikte. Beim Archivieren wird das Worktree-Verzeichnis beibehalten, damit du sie später lösen kannst, oder wähle unten aus, nicht committete Änderungen zu verwerfen.",
+        "gitOperationWorktreeWarning": "Diese Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Beim Archivieren wird dieser Zustand standardmäßig gespeichert, damit du ihn später in der Aufgabe wiederherstellen kannst.",
+        "timedOutWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht rechtzeitig geprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
+        "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
         "discardChanges": "Nicht committete Änderungen verwerfen",
         "discardWarning": "Nicht committete Änderungen und neue Dateien gehen verloren.",
         "discardAndArchive": "Verwerfen und archivieren",
@@ -18776,6 +18969,8 @@
           "title": "Ausgewählte Sitzungen löschen",
           "description": "{{count}} ausgewählte Sitzungen löschen? Das kann nicht rückgängig gemacht werden.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Löschen als Git-Snapshots gespeichert.",
+          "gitOperationWorktreeWarning": "{{count}} davon haben Worktrees mit einer laufenden Git-Operation oder ungelösten Konflikten. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert.",
+          "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Eventuelle Änderungen werden vor dem Löschen geschützt.",
           "confirm": "Löschen",
           "cancel": "Abbrechen"
         },
@@ -18784,6 +18979,8 @@
           "description": "{{count}} ausgewählte Sitzungen archivieren? Sie werden aus der Liste entfernt.",
           "descriptionWithSkip": "{{count}} ausgewählte Sitzungen archivieren; {{skip}} werden übersprungen. Archivierte Sitzungen werden aus der Liste entfernt.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Archivieren als Git-Snapshots gespeichert und können später über die jeweiligen Sitzungen wiederhergestellt werden.",
+          "gitOperationWorktreeWarning": "{{count}} davon haben Worktrees mit einer laufenden Git-Operation oder ungelösten Konflikten. Dieser Zustand wird vor dem Archivieren als Git-Snapshot gespeichert und kann später über die jeweiligen Sitzungen wiederhergestellt werden.",
+          "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Beim Archivieren bleiben diese Worktrees standardmäßig geschützt.",
           "confirm": "Archivieren",
           "cancel": "Abbrechen"
         }
@@ -25193,6 +25390,114 @@
       "noAttentionTasks": "Keine Aufgaben warten derzeit auf Rückmeldung",
       "notificationsMuted": "Benachrichtigungen für diese Aufgabe stummgeschaltet",
       "notificationsUnmuted": "Benachrichtigungen für diese Aufgabe aktiviert"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Cloud-Computer",
+    "defaultNameWithPlace": "Cloud-Computer · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB Speicher",
+      "bandwidth": "{{mbps}} Mbit/s",
+      "transfer": "{{gb}} GB/Monat"
+    },
+    "status": {
+      "running": "Wird ausgeführt",
+      "stopped": "Ausgeschaltet",
+      "starting": "Wird gestartet…",
+      "stopping": "Wird heruntergefahren…",
+      "rebooting": "Wird neu gestartet…",
+      "preparing": "Wird vorbereitet…",
+      "reinstalling": "Wird neu installiert…",
+      "deleting": "Wird gelöscht…",
+      "blocked": "Aktion erforderlich",
+      "reconnecting": "Warte auf Wiederverbindung…",
+      "offline": "Offline",
+      "unknown": "Unbekannt"
+    },
+    "menu": {
+      "aria": "Cloud-Computer-Aktionen",
+      "start": "Starten",
+      "stop": "Herunterfahren",
+      "reboot": "Neu starten",
+      "reconnect": "Neu verbinden",
+      "billing": "Abrechnung & Verlängerung",
+      "resize": "Konfiguration ändern",
+      "reinstall": "System neu installieren…",
+      "delete": "Cloud-Computer löschen"
+    },
+    "banner": {
+      "stopped": "Dieser Cloud-Computer ist ausgeschaltet. Starten Sie ihn, um Fernsteuerung und geplante Aufgaben fortzusetzen.",
+      "reconnecting": "Ein 15-Minuten-Zeitfenster für die Wiederverbindung ist offen. Warte auf Rückmeldung des Cloud-Computers (meist 1–5 Minuten)…",
+      "viewProgress": "Fortschritt anzeigen",
+      "likelyLostAuth": "Dieser Cloud-Computer ist eingeschaltet, aber offline (Anmeldung möglicherweise abgelaufen). Aufgaben und Dateien bleiben erhalten.",
+      "powerFailed": "Die letzte Energieaktion wurde nicht abgeschlossen. Status aktualisieren und erneut versuchen."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/Monat",
+      "companyFunded": "Vom Unternehmen getragen",
+      "autoRenewWithDate": "Automatische Verlängerung · bis {{date}}",
+      "autoRenewOn": "Automatische Verlängerung aktiv",
+      "manualRenewWithDate": "Keine automatische Verlängerung · bis {{date}}",
+      "autoRenewOff": "Keine automatische Verlängerung",
+      "monthly": "Monatliche Abrechnung"
+    },
+    "details": {
+      "expand": "Details",
+      "collapse": "Einklappen",
+      "systemLabel": "System",
+      "specsLabel": "Konfiguration",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu (ohne Desktop)",
+      "sshReady": "Bereit",
+      "sshPending": "Wird eingerichtet",
+      "sshUnavailable": "Nicht verfügbar",
+      "sshNotConfigured": "Nicht konfiguriert"
+    },
+    "power": {
+      "requested": {
+        "start": "Start angefordert; meist in 1–2 Minuten online",
+        "stop": "Herunterfahren angefordert",
+        "reboot": "Neustart angefordert"
+      },
+      "stateChanged": "Status des Cloud-Computers hat sich geändert. Aktualisiert – bitte erneut versuchen.",
+      "permissionDenied": "Ihr Konto ist nicht berechtigt, diesen Cloud-Computer zu steuern.",
+      "failed": "Energieaktion fehlgeschlagen. Bitte erneut versuchen."
+    },
+    "confirm": {
+      "stopTitle": "„{{name}}“ herunterfahren?",
+      "stopDescription": "Remote-Desktop, Fernsteuerung, geplante Aufgaben und IM-Bots pausieren im ausgeschalteten Zustand. Dateien bleiben erhalten.",
+      "rebootTitle": "„{{name}}“ neu starten?",
+      "rebootDescription": "Ein Neustart unterbricht laufende Aufgaben und Verbindungen kurzzeitig. Danach verbindet sich der Cloud-Computer automatisch wieder.",
+      "reinstallTitle": "System auf „{{name}}“ neu installieren?",
+      "reinstallDescription": "Durch die Neuinstallation werden Systemlaufwerk und Umgebung zurückgesetzt. Weiter öffnet die Web-Konsole zur Bestätigung.",
+      "reinstallAction": "Konsole zur Neuinstallation öffnen"
+    },
+    "reconnect": {
+      "title": "Neu verbinden · {{name}}",
+      "readyIntro": "Keine Neuinstallation nötig – Dateien, Umgebung und geplante Aufgaben bleiben erhalten. Es wird ein einmaliges 15-Minuten-Fenster geöffnet, über das sich der Cloud-Computer erneut anmeldet.",
+      "waitingIntro": "Das Zeitfenster ist offen. Der Cloud-Computer meldet sich meist innerhalb von 1–5 Minuten wieder online. Sie können dies im Hintergrund laufen lassen.",
+      "doneIntro": "Der Cloud-Computer wurde wieder verbunden und ist online. Remote-Desktop, IM-Bots und geplante Aufgaben sind bereit.",
+      "startAction": "Wiederverbindung starten",
+      "runInBackground": "Im Hintergrund fortsetzen",
+      "doneAction": "Fertig",
+      "errorUnavailable": "Dieser Cloud-Computer kann derzeit nicht neu verbunden werden (möglicherweise ausgeschaltet oder abgelaufen). Aktualisieren und erneut versuchen.",
+      "errorPermission": "Ihr Konto hat keine Berechtigung zum Wiederverbinden dieses Cloud-Computers.",
+      "errorFailed": "Wiederverbindung konnte nicht gestartet werden. Bitte erneut versuchen.",
+      "steps": {
+        "windowTitle": "15-Minuten-Fenster öffnen",
+        "windowDetail": "Einmalig nutzbar, läuft automatisch ab und gilt nur für diesen Cloud-Computer.",
+        "checkinTitle": "Auf Rückmeldung des Cloud-Computers warten",
+        "checkinDetail": "Der Cloud-Computer fragt alle paar Minuten beim Server an (meist 1–5 Minuten).",
+        "checkinRemaining": "Warte auf Rückmeldung (noch ca. {{minutes}} Min.)…",
+        "verifyTitle": "Instanzidentität prüfen & neue Zugangsdaten ausstellen",
+        "verifyDetail": "Prüft den Startschlüssel und erneuert die Gerätezugangsdaten ohne Verlust von Dateien oder Aufgaben.",
+        "restoreTitle": "Remote-Desktop, IM-Bots & geplante Aufgaben wiederherstellen",
+        "restoreDetail": "Dienste laufen automatisch weiter, sobald das Gerät online ist."
+      }
     }
   }
 }

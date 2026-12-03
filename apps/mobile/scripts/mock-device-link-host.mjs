@@ -328,6 +328,8 @@ async function handleInvoke(controllerId, channel, args) {
       return patchAndBroadcast(String(args[0] ?? sessionId), { effort: String(args[1] ?? '') });
     case 'maker:set-permission-mode':
       return patchAndBroadcast(String(args[0] ?? sessionId), { permissionMode: String(args[1] ?? '') });
+    case 'maker:set-plan-mode':
+      return patchAndBroadcast(String(args[0] ?? sessionId), { planModeEnabled: args[1] === true });
     case 'maker:set-fast-mode':
       return patchAndBroadcast(String(args[0] ?? sessionId), { fastMode: args[1] === true });
     case 'maker:set-extra-dirs':
@@ -336,7 +338,22 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:get-context-usage':
       return { contextTokens: 12_000, maxContextTokens: 200_000, percent: 0.06 };
     case 'maker:fork':
-      return forkSession(String(args[0] ?? sessionId));
+      if (args[0] && typeof args[0] === 'object') {
+        if (args[0].action === 'capabilities') {
+          return { forkRequestVersion: 1, historyHandoff: true };
+        }
+        if (args[0].action === 'create' || args[0].action === 'status') {
+          return handleForkRequest(args[0]);
+        }
+        const error = new Error('[INVALID_PARAMS] Invalid fork request');
+        error.code = 'INVALID_PARAMS';
+        throw error;
+      }
+      return forkSession(String(args[0] ?? sessionId), {
+        messageClientId: typeof args[1] === 'string' ? args[1] : undefined,
+      });
+    case 'maker:input:session-reference-capability':
+      return { supported: true, version: 1 };
     case 'maker:rewind:preview':
       return { canRewind: true, filesChanged: [], insertions: 0, deletions: 0 };
     case 'maker:rewind:commit':
@@ -362,7 +379,10 @@ async function handleInvoke(controllerId, channel, args) {
     case 'worktree:create':
       return createMockWorktree(args[0]);
     case 'worktree:discard-precreated':
+    case 'worktree:cancel-precreated':
       return discardMockPrecreatedWorktree(args[0]);
+    case 'worktree:removal-preview':
+      return { hasWorktree: false, dirty: false };
     case 'text-file:read-preview':
       return readTextFilePreview(args[0]?.filePath);
     case 'maker:schedule:list':
@@ -1548,6 +1568,33 @@ function createSession(opts = {}) {
 }
 
 function agentCapabilities(agentKind) {
+  const hostFlags = {
+    planMode: { supported: true },
+    supportsSessionAgentSwitch: true,
+    supportsModelWindowSwitchGuard: true,
+    supportsSessionAgentSwitchCas: true,
+    supportsRemoteModelWindowRebuild: true,
+    supportsQueueHeadRetry: true,
+    supportsOrcaWorkerPermissionMode: true,
+    supportsOrcaWorkerUpdate: true,
+    supportsDeferredOrcaUiAssignment: true,
+    supportsOrcaWorkerAgentDevice: true,
+    supportsOrcaWorkerModelGroup: true,
+    supportsSideChatChildId: true,
+    supportsOrcaAgentRelocation: true,
+    supportsOrcaRemoteWorkerAgentRelocation: true,
+    supportsScheduleIntervalNullClear: true,
+    supportsSchedulePreRunHook: true,
+    supportsScheduleDesktopNotification: true,
+    supportsScheduleModelSelection: true,
+    supportsScheduleAgentDeviceSelection: true,
+    supportsSchedulePrTrigger: true,
+    supportsScheduleWebhookTrigger: true,
+    supportsSchedulePluginEventTrigger: true,
+    supportsScheduleWebhookMaxRuns: true,
+    supportsScheduleModelGroup: true,
+    supportsRemoteScheduleDirectoryCheck: true,
+  };
   if (agentKind === 'codex') {
     return {
       availableModels: [{
@@ -1568,7 +1615,7 @@ function agentCapabilities(agentKind) {
         { id: 'ask', displayName: 'Ask' },
         { id: 'acceptEdits', displayName: 'Accept Edits' },
       ],
-      supportsSessionAgentSwitch: true,
+      ...hostFlags,
     };
   }
   return {
@@ -1601,9 +1648,10 @@ function agentCapabilities(agentKind) {
     permissionModes: [
       { id: 'ask', displayName: 'Ask' },
       { id: 'acceptEdits', displayName: 'Accept Edits' },
-      { id: 'plan', displayName: 'Plan' },
+      { id: 'auto', displayName: 'Auto Approval' },
+      { id: 'bypassPermissions', displayName: 'Full Access' },
     ],
-    supportsSessionAgentSwitch: true,
+    ...hostFlags,
   };
 }
 
@@ -1715,14 +1763,65 @@ function applyPendingAgentSwitchIntent(id) {
   });
 }
 
-function forkSession(id) {
+function forkReceipts() {
+  state.forkReceipts ??= new Map();
+  return state.forkReceipts;
+}
+
+function forkSession(id, opts = {}) {
   const source = getSession(id);
-  const forked = { ...source, id: `mock-fork-${Date.now()}`, title: `Fork of ${source.title}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const seq = (state.forkSeq = (state.forkSeq ?? 0) + 1);
+  const target = opts.target;
+  const agentKind = target?.agentKind
+    ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
+    : source.agentKind;
+  const nowIso = new Date().toISOString();
+  const forked = {
+    ...source,
+    id: `mock-fork-${Date.now()}-${seq}`,
+    title: `Fork of ${source.title}`,
+    parentSessionId: source.id,
+    ...(typeof opts.messageClientId === 'string' && opts.messageClientId ? { forkedAtMessageId: opts.messageClientId } : {}),
+    agentKind,
+    ...(target?.model ? { model: target.model } : {}),
+    ...(target && 'providerId' in target ? { providerId: target.providerId } : {}),
+    ...(target?.effort !== undefined ? { effort: target.effort } : {}),
+    ...(target?.fastMode !== undefined ? { fastMode: target.fastMode } : {}),
+    ...(target && 'agentDeviceId' in target ? { agentDeviceId: target.agentDeviceId } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
   state.sessions.unshift(forked);
-  state.messages.set(forked.id, [...(state.messages.get(id) ?? [])]);
+  state.messages.set(forked.id, [...(state.messages.get(source.id) ?? [])]);
   state.projections.set(forked.id, emptyProjection(forked.id));
   broadcast('local-db:sessions:created', { sessionId: forked.id });
   return forked;
+}
+
+function handleForkRequest(req) {
+  const requestId = typeof req.requestId === 'string' ? req.requestId : '';
+  const sourceSessionId = typeof req.sourceSessionId === 'string' && req.sourceSessionId ? req.sourceSessionId : sessionId;
+  const messageClientId = typeof req.messageClientId === 'string' ? req.messageClientId : '';
+  const target = req.target;
+  const fingerprint = JSON.stringify([sourceSessionId, messageClientId, target ?? null]);
+  const existing = requestId ? forkReceipts().get(requestId) : undefined;
+  if (existing) {
+    if (existing.fingerprint !== fingerprint) {
+      const error = new Error('[INVALID_PARAMS] Fork request does not match its original source, message or target');
+      error.code = 'INVALID_PARAMS';
+      throw error;
+    }
+    return existing.receipt;
+  }
+  if (req.action === 'status') return { state: 'not-sent' };
+  const forked = forkSession(sourceSessionId, { messageClientId, target });
+  const receipt = {
+    state: 'complete',
+    session: forked,
+    outcome: target ? 'history-handoff' : 'native',
+  };
+  if (requestId) forkReceipts().set(requestId, { fingerprint, receipt });
+  return receipt;
 }
 
 function projectionFor(id) {

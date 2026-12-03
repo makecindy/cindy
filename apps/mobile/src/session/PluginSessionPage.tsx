@@ -20,17 +20,38 @@ import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { RenameSessionModal } from './RenameSessionModal';
 import { SessionOptionsPresenter } from './SessionOptionsExpoSheet';
 import { useSessionListActions } from './useSessionListActions';
+import type {
+  SessionRemovalAdvanceHandle,
+  SessionRemovalAdvanceOptions,
+  SessionRemovalIdentity,
+} from './sessionRemovalNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import type { RemoteSession } from './types';
 
-export function PluginSessionPage({ session, deviceId }: { session: RemoteSession; deviceId: string }) {
+export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdvance }: {
+  session: RemoteSession;
+  deviceId: string;
+  prepareSessionRemovalAdvance?: (
+    target: SessionRemovalIdentity,
+    options?: SessionRemovalAdvanceOptions,
+  ) => SessionRemovalAdvanceHandle | null;
+}) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const focused = useIsFocused();
   const push = useGuardedPush();
   const back = useGuardedBack('/devices');
-  const taskActions = useSessionListActions({ preferredRpcDeviceId: deviceId });
+  const taskActions = useSessionListActions({
+    preferredRpcDeviceId: deviceId,
+    prepareSessionRemovalAdvance: prepareSessionRemovalAdvance
+      ? (target, options) => prepareSessionRemovalAdvance({
+          sessionId: target.id,
+          deviceId: target.deviceLinkDeviceId ?? deviceId,
+          source: target.source,
+        }, { ...options, onNoNext: back })
+      : undefined,
+  });
   const sharingPending = useRef(false);
   const showOptions = () => taskActions.showSessionOptions(session);
   const closeOptions = () => taskActions.setActionSheetSession(null);
