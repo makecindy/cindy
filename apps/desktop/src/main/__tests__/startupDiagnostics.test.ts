@@ -363,6 +363,9 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
     );
     error.mockClear();
     const exitListeners = new Set(process.listeners('exit'));
+    // 假计时器:initStartupDiagnostics() 会起 30s 心跳 interval,真跑会在用例结束后
+    // 继续写盘(afterEach 已删掉临时目录),下面 finally 清掉它。
+    vi.useFakeTimers();
     try {
       // reset-modules: 模拟一次重启,重建幂等的诊断单例。
       vi.resetModules();
@@ -388,6 +391,8 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
       for (const listener of process.listeners('exit')) {
         if (!exitListeners.has(listener)) process.off('exit', listener);
       }
+      vi.clearAllTimers();
+      vi.useRealTimers();
       getPath.mockImplementation(() => os.tmpdir());
       vi.restoreAllMocks();
     }
