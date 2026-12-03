@@ -95,8 +95,10 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
                     </View>
                   </RNHostView>}
                   selected={p.workspaceKind === 'project' && workspacePathsEqual(p.workingDir, workspace.workingDir)}
-                  disabled={workspaceUnavailable || workspace.disabled}
-                  onPress={() => p.onProject(workspace.workingDir)}
+                  disabled={workspaceUnavailable || workspace.disabled || missingDir}
+                  onPress={() => {
+                    if (!missingDir) p.onProject(workspace.workingDir);
+                  }}
                   testID="newSession.workspaceProjectOption"
                 />
                 {canRemove && missingDir ? (

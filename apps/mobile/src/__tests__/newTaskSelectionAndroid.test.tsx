@@ -256,6 +256,24 @@ it("shows the current project but does not dispatch its disabled selection", () 
   expect(props.onProject).not.toHaveBeenCalled();
 });
 
+// PR #14562 / unit: missing host directories stay removable but cannot be selected into a new draft.
+it("disables selecting a missing workspace row while keeping its remove button active", () => {
+  const onRemoveWorkspace = vi.fn();
+  render({
+    page: "workspace",
+    onRemoveWorkspace,
+    workspaces: [{ title: "Gone", workingDir: "D:/gone", exists: false, removable: true }],
+  });
+  const row = container.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
+  const removeBtn = container.querySelector('[data-testid="newSession.workspaceProjectRemove"]') as HTMLButtonElement;
+  expect(row.disabled).toBe(true);
+  click("workspaceProjectOption");
+  expect(props.onProject).not.toHaveBeenCalled();
+  expect(removeBtn.disabled).toBe(false);
+  click("workspaceProjectRemove");
+  expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("D:/gone");
+});
+
 // PR #9826: returning from a pending browse must not gate the new-task workspace page.
 it.each([false, true])("separates directory reads from workspace loading (%s)", workspaceLoading => {
   render({ page: "workspace", loading: true, workspaceLoading });

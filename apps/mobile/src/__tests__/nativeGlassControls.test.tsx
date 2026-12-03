@@ -114,8 +114,8 @@ vi.mock("@expo/ui/swift-ui", async () => {
     VStack: Container,
     Spacer: () => null,
     RNHostView: Container,
-    ContextMenu: Container,
-    SwipeActions: Container,
+    ContextMenu: Object.assign(Container, { Trigger: Container, Items: Container }),
+    SwipeActions: Object.assign(Container, { Actions: Container }),
     TextField: Container,
     useNativeState: (initial: string) =>
       useRef({
@@ -675,6 +675,25 @@ it("does not dispatch the disabled current project membership", () => {
   expect(row.disabled).toBe(true);
   act(() => row.click());
   expect(props.onProject).not.toHaveBeenCalled();
+});
+
+// PR #14562 / unit: missing host directories stay removable on iOS but cannot be selected into a draft.
+it("disables selecting a missing workspace row on iOS while keeping its remove button active", () => {
+  const onRemoveWorkspace = vi.fn();
+  const props = directoryProps({
+    page: "workspace",
+    onRemoveWorkspace,
+    workspaces: [{ title: "Gone", workingDir: "/gone", exists: false, removable: true }],
+  });
+  const host = mount(<NewTaskSelectionSheet {...props} />);
+  const row = host.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
+  const removeBtn = host.querySelector('[data-testid="newSession.workspaceProjectRemove"]') as HTMLButtonElement;
+  expect(row.disabled).toBe(true);
+  act(() => row.click());
+  expect(props.onProject).not.toHaveBeenCalled();
+  expect(removeBtn.disabled).toBe(false);
+  act(() => removeBtn.click());
+  expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("/gone");
 });
 
 // PR #9826: browseLoading may stay true after returning to workspace on the new-task page.

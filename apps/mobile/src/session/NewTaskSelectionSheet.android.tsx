@@ -139,8 +139,10 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
                     p.workspaceKind === "project" &&
                     workspacePathsEqual(p.workingDir, workspace.workingDir)
                   }
-                  disabled={workspaceUnavailable || workspace.disabled}
-                  onPress={() => p.onProject(workspace.workingDir)}
+                  disabled={workspaceUnavailable || workspace.disabled || missingDir}
+                  onPress={() => {
+                    if (!missingDir) p.onProject(workspace.workingDir);
+                  }}
                   onLongPress={
                     canRemove && !missingDir
                       ? () => p.onRemoveWorkspace?.(workspace.workingDir)
