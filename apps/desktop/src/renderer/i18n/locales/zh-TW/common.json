@@ -24957,6 +24957,7 @@
       "tierAria": "「{{name}}」的優先順序",
       "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
       "tierDefault": "預設",
+      "tierFollowSource": "跟隨來源",
       "tierOptions": {
         "primary": "主力",
         "secondary": "備用",

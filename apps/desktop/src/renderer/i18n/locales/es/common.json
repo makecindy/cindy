@@ -25304,6 +25304,7 @@
       "tierAria": "Prioridad de «{{name}}»",
       "tierHint": "Usa Principal, luego Respaldo y por último Reserva. Dentro de cada nivel, elige según cuota y carga.",
       "tierDefault": "Predeterminado",
+      "tierFollowSource": "Según origen",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Respaldo",

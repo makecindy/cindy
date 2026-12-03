@@ -25059,6 +25059,7 @@
       "tierAria": "Prioritas untuk “{{name}}”",
       "tierHint": "Menggunakan Utama, lalu Cadangan, lalu Darurat. Di dalam tingkat yang sama, dipilih berdasarkan kuota dan beban.",
       "tierDefault": "Bawaan",
+      "tierFollowSource": "Ikuti sumber",
       "tierOptions": {
         "primary": "Utama",
         "secondary": "Cadangan",

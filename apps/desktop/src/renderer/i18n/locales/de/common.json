@@ -25061,6 +25061,7 @@
       "tierAria": "Prioritätsstufe für „{{name}}“",
       "tierHint": "Nutzt zuerst Primär, dann Reserve, dann Notfall. Innerhalb einer Stufe wird nach Kontingent und Auslastung gewählt.",
       "tierDefault": "Standard",
+      "tierFollowSource": "Quelle folgen",
       "tierOptions": {
         "primary": "Primär",
         "secondary": "Reserve",

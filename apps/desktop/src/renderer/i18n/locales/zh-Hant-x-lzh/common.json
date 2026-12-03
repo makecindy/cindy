@@ -24958,6 +24958,7 @@
       "tierAria": "「{{name}}」之先後層級",
       "tierHint": "循「主力 → 備用 → 兜底」之序擇用，同級之中依限額與負載自理。",
       "tierDefault": "常例",
+      "tierFollowSource": "從其源",
       "tierOptions": {
         "primary": "主力",
         "secondary": "備用",

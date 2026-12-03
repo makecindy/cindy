@@ -25304,6 +25304,7 @@
       "tierAria": "Priorité pour « {{name}} »",
       "tierHint": "Utilise Principal, puis Secours, puis Repli. Au sein d’un niveau, choisit selon le quota et la charge.",
       "tierDefault": "Par défaut",
+      "tierFollowSource": "Suivre la source",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Secours",

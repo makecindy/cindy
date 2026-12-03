@@ -77,6 +77,19 @@ export default {
       assert.equal(await opusRef.getAttribute('data-model-group-related'), '');
       assert.equal(await sonnetRef.getAttribute('data-model-group-related'), null);
       assert.equal(await page.locator('[data-model-group-node="route:code"]').getAttribute('data-model-group-related'), null);
+      await page.locator('[data-model-group-node="route:code"]').click();
+      const mergedTier = page.locator('[data-model-group-candidate-merged] [data-model-group-candidate-tier]').first().getByRole('combobox');
+      const followSource = await ui.t('modelGroups.settings.tierFollowSource');
+      await mergedTier.getByText(followSource, { exact: true }).waitFor();
+      await mergedTier.click();
+      const options = page.getByRole('listbox').getByRole('option');
+      assert.deepEqual(await options.allTextContents(), [
+        followSource,
+        await ui.t('modelGroups.settings.tierOptions.primary'),
+        await ui.t('modelGroups.settings.tierOptions.secondary'),
+        await ui.t('modelGroups.settings.tierOptions.fallback'),
+      ]);
+      await ui.capture('merged-tier-options');
       return;
     }
     if (ui.case === 'merged-source') {

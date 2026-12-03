@@ -24958,6 +24958,7 @@
       "tierAria": "「{{name}}」の優先度",
       "tierHint": "「主力 → 予備 → フォールバック」の順で選び、同じ段階内は配額と負荷で自動的に振り分けます。",
       "tierDefault": "デフォルト",
+      "tierFollowSource": "ソースに従う",
       "tierOptions": {
         "primary": "主力",
         "secondary": "予備",

@@ -24957,6 +24957,7 @@
       "tierAria": "「{{name}}」的优先级",
       "tierHint": "按「主力 → 备用 → 兜底」依次选用，同档内按配额与负载自动分配。",
       "tierDefault": "默认",
+      "tierFollowSource": "跟随来源",
       "tierOptions": {
         "primary": "主力",
         "secondary": "备用",

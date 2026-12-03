@@ -47,7 +47,6 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
   modelGroupSourceKey,
-  modelGroupTierRank,
   modelGroupUniformEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
@@ -56,7 +55,6 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupStrategy,
-  type ModelGroupTier,
 } from '../../../shared/modelGroups';
 import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
@@ -669,28 +667,8 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   const merged = mergedOf(candidate);
                   const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
                   const covered = coveredBy(candidate);
-                  const tierForSource = (source: { agentKind?: ModelGroupCandidate['agentKind']; providerId: string; agentDeviceId?: string; accountId?: string; tier?: ModelGroupTier }) => {
-                    if (source.tier) return source.tier;
-                    const option = sourceOptions.find((item) => item.key === modelGroupSourceKey(source))
-                      ?? (source.accountId ? sourceOptions.find((item) => item.key === modelGroupSourceKey({ providerId: source.providerId })) : undefined);
-                    return defaultModelGroupSourceTier({
-                      agentKind: source.agentKind ?? (option?.pluginEngine ? 'acp' : undefined),
-                      providerId: source.providerId,
-                      agentDeviceId: source.agentDeviceId,
-                      provider: option?.provider,
-                      accountPayAsYouGo: option?.accountPayAsYouGo,
-                    });
-                  };
-                  const defaultTier: ModelGroupTier = (() => {
-                    if (merged) {
-                      const activeMembers = (merged.child ? merged.child.candidates : merged.owner?.sources ?? []).filter((item) => !item.off);
-                      if (activeMembers.length === 0) return 'primary';
-                      const innerStrategy = merged.child?.strategy ?? merged.owner?.strategy;
-                      if (innerStrategy === 'order' || innerStrategy === 'drain') return tierForSource(activeMembers[0]);
-                      return activeMembers
-                        .map((item) => tierForSource(item))
-                        .reduce((best, cur) => (modelGroupTierRank(cur) < modelGroupTierRank(best) ? cur : best));
-                    }
+                  const defaultTier = (() => {
+                    if (merged) return undefined;
                     const option = sourceOptions.find((item) => item.key === modelGroupSourceKey(candidate))
                       ?? (candidate.accountId ? sourceOptions.find((item) => item.key === modelGroupSourceKey({ providerId: candidate.providerId })) : undefined);
                     return defaultModelGroupSourceTier({
@@ -754,7 +732,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                             <span className="mr-3 flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
                           )}
                           {route.strategy === 'expiring' && (
-                            <span className="mr-2 flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier}>
+                            <span className="mr-2 flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier ?? 'follow'}>
                               <TierSelect
                                 value={candidate.tier}
                                 defaultTier={defaultTier}

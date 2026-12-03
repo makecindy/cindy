@@ -24958,6 +24958,7 @@
       "tierAria": "“{{name}}” 우선순위",
       "tierHint": "주력 → 예비 → 폴백 순으로 선택하며, 같은 단계 안에서는 할당량과 부하에 따라 자동으로 배분합니다.",
       "tierDefault": "기본값",
+      "tierFollowSource": "소스 따르기",
       "tierOptions": {
         "primary": "주력",
         "secondary": "예비",

@@ -25304,6 +25304,7 @@
       "tierAria": "Prioridade de «{{name}}»",
       "tierHint": "Usa Principal, depois Reserva e por fim Contingência. No mesmo nível, escolhe por quota e carga.",
       "tierDefault": "Predefinição",
+      "tierFollowSource": "Seguir fonte",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Reserva",

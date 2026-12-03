@@ -25059,6 +25059,7 @@
       "tierAria": "Priority tier for “{{name}}”",
       "tierHint": "Uses Primary, then Backup, then Fallback. Within a tier, picks by quota and load.",
       "tierDefault": "Default",
+      "tierFollowSource": "Follow source",
       "tierOptions": {
         "primary": "Primary",
         "secondary": "Backup",
