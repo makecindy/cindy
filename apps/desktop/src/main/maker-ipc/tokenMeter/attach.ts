@@ -83,6 +83,11 @@ function retainedCountsOfValue(
 /**
  * 带占位符还原的特征统计。导出仅供测试：验证 unfilled 只数「识别出的占位符但还原失败」，
  * 普通字符串不算失败。
+ *
+ * 已声明的精度边界（Greptile 确认）：占位符一侧由还原器加回原文特征，
+ * 未外置的一侧仍按 JSON.stringify 后的转义字符计数——两侧是否抵消取决于
+ * 请求结构，「同一还原器」本身不保证对称；折叠误差估计已把这个不对称
+ * 计入已发布的误差带，不在此处补偿。
  */
 export async function measureRetained(
   body: Record<string, unknown>,
@@ -127,6 +132,11 @@ export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
   if (!origBody) return;
   // 回合代次在派发时捕获：扫描若跨过回合边界才完成，提交时按此丢弃。
   const epoch = tokenMeter().epochOf(input.sessionId);
+  // 先同步占住派发序槽位：让步式扫描可能在回合边界之后才完成，
+  // 迟到样本会被代次丢弃，但它的用量行已经随回合配对——不占槽会把
+  // 数量错配变成整轮弃样，占槽则让迟到扫描与整回合一起干净地弃样。
+  const slot = tokenMeter().reserveRequest(input.sessionId, input.route, epoch);
+  if (slot === null) return;
   setImmediate(() => {
     void (async () => {
       try {
@@ -148,7 +158,8 @@ export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
         const sent = input.sentBody === undefined ? orig : await measure(input.sentBody);
         // 占位符还原不全说明我们看不到真实发送文本；这样的样本会系统性低估，宁可不记。
         if (orig.unfilled > 0 || sent.unfilled > 0) return;
-        // 扫描期间回合已结束（结算换代）：这些特征属于上一回合，丢弃。
+        // 扫描期间回合已结束（结算换代）：这些特征属于上一回合，丢弃；
+        // 槽位已随那个回合清场，recordRequest 找不到槽也会拒绝。
         if (tokenMeter().epochOf(input.sessionId) !== epoch) return;
         tokenMeter().recordRequest(
           input.sessionId,
@@ -160,6 +171,7 @@ export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
             bodyOnly: input.bodyOnly,
           },
           epoch,
+          slot,
         );
       } catch {
         // 计量是旁路：任何失败都不影响请求本身。

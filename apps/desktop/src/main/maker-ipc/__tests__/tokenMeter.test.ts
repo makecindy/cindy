@@ -842,6 +842,86 @@ describe('token meter ledger', () => {
       3_000,
       1,
     );
+  });
+
+  it('reserves a dispatch-order slot and fills it when the scan completes in time', () => {
+    const ledger = new TokenMeterLedger();
+    const slot = ledger.reserve('session-1', ROUTE, 0);
+    expect(slot).not.toBeNull();
+    // 槽在、特征未回填：配对 fail-closed，不发布估计。
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
+    expect(ledger.takeSettlements('session-1')).toEqual([]);
+    // 下一回合：回填后正常配对（占位槽不留下毒样）。
+    const slot2 = ledger.reserve('session-1', ROUTE, 1);
+    expect(slot2).not.toBeNull();
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      2_000,
+      1,
+      slot2!,
+    );
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
+    expect(ledger.takeSettlements('session-1')).toHaveLength(1);
+  });
+
+  it('keeps dispatch order when concurrent scans complete out of order', () => {
+    const ledger = new TokenMeterLedger();
+    const slotA = ledger.reserve('session-1', ROUTE, 0);
+    const slotB = ledger.reserve('session-1', ROUTE, 0);
+    expect(slotA).not.toBeNull();
+    expect(slotB).not.toBeNull();
+    // B 的扫描先完成：按槽 id 回填，不占据 A 的派发位。
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(200), unchanged: true, bodyOnly: false },
+      1_000,
+      0,
+      slotB!,
+    );
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      1_100,
+      0,
+      slotA!,
+    );
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: usageRows(4_000, 8_000),
+    });
+    expect(ledger.takeSettlements('session-1')).toHaveLength(2);
+  });
+
+  it('rejects a slot fill whose epoch went stale mid-scan', () => {
+    const ledger = new TokenMeterLedger();
+    const slot = ledger.reserve('session-1', ROUTE, 0);
+    expect(slot).not.toBeNull();
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
+    ledger.takeSettlements('session-1');
+    // 用错代次回填：不得落进新回合。
+    expect(() =>
+      ledger.record(
+        'session-1',
+        ROUTE,
+        { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+        2_000,
+        0,
+        slot!,
+      ),
+    ).not.toThrow();
+    const slot2 = ledger.reserve('session-1', ROUTE, ledger.epochOf('session-1'));
+    expect(slot2).not.toBeNull();
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      3_000,
+      ledger.epochOf('session-1'),
+      slot2!,
+    );
     ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
     expect(ledger.takeSettlements('session-1')).toHaveLength(1);
   });

@@ -80,7 +80,8 @@ export interface TokenMeterTurnUsage {
 }
 
 export interface PendingRequest {
-  orig: FeatureCounts;
+  /** 占位槽回填前为 null：配对时仍未回填则整轮 fail-closed 弃样。 */
+  orig: FeatureCounts | null;
   /** 不传且 unchanged 时的同体回退：由 record 合成 sent = orig。 */
   sent?: FeatureCounts;
   /** 请求体在插件处理后是否未变化（未变化时 sent 与 orig 相同，节省恒 0）。 */
@@ -109,6 +110,8 @@ interface PendingEntry {
   request: PendingRequest;
   /** 派发时刻（毫秒）；窗口语义下用于识别并发派发。 */
   at: number;
+  /** 占位槽 id：大体的旁路扫描完成前先占住派发序，扫描完成后按 id 回填。 */
+  slot?: number;
 }
 
 /** 一次 done 事件带来的逐请求用量行，按到达顺序保存。 */
@@ -139,7 +142,7 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-function toFeatureCounts(value: FeatureCounts | undefined): FeatureCounts {
+function toFeatureCounts(value: FeatureCounts | null | undefined): FeatureCounts {
   return { ...(value ?? emptyFeatureCounts()) };
 }
 
@@ -150,18 +153,31 @@ export class TokenMeterLedger {
    * 在排程与提交之间跨越回合边界时拿不到过期证据（缺席恒 0 的空洞）。 */
   private readonly epochs = new Map<string, number>();
 
-  /** 记录一次已发出的请求（折叠前后的特征）。 */
+  /** 记录一次已发出的请求（折叠前后的特征）；slot 指向占位槽时回填。 */
   record(
     sessionId: string,
     route: TokenMeterRouteKey,
     request: PendingRequest,
     at = Date.now(),
     epoch?: number,
+    slot?: number,
   ): void {
     // 过期登记：扫描跨过回合边界才完成（代次已换代），这些特征不可配对，丢弃。
     // 按会话独立存账的代次在会话缺席时也有效。
     if (epoch !== undefined && epoch !== (this.epochs.get(sessionId) ?? 0)) return;
     let session = this.sessions.get(sessionId);
+    if (slot !== undefined) {
+      const entry = session?.pending.find((p) => p.slot === slot);
+      if (!entry) return; // 槽已被回合边界清场：整轮已弃样，别把迟到样本带进下一回合。
+      if (request.orig == null) return; // 没带计数的回填不是回填。
+      entry.request = {
+        orig: toFeatureCounts(request.orig ?? undefined),
+        sent: toFeatureCounts(request.unchanged ? request.orig : request.sent),
+        unchanged: request.unchanged,
+        bodyOnly: request.bodyOnly,
+      };
+      return;
+    }
     if (!session) {
       session = {
         pending: [],
@@ -190,7 +206,7 @@ export class TokenMeterLedger {
     session.pending.push({
       route: { ...route },
       request: {
-        orig: toFeatureCounts(request.orig),
+        orig: toFeatureCounts(request.orig ?? undefined),
         sent: toFeatureCounts(sentCounts),
         unchanged: request.unchanged,
         bodyOnly: request.bodyOnly,
@@ -246,6 +262,8 @@ export class TokenMeterLedger {
       const key = routeKeyOf(entry.route);
       const state = this.routeState(key);
       const fit = fitBefore.get(key) ?? null;
+      // pair() 已拦下未回填的占位槽；这里再收一次窄化类型。
+      if (request.orig === null) continue;
       // 并发派发时响应序可能错位；宁可少拟合也不把真实用量安到别的请求上。
       if (calibratable && Number.isFinite(actual) && actual > 0 && !request.bodyOnly) {
         // 校准只用 sent 的特征：拿 orig 训练会持续把系数压低（用量属于发出正文）。
@@ -273,6 +291,8 @@ export class TokenMeterLedger {
 
     for (const entry of pending) {
       const request = entry.request;
+      // pair() 已拦下未回填的占位槽；这里再收一次窄化类型。
+      if (request.orig === null) continue;
       const key = routeKeyOf(entry.route);
       // Score every request with the coefficients it was sent under: refitting
       // first would grade a sample with parameters that already saw it.
@@ -346,6 +366,44 @@ export class TokenMeterLedger {
     }
   }
 
+  /** 占位槽序号；reserve/record 用它把回填对回派发位。 */
+  private slotSeq = 0;
+
+  /**
+   * 派发时同步占住请求队列的一个槽位：大体请求的旁路扫描逐片让步，
+   * 可能在回合边界之后才完成。先占槽保证配对数量自洽（用量行不会
+   * 多于请求行），扫描迟到时整轮 fail-closed 弃样，而不是把上一回合
+   * 的特征带进下一回合。
+   */
+  reserve(sessionId: string, route: TokenMeterRouteKey, epoch?: number): number | null {
+    if (epoch !== undefined && epoch !== (this.epochs.get(sessionId) ?? 0)) return null;
+    let session = this.sessions.get(sessionId);
+    if (!session) {
+      session = {
+        pending: [],
+        interceptByRoute: new Map(),
+        interceptBasis: null,
+        ready: [],
+        buckets: [],
+      };
+      this.sessions.set(sessionId, session);
+    }
+    session.closed = false;
+    if (session.pending.length >= MAX_PENDING_PER_TURN) {
+      session.pending.length = 0;
+      return null;
+    }
+    const slot = ++this.slotSeq;
+    session.pending.push({
+      route: { ...route },
+      request: { orig: null, unchanged: false, bodyOnly: false },
+      at: Date.now(),
+      slot,
+    });
+    this.routeState(routeKeyOf(route));
+    return slot;
+  }
+
   /** 取走本回合已配对的结算结果；回合内残留的请求或用量桶先配对一次再清场。 */
   takeSettlements(sessionId: string): RequestSettlement[] {
     const session = this.sessions.get(sessionId);
@@ -379,6 +437,8 @@ export class TokenMeterLedger {
     session.buckets = [];
     session.pending = [];
     if (buckets.length === 0 || pending.length === 0) return [];
+    // 占位槽在配对时仍未回填（扫描丢失/跨边界）：整轮 fail-closed 弃样。
+    if (pending.some((p) => p.request.orig === null)) return [];
 
     const modes = new Set(buckets.map((bucket) => bucket.mode));
     if (modes.has('unknown') || modes.size !== 1) return [];
