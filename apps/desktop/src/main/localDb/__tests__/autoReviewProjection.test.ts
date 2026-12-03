@@ -162,8 +162,33 @@ describe('durable Auto authority projection', () => {
     const rebuilt=read(restarted);
     expect(rebuilt.sessionIntent).toEqual(afterResource.sessionIntent);
     expect(rebuilt.reviewIntent).toEqual(afterResource.reviewIntent);
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({version:3});
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({version:4});
   });
+
+  it.each(['read', 'append'])('rebuilds a current-revision v3 projection with an unanswered card before %s', (entry) => {
+    const db = open();
+    add(db, 'grant', 'worker', 1, 'read only');
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'question', 'worker', 'question', 'ask_user',
+      JSON.stringify({ status: 'pending', questions: [{ question: 'Which table?' }], answers: null }),
+      2, null,
+    );
+    const before = read(db);
+    db.prepare('UPDATE auto_review_projections SET version = 3, payload = ?').run(JSON.stringify({
+      ...JSON.parse(stored(db).payload), sessionIntent: '', reviewIntent: '', reviewUnverified: true,
+    }));
+    if (entry === 'append') {
+      add(db, 'followup', 'worker', 3, 'continue');
+      expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+    }
+    const expectedIntent = entry === 'append'
+      ? { earlierUserMessages: ['read only'], currentUserMessage: 'continue' }
+      : 'read only';
+    expect(read(db)).toMatchObject({ sessionIntent: expectedIntent, reviewIntent: expectedIntent });
+    expect(stored(db).revision).toBeGreaterThan(before.revision);
+    expect(db.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
+  });
+
   it.each([
     { autoResume: true, autoReviewUserText: 'allow' },
     { contextRebuild: { reason: 'recovery' }, autoReviewUserText: 'allow' },
@@ -187,7 +212,7 @@ describe('durable Auto authority projection', () => {
     }));
     const restarted = open(filename, false);
     expect(read(restarted)).toMatchObject({ sessionIntent: before.sessionIntent, reviewIntent: before.reviewIntent });
-    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 3 });
+    expect(restarted.prepare('SELECT version FROM auto_review_projections').get()).toEqual({ version: 4 });
     add(restarted, 'reset', 'worker', 4, '');
     add(restarted, 'resume-again', 'worker', 5, 'allow', 'user', { delivery: 'steer', ...meta });
     expect(read(restarted)).toMatchObject({ sessionIntent: '', reviewIntent: '' });

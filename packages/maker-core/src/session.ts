@@ -1,4 +1,4 @@
-import { parseAsyncQuestionReplyWireText, parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 /**
  * Session — 单次 agent 会话的上层包装。
  *
@@ -787,18 +787,12 @@ export class Session {
       isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
         || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+      deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments) => {
         if (this.asyncQuestionAnswerDispatcher) {
           return attachments?.length
             ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
             : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
         }
-        const parsedReply = parseAsyncQuestionReplyWireText(text);
-        const autoReviewText = parsedReply
-          ? (parsedReply.hasAuthoredAnswer || (!parsedReply.isNativeFormat && !attachments?.length)
-            ? parsedReply.displayText : '')
-          : (attachments?.length && displayText.split('\n').every((line) => line.length === 0 || line.startsWith('> '))
-            ? '' : displayText);
         const imageBlocks = (attachments ?? []).map((img) => ({
           type: 'image' as const,
           path: img.url || img.path,

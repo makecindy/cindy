@@ -395,3 +395,31 @@ it('passes clean display text as AUTO_REVIEW_SOURCE_CONTENT on Session fallback 
     );
   } finally { await s.session.close(); }
 });
+
+it.each(['> Read-only access', ''])('uses the authored text for a late image reply on Session fallback: %j', async (answerText) => {
+  const testSession = await setup('claude-code');
+  try {
+    const requestId = testSession.ask();
+    testSession.end();
+    await flush();
+    const imagePath = 'clipboard://paste-1';
+    await expect(testSession.session.submitAsyncQuestionAnswer(requestId, {
+      kind: 'ask_user_question',
+      answers: { 'Which scope?': answerText },
+      attachments: [{
+        id: 'img-1', name: 'shot.png', originalName: 'shot.png', path: imagePath,
+        category: 'image', ext: '.png', size: 128, mimeType: 'image/png',
+      }],
+    })).resolves.toBe(true);
+    expect(testSession.handle.send).toHaveBeenCalledTimes(2);
+    const [payload, sendOpts] = vi.mocked(testSession.handle.send).mock.calls[1]!;
+    expect(payload).toMatchObject({ content: [
+      { type: 'text', text: expect.stringContaining('<cindy_question_context>') },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ] });
+    expect((sendOpts as Record<symbol, unknown> | undefined)?.[AUTO_REVIEW_SOURCE_CONTENT]).toEqual([
+      ...(answerText ? [{ type: 'text', text: '> Which scope?\n\n' + answerText }] : []),
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ]);
+  } finally { await testSession.session.close(); }
+});
