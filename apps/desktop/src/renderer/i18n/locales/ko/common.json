@@ -7791,7 +7791,7 @@
         "hostNote": "Cindy 백그라운드 서비스는 해당 컴퓨터의 패키지 관리자 또는 명령줄에서 업데이트하세요. Pi 커널은 원격 설정에서 업데이트할 수 있습니다.",
         "openRemoteSettings": "원격 설정 열기",
         "availableNote": "{{current}}에서 {{target}}(으)로 업데이트할 수 있습니다. 지금 업데이트하면 해당 기기에서 다운로드 후 Cindy를 재시작합니다.",
-        "busyHint": "이 기기에 실행 중인 작업 또는 백그라운드 작업이 있습니다. 지금 업데이트하면 중단됩니다.",
+        "busyHint": "이 기기에서 진행 중인 작업이나 백그라운드 작업이 있습니다. 지금 업데이트하면 일시 중단되며, 대화 작업은 업데이트 후 “작업 계속”으로 이어갈 수 있습니다.",
         "downloadingNote": "이 기기에서 {{version}}을(를) 다운로드 중입니다. 완료되면 자동으로 재시작됩니다. 창을 닫아도 계속 진행됩니다.",
         "relaunchingNote": "{{version}}을(를) 적용하기 위해 재시작 중입니다. 연결이 잠시 끊어집니다.",
         "upToDateNote": "현재 {{version}} 버전이 이 기기 업데이트 채널의 최신 버전입니다.",
@@ -7804,7 +7804,13 @@
         "legacyPolicyNote": "이 기기의 Cindy를 최신 버전으로 업데이트하면 여기에서 유휴 자동 업데이트와 시간대를 직접 설정할 수 있습니다.",
         "policySaveFailed": "이 기기의 자동 업데이트 설정을 저장하지 못했습니다",
         "installNow": "지금 {{version}}(으)로 업데이트",
-        "done": "완료"
+        "done": "완료",
+        "activityIdle": "현재 진행 중인 작업이 없습니다. 바로 업데이트할 수 있습니다.",
+        "activityTasksOnly_one": "현재 {{count}}개의 작업이 진행 중입니다. 업데이트 재시작 시 잠시 중단되며, 완료 후 해당 작업에서 “작업 계속”을 눌러 이어갈 수 있습니다.",
+        "activityTasksOnly_other": "현재 {{count}}개의 작업이 진행 중입니다. 업데이트 재시작 시 잠시 중단되며, 완료 후 각 작업에서 “작업 계속”을 눌러 이어갈 수 있습니다.",
+        "activityTasksAndBackground_one": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "activityTasksAndBackground_other": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "activityBackgroundOnly": "진행 중인 대화 작업은 없지만 백그라운드 명령·생성·예약 작업이 실행 중이며, 재시작 시 중단됩니다."
       }
     },
     "imBot": {
@@ -10882,9 +10888,11 @@
     "indicator": {
       "tooltipOnline": "상태 · {{count}}대 온라인",
       "tooltipNone": "상태 · 온라인인 다른 기기 없음",
-      "tooltipControllingOne": "{{name}}이(가) 이 컴퓨터에 연결됨",
-      "tooltipControllingMany": "{{name}} 외 {{count}}대가 이 컴퓨터에 연결됨",
-      "tooltipManage": "클릭하여 기기 관리 열기"
+      "tooltipManage": "클릭하여 기기 관리 열기",
+      "tooltipViewingOne": "{{name}}이(가) 이 컴퓨터의 작업을 보는 중",
+      "tooltipViewingMany": "{{name}} 포함 {{count}}대가 이 컴퓨터의 작업을 보는 중",
+      "tooltipExecutingOne": "{{name}}이(가) 이 컴퓨터에서 작업을 실행 중",
+      "tooltipExecutingMany": "{{name}} 포함 {{count}}대가 이 컴퓨터에서 작업을 실행 중"
     },
     "newDeviceNotice": {
       "title": "새 기기 연결됨",
@@ -10919,15 +10927,19 @@
         "connected": "연결됨",
         "revoked": "접근 취소됨",
         "remoteControlOff": "원격 꺼짐",
-        "controllingThisMac": "본 기기 연결 중",
         "newBadge": "신규",
-        "controllingBadge": "본 기기 연결 중"
+        "viewingThisMac": "보는 중",
+        "viewingBadge": "보는 중",
+        "executingThisMac": "여기서 실행 중",
+        "executingBadge": "여기서 실행 중"
       },
       "drawer": {
         "ariaLabel": "기기 상세: {{name}}",
         "close": "상세 닫기",
         "status": "상태",
-        "permissions": "접근 권한"
+        "permissions": "접근 권한",
+        "viewingThisMac": "이 컴퓨터의 작업을 보는 중",
+        "executingThisMac": "이 컴퓨터에서 작업을 실행 중"
       },
       "thisDeviceTitle": "이 기기 설정",
       "thisDeviceDisabledHint": "위에서 원격 제어 허용을 켜면 원격 데스크톱 및 SSH 액세스를 설정할 수 있습니다.",
@@ -11204,7 +11216,14 @@
     "confirm": "계속",
     "migrating": "데이터를 마이그레이션하는 중입니다. 잠시 기다려 주세요…",
     "failedTitle": "마이그레이션이 완료되지 않았습니다",
-    "failedDescription": "이번에는 데이터 마이그레이션을 완료하지 못했습니다. {{appName}}은(는) 계속 사용할 수 있으며, 다음 로그인 시 자동으로 다시 시도합니다."
+    "failedDescription": "이번에는 데이터 마이그레이션을 완료하지 못했습니다. {{appName}}은(는) 계속 사용할 수 있으며, 다음 로그인 시 자동으로 다시 시도합니다.",
+    "continueUsing": "계속 사용",
+    "stage": {
+      "db": "데이터베이스 마이그레이션 중…",
+      "media": "미디어 파일 마이그레이션 중…",
+      "dialogues": "대화 기록 마이그레이션 중…",
+      "browser": "브라우저 로그인 상태 마이그레이션 중…"
+    }
   },
   "splash": {
     "tips": {
@@ -24329,7 +24348,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 인증 정보는 \"키\"와 함께 복사할 수 있습니다",
       "checklistDescriptionWithKeys": "로그인 상태와 시스템 권한은 원래 컴퓨터에 남습니다. 키는 ‘{{name}}’에서 허용한 후에만 복사됩니다. 옮긴 뒤 이 목록에 따라 나머지를 완료하세요.",
       "partialSections": "그 컴퓨터의 일부 내용은 이번에 읽지 못했습니다({{sections}}). 읽은 내용만 아래에 표시합니다.",
-      "skillLocalTransfer": "‘{{name}}’에서 암호화하여 전송(상대 컴퓨터에서 확인 필요)"
+      "skillLocalTransfer": "‘{{name}}’에서 암호화하여 전송(상대 컴퓨터에서 확인 필요)",
+      "expandDetails": "세부 정보 펼치기",
+      "collapseDetails": "세부 정보 접기"
     },
     "permissions": {
       "title": "플러그인 권한 확인",
@@ -24337,13 +24358,15 @@
       "description_other": "아래 플러그인 {{count}}개는 설치 후 이 권한을 갖게 됩니다. 확인하면 함께 설치합니다.",
       "pluginTitle": "{{name}} · 버전 {{version}}",
       "confirm_one": "허용하고 플러그인 {{count}}개 설치",
-      "confirm_other": "허용하고 플러그인 {{count}}개 설치"
+      "confirm_other": "허용하고 플러그인 {{count}}개 설치",
+      "skipAll": "플러그인 건너뛰고 계속"
     },
     "running": {
       "progress": "옮기는 중: {{total}}개 중 {{completed}}개 완료",
       "label": "옮기는 중…",
       "confirm": "\"{{name}}\"에서 허용을 선택하세요.",
-      "confirmCode": "두 컴퓨터에 같은 코드가 표시되어야 합니다:"
+      "confirmCode": "두 컴퓨터에 같은 코드가 표시되어야 합니다:",
+      "confirmRemaining": "{{time}} 남음"
     },
     "done": {
       "summary_one": "‘{{name}}’에서 {{count}}개 항목을 옮겼습니다",
@@ -24356,7 +24379,9 @@
       "checklistDescription": "이 목록은 나중에 ‘설정 → 일반’에서도 볼 수 있습니다.",
       "restartHint": "일부 설정은 Cindy를 다시 열면 적용됩니다.",
       "finish": "완료",
-      "finishReload": "완료하고 화면 새로 고침"
+      "finishReload": "완료하고 화면 새로 고침",
+      "retryFailed_one": "실패한 {{count}}개 다시 시도",
+      "retryFailed_other": "실패한 {{count}}개 다시 시도"
     },
     "failure": {
       "generic": "옮기지 못했습니다({{code}})",
@@ -24475,6 +24500,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "완료됨 {{count}}개",
+      "completedGroup_other": "완료됨 {{count}}개",
+      "android-automation": {
+        "title": "Android 기기 자동화 켜기",
+        "detail": "이 컴퓨터에서 ADB를 설정하고 Android 기기를 승인해야 합니다",
+        "action": "켜기"
       }
     },
     "settingsGroups": {
@@ -24614,7 +24646,8 @@
     "legacy": {
       "title": "이전 버전의 데이터를 가져왔습니다",
       "body": "이전 세션, 미디어 파일, Agent 브라우저의 로그인 상태를 이 버전으로 옮겼습니다. 그대로 이어서 사용할 수 있습니다.",
-      "note": "승인한 서드파티 키와 자격 증명은 데이터와 함께 옮겨지지 않습니다. 설정에서 다시 승인하거나 입력하세요."
+      "note": "승인한 서드파티 키와 자격 증명은 데이터와 함께 옮겨지지 않습니다. 설정에서 다시 승인하거나 입력하세요.",
+      "openSettings": "설정에서 자격 증명 확인"
     },
     "intro": {
       "lead": "Cindy는 마음먹은 일을 이루도록 돕는 AI 어시스턴트입니다.",
@@ -24639,7 +24672,28 @@
       "manualBody": "다른 컴퓨터에서 Cindy를 사용했다면 마이그레이션 지원으로 그 컴퓨터의 플러그인, 스킬, 설정, 연결을 이 컴퓨터로 복사할 수 있습니다.",
       "done": "“{{name}}”에서 마이그레이션함",
       "from": "이전 컴퓨터",
-      "to": "이 컴퓨터"
+      "to": "이 컴퓨터",
+      "readyBody": "계정의 “{{name}}”이(가) 이미 설정되어 있습니다. 마이그레이션 지원으로 이 컴퓨터에 복사할 수 있으며, 키는 해당 컴퓨터에서 허용을 선택한 경우에만 복사됩니다.",
+      "unavailableBody": "계정의 다른 컴퓨터가 오프라인이거나 원격 연결이 꺼져 있습니다. 다른 컴퓨터에서 Cindy를 연 뒤 다시 확인하거나 마이그레이션 지원을 여세요.",
+      "startFrom": "“{{name}}”에서 마이그레이션",
+      "chooseOther": "다른 컴퓨터 선택",
+      "recheck": "다시 확인",
+      "finishChecklist_one": "남은 {{count}}개 차례로 완료",
+      "finishChecklist_other": "남은 {{count}}개 차례로 완료",
+      "summary": {
+        "plugins_one": "플러그인 {{count}}개",
+        "plugins_other": "플러그인 {{count}}개",
+        "skills_one": "스킬 {{count}}개",
+        "skills_other": "스킬 {{count}}개",
+        "providers_one": "제공자 {{count}}개",
+        "providers_other": "제공자 {{count}}개",
+        "mcpServers_one": "MCP {{count}}개",
+        "mcpServers_other": "MCP {{count}}개",
+        "sshHosts_one": "SSH 서버 {{count}}개",
+        "sshHosts_other": "SSH 서버 {{count}}개",
+        "settings_one": "설정 {{count}}개 그룹",
+        "settings_other": "설정 {{count}}개 그룹"
+      }
     },
     "models": {
       "title": "Cindy에 모델 연결",
@@ -24699,6 +24753,12 @@
     "settings": {
       "title": "시작 가이드",
       "description": "Cindy 알아보기, 다른 컴퓨터에서 마이그레이션, 모델 연결, 기존 내용 가져오기를 다시 살펴봅니다.",
+      "open": "가이드 열기"
+    },
+    "offerBanner": {
+      "ready": "“{{name}}”의 설정을 이 컴퓨터로 옮길 수 있습니다.",
+      "generic": "이 컴퓨터의 시작 설정을 완료하세요.",
+      "migrate": "마이그레이션 시작",
       "open": "가이드 열기"
     }
   },

@@ -9,6 +9,12 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FirstRunGuide } from '../FirstRunGuide';
 import { closeFirstRunGuide, getFirstRunGuideState, notifyFirstRunGuideCompanionImported, openFirstRunGuide, parkFirstRunGuide, parkFirstRunGuideForConnection, useFirstRunGuideConnectionDialog } from '../firstRunGuideStore';
+import {
+  closeSetupMigration,
+  getSetupMigrationState,
+  startSetupMigrationWalkthrough,
+  stopSetupMigrationWalkthrough,
+} from '@/features/setup-migration/setupMigrationStore';
 
 const mock = vi.hoisted(() => ({
   providers: [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }],
@@ -27,7 +33,15 @@ vi.mock('@/components/branding/ThemeBrandLockup', () => ({ ThemeBrandLockup: () 
 vi.mock('@/themes/theme-service', () => ({ themeService: { getCurrentTheme: () => 'light', onDidChangeTheme: () => () => {} } }));
 vi.mock('@/features/billing/api', () => ({ billingApi: { getBalance: mock.balance } }));
 
-afterEach(() => { cleanup(); closeFirstRunGuide(); vi.clearAllMocks(); mock.providers = [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }]; mock.preset = false; });
+afterEach(() => {
+  cleanup();
+  closeFirstRunGuide();
+  closeSetupMigration();
+  stopSetupMigrationWalkthrough();
+  vi.clearAllMocks();
+  mock.providers = [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }];
+  mock.preset = false;
+});
 
 async function showModels() {
   Object.assign(window, { electronAPI: {
@@ -149,6 +163,125 @@ it('ignores an old dialog completion after the guide is closed and reopened', as
     callbacks.complete?.();
   });
   expect(getFirstRunGuideState().parked).toBe(true);
+});
+
+it('does not auto-resume the guide over Settings when Migration Assistant starts the checklist walkthrough (P0-1)', async () => {
+  Object.assign(window, {
+    electronAPI: {
+      localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
+      companionImport: { sources: async () => [] },
+      setupMigration: { state: async () => ({ lastRun: null }) },
+    },
+  });
+  openFirstRunGuide({
+    manual: false,
+    migration: true,
+    legacyMigrated: false,
+    recommendedSource: {
+      deviceId: 'dev-old',
+      name: 'Mac mini',
+      platform: 'darwin',
+      plugins: 2,
+      skills: 1,
+      providers: 0,
+      mcpServers: 0,
+      sshHosts: 0,
+      settings: 0,
+    },
+  });
+  render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
+  await act(async () => {});
+  // Clicking the recommended source opens Migration Assistant directly with autoPreview.
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.startFrom' }));
+  expect(getFirstRunGuideState().parked).toBe(true);
+  expect(getSetupMigrationState()).toMatchObject({ open: true, initialDeviceId: 'dev-old', autoPreview: true });
+
+  // Closing Migration Assistant after starting the checklist walkthrough must NOT re-open the guide.
+  act(() => {
+    startSetupMigrationWalkthrough(['provider-sign-in:anthropic']);
+    closeSetupMigration();
+  });
+  await act(async () => {});
+  expect(getFirstRunGuideState().parked).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('re-checks offline desktops in place from the migration step and upgrades to direct migration once online', async () => {
+  const firstRunGuideApi = vi.fn(async () => ({
+    show: true,
+    migration: true,
+    legacyMigrated: false,
+    hasOtherDesktops: true,
+    recommendedSource: {
+      deviceId: 'dev-old',
+      name: 'Mac mini',
+      platform: 'darwin',
+      plugins: 1,
+      skills: 0,
+      providers: 0,
+      mcpServers: 0,
+      sshHosts: 0,
+      settings: 0,
+    },
+    otherDesktops: [{ deviceId: 'dev-old', name: 'Mac mini', platform: 'darwin', online: true, lastSeenAt: null }],
+  }));
+  Object.assign(window, {
+    electronAPI: {
+      localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
+      companionImport: { sources: async () => [] },
+      setupMigration: { state: async () => ({ lastRun: null }), firstRunGuide: firstRunGuideApi },
+    },
+  });
+  openFirstRunGuide({
+    manual: false,
+    migration: false,
+    legacyMigrated: false,
+    hasOtherDesktops: true,
+    recommendedSource: null,
+    otherDesktops: [
+      { deviceId: 'dev-old', name: 'Mac mini', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+    ],
+  });
+  render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
+  await act(async () => {});
+  expect(screen.getByText('firstRunGuide.migration.unavailableBody')).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.recheck' }));
+  });
+  expect(firstRunGuideApi).toHaveBeenCalledWith({ recheck: true });
+  expect(screen.getByRole('button', { name: 'firstRunGuide.migration.startFrom' })).toBeTruthy();
+});
+
+it('preserves currently displayed desktops when recheck returns show: false on transient Main failure', async () => {
+  const firstRunGuideApi = vi.fn(async () => ({
+    show: false,
+    migration: false,
+    legacyMigrated: false,
+  }));
+  Object.assign(window, {
+    electronAPI: {
+      localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
+      companionImport: { sources: async () => [] },
+      setupMigration: { state: async () => ({ lastRun: null }), firstRunGuide: firstRunGuideApi },
+    },
+  });
+  openFirstRunGuide({
+    manual: false,
+    migration: false,
+    legacyMigrated: false,
+    hasOtherDesktops: true,
+    recommendedSource: null,
+    otherDesktops: [
+      { deviceId: 'dev-old', name: 'Mac mini', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+    ],
+  });
+  render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.recheck' }));
+  });
+  expect(screen.getByText('Mac mini')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'firstRunGuide.migration.recheck' })).toBeTruthy();
 });
 
 function LocationProbe() {
