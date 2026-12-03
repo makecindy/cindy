@@ -85,7 +85,7 @@ import {
   applyVisibleProjectReorder,
   normalizeManualProjectOrder,
   snapshotManualProjectOrder,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
   loadDeviceGroupCollapsedKeys,
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
@@ -1506,7 +1506,7 @@ export function ProjectsSection({
         <TaskInbox
           now={inboxNow}
           sessions={inboxSessions}
-          contentFiltered={sidebarContentFilterCount(filter) > 0}
+          contentFiltered={sidebarNarrowFilterCount(filter) > 0}
           isTeammateTask={isInboxTeammateTask}
           healthAlerts={inboxHealthAlerts}
           onHealthAlertAction={onInboxHealthAlertAction}

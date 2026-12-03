@@ -1091,7 +1091,8 @@
     "bots": "訊息機器人",
     "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
     "sourceDisabled": "原本已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "loading": "正在尋找已安裝的 Agent…"
   },
   "glance": {
     "open": "{{name}}的近況",

@@ -1815,6 +1815,17 @@ body.resizing-pane [data-ghost-webview] {
   );
 }
 
+/* A selected source mark can sit on the opposite palette from the page.
+ * Only the explicitly measured icon subtree changes; the normal spectrum uses
+ * the existing theme tokens and path opacities unchanged. */
+[data-source-icon-scheme] [data-openai-spectrum] stop {
+  stop-color: light-dark(var(--spectrum-stop-light), var(--spectrum-stop-dark));
+}
+[data-source-icon-scheme="light"] [data-openai-spectrum] [data-spectrum-base] { opacity: 0.35; }
+[data-source-icon-scheme="light"] [data-openai-spectrum] [data-spectrum-overlay] { opacity: 0.72; }
+[data-source-icon-scheme="dark"] [data-openai-spectrum] [data-spectrum-base] { opacity: 0.30; }
+[data-source-icon-scheme="dark"] [data-openai-spectrum] [data-spectrum-overlay] { opacity: 0.78; }
+
 /* github.css 把 .hljs background 硬编码为 #ffffff,会盖掉 <pre> 的
  * --msg-code-block-bg;surface-elevated 非白的 light 主题(如 solarized-light
  * 的 #eee8d5)会出现色块割裂。改 transparent 让 token 接管。
