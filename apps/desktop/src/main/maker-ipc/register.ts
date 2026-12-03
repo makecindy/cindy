@@ -163,7 +163,7 @@ import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLla
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getHostSourceDevice, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -12305,12 +12305,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const owner = captureSessionRuntimeControlOwnerEpoch();
       await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the route');
+      clearPendingCredentialSwitchForSession(sessionId, { wake: false });
+      recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
       agentSwitchPending.forget(sessionId);
       usageLimitAutoResume.noteUserAction(sessionId);
       providerGroupService?.noteUserAction(sessionId);
       agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
-      await broadcastSessionRuntimeProjection(sessionId);
+      try {
+        await broadcastSessionRuntimeProjection(sessionId);
+      } finally {
+        // Clearing a deferred credential switch cancels its retry timer. Wake
+        // the queue once the replacement choice and control state are in place.
+        if (sessionRuntimeControlOwnerEpochMatches(owner)) wakeSessionInputAfterCredentialSwitch(sessionId);
+      }
     },
     cancelDeferredRouteChoice: async (sessionId) => {
       const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -15636,6 +15644,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         log.warn('bot group step push skipped', { error: error instanceof Error ? error.message : String(error) });
       });
     },
+    deviceName: getLocalDeviceDisplayName,
     log,
   };
   botGroupChatServiceHolder = withBotGroupUiMock(withChatServer(createBotGroupChatService(botGroupChatDeps), botGroupChatDeps), botGroupChatDeps);
@@ -19578,7 +19587,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,
-        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution, modelChoiceCommit }) =>
+        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -19591,8 +19600,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               configStaged: true,
               persistRoute: true,
               preserveModelGroupBinding: true,
-              effortExplicit: Boolean(effort),
-              fastExplicit: Boolean(fastMode),
+              effortExplicit: effortExplicit ?? Boolean(effort),
+              fastExplicit: fastExplicit ?? Boolean(fastMode),
               routeChangeAttribution,
             },
           ),

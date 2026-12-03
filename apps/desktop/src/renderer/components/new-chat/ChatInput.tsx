@@ -2342,8 +2342,14 @@ export function ChatInput({
     activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
     (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
 
+  const pendingManagedRouteSwitch = !!sessionId &&
+    modelGroups?.managedMeta?.pendingSwitch === true &&
+    !agentSwitchIntent && !pendingRemoteSwitch &&
+    activeModel === composerSelection.display.model && currentModelAgentKind === composerSelection.display.agentKind &&
+    (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
+
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
-  const canRecoverManagedSource = unchangedHostSelection && allowManagedSourceSwitch &&
+  const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
     !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、

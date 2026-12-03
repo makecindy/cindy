@@ -1418,17 +1418,22 @@ function projectInvokeResultForTunnel(
     }
     // A display-only capability survives route redaction. Never forward a stored hint.
     delete rest.zhipuCodingPlanUsage;
+    delete rest.zhipuCodingPlanUsageAgents;
+    const runtimeAgents = ['claude-code', 'codex', 'pi'] as const;
     const view = p as unknown as import('@cindy/model-providers').ProviderView;
     if (sameAccountController && readZhipuCodingPlanAccountUsage && view.remoteInvocationEnabled === true
-      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey'
-      && Object.values(view.routing ?? {}).some(isZhipuCodingPlanRoute)) rest.zhipuCodingPlanUsage = true;
+      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey') {
+      const zhipuAgents = runtimeAgents.filter(agent => isZhipuCodingPlanRoute(view.routing?.[agent]));
+      if (zhipuAgents.length > 0) {
+        rest.zhipuCodingPlanUsage = true;
+        rest.zhipuCodingPlanUsageAgents = zhipuAgents;
+      }
+    }
     delete rest.kimiCodingUsageAgents;
-    const kimiAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isKimiCodingProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const kimiAgents = runtimeAgents.filter(agent => isKimiCodingProvider(view, agent));
     if (kimiAgents.length) rest.kimiCodingUsageAgents = kimiAgents;
     delete rest.opencodeGoUsageAgents;
-    const opencodeGoAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isOpenCodeGoProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const opencodeGoAgents = runtimeAgents.filter(agent => isOpenCodeGoProvider(view, agent));
     if (opencodeGoAgents.length) rest.opencodeGoUsageAgents = opencodeGoAgents;
     rest.routing = projectRoutingForDisplay(p.routing);
     return rest;
@@ -6345,31 +6350,44 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
         : null;
       const failure = providerShareDelegationErrorKind(error);
-      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+      const rawRequest = payload.args?.[0];
+      const delegateRequest = rawRequest && typeof rawRequest === 'object'
+        && (rawRequest as { op?: unknown }).op === 'delegate'
+        ? rawRequest as { action?: unknown }
+        : null;
+      const wireMessage = bracketed
+        ? message
+        : failure === 'denied'
+          ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+          : failure === 'invalid'
+            ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+            : failure === 'rate'
+              ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+              : message === 'REMOTE_AGENT_INVALID'
+                ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed';
+      if ((!bracketed && message !== 'REMOTE_AGENT_INVALID') || delegateRequest) {
+        const delegateAction = delegateRequest
+          ? (delegateRequest.action === 'grant' || delegateRequest.action === 'revoke'
+            || delegateRequest.action === 'disarm-standby' ? delegateRequest.action : 'other')
+          : undefined;
+        const wireCode = /^\[([A-Z_]+)\]/.exec(wireMessage)?.[1];
         log.warn('remote agent handler failed', {
-          op: diagnosticOperation(payload),
+          op: delegateRequest ? 'delegate' : diagnosticOperation(payload),
+          ...(delegateAction ? { action: delegateAction } : {}),
           from: shortId(src),
           errorName: typeof record?.name === 'string' ? record.name : typeof error,
           ...(typeof record?.code === 'string' ? { code: record.code } : {}),
           ...(typeof record?.status === 'number' ? { status: record.status } : {}),
           ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+          ...(delegateRequest ? { failure, ...(wireCode ? { wireCode } : {}) } : {}),
         });
       }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: failure === 'denied'
-            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
-            : failure === 'invalid'
-              ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : failure === 'rate'
-                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
-                : bracketed
-                  ? message
-                  : message === 'REMOTE_AGENT_INVALID'
-                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+          message: wireMessage,
         },
       };
     }
