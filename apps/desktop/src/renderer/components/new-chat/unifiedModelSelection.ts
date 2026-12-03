@@ -382,6 +382,7 @@ export interface PluginEngineRailTab {
   key?: string;
   /** 引擎声明了 reportsUsage 且可选，左侧栏与内置订阅供应商一样显示周配额条。 */
   reportsUsage?: boolean;
+  accountPool?: boolean;
 }
 
 /** 这一格所属的另一台电脑(远程供应商格，或另一台电脑上的插件引擎格)；其余格为 null。 */
