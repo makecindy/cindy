@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "ce88be00-cee2-4e86-a87c-b4fbde56d5f4",
+  "id": "71880613-2645-4d87-8967-0b74a3dfcc22",
   "prevId": "cbc50c67-10bb-4bd2-947e-26c7064bda64",
   "tables": {
     "account_usage_snapshots": {
@@ -4971,13 +4971,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "claimed_revision": {
-          "name": "claimed_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -5515,20 +5508,6 @@
         },
         "expire_at": {
           "name": "expire_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "claimed_revision": {
-          "name": "claimed_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "claimed_at": {
-          "name": "claimed_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
@@ -6082,6 +6061,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'New Maker'"
+        },
+        "title_source": {
+          "name": "title_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "working_dir": {
           "name": "working_dir",
