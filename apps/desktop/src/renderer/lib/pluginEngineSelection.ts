@@ -119,6 +119,8 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
   deviceId?: string | null,
   provider?: { source?: string; auth?: { native?: string | null } } | null,
 ): T[] {
+  // Host-routed harnesses are local-only (not offered for remote/borrowed computer model rows).
+  if (deviceId != null) return [];
   if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
   const entryProtocols = new Set<string>();
   const addProtocol = (api: string | null | undefined) => {
@@ -132,12 +134,11 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
     addProtocol(cap?.outboundApi);
   }
   if (entryProtocols.size === 0) return [];
-  const targetDevice = deviceId ?? null;
   return engines.filter((engine) => {
     if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
-    if ((engine.deviceId ?? null) !== targetDevice) return false;
     const allowedProviders = engine.hostModelRouting.providers;
     if (allowedProviders?.length) {
       const providerMatches = allowedProviders.some((slug) =>

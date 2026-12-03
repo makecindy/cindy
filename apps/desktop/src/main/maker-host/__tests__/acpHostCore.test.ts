@@ -19,6 +19,7 @@ import {
   createPluginEngineContextWatermarkStore,
   resetPluginEngineContextWatermarkStoreForTests,
 } from '../pluginEngineBriefingState.js';
+import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 
 // 测试价值
 // - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
@@ -332,6 +333,42 @@ describe('plugin engine turn tracking', () => {
     );
     expect(closeProxy).not.toHaveBeenCalled();
     await transport.close();
+
+    // Remote and guest tasks must fail closed before opening a host model proxy or spawning.
+    openHostModelProxy.mockClear();
+    spawnHarness.mockClear();
+    await expect(endpoints!.connect('grok-acp:grok', {
+      remoteWorkspace: true,
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow(/local tasks/i);
+    await expect(endpoints!.connect('grok-acp:grok', {
+      guestWorkspace: true,
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow(/local tasks/i);
+    expect(openHostModelProxy).not.toHaveBeenCalled();
+    expect(spawnHarness).not.toHaveBeenCalled();
+
+    // Remote-use admission also refuses host-routed providerIds even when the underlying harness is offered remotely.
+    const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([
+      {
+        key: 'grok-acp:grok',
+        availability: { state: 'available' },
+        remoteWorkspace: true,
+        guestWorkspace: true,
+      } as never,
+    ]);
+    try {
+      const remoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: () => true,
+        setRemoteProviderInvocationEnabled: async () => {},
+      });
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok@xai')).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok@xai')).toBe(false);
+    } finally {
+      listSpy.mockRestore();
+    }
     expect(closeProxy).toHaveBeenCalledTimes(1);
 
     // Spawn failure must close the newly opened proxy immediately.

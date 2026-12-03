@@ -498,4 +498,67 @@ describe('pluginHarnessModelProxy', () => {
       await Promise.all([customPathProxy.close(), defaultPathProxy.close()]);
     }
   });
+
+  it('revokes the proxy and never sends updated credentials to a stale cached endpoint after provider edits', async () => {
+    let baseUrl = 'https://old.example/v1';
+    let apiKey = 'sk-old';
+    const forwarded: Array<{ url: string; auth: string | undefined }> = [];
+
+    const route = await resolveHostModelProxyRoute(
+      { hostProviderId: 'my-relay', modelId: 'grok-4', supportedProtocols: ['openai-responses'] },
+      {
+        isXaiSubscriptionProviderId: () => false,
+        hasGrokOAuthLogin: () => false,
+        getGrokAccessToken: async () => '',
+        getCustomProvider: async (id) => id === 'my-relay'
+          ? {
+              id: 'my-relay',
+              name: 'My Relay',
+              auth: { method: 'apiKey' },
+              runtimes: {
+                codex: {
+                  baseUrl,
+                  wireProtocol: 'openai-responses',
+                  models: [{ id: 'grok-4', name: 'Grok 4' }],
+                },
+              },
+            }
+          : null,
+        readCustomProviderKey: () => apiKey,
+      },
+    );
+
+    const proxy = await openPluginHarnessModelProxy(route, {
+      outboundFetch: async (input, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        forwarded.push({ url: String(input), auth: headers.authorization });
+        return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+
+    try {
+      const okRes = await fetch(`${proxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4', input: [] }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(forwarded).toEqual([{ url: 'https://old.example/v1/responses', auth: 'Bearer sk-old' }]);
+
+      // User updates both endpoint and key while the session is alive.
+      baseUrl = 'https://new.example/v1';
+      apiKey = 'sk-new';
+
+      const rejected = await fetch(`${proxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4', input: [] }),
+      });
+      expect(rejected.status).toBe(403);
+      // Updated key must never be sent to the stale cached endpoint.
+      expect(forwarded).toHaveLength(1);
+    } finally {
+      await proxy.close();
+    }
+  });
 });

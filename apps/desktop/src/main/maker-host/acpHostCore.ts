@@ -162,6 +162,11 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
       connect: async (key, options) => {
         let modelProxy: PluginHarnessModelProxyHandle | undefined;
         if (options?.hostModelRoute) {
+          if (options.remoteWorkspace || options.guestWorkspace) {
+            throw new AgentStartupStoppedError(
+              new Error('Host-routed plugin harnesses are only supported for local tasks'),
+            );
+          }
           if (!opts.openHostModelProxy) {
             throw new AgentStartupStoppedError(new Error('Host model routing for plugin harnesses is not available in this host'));
           }

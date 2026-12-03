@@ -363,5 +363,23 @@ describe('model harness choices', () => {
         { source: 'user', auth: { native: null } },
       ),
     ).toEqual([chatHarness]);
+
+    // Host-routed harnesses are local-only (not offered on remote device rows or remote engines).
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xai', capabilities: responsesCaps },
+        'remote-device-1',
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [{ ...grokEngine, deviceId: 'remote-device-1' }],
+        { providerId: 'xai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([]);
   });
 });

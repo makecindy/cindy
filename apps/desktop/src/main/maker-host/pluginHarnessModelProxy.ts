@@ -26,7 +26,11 @@ import {
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
-import { providerRoutingForModel } from './provider-route.js';
+import {
+  getProviderRouteCredentialRevision,
+  isProviderRouteMutationInProgress,
+  providerRoutingForModel,
+} from './provider-route.js';
 
 const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_XAI_OAUTH_UPSTREAM_BASE = 'https://cli-chat-proxy.grok.com/v1';
@@ -50,6 +54,18 @@ function isForwardableHeader(name: string): boolean {
   return false;
 }
 
+export class ProxyAuthorizationError extends Error {
+  readonly status: 403 | 503;
+  readonly revokeProxy: boolean;
+
+  constructor(message: string, options: { status?: 403 | 503; revokeProxy?: boolean } = {}) {
+    super(message);
+    this.name = 'ProxyAuthorizationError';
+    this.status = options.status ?? 403;
+    this.revokeProxy = options.revokeProxy ?? false;
+  }
+}
+
 export interface PluginHarnessModelProxyRoute {
   providerId: string;
   protocol: GhostHarnessModelProtocol;
@@ -61,8 +77,11 @@ export interface PluginHarnessModelProxyRoute {
   requestPath?: string;
   /** Per-request live upstream auth & custom headers. */
   resolveUpstreamHeaders: () => Promise<Record<string, string>>;
-  /** Optional owner/connection boundary guard checked on every request. */
-  assertAuthorized?: () => void;
+  /**
+   * Optional owner/provider-coherence guard checked before and after reading credentials.
+   * Throwing `ProxyAuthorizationError` with `revokeProxy: true` revokes and closes the proxy.
+   */
+  assertAuthorized?: () => void | Promise<void>;
   /** Optional upstream 401/403 error observer (e.g. xAI OAuth invalidation). */
   onUpstreamError?: (info: { status: number; body: string; requestHeaders: Record<string, string> }) => Promise<void> | void;
 }
@@ -185,10 +204,45 @@ export async function openPluginHarnessModelProxy(
 ): Promise<PluginHarnessModelProxyHandle> {
   const token = randomBytes(32).toString('hex');
   let closed = false;
+  let closePromise: Promise<void> | null = null;
   const activeControllers = new Set<AbortController>();
   const expectedPath = allowedInferencePath(route.protocol);
 
-  const server: Server = createServer(async (req, res) => {
+  let server!: Server;
+  const closeProxy = (): Promise<void> => {
+    if (closePromise) return closePromise;
+    closed = true;
+    for (const controller of activeControllers) controller.abort();
+    activeControllers.clear();
+    closePromise = new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+    });
+    return closePromise;
+  };
+
+  const enforceAuthorized = async (res: ServerResponse): Promise<boolean> => {
+    if (!route.assertAuthorized) return true;
+    try {
+      await route.assertAuthorized();
+      return true;
+    } catch (error) {
+      const status = error instanceof ProxyAuthorizationError ? error.status : 403;
+      const shouldRevoke = error instanceof ProxyAuthorizationError && error.revokeProxy;
+      if (shouldRevoke) void closeProxy();
+      if (!res.headersSent && !res.destroyed) {
+        sendJson(
+          res,
+          status,
+          { error: { message: error instanceof Error ? error.message : 'Authorization boundary changed' } },
+          shouldRevoke || closed,
+        );
+      }
+      return false;
+    }
+  };
+
+  server = createServer(async (req, res) => {
     if (closed) {
       sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
       return;
@@ -197,12 +251,7 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 401, { error: { message: 'Invalid session proxy token' } });
       return;
     }
-    try {
-      route.assertAuthorized?.();
-    } catch (error) {
-      sendJson(res, 403, { error: { message: error instanceof Error ? error.message : 'Authorization boundary changed' } });
-      return;
-    }
+    if (!(await enforceAuthorized(res))) return;
 
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
@@ -270,6 +319,8 @@ export async function openPluginHarnessModelProxy(
         return;
       }
 
+      if (!(await enforceAuthorized(res))) return;
+
       let upstreamHeaders: Record<string, string>;
       try {
         upstreamHeaders = await route.resolveUpstreamHeaders();
@@ -291,12 +342,7 @@ export async function openPluginHarnessModelProxy(
         return;
       }
 
-      try {
-        route.assertAuthorized?.();
-      } catch (error) {
-        sendJson(res, 403, { error: { message: error instanceof Error ? error.message : 'Authorization boundary changed' } });
-        return;
-      }
+      if (!(await enforceAuthorized(res))) return;
 
       const forwardHeaders: Record<string, string> = {};
       for (const [key, value] of Object.entries(req.headers)) {
@@ -391,16 +437,7 @@ export async function openPluginHarnessModelProxy(
     token,
     protocol: route.protocol,
     modelId: route.upstreamModelId,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      for (const controller of activeControllers) controller.abort();
-      activeControllers.clear();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeIdleConnections?.();
-      });
-    },
+    close: closeProxy,
   };
 }
 
@@ -496,21 +533,43 @@ export async function resolveHostModelProxyRoute(
 
   // 1. Cindy's xAI / SuperGrok OAuth subscription account pool (`xai` and standalone xAI accounts).
   if (deps.isXaiSubscriptionProviderId(hostProviderId)) {
+    if (isProviderRouteMutationInProgress(hostProviderId)) {
+      throw new Error(`xAI provider ${hostProviderId} configuration is being updated; please retry`);
+    }
     if (!supportedProtocols.includes('openai-responses')) {
       throw new Error(`This harness does not support the openai-responses protocol required by ${hostProviderId}`);
     }
     if (!deps.hasGrokOAuthLogin(hostProviderId)) {
       throw new Error(`xAI provider ${hostProviderId} is not signed in. Please sign in under Settings → Model providers.`);
     }
+    const initialRevision = getProviderRouteCredentialRevision(hostProviderId);
     const upstreamModelId = stripXaiSubscriptionModelPrefix(trimmedModel, hostProviderId);
+    const assertXaiCoherent = (): void => {
+      deps.assertOwnerBoundary?.();
+      if (isProviderRouteMutationInProgress(hostProviderId)) {
+        throw new ProxyAuthorizationError(`Provider ${hostProviderId} configuration is being updated`, { status: 503 });
+      }
+      if (getProviderRouteCredentialRevision(hostProviderId) !== initialRevision) {
+        throw new ProxyAuthorizationError(`Provider ${hostProviderId} configuration changed; start a new turn`, {
+          status: 403,
+          revokeProxy: true,
+        });
+      }
+      if (!deps.hasGrokOAuthLogin(hostProviderId)) {
+        throw new ProxyAuthorizationError(`xAI provider ${hostProviderId} is no longer signed in`, {
+          status: 403,
+          revokeProxy: true,
+        });
+      }
+    };
     return {
       providerId: hostProviderId,
       protocol: 'openai-responses',
       upstreamBaseUrl: DEFAULT_XAI_OAUTH_UPSTREAM_BASE,
       upstreamModelId,
-      assertAuthorized: deps.assertOwnerBoundary,
+      assertAuthorized: assertXaiCoherent,
       resolveUpstreamHeaders: async () => {
-        deps.assertOwnerBoundary?.();
+        assertXaiCoherent();
         const accessToken = await deps.getGrokAccessToken(hostProviderId);
         return {
           authorization: `Bearer ${accessToken}`,
@@ -525,6 +584,11 @@ export async function resolveHostModelProxyRoute(
 
   // 2. User-configured / BYOM providers (`custom_providers` — API key, generic OAuth, or keyless).
   const storedId = storedCustomProviderId(hostProviderId);
+  if (isProviderRouteMutationInProgress(hostProviderId) || isProviderRouteMutationInProgress(storedId)) {
+    throw new Error(`Provider ${hostProviderId} configuration is being updated; please retry`);
+  }
+  const initialRevision = getProviderRouteCredentialRevision(hostProviderId);
+  const initialStoredRevision = getProviderRouteCredentialRevision(storedId);
   const custom = await deps.getCustomProvider(storedId);
   if (!custom) {
     throw new Error(`Host model provider ${hostProviderId} is not available for plugin harness routing`);
@@ -569,15 +633,62 @@ export async function resolveHostModelProxyRoute(
   const authMethod = custom.auth?.method ?? 'apiKey';
   const runtimeHeaders = custom.runtimes[agent]?.headers;
 
+  // Guard every request against credential/endpoint drift: if the provider is being mutated,
+  // its credential revision advanced, it was removed, or its resolved endpoint/protocol/auth
+  // changed, fail closed and revoke this session proxy so newly saved credentials are never
+  // sent to a stale cached endpoint.
+  const assertCustomCoherent = async (): Promise<void> => {
+    deps.assertOwnerBoundary?.();
+    if (isProviderRouteMutationInProgress(hostProviderId) || isProviderRouteMutationInProgress(storedId)) {
+      throw new ProxyAuthorizationError(`Provider ${custom.name} configuration is being updated`, { status: 503 });
+    }
+    if (
+      getProviderRouteCredentialRevision(hostProviderId) !== initialRevision
+      || getProviderRouteCredentialRevision(storedId) !== initialStoredRevision
+    ) {
+      throw new ProxyAuthorizationError(`Provider ${custom.name} configuration changed; start a new turn`, {
+        status: 403,
+        revokeProxy: true,
+      });
+    }
+    const liveCustom = await deps.getCustomProvider(storedId);
+    if (!liveCustom || (liveCustom.auth?.method ?? 'apiKey') !== authMethod) {
+      throw new ProxyAuthorizationError(`Provider ${custom.name} configuration changed; start a new turn`, {
+        status: 403,
+        revokeProxy: true,
+      });
+    }
+    const liveProvider = buildUserProvider(liveCustom);
+    const liveWireModel = liveCustom.runtimes[agent]?.models?.some((item) => item.id === upstreamModelId)
+      ? upstreamModelId
+      : modelListedOnAnyRuntime
+        ? null
+        : undefined;
+    const liveTarget = liveWireModel === null
+      ? null
+      : resolveCustomRuntimeTarget(liveProvider, agent, liveWireModel);
+    if (
+      !liveTarget
+      || liveTarget.protocol !== protocol
+      || liveTarget.baseUrl !== baseUrl
+      || (liveTarget.requestPath ?? undefined) !== (requestPath ?? undefined)
+    ) {
+      throw new ProxyAuthorizationError(`Provider ${custom.name} endpoint changed; start a new turn`, {
+        status: 403,
+        revokeProxy: true,
+      });
+    }
+  };
+
   return {
     providerId: hostProviderId,
     protocol,
     upstreamBaseUrl: baseUrl,
     ...(requestPath ? { requestPath } : {}),
     upstreamModelId,
-    assertAuthorized: deps.assertOwnerBoundary,
+    assertAuthorized: assertCustomCoherent,
     resolveUpstreamHeaders: async () => {
-      deps.assertOwnerBoundary?.();
+      await assertCustomCoherent();
       const customHeaders = deps.readCustomProviderHeaders?.(storedId, agent) ?? {};
       const headers: Record<string, string> = { ...(runtimeHeaders ?? {}), ...customHeaders };
       if (authMethod === 'oauth') {
