@@ -77,8 +77,10 @@ function fakeElement(options: {
 }
 let focusin: ((event: FocusEvent) => void) | undefined;
 const composerCleanup: Array<() => void> = [];
-const register = (draftKey: string, element: () => HTMLElement | null) => {
-  composerCleanup.push(registerComposerTarget(draftKey, element), () => clearDraft(draftKey));
+const register = (draftKey: string, element: () => HTMLElement | null, isLocked?: () => boolean) => {
+  const dispose = registerComposerTarget(draftKey, element, isLocked);
+  composerCleanup.push(dispose, () => clearDraft(draftKey));
+  return dispose;
 };
 
 // 测试价值：生产 applyScreenshotComposeRequest 保护连续 AI 操作和恢复期间的新输入。
@@ -92,6 +94,7 @@ describe('screenshot draft restoration', () => {
       innerHeight: 800,
     });
     vi.stubGlobal('document', {
+      activeElement: null,
       addEventListener: (type: string, handler: (event: FocusEvent) => void) => {
         if (type === 'focusin') focusin = handler;
       },
@@ -279,5 +282,48 @@ describe('screenshot draft restoration', () => {
     applyScreenshotComposeRequest(request('added', 'attach'), vi.fn(), '/cc-agent/new');
     expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
     expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:pending', 'image:added']);
+  });
+
+  // 评审 Mm04：分屏 B 的运行时身份晚到、登记前用户已点进 B；只记登记后的 focusin 会漏掉这次聚焦。
+  // 最小失败输入：A 聚焦过，B 登记时 document.activeElement 已在 B 内。
+  it('credits focus a composer already holds when it registers', () => {
+    const paneA = composer(true);
+    register('task-a', paneA);
+    focusin?.({ target: paneA() } as unknown as FocusEvent);
+    const paneB = composer(true);
+    (document as unknown as { activeElement: unknown }).activeElement = fakeElement({ parent: paneB() as unknown as FakeElement });
+    register('task-b', paneB);
+    applyScreenshotComposeRequest(request('held', 'attach'), vi.fn(), '/cc-agent/task-b');
+    expect(getDraft('task-b')?.attachments.map((file) => file.url)).toEqual(['image:held']);
+    expect(getDraft('task-a')).toBeUndefined();
+  });
+
+  // 评审 Mm0w：新任务首条消息发送中 (输入框锁定)，交接会冻结已发附件并清空新任务草稿。
+  // 此时「添加到输入框」若立刻写入，截图既没发出也被清掉。最小失败输入：锁定中 attach → 交接 → 新任务输入框登记。
+  it('holds a screenshot while the new-task composer hands off its first message', async () => {
+    const disposeNew = register(NEW_MAKER_DRAFT_KEY, composer(true), () => true);
+    saveDraft(NEW_MAKER_DRAFT_KEY, original);
+    const navigate = vi.fn();
+    applyScreenshotComposeRequest(request('handoff', 'attach'), navigate, '/cc-agent/new');
+    expect(drafts.current?.attachments).toEqual([]);
+    // 交接: 草稿清空、新任务路由卸载、刚建好的任务输入框登记。
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+    disposeNew();
+    register('task-new', composer(true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getDraft('task-new')?.attachments.map((file) => file.url)).toEqual(['image:handoff']);
+    expect(drafts.current).toBeUndefined();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('adds the held screenshot to the same composer once its send lock releases', async () => {
+    let locked = true;
+    register('task-a', composer(true), () => locked);
+    applyScreenshotComposeRequest(request('unlock', 'attach'), vi.fn(), '/cc-agent/task-a');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getDraft('task-a')).toBeUndefined();
+    locked = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getDraft('task-a')?.attachments.map((file) => file.url)).toEqual(['image:unlock']);
   });
 });
