@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { runPlan, sweepScratch } from './run.mjs';
+import { chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -710,4 +710,55 @@ test('clipping audit ignores accessible-only text but retains visible clipping w
   const warnings = report.variants.flatMap(variant => variant.warnings);
   assert.ok(warnings.some(warning => warning.includes('Visible quota warning clipped')));
   assert.ok(!warnings.some(warning => warning.includes('Accessible quota warning')));
+});
+
+// UI integration tier: multi-stage `--compare` overviews previously flattened all stages
+// into one 6–9 column strip with a hardcoded 440px img height and 1x scale, making text
+// unreadable. Verify 2-column before/after pairs, natural aspect ratio, visual-row paging,
+// and real 2x Retina PNG output through the CLI.
+test('overview layout keeps 2-column before/after pairs, natural height, and visual-row paging', () => {
+  const makeCompareRow = (index) => ({
+    title: `providers · case-${index}`,
+    subtitle: 'light · en · 1280×760',
+    status: 'passed',
+    warnings: 0,
+    compare: true,
+    viewportWidth: 1280,
+    pairs: [
+      [
+        { src: `v${index}/before/initial.png`, label: 'initial · origin/main' },
+        { src: `v${index}/initial.png`, label: 'initial · now' },
+      ],
+      [
+        { src: `v${index}/before/final.png`, label: 'final · origin/main' },
+        { src: `v${index}/final.png`, label: 'final · now' },
+      ],
+      [{ src: `v${index}/new-only.png`, label: 'new-only · now' }],
+    ],
+  });
+  const rows = Array.from({ length: 6 }, (_, index) => makeCompareRow(index));
+  const chunks = chunkOverviewRows(rows);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.length),
+    [2, 2, 2],
+    '6 variants × 3 compare pairs split into 3 sheets of 6 visual rows each',
+  );
+  const html = overviewHtml(chunks[0]);
+  assert.match(html, /\.pair\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.doesNotMatch(html, /height:440px/);
+  assert.match(html, /height:auto/);
+  assert.match(html, /<div class="pair"><figure class="empty" aria-hidden="true"><\/figure><figure><figcaption>new-only · now<\/figcaption>/);
+});
+
+test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {
+  const file = await entry('overview-retina', `mountPage({render:()=> <main className="p-6 text-14">Readable overview check</main>});`);
+  const result = await run(['--entry', file, '--viewport', '1280x760', '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.ok(report.overview && existsSync(report.overview));
+  const png = await readFile(report.overview);
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  assert.equal(width, 3200, '1600px overview viewport renders at 2x device scale');
+  assert.ok(height > 800 && height < 2000, `expected compact natural height at 2x, got ${height}`);
 });
