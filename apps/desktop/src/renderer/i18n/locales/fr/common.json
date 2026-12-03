@@ -1894,6 +1894,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Reprendre le dernier choix",
       "title": "Autorisation par défaut des nouvelles tâches"
     },
     "imConnection": {
