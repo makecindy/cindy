@@ -225,6 +225,57 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["[docs](https://example.com)", "*literal*", "\\tail"])("keeps a Markdown escape atomic before %s", async (suffix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = `# title\n${"x".repeat(3491)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${prefix}\\${suffix}`, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toEqual([prefix, `\\${suffix}`]);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["`![alt](url)`", "```\n![alt](url)\n```", "~~~\n![alt](url)\n~~~"])("preserves image-like text inside code %s", async (code) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${code}\n![outside](url)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`# Result\n${code}\n!\\[outside](url)`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["(*note*)", "(_note_)"])("recognizes punctuation-flanking emphasis in %s", async (text) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([["`", ""], ["`", "\\"], ["```\n", ""], ["~~~\n", ""]])("preserves long code using %s with tail %s without injecting emphasis", async (opener, tail) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

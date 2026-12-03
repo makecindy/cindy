@@ -379,7 +379,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     if (output.terminal === "done" && hasSupportedMarkdown(text)) {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
-      const chunks = chunkMarkdownText(text.replace(/!\[/g, "!\\["));
+      const chunks = chunkMarkdownText(escapeMarkdownImages(text));
       if (chunks) {
         for (const chunk of chunks) await api.sendMarkdown(target, chunk);
       } else {
@@ -1139,6 +1139,15 @@ function safeMarkdownChunkBoundary(
   let result = boundary;
   const maxAdjustments = links.length + formatting.length + 4;
   for (let attempts = 0; attempts < maxAdjustments; attempts += 1) {
+    const escapedCharacter = text.charCodeAt(result);
+    const punctuation = (escapedCharacter >= 33 && escapedCharacter <= 47) ||
+      (escapedCharacter >= 58 && escapedCharacter <= 64) ||
+      (escapedCharacter >= 91 && escapedCharacter <= 96) ||
+      (escapedCharacter >= 123 && escapedCharacter <= 126);
+    if (punctuation && markdownEscaped(text, result)) {
+      result = result - 1 > chunkStart ? result - 1 : result + 1;
+      continue;
+    }
     const run = delimiterRuns.find((span) => span.start < result && result < span.end);
     if (run) {
       result = run.start > chunkStart ? run.start : run.end;
@@ -1349,12 +1358,21 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
   return chars.join("");
 }
 
+function escapeMarkdownImages(text: string): string {
+  const code = markdownCodeRanges(text);
+  let codeIndex = 0;
+  return text.replace(/!\[/g, (opener, index: number) => {
+    while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
+    return code[codeIndex] && code[codeIndex].start <= index ? opener : "!\\[";
+  });
+}
+
 function hasSupportedMarkdown(text: string): boolean {
+  const hasEmphasis = findMarkdownChunkSpans(text).formatting.length > 0;
   text = maskMarkdownCode(text, markdownCodeRanges(text));
   return (
     /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
-    /(\*\*|__)(?=\S)[\s\S]+?\1/.test(text) ||
-    /(?:^|\s)(?:\*[^*\s][^*]*\*|_[^_\s][^_]*_)/.test(text) ||
+    hasEmphasis ||
     /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/.test(text)
   );
 }
