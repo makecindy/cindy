@@ -44,7 +44,7 @@ import {
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
-import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
 // the eligible IDs and keep unnamed choices distinguishable even when the snapshot reorders.
@@ -1071,4 +1071,32 @@ describe('group members directory sorting', () => {
     expect(sortedSingle).toEqual(single);
     expect(sortedSingle).not.toBe(single);
   });
+});
+
+// Unit, PR #15099 Codex P2 (use unread.latest boundary when clearing retained historical rows):
+// Existing read-reconciliation tests used readSeq >= lastReplySeq; when the newest reply is the reader's own,
+// mobile markRead() stops at unread.latest < lastReplySeq. Minimal input: lastReplySeq=100, unread.latest=90, readSeq=90.
+it('clears retained historical thread unreads when readSeq covers unread.latest below a newer self lastReplySeq', () => {
+  const row: BotGroupThreadSummary = {
+    rootId: 'root-self-tail',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Topic ending with my own reply',
+    rootCreatedAt: 1_000,
+    replyCount: 3,
+    following: true,
+    participated: true,
+    mentionedMe: true,
+    unread: { count: 2, mentioned: true, latest: 90 },
+    lastReplySeq: '100',
+    lastReply: { authorName: 'Me', text: 'Done', createdAt: 2_000 },
+  };
+  const readAt90 = botGroupThreadReadSignature([{ thread_key: 'root-self-tail', read_seq: '90', following: true }]);
+  const readAt89 = botGroupThreadReadSignature([{ thread_key: 'root-self-tail', read_seq: '89', following: true }]);
+
+  const stillUnread = mergeBotGroupLiveThreadOverlay([row], [], 'mine', false, readAt89);
+  expect(stillUnread[0]?.unread).toEqual({ count: 2, mentioned: true, latest: 90 });
+
+  const cleared = mergeBotGroupLiveThreadOverlay([row], [], 'mine', false, readAt90);
+  expect(cleared[0]?.unread).toEqual({ count: 0, mentioned: false });
 });

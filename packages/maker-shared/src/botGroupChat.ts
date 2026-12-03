@@ -683,12 +683,14 @@ function reconcileUnreadWithReads(
 ): BotGroupThreadUnread {
   if (item.unread.count === 0 && !item.unread.mentioned) return item.unread;
   if (read !== undefined) {
-    const itemLastSeq = item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
-      ? BigInt(item.lastReplySeq)
-      : item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0
-        ? BigInt(item.unread.latest)
+    // Prefer unread.latest (the authoritative newest-unread boundary): when the newest reply in the
+    // thread is the reader's own, markRead() advances readSeq to unread.latest without reaching lastReplySeq.
+    const unreadBoundary = item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0
+      ? BigInt(item.unread.latest)
+      : item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
+        ? BigInt(item.lastReplySeq)
         : null;
-    if (itemLastSeq !== null && read.readSeq >= itemLastSeq) {
+    if (unreadBoundary !== null && read.readSeq >= unreadBoundary) {
       return { count: 0, mentioned: false };
     }
   }
