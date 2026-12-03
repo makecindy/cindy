@@ -115,7 +115,7 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { tapWindowBroadcast } from './broadcast-tap.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { broadcast as broadcastLocal } from './index.js';
-import { isAgentNetProviderShare, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
 import { configureProviderShareApprovalWindows } from './providerShareApprovalWindows.js';
 import {
   findReceivedShare,
@@ -366,6 +366,7 @@ const reshareEvents: ProviderShareReshareEvents = {
 
 /** 设备互联连上(本实例持有连接)时启动；断开、登出或失去持有权时停止。 */
 const POLICY_CHANGE_DEBOUNCE_MS = 500;
+const MAX_AVAILABILITY_SHARE_SNAPSHOTS = 2048;
 let stopAvailabilityPublisher: (() => void) | undefined;
 let availabilityPublishing = false;
 let availabilityPendingPublish = false;
@@ -394,17 +395,20 @@ function queueAvailabilitySync(reasons: { publish?: boolean; guests?: boolean; u
         const epoch = availabilityPublisherEpoch;
         const selfDeviceId = getDeviceId();
         const shares = getProviderShareHostSnapshot();
+        const legacyAllowed = isLegacyProviderShareAvailabilityAllowed();
         // 原生 Agent-Net V2/V3 分享走直连备用机制，不在旧 device-link-server 存在记录；
-        // 旧 V1 分享（含改走 Agent-Net 链路的 linked shares）不进此路由表，继续同步。
-        const standbyShares = shares.filter(share =>
-          !pluginEngineKeyFromProviderId(share.providerId)
-          && !isAgentNetProviderShare(share.shareId)
-          && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
-        );
+        // 旧 V1 分享（含改走 Agent-Net 链路的 linked shares）在允许 legacy 时继续同步。
+        const standbyShares = legacyAllowed
+          ? shares.filter(share =>
+            !pluginEngineKeyFromProviderId(share.providerId)
+            && !isAgentNetProviderShare(share.shareId)
+            && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
+          )
+          : [];
         const tasks: Array<() => Promise<void>> = [];
-        if (doGuests) tasks.push(refreshStandbyGuests);
-        if (doPublish) tasks.push(() => publishShareAvailability(standbyShares));
-        if (doUsage) {
+        if (doGuests && legacyAllowed) tasks.push(refreshStandbyGuests);
+        if (doPublish && standbyShares.length > 0) tasks.push(() => publishShareAvailability(standbyShares));
+        if (doUsage && legacyAllowed) {
           tasks.push(flushStandbyUsage);
           for (const share of standbyShares) tasks.push(() => importStandbyUsage(share.shareId));
         }
@@ -560,14 +564,20 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       }, member.joinedAt);
     },
     changed() {
-      // Polling also emits unchanged snapshots. Only permission/identity changes
-      // need an immediate full pass; periodic refresh still checks executor health.
-      const currentShares = getProviderShareHostSnapshot();
+      // Polling also emits unchanged snapshots (and multi-origin/SQL reads may reorder
+      // shares or members). Canonicalize order and retain per-share summaries across
+      // transient partial omissions so polling jitter never resets exponential backoff.
+      const currentShares = [...getProviderShareHostSnapshot()]
+        .sort((a, b) => (a.shareId ?? '').localeCompare(b.shareId ?? ''));
       const nextByShare = new Map<string, string>();
       const snapshot = JSON.stringify(currentShares.map(share => {
         const summary = {
           shareId: share.shareId, hostDeviceId: share.hostDeviceId, providerId: share.providerId,
-          members: share.members.map(member => [member.memberId, member.joinedAt, member.status]),
+          members: [...share.members]
+            .map(member => [member.memberId, member.joinedAt, member.status] as const)
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0]))
+              || String(a[1]).localeCompare(String(b[1]))
+              || String(a[2]).localeCompare(String(b[2]))),
         };
         if (share.shareId) nextByShare.set(share.shareId, JSON.stringify(summary));
         return summary;
@@ -575,11 +585,15 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       if (snapshot !== availabilitySnapshot) {
         for (const [shareId, serialized] of nextByShare) {
           if (availabilityShareSnapshots.get(shareId) !== serialized) {
+            availabilityShareSnapshots.delete(shareId);
+            if (availabilityShareSnapshots.size >= MAX_AVAILABILITY_SHARE_SNAPSHOTS) {
+              availabilityShareSnapshots.delete(availabilityShareSnapshots.keys().next().value!);
+            }
+            availabilityShareSnapshots.set(shareId, serialized);
             resetStandbyPublishBackoff({ shareId });
             resetStandbyUsageBackoff({ shareId });
           }
         }
-        availabilityShareSnapshots = nextByShare;
         availabilitySnapshot = snapshot;
         syncSharedPluginCatalogs({ notify: false });
         queueAvailabilitySync({ publish: true, usage: true });
@@ -926,7 +940,9 @@ async function ownerState(range: ProviderShareUsageRange, includeUsage = true): 
   if (!running) return { ready: false, ...scope, shares: [] };
   const estimate = includeUsage ? createUsageEstimator() : null;
   const shares = getProviderShareHostSnapshot();
-  const usage = includeUsage ? getProviderShareUsageStore()?.query(new Set(shares.map((share) => share.shareId)), range) ?? [] : [];
+  const usageStore = includeUsage ? getProviderShareUsageStore() : null;
+  if (usageStore) await usageStore.preload?.();
+  const usage = usageStore ? usageStore.query(new Set(shares.map((share) => share.shareId)), range) : [];
   const reshares = listProviderShareReshares();
   const notes = providerShareMemberNotes.read();
   const runningTasks = new Map<string, number>();
@@ -1104,7 +1120,9 @@ async function usageHistory(providerId: string): Promise<ProviderUsageHistoryVie
   const shares = running ? getProviderShareHostSnapshot().filter((share) => share.providerId === providerId) : [];
   const memberKeys = new Set(shares.flatMap((share) => share.members.map((member) => JSON.stringify([share.shareId, member.memberId]))));
   // 多取一行作为裁剪哨兵，使上层知道历史未完整展开；删除的成员在展开前就排除。
-  const members = getProviderShareUsageStore()?.history(new Set(shares.map((share) => share.shareId)), {
+  const usageStore = getProviderShareUsageStore();
+  if (usageStore) await usageStore.preload?.();
+  const members = usageStore?.history(new Set(shares.map((share) => share.shareId)), {
     maxRows: USAGE_HISTORY_MAX_ROWS + 1,
     memberKeys,
   }) ?? [];

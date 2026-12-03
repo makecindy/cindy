@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
+    "DEVICE_LINK_NOT_CONNECTED": "La connexion à distance n’est pas prête. Vérifiez votre réseau et réessayez.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
@@ -1894,6 +1895,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Reprendre le dernier choix",
       "title": "Autorisation par défaut des nouvelles tâches"
     },
     "imConnection": {
@@ -3722,7 +3724,13 @@
       "hiddenCount_many": "{{count}} masquées",
       "groupTasks_many": "{{count}} sessions",
       "selectedSummary_many": "{{count}} sélectionnées · {{size}}",
-      "importCount_many": "Importer {{count}} sessions"
+      "importCount_many": "Importer {{count}} sessions",
+      "timeRangeAria": "Période",
+      "timeRangeAll": "Toute période",
+      "timeRange7d": "7 derniers jours",
+      "timeRange30d": "30 derniers jours",
+      "quickSelect7d": "Sélectionner les 7 derniers jours ({{count}})",
+      "quickSelectExistingDir": "Uniquement dossiers existants"
     },
     "connections": {
       "codex": {
@@ -7355,7 +7363,9 @@
             "title": "Règles de routage automatique",
             "faster": "Choisit le chemin le plus rapide, avec préférence pour le direct en cas d’écart minime.",
             "thresholds": "Bascule sur le relais s’il gagne 25–50 ms+ ; revient au direct dès que l’écart descend sous 15 ms.",
-            "cooldown": "Temporisation de 30 s anti-oscillation ; bascule immédiate en cas de forte dégradation (≥ 2× plus lent et ≥ 100 ms d’écart).",
+            "idle": "Compare les deux chemins selon leur latence au repos ; ne bascule pas pour la latence en cas de forte activité, comme un gros transfert de fichier.",
+            "cooldown": "Ne bascule que si deux vérifications de suite concordent ; au moins 30 s entre deux bascules normales, moins en cas de forte dégradation (≥ 2× plus lent et ≥ 100 ms d’écart).",
+            "returnToRelay": "Si le relais est le chemin choisi mais qu’une brève coupure du relais a fait passer la connexion en direct, elle revient au relais après environ 30 s ; en cas de coupures répétées, l’attente s’allonge, jusqu’à 10 minutes.",
             "peerOverride": "Si l’appareil distant a forcé direct/relais ou utilise une ancienne version, son réglage ou sa capacité prévaut."
           }
         },
@@ -9678,8 +9688,8 @@
         "subscribeStartTask": "Peut choisir le modèle des nouvelles tâches",
         "subscribeStartTaskDetail": "Lorsqu’une nouvelle tâche utilise un modèle qu’il propose, il lit le premier message et choisit l’un de vos modèles connectés. Ce point intervient uniquement avant le premier message.",
         "card": "Affiche des cartes de message",
-        "cardExternalLink": "Les cartes peuvent déclarer des liens externes qui ouvrent votre navigateur après confirmation",
-        "cardExternalLinkDetail": "Cliquer sur un lien de carte affiche une boîte de dialogue de confirmation ; l'URL ne s'ouvre dans le navigateur du système qu'après votre approbation. Seules les adresses http/https sont autorisées.",
+        "cardExternalLink": "Cliquer sur un lien externe dans une carte l’ouvre directement dans le navigateur",
+        "cardExternalLinkDetail": "Cliquer sur un lien de carte ouvre directement l'URL dans le navigateur du système. Seules les adresses http/https sont autorisées.",
         "notify": "Peut afficher des bannières système (bandeau discret en haut de l'écran)",
         "notifyDetail": "Le texte des bannières est fourni par ce plugin et porte son nom ; elles disparaissent automatiquement et ne bloquent jamais votre travail.",
         "badge": "Peut afficher une marque de non-lu sur l'entrée Plugins",
@@ -13771,6 +13781,7 @@
           "accessMenu": "Autorisations ici",
           "assistantComputer": "Ordinateur d’exécution",
           "chooseComputer": "Choisir un ordinateur",
+          "thisComputer": "Cet ordinateur",
           "notifications": {
             "title": "Notifications de messages",
             "all": "Tous les messages",
@@ -14025,7 +14036,8 @@
       "bots": "Bots de messagerie",
       "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
       "sourceDisabled": "Déjà désactivé",
-      "botOwner": "ID du propriétaire {{id}}"
+      "botOwner": "ID du propriétaire {{id}}",
+      "loading": "Recherche des Agents installés…"
     },
     "learning": {
       "memory": "Mémorisé : {{title}}",
@@ -16886,6 +16898,19 @@
       },
       "detectedLabel": "Détecté",
       "oauthSub": "Ouvre une page de vérification dans votre navigateur (connexion automatique)"
+    },
+    "homeEmptyImport": {
+      "title": "Reprendre des sessions récentes d’autres outils",
+      "desc": "Cindy a trouvé des travaux récents sur cet ordinateur. Les originaux restent intacts.",
+      "dismiss": "Fermer",
+      "pick": "Choisir dans les paramètres",
+      "importRecent_one": "Importer cette session récente",
+      "importRecent_other": "Importer ces {{count}} sessions récentes",
+      "importRecent_many": "Importer ces {{count}} sessions récentes",
+      "started_one": "Importation d’une session en arrière-plan.",
+      "started_other": "Importation de {{count}} sessions en arrière-plan.",
+      "started_many": "Importation de {{count}} sessions en arrière-plan.",
+      "startFailed": "Impossible de lancer l’importation. Réessayez dans Paramètres → Importation de sessions."
     }
   },
   "voiceInputOverlay": {
@@ -24825,13 +24850,24 @@
       "body": "Voici ce que Cindy a trouvé dans les autres outils d’IA de cet ordinateur. Cindy lit les originaux sans jamais les modifier.",
       "empty": "Rien à importer n’a été trouvé sur cet ordinateur.",
       "tasksHeading": "Sessions",
-      "tasksHint": "Sélectionnez des outils pour importer leurs sessions dans Cindy et poursuivre le travail.",
+      "tasksHint": "Sélectionnez des sessions récentes ou des outils à importer dans Cindy pour continuer.",
       "pick": "Choisir une par une",
       "started": "L’import a démarré en arrière-plan. Suivez sa progression dans Réglages → Import de sessions.",
       "startFailed": "L’import n’a pas démarré. Relancez-le depuis Réglages → Import de sessions.",
       "teammatesHeading": "Amis",
       "teammatesHint": "Importez un Agent d’un autre outil comme ami, avec sa mémoire, ses skills et ses automatisations.",
-      "importTeammate": "Importer comme ami"
+      "importTeammate": "Importer comme ami",
+      "viewModeAria": "Mode d’affichage des sessions",
+      "recentTab": "Récemment actives ({{count}})",
+      "byToolTab": "Par outil ({{count}})",
+      "clearSelection": "Effacer la sélection",
+      "runningProgress": "Importation en arrière-plan…",
+      "readySummary_one": "1 session prête à reprendre",
+      "readySummary_other": "{{count}} sessions prêtes à reprendre",
+      "readySummary_many": "{{count}} sessions prêtes à reprendre",
+      "buddyImported_one": "1 ami importé",
+      "buddyImported_other": "{{count}} amis importés",
+      "buddyImported_many": "{{count}} amis importés"
     },
     "finish": {
       "title": "Tout est prêt",
@@ -24839,8 +24875,17 @@
       "modelReady": "Un modèle est connecté",
       "modelMissing": "Aucun modèle n’est encore connecté. Vous pourrez en connecter un au moment de démarrer une session.",
       "importStarted": "Les sessions des autres outils sont importées en arrière-plan",
-      "native": "Vos skills et serveurs MCP de Claude Code et Codex fonctionnent ici directement ; il n’y a rien à importer.",
-      "start": "Démarrer votre première session"
+      "native": "Vos compétences et serveurs MCP de Claude Code, Codex et Pi fonctionnent directement ici sans importation.",
+      "start": "Démarrer votre première session",
+      "importReady_one": "1 session importée est prête à reprendre",
+      "importReady_other": "{{count}} sessions importées sont prêtes à reprendre",
+      "importReady_many": "{{count}} sessions importées sont prêtes à reprendre",
+      "importRunning": "Importation des sessions en arrière-plan ({{done}} / {{total}})",
+      "buddyImported_one": "1 ami importé depuis un autre outil",
+      "buddyImported_other": "{{count}} amis importés depuis un autre outil",
+      "buddyImported_many": "{{count}} amis importés depuis un autre outil",
+      "openImported": "Ouvrir la dernière session importée",
+      "newBlank": "Démarrer une session vide"
     },
     "resume": {
       "label": "Guide en cours · {{step}}",
@@ -25253,7 +25298,11 @@
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
       "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
       "paygReserve": "Réserve en paiement à l’usage, utilisée seulement si les autres sources sont indisponibles",
-      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois"
+      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois",
+      "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
+      "secondaryReserve": "Niveau de secours ; mis en réserve tant que les sources principales sont disponibles",
+      "tierFallback": "Sources principales et de secours indisponibles : bascule sur une source de repli",
+      "tierReserve": "Niveau de repli ; utilisé uniquement lorsque les niveaux supérieurs sont indisponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25338,7 +25387,17 @@
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
       },
       "sourceEffortFollow": "Suivre la route",
-      "sourceEffort": "Effort de raisonnement de cette source"
+      "sourceEffort": "Effort de raisonnement de cette source",
+      "tier": "Priorité",
+      "tierAria": "Priorité pour « {{name}} »",
+      "tierHint": "Utilise Principal, puis Secours, puis Repli. Au sein d’un niveau, choisit selon le quota et la charge.",
+      "tierDefault": "Par défaut",
+      "tierFollowSource": "Suivre la source",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Secours",
+        "fallback": "Repli"
+      }
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",
