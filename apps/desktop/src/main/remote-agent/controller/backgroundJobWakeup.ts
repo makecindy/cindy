@@ -327,6 +327,15 @@ class BackgroundWakeNotReadyError extends Error {
   }
 }
 
+/** 暂存的续跑到点投递被拒（会话暂时不可用等）时，最多连续尝试的次数；之后放弃投递。 */
+export const MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS = 3;
+
+interface HeldWake {
+  input: RemoteExecBackgroundDispatchInput;
+  /** 到点投递已被拒绝的次数。 */
+  rejections: number;
+}
+
 /**
  * 后台命令完成唤醒的宿主侧暂存：只在会话能立刻开始新一轮时才投递。
  *
@@ -335,10 +344,16 @@ class BackgroundWakeNotReadyError extends Error {
  * 现在这种时候先暂存，等这一轮收尾（`onSessionMaybeIdle`）、队列也空了再投递；此时协调器同步派发，
  * 排队区不出现这一行。在此之前模型已用 `BashOutput`／`KillShell` 读到结果，或用户点了停止、会话关闭，
  * 通知器会撤回（`cancelQueued`），暂存项直接丢弃，什么都不发。每个会话一次只投递一条，其余等下一次空闲。
+ *
+ * 通知器在暂存时就把这一批记成「已入队」。到点投递被拒（例如远程会话正在重连）时放回暂存，下次空闲再试；
+ * 连续被拒 `MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS` 次后放弃投递，但仍认这一批的撤回：之后再有命令跑完，
+ * 通知器撤回它并把其中的命令并进新的一批，不会让这批完成通知无声消失。
  */
 export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation {
   private readonly settleMs: number;
-  private readonly held = new Map<string, Map<string, RemoteExecBackgroundDispatchInput>>();
+  private readonly held = new Map<string, Map<string, HeldWake>>();
+  /** 多次投递被拒、已放弃投递的批次：只为让通知器能撤回、合并它们。 */
+  private readonly abandoned = new Map<string, Set<string>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly delivering = new Set<string>();
 
@@ -348,15 +363,20 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
 
   async dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }> {
     if (this.delivering.has(input.sessionId) || !this.opts.port.canStartNow(input.sessionId)) {
-      return this.hold(input);
+      return this.hold({ input, rejections: 0 });
     }
-    return this.deliver(input);
+    return this.deliver({ input, rejections: 0 });
   }
 
   cancelQueued(sessionId: string, clientId: string): boolean {
     const bucket = this.held.get(sessionId);
     if (bucket?.delete(clientId)) {
       if (bucket.size === 0) this.forgetSession(sessionId);
+      return true;
+    }
+    const abandoned = this.abandoned.get(sessionId);
+    if (abandoned?.delete(clientId)) {
+      if (abandoned.size === 0) this.abandoned.delete(sessionId);
       return true;
     }
     return this.opts.port.cancelQueued?.(sessionId, clientId) === true;
@@ -378,14 +398,15 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     this.timers.set(sessionId, timer);
   }
 
-  private hold(input: RemoteExecBackgroundDispatchInput): { ok: true; queuedMessageId: string } {
-    let bucket = this.held.get(input.sessionId);
+  private hold(wake: HeldWake): { ok: true; queuedMessageId: string } {
+    const { sessionId, clientId } = wake.input;
+    let bucket = this.held.get(sessionId);
     if (!bucket) {
       bucket = new Map();
-      this.held.set(input.sessionId, bucket);
+      this.held.set(sessionId, bucket);
     }
-    bucket.set(input.clientId, input);
-    return { ok: true, queuedMessageId: input.clientId };
+    bucket.set(clientId, wake);
+    return { ok: true, queuedMessageId: clientId };
   }
 
   private forgetSession(sessionId: string): void {
@@ -400,24 +421,45 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     const bucket = this.held.get(sessionId);
     const next = bucket?.values().next().value;
     if (!bucket || !next) return;
-    bucket.delete(next.clientId);
+    const { clientId } = next.input;
+    bucket.delete(clientId);
     if (bucket.size === 0) this.forgetSession(sessionId);
     try {
       const result = await this.deliver(next);
-      if (!result.ok) {
-        this.opts.log?.debug?.('remote-exec background wake not accepted', { sessionId, clientId: next.clientId });
+      if (result.ok) return;
+      const rejections = next.rejections + 1;
+      if (rejections < MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS) {
+        this.hold({ input: next.input, rejections });
+        this.opts.log?.debug?.('remote-exec background wake not accepted; held for the next idle', {
+          sessionId,
+          clientId,
+          rejections,
+        });
+        return;
       }
+      let abandoned = this.abandoned.get(sessionId);
+      if (!abandoned) {
+        abandoned = new Set();
+        this.abandoned.set(sessionId, abandoned);
+      }
+      abandoned.add(clientId);
+      this.opts.log?.warn('remote-exec background wake abandoned after repeated rejections', {
+        sessionId,
+        clientId,
+        rejections,
+      });
     } catch (error) {
       // 通知器的栅栏抛错：已被读取、用户停止或会话关闭，丢弃即可。
       this.opts.log?.debug?.('remote-exec background wake dropped before delivery', {
         sessionId,
-        clientId: next.clientId,
+        clientId,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 
-  private async deliver(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }> {
+  private async deliver(wake: HeldWake): Promise<{ ok: boolean; queuedMessageId?: string }> {
+    const { input } = wake;
     const { sessionId } = input;
     let notReady = false;
     this.delivering.add(sessionId);
@@ -435,7 +477,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       });
     } catch (error) {
       if (!notReady) throw error;
-      return this.hold(input);
+      return this.hold(wake);
     } finally {
       this.delivering.delete(sessionId);
     }
