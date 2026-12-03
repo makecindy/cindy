@@ -127,7 +127,7 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
     };
   }
   if (
-    !['end', 'mute', 'interrupt', 'send', 'cancel-exit', 'resume'].includes(
+    !['end', 'mute', 'interrupt', 'send', 'cancel-exit', 'resume', 'stop-task'].includes(
       value.type as string,
     )
   )

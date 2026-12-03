@@ -81,6 +81,7 @@ import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRpcError, 
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
 import {
   defusePluginEngineSlashMentions,
+  fitAcpPromptBlocksToUtf8Budget,
   formatPluginEngineDirectoryGrants,
   formatPluginEngineDirectoryGrantsUpdate,
   isLeadingSlashCommand,
@@ -2002,7 +2003,14 @@ export class AcpSession {
         next.blocks.push({ type: 'text', text: defusePluginEngineSlashMentions(libCtx, this.commandNames) });
       }
     }
-    const params: AcpRecord = { sessionId: this.id, prompt: next.blocks };
+    const fitted = fitAcpPromptBlocksToUtf8Budget(next.blocks);
+    if (fitted.trimmed) {
+      this.logger?.info('acp: trimmed handoff replay to fit prompt UTF-8 byte budget', {
+        beforeBytes: fitted.beforeBytes,
+        afterBytes: fitted.afterBytes,
+      });
+    }
+    const params: AcpRecord = { sessionId: this.id, prompt: fitted.blocks };
     if (turn.permissionTurnId) {
       params._meta = { permissionGate: {
         turnId: turn.permissionTurnId,

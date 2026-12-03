@@ -45,6 +45,7 @@
       "mute": "ミュート",
       "unmute": "ミュート解除",
       "interrupt": "割り込む",
+      "stopTask": "現在のタスクを停止",
       "end": "通話を終了",
       "reconnect": "再接続",
       "dismiss": "閉じる",

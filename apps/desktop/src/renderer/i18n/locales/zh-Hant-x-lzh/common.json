@@ -14307,6 +14307,7 @@
       "retrySend": "重連而遣",
       "mute": "噤聲",
       "interrupt": "止朗讀",
+      "stopTask": "止當前任務",
       "send": "遣",
       "end": "罷",
       "unsent": "尚未遣 · 可選文錄之",

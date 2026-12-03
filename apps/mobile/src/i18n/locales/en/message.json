@@ -45,6 +45,7 @@
       "mute": "Mute",
       "unmute": "Unmute",
       "interrupt": "Interrupt",
+      "stopTask": "Stop current task",
       "end": "End call",
       "reconnect": "Reconnect",
       "dismiss": "Dismiss",

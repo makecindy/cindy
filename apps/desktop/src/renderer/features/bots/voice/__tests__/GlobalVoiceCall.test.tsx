@@ -40,8 +40,17 @@ vi.mock('../PcmSpeechPlayer', () => ({
   },
 }));
 const chat = vi.hoisted(() => ({
-  light: { pendingPermission: null as unknown, pendingAskUser: null as unknown },
+  light: {
+    pendingPermission: null as unknown,
+    pendingAskUser: null as unknown,
+    isStreaming: false,
+    agentStatus: { isRunning: false },
+    pendingQueue: [] as { clientId: string }[],
+    queuePaused: false,
+    steeringQueueClientIds: [] as string[],
+  },
   full: { messages: [] },
+  stopSession: vi.fn(),
   listeners: new Set<() => void>(),
 }));
 vi.mock('@/lib/makerChatStore', () => ({
@@ -53,6 +62,7 @@ vi.mock('@/lib/makerChatStore', () => ({
     subscribe: () => () => {},
     getLightSnapshot: () => chat.light,
     getSnapshot: () => chat.full,
+    stopSession: chat.stopSession,
   },
 }));
 vi.mock('@/hooks/useSessionBinding', () => ({
@@ -85,7 +95,15 @@ const startCommand = (sessionId: string, name = 'Partner'): VoiceCallCommand => 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  chat.light = { pendingPermission: null, pendingAskUser: null };
+  chat.light = {
+    pendingPermission: null,
+    pendingAskUser: null,
+    isStreaming: false,
+    agentStatus: { isRunning: false },
+    pendingQueue: [],
+    queuePaused: false,
+    steeringQueueClientIds: [],
+  };
   // Main arbitrates starts and hands the accepted one to the host window.
   coordinator = new VoiceCallCoordinator();
   coordinator.configure({
@@ -502,4 +520,75 @@ it('navigates ordinary floating calls back to /cc-agent/:sessionId and system vo
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
   expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('shows a manual stop-task button during a voice call while the task runs without ending the call', async () => {
+  render(<MainWindow />);
+  expect(await begin('a')).toBe(true);
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.stopTask' })).toBeNull();
+
+  await act(async () => {
+    chat.light = { ...chat.light, isStreaming: true, agentStatus: { isRunning: true } };
+    for (const listener of chat.listeners) listener();
+  });
+
+  const stopButton = screen.getByRole('button', { name: 'bots.voiceMode.stopTask' });
+  fireEvent.click(stopButton);
+  expect(chat.stopSession).toHaveBeenCalledWith('a', { keepQueue: true, pauseQueue: true });
+  expect(end).not.toHaveBeenCalled();
+
+  await act(async () => {
+    chat.light = { ...chat.light, isStreaming: false, agentStatus: { isRunning: false } };
+    for (const listener of chat.listeners) listener();
+  });
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.stopTask' })).toBeNull();
+});
+
+it('forwards stop-task from a secondary window remote voice toolbar', async () => {
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <RemoteVoiceCallSurface />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  await act(async () => {
+    receive({
+      status: {
+        open: true,
+        bot: { id: 'bot-a', name: 'Partner' },
+        sessionId: 'a',
+        callId: 'call',
+        state: {
+          phase: 'listening',
+          transcript: '',
+          unsent: '',
+          level: 0,
+          error: null,
+          muted: false,
+          microphonePending: false,
+          microphoneError: false,
+          speakerFiltered: false,
+          exitCountdown: null,
+        },
+        loading: false,
+        blocked: false,
+        configurationError: false,
+        questionPending: false,
+        questionElsewhere: false,
+        taskRunning: true,
+      },
+    });
+  });
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.stopTask' }));
+  expect(window.electronAPI.voiceConversation.callCommand).toHaveBeenCalledWith({
+    type: 'stop-task',
+    sessionId: 'a',
+  });
 });

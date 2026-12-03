@@ -14307,6 +14307,7 @@
       "retrySend": "重新連線並傳送",
       "mute": "靜音",
       "interrupt": "停止朗讀",
+      "stopTask": "停止目前任務",
       "send": "傳送",
       "end": "結束",
       "unsent": "尚未傳送 · 可選取文字複製",

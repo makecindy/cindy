@@ -45,6 +45,7 @@
       "mute": "Stumm",
       "unmute": "Stummschaltung aufheben",
       "interrupt": "Unterbrechen",
+      "stopTask": "Aktuelle Aufgabe stoppen",
       "end": "Auflegen",
       "reconnect": "Neu verbinden",
       "dismiss": "Schließen",

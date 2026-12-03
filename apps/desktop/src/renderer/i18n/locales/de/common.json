@@ -14358,6 +14358,7 @@
       "retrySend": "Erneut verbinden und senden",
       "mute": "Stummschalten",
       "interrupt": "Vorlesen stoppen",
+      "stopTask": "Aktuelle Aufgabe stoppen",
       "send": "Senden",
       "end": "Beenden",
       "unsent": "Nicht gesendet · Text zum Kopieren auswählen",

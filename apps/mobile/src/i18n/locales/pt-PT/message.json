@@ -45,6 +45,7 @@
       "mute": "Silenciar",
       "unmute": "Reativar microfone",
       "interrupt": "Interromper",
+      "stopTask": "Parar tarefa atual",
       "end": "Terminar",
       "reconnect": "Religar",
       "dismiss": "Fechar",

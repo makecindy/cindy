@@ -45,6 +45,7 @@
       "mute": "Bisukan",
       "unmute": "Nyalakan mikrofon",
       "interrupt": "Sela",
+      "stopTask": "Hentikan tugas saat ini",
       "end": "Akhiri panggilan",
       "reconnect": "Hubungkan ulang",
       "dismiss": "Tutup",

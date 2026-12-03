@@ -45,6 +45,7 @@
       "mute": "静音",
       "unmute": "取消静音",
       "interrupt": "打断",
+      "stopTask": "停止当前任务",
       "end": "结束通话",
       "reconnect": "重新连接",
       "dismiss": "关闭提示",

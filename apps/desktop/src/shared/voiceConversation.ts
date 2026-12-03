@@ -144,6 +144,8 @@ export type VoiceCallStatus = {
   questionPending: boolean;
   /** The task asks a question, but its card is not on screen in the host window. */
   questionElsewhere: boolean;
+  /** True while the call's underlying agent task has an active turn or unpaused queue. */
+  taskRunning?: boolean;
 };
 /** Level-only updates keep PCM-rate meters from cloning the call record over IPC. */
 export type VoiceCallStatusUpdate =
@@ -154,7 +156,7 @@ export type VoiceCallStatusUpdate =
 export type VoiceCallCommand =
   | { type: 'start'; bot: VoiceCallBot; sessionId: string }
   | {
-      type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume';
+      type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume' | 'stop-task';
       sessionId: string;
     };
 

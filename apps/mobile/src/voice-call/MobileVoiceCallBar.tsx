@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   AppState,
   Easing,
@@ -20,6 +21,7 @@ import {
   Minimize2,
   PhoneOff,
   RefreshCw,
+  Square,
   X,
 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -74,6 +76,9 @@ type Props = {
   onCollapse?: () => void;
   showGrabber?: boolean;
   dragPanHandlers?: GestureResponderHandlers;
+  canStopTask?: boolean;
+  stoppingTask?: boolean;
+  onStopTask?: () => void;
 };
 
 function useCallDurationSeconds(startedAtMs: number | null, active: boolean): number {
@@ -306,6 +311,9 @@ export function MobileVoiceCallBar({
   onCollapse,
   showGrabber = true,
   dragPanHandlers,
+  canStopTask = false,
+  stoppingTask = false,
+  onStopTask,
 }: Props) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -553,6 +561,29 @@ export function MobileVoiceCallBar({
           </Pressable>
 
           <View style={styles.actions}>
+            {canStopTask && onStopTask ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('message.voiceCall.actions.stopTask')}
+                hitSlop={spacing.xs}
+                disabled={stoppingTask}
+                onPress={onStopTask}
+                style={({ pressed }) => [buttonStyle, pressed && styles.iconButtonPressed]}
+                testID="voiceCall.stopTaskButton"
+              >
+                {stoppingTask ? (
+                  <ActivityIndicator size="small" color={colors.textPrimary} />
+                ) : (
+                  <Square
+                    size={Math.max(12, actionIconSize - 4)}
+                    strokeWidth={iconStroke.regular}
+                    color={colors.textPrimary}
+                    fill={colors.textPrimary}
+                  />
+                )}
+              </Pressable>
+            ) : null}
+
             {canFinishUtterance ? (
               <Pressable
                 accessibilityRole="button"

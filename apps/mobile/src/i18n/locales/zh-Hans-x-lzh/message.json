@@ -45,6 +45,7 @@
       "mute": "静音",
       "unmute": "复音",
       "interrupt": "止其言",
+      "stopTask": "止当前任务",
       "end": "止通话",
       "reconnect": "重连",
       "dismiss": "闭示",

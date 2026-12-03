@@ -45,6 +45,7 @@
       "mute": "Couper le micro",
       "unmute": "Réactiver le micro",
       "interrupt": "Interrompre",
+      "stopTask": "Arrêter la tâche en cours",
       "end": "Raccrocher",
       "reconnect": "Reconnecter",
       "dismiss": "Fermer",

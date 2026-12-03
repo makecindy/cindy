@@ -45,6 +45,7 @@
       "mute": "靜音",
       "unmute": "取消靜音",
       "interrupt": "打斷",
+      "stopTask": "停止目前任務",
       "end": "結束通話",
       "reconnect": "重新連線",
       "dismiss": "關閉提示",

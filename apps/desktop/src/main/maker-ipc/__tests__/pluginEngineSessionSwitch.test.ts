@@ -14,7 +14,7 @@
  * - tier：unit(依赖注入，与 sessionAgentSwitchHandler.test.ts 同一套 harness 形状)。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { estimateHandoffTokens } from '../agentHandoff';
+import { ACP_HANDOFF_MAX_UTF8_BYTES, estimateHandoffTokens } from '../agentHandoff';
 import {
   getPluginEngineHandoffWindow,
   observePluginEngineContextWindow,
@@ -147,6 +147,34 @@ describe('handoff budget when switching engines', () => {
     const text = await switchWithHistory('acp', example);
     expect(text.length).toBeGreaterThan(12_000);
     expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+
+  it('caps Antigravity agy handoffs to ACP_HANDOFF_MAX_UTF8_BYTES even with a 1M token window', async () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    resetPluginHarnessModelCacheForTests();
+    observePluginEngineContextWindow(agyProvider)('gemini-4-neon', 1_000_000);
+    const row = makeRow();
+    const { deps } = makeDeps(row, {
+      listMessagesForHandoff: async () => history,
+      resolveLocalPluginHandoffWindow: getPluginEngineHandoffWindow,
+      admitPluginEngineTarget: (target) => ({
+        model: target.model,
+        effort: 'high',
+        permissionMode: 'default',
+        engineName: 'Antigravity',
+      }),
+    });
+    await performSessionAgentSwitch(deps, {
+      sessionId: row.id,
+      targetAgentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: agyProvider,
+    });
+    await applyPendingAgentSwitchIfIdle(deps, row.id);
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls.at(-1)?.[1];
+    expect(handoff).toBeTruthy();
+    expect(Buffer.byteLength(handoff!, 'utf8')).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
+    expect(handoff!.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
   });
 });
 

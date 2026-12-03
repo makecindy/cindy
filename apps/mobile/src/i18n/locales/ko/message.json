@@ -45,6 +45,7 @@
       "mute": "음소거",
       "unmute": "음소거 해제",
       "interrupt": "말 끊기",
+      "stopTask": "현재 작업 중지",
       "end": "통화 종료",
       "reconnect": "다시 연결",
       "dismiss": "닫기",

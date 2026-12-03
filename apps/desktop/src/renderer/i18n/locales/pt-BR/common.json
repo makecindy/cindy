@@ -14469,6 +14469,7 @@
       "retrySend": "Reconectar e enviar",
       "mute": "Silenciar",
       "interrupt": "Parar leitura",
+      "stopTask": "Parar tarefa atual",
       "send": "Enviar",
       "end": "Encerrar",
       "unsent": "Não enviado · selecione o texto para copiá-lo",

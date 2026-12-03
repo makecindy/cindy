@@ -14357,6 +14357,7 @@
       "retrySend": "Sambungkan ulang dan kirim",
       "mute": "Bisukan",
       "interrupt": "Hentikan pembacaan",
+      "stopTask": "Hentikan tugas saat ini",
       "send": "Kirim",
       "end": "Akhiri",
       "unsent": "Belum terkirim · pilih teks untuk menyalinnya",

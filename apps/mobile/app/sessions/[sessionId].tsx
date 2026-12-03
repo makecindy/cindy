@@ -13178,7 +13178,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       paddingBottom: spacing.xs,
                     }}
                   >
-                    <MobileVoiceCallBar mode="inline" />
+                    <MobileVoiceCallBar
+                      mode="inline"
+                      canStopTask={canStopCurrentRun}
+                      stoppingTask={stopPending}
+                      onStopTask={stopSession}
+                    />
                   </View>
                 ) : (
                           <SessionComposerInput

@@ -14469,6 +14469,7 @@
       "retrySend": "Voltar a ligar e enviar",
       "mute": "Silenciar",
       "interrupt": "Parar leitura",
+      "stopTask": "Parar tarefa atual",
       "send": "Enviar",
       "end": "Terminar",
       "unsent": "Não enviada · selecione o texto para o copiar",

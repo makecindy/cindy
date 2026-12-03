@@ -357,7 +357,11 @@ import {
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
-import { requestChatTaskFocus, subscribeChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import {
+  hasChatTaskFocusTarget,
+  requestChatTaskFocus,
+  subscribeChatTaskFocus,
+} from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/botChatQuoteContext';
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
@@ -1709,10 +1713,7 @@ function CCAgentSessionContent({
     let cancelled = false;
     const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId) => {
       if (cancelled || focusSessionId !== sessionId) return;
-      const existing = makerChatStore
-        .getSnapshot(sessionId)
-        .messages.some((message) => message.clientId === clientId);
-      if (existing) {
+      if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
         requestFocusMessage(clientId);
         return;
       }
@@ -1720,11 +1721,18 @@ function CCAgentSessionContent({
         .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
         .then((message) => {
           if (cancelled) return;
-          requestFocusMessage(message?.clientId ?? clientId);
-          if (!message) toast.error(t('ccAgent.search.jumpFailed'));
+          if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            requestFocusMessage(message?.clientId ?? clientId);
+            return;
+          }
+          toast.error(t('ccAgent.search.jumpFailed'));
         })
         .catch((err) => {
           if (cancelled) return;
+          if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            requestFocusMessage(clientId);
+            return;
+          }
           log.warn('Failed to load chat task focus context:', err);
           toast.error(t('ccAgent.search.jumpFailed'));
         });

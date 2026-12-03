@@ -14357,6 +14357,7 @@
       "retrySend": "Reconnect and send",
       "mute": "Mute",
       "interrupt": "Stop reading",
+      "stopTask": "Stop current task",
       "send": "Send",
       "end": "End",
       "unsent": "Not sent · select the text to copy it",
