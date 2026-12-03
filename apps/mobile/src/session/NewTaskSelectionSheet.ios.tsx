@@ -69,7 +69,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           selected={device.deviceId === p.selectedDeviceId} disabled={p.busy}
           onPress={() => p.onDevice(device.deviceId)} testID="newSession.deviceOption" />)}
       </Section> : p.page === 'workspace' ? <>
-        {p.workspaceLoading ? <Section><ProgressView /></Section> : null}
+        {p.workspaceLoading || p.workspaceCatalogPending ? <Section><ProgressView /></Section> : null}
         {displayError ? <Section><NativeErrorNotice message={displayError} /></Section> : null}
         <Section>
           <ComposerNativeRow title={t('session.new.workspaceDialogue')} leading={icon('bubble.left')}
@@ -177,7 +177,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           </HStack>
         </Section> : null}
         {p.onWorkspaceSearchChange && p.workspaceSearchPlaceholder && p.workspaceQuery?.trim()
-          && !p.workspaceLoading && !displayError && p.workspaces.length === 0 ? <Section>
+          && !p.workspaceLoading && !p.workspaceCatalogPending && !displayError && p.workspaces.length === 0 ? <Section>
           <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
             {t('devices.presentation.sessionList.context.noResults')}
           </Text>

@@ -2125,6 +2125,17 @@ describe('new session model', () => {
     expect(initialWorkspaceBlock).toContain('registeredProjectsSettled: registeredProjects.settled,');
   });
 
+  it('waits for the project catalog before telling the user there is no match (#14657)', () => {
+    // 登记目录没落定时候选清单不完整(只从会话推导的项目覆盖不到「任务全归档」的项目):
+    // 这时的空结果是过程态,不能先显示「没有结果」(Codex P2)。
+    const source = newSessionPageSource;
+    expect(source).toContain('const workspaceCatalogPending = !registeredProjects.settled;');
+    // 原生工作区面板要拿到这个信号,否则它会先显示「没有结果」。
+    expect(source).toContain('workspaceCatalogPending={workspaceCatalogPending}');
+    // 内联面板的空态同样要等登记目录落定。
+    expect(source).toContain(') : workspaceCatalogPending ? (');
+  });
+
   it('keeps the initial-workspace fallback from replacing an open selection sheet (#13362)', () => {
     const source = newSessionPageSource;
     const guardStart = source.indexOf('const explicitSelectionOpen =');

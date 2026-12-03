@@ -110,7 +110,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           ))
         ) : p.page === "workspace" ? (
           <>
-            {p.workspaceLoading ? <ActivityIndicator color={colors.textSecondary} /> : null}
+            {p.workspaceLoading || p.workspaceCatalogPending ? <ActivityIndicator color={colors.textSecondary} /> : null}
             {displayError ? <ErrorNotice message={displayError} /> : null}
             <NewTaskSelectionRow
               title={t("session.new.workspaceDialogue")}
@@ -130,7 +130,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
                 />
               </View>
             ) : null}
-            {p.onWorkspaceSearchChange && p.workspaceQuery?.trim() && !p.workspaces.length && !p.workspaceLoading && !displayError ? (
+            {p.onWorkspaceSearchChange && p.workspaceQuery?.trim() && !p.workspaces.length && !p.workspaceLoading && !p.workspaceCatalogPending && !displayError ? (
               <Text
                 style={{
                   color: colors.textSecondary,

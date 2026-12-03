@@ -168,6 +168,23 @@ it("selects a filtered project and shows an empty search result", async () => {
   expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
 });
 
+// #14657 / unit: the host project catalog is still being read, so an empty search
+// result is a transient state, not a conclusion (Codex P2).
+it("keeps the empty search result hidden while the project catalog is pending", () => {
+  render({
+    page: "workspace",
+    workspaceQuery: "older",
+    workspaceSearchPlaceholder: "Search",
+    onWorkspaceSearchChange: vi.fn(),
+    workspaces: [],
+  });
+  expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
+  render({ workspaceCatalogPending: true });
+  expect(container.textContent).not.toContain("devices.presentation.sessionList.context.noResults");
+  // 待读期间要给加载态,不是一片空白。
+  expect(container.textContent).toContain("loading");
+});
+
 it("selects a device and retains the native presentation until its closing animation finishes", () => {
   render();
   click("deviceOption");
