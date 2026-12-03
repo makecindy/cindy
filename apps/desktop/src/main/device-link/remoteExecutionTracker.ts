@@ -9,6 +9,7 @@
  */
 
 import { DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { ActiveController } from './subscriptions.js';
 
@@ -354,7 +355,7 @@ export function createRemoteExecutionTracker(options: {
           if (typeof data?.isRunning === 'boolean') {
             observeSessionRunning(sessionId, data.isRunning, !data.isRunning);
           }
-        } else if (type === 'done' || type === 'error') {
+        } else if (type === 'done' || (type === 'error' && isTerminalAgentErrorEvent({ type, data: event?.data }))) {
           observeSessionRunning(sessionId, false, true);
         }
         return;

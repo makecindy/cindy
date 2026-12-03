@@ -1826,6 +1826,35 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     }
   });
 
+  it.each([
+    { isTerminal: false },
+    { willRetry: true },
+  ])('keeps the remote controller executing through a retryable error (%j)', async (retryFlags) => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    registry.register('maker:input:enqueue', () => ({ ok: true }));
+    const executing = [{ deviceId: 'mac-3', name: 'mac-3', activity: 'executing' }];
+
+    await expect(runInvoke('mac-3', {
+      channel: 'maker:input:enqueue',
+      args: ['s-retry', { text: 'run tests' }],
+    })).resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-retry', phase: 'running' });
+    __testing.forwardPush('maker:event', {
+      sessionId: 's-retry',
+      event: { type: 'error', data: { message: 'retrying', ...retryFlags } },
+    });
+    expect(getActiveControllers()).toEqual(executing);
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+    __testing.forwardPush('maker:event', {
+      sessionId: 's-retry',
+      event: { type: 'error', data: { message: 'retry attempts exhausted' } },
+    });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
   it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {
     setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: false });
     expect(getActiveControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);
