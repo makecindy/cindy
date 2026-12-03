@@ -661,13 +661,26 @@ export function useRegisteredProjects(
       (result) => {
         if (!disposed) {
           const strict = parseStrictHostRecentWorkdirs(result);
-          setState((previous) => ({
-            deviceId,
-            rows: parseRegisteredProjects(result),
-            allRows: strict.ok ? strict.rows : (previous?.deviceId === deviceId ? previous.allRows : []),
-            authoritative: strict.ok ? true : (previous?.deviceId === deviceId ? previous.authoritative : false),
-            settled: true,
-          }));
+          setState(
+            strict.ok
+              ? {
+                  deviceId,
+                  rows: parseRegisteredProjects(strict.rows),
+                  allRows: strict.rows,
+                  authoritative: true,
+                  settled: true,
+                }
+              : {
+                  // 响应结构异常时不能拿部分解析结果与旧的权威缓存混拼:
+                  // 降级为非权威(清空 allRows / authoritative),避免旧权威列表
+                  // 把有效项目藏掉或残留已被主机删掉的目录。
+                  deviceId,
+                  rows: parseRegisteredProjects(result),
+                  allRows: [],
+                  authoritative: false,
+                  settled: true,
+                },
+          );
         }
         followUpIfDirty();
       },
