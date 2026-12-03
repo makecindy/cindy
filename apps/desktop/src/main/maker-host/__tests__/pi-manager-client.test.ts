@@ -44,13 +44,14 @@ vi.mock('@cindy/maker-remote-ssh', () => ({
   probePiManager: mockProbePiManager,
   installPiManagerBundle: mockInstallPiManagerBundle,
   ensurePiManagerDaemon: mockEnsurePiManagerDaemon,
+  tailDaemonLog: async () => 'daemon diagnostic',
   shellQuote: (s: string) => realShellQuoteRef.fn!(s),
   // 轮 22:pi 独立化 —— node 自动安装脚本与版本(测试只断言脚本被 exec)。
   BUNDLED_NODE_INSTALL_SH: 'NODE_INSTALL_START ${NODE_VER}\nNODE_INSTALL_DONE 22.13.0\n',
   BUNDLED_NODE_VERSION: '22.13.0',
 }));
 
-import { shellQuote as realShellQuote } from '../pi-remote-transport.js';
+import { killRemotePiManagerSession, shellQuote as realShellQuote } from '../pi-remote-transport.js';
 realShellQuoteRef.fn = realShellQuote;
 
 // 轮 7 CRITICAL #1:mock 只覆盖需要替换的部分, PROTOCOL_VERSION 等常量从
@@ -60,7 +61,6 @@ vi.mock('@cindy/maker-pi-manager', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-pi-manager')>();
   return {
     ...actual,
-    RpcClient: vi.fn(),
     PI_MANAGER_BUNDLE_VERSION: '0.1.0',
     METHODS: {
       PROTOCOL_HELLO: 'protocol/hello',
@@ -129,6 +129,35 @@ const FULL_PROBE = {
 };
 
 const PROBE_NO_NODE = { ...FULL_PROBE, nodeReady: false };
+
+// #15012: exercise cleanup through the real RPC client; only the SSH peer is simulated.
+it.each(['SESSION_NOT_FOUND', 'INTERNAL_ERROR'])('handles pi/kill %s with daemon diagnostics', async (code) => {
+  mockProbePiManager.mockResolvedValueOnce(FULL_PROBE);
+  let receive!: (chunk: Buffer) => void;
+  const methods: string[] = [];
+  const host = makeHost('remote');
+  host.execStream = vi.fn().mockResolvedValue({
+    onStdoutBytes(callback: typeof receive) { receive = callback; },
+    onStderr: vi.fn(), onClose: vi.fn(), onError: vi.fn(), kill: vi.fn(),
+    write(chunk: Buffer) {
+      const { id, method } = JSON.parse(chunk.toString());
+      methods.push(method);
+      const reply = method === 'protocol/hello'
+        ? { result: { protocolVersion: 1 } }
+        : { error: { code, message: 'kill failed', data: { sessionId: 'original' } } };
+      receive(Buffer.from(JSON.stringify({ type: 'response', id, ...reply }) + '\n'));
+    },
+  });
+  const cleanup = killRemotePiManagerSession(host, 'original', makeLogger());
+  if (code === 'SESSION_NOT_FOUND') {
+    await expect(cleanup).resolves.toBeUndefined();
+  } else {
+    await expect(cleanup).rejects.toMatchObject({
+      code, data: { sessionId: 'original' }, message: expect.stringContaining('daemon log tail: daemon diagnostic'),
+    });
+  }
+  expect(methods).toEqual(['protocol/hello', 'pi/kill']);
+});
 const PROBE_NO_MGR = { ...FULL_PROBE, piManagerInstalled: false, piManagerVersion: null, piManagerProtocolVersion: null };
 const PROBE_STALE_VERSION = { ...FULL_PROBE, piManagerVersion: '0.0.9' };
 // 轮 14 GAP-5:版本匹配但协议不兼容(bundle 版本同号、protocolVersion 漂移)。

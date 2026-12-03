@@ -327,9 +327,8 @@ export async function withPiManagerRpc<R>(
       /* tail 失败保留原错误 */
     }
     if (tailLine) {
-      const enriched = new Error(`${base.message}\ndaemon log tail: ${tailLine}`);
-      enriched.stack = base.stack;
-      throw enriched;
+      // Keep the RPC error's code and data for callers classifying cleanup failures.
+      base.message += `\ndaemon log tail: ${tailLine}`;
     }
     throw base;
   } finally {
