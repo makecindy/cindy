@@ -28,6 +28,7 @@ import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
+import { pluginQuotaWindowKind } from '@cindy/maker-shared/plugin-engine-quota';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
@@ -1063,14 +1064,21 @@ export function pluginEngineSource(
 ): MenubarSubscriptionInput {
   const windows: MenubarWindowInput[] = (usage?.windows ?? [])
     .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
-    .map((row) => ({
-      kind: 'custom',
-      label: row.label,
-      ...(row.models !== undefined ? { models: row.models } : {}),
-      usedPercent: clampPercent(100 - row.remainingPercent),
-      resetsAtMs: row.resetsAt ?? null,
-      windowMinutes: 0,
-    }));
+    .map((row) => {
+      const classified = pluginQuotaWindowKind(row);
+      return {
+        // 有界分类:仅 6–8 天算周窗口;其余账号级窗口(未知周期/中间时长/月)保持
+        // custom,沿用「无周窗口取最紧」的回落(#14509)。displayLabel 保留插件原始
+        // 标签供详情展示,内置 harness 的 label(如 kimi 的 w.id)不受影响。
+        kind: classified === 'other' ? 'custom' : classified,
+        label: row.label,
+        displayLabel: row.label,
+        ...(row.models !== undefined ? { models: row.models } : {}),
+        usedPercent: clampPercent(100 - row.remainingPercent),
+        resetsAtMs: row.resetsAt ?? null,
+        windowMinutes: row.windowMinutes ?? 0,
+      };
+    });
   const balances = (usage?.balances ?? []).flatMap((row) => {
     const amount = Number(row.amount);
     return Number.isFinite(amount) ? [{ currency: row.currency, amount }] : [];

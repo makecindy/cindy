@@ -316,6 +316,11 @@ export interface ShellSessionOptions {
   onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
   /** 模型读到已完成态或主动结束后台命令时通知上层去重/撤回待发续跑。 */
   onBackgroundJobObserved?: (id: string) => void;
+  /**
+   * 「仍在运行、退出时会唤醒会话」的后台命令数变化时通知(启动、退出、KillShell、停止代次变化、关闭)。
+   * 回合在命令跑完之前就结束了，界面靠它显示任务仍在后台工作。每次给的都是当前总数，不靠调用方配对。
+   */
+  onBackgroundWorkChanged?: (workingCount: number) => void;
 }
 
 /** Git Bash 的 pwd 使用 MSYS 挂载路径，权限与后续文件工具必须回到 Windows 本机路径。 */
@@ -331,6 +336,7 @@ export class ShellSession {
   private readonly jobs = new Map<string, BackgroundJob>();
   private readonly tempDir: string;
   private closed = false;
+  private reportedWork = 0;
 
   constructor(private readonly opts: ShellSessionOptions) {
     this.cwd = opts.workingDir;
@@ -465,14 +471,17 @@ export class ShellSession {
       job.exitCode = code;
       job.done = true;
       void file.cleanup();
+      this.syncBackgroundWork();
       emitExit(code, false);
     });
     child.once('error', () => {
       job.done = true;
       void file.cleanup();
+      this.syncBackgroundWork();
       emitExit(null, true);
     });
     this.jobs.set(id, job);
+    this.syncBackgroundWork();
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
       || this.opts.backgroundNotificationEpoch() === startedEpoch;
     const autoNotifyHint = notifyOnExit && stillCurrentEpoch
@@ -541,13 +550,39 @@ export class ShellSession {
     job.completedObserved = true;
     this.opts.onBackgroundJobObserved?.(id);
     terminate(job.child);
+    // 被结束的命令不会再唤醒会话：不等进程真正退出就不再算作仍在工作。
+    this.syncBackgroundWork();
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
+  }
+
+  /**
+   * 重新统计「仍在运行、退出时会唤醒会话」的后台命令并在数目变化时上报。用户停止回合(停止代次变化)
+   * 后由上层调用：停止前启动的命令跑完也不会再唤醒，不再算作仍在工作。
+   */
+  syncBackgroundWork(): void {
+    let working = 0;
+    if (!this.closed) {
+      const epoch = this.opts.backgroundNotificationEpoch?.();
+      for (const job of this.jobs.values()) {
+        if (job.done || job.killed || !job.notifyOnExit) continue;
+        if (epoch !== undefined && job.startedEpoch !== epoch) continue;
+        working += 1;
+      }
+    }
+    if (working === this.reportedWork) return;
+    this.reportedWork = working;
+    try {
+      this.opts.onBackgroundWorkChanged?.(working);
+    } catch {
+      // 只影响展示，不为它打断命令收尾。
+    }
   }
 
   /** 任务结束：结束所有后台命令并清理输出文件。 */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
       if (!job.done) terminate(job.child);
       await fsp.rm(job.outputPath, { force: true });

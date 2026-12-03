@@ -132,6 +132,7 @@ import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
 import {
@@ -279,6 +280,11 @@ function hasScheduledModelOverride(schedule: Schedule): boolean {
     schedule.fastMode !== undefined);
 }
 
+/** Only a saved model/source accepts its smaller-window handoff; effort/Fast do not. */
+function hasScheduledRouteOverride(schedule: Schedule): boolean {
+  return !!(schedule.model?.trim() || schedule.providerId?.trim());
+}
+
 /**
  * A bound schedule saved without `modelAgentKind` stores a model chosen for its own
  * `agentKind` (the form and the legacy Mobile normalization read it that way). While the
@@ -392,6 +398,8 @@ export interface MakerScheduleRunnerDeps {
   logger: Logger;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标；执行前按同 owner 与注册表已确认逻辑身份重映射跨实例缺失的插件技能路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   /** Node Host injects a per-fire environment without its service credentials. */
   hookEnv?: () => NodeJS.ProcessEnv;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
@@ -421,15 +429,16 @@ export interface MakerScheduleRunnerDeps {
    */
   resolveModelSelection?: (
     selection: ScheduledModelSelection,
-    location?: { agentDeviceId: string },
+    location?: { agentDeviceId: string; validateAxes?: true },
   ) => Promise<ScheduledModelSelection>;
+  validateRemoteScheduleAxes?: true;
   /** Apply Pi's route and context-window transaction while the send lock is held. */
   applyPiModelSelectionUnderLock?: (
     sessionId: string,
     model: string,
     providerId: string | null,
     previousRoute: { model: string; providerId: string | null },
-    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent' },
+    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
   ) => Promise<{ status: 'applied' | 'deferred' }>;
   /** 新建可见会话落库后通知本机窗口与 device-link 列表订阅者。 */
   onSessionCreated?: (sessionId: string) => void;
@@ -744,11 +753,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * Legacy model-only overrides keep their existing follow-task semantics.
    */
   async validateModelSelection(schedule: Schedule, previous?: Schedule): Promise<void> {
-    if (schedule.executionMode === 'script' || !schedule.modelAgentKind || !schedule.model?.trim()) return;
-    const routeKeys = ['executionMode', 'targetSessionId', 'agentDeviceId', 'modelAgentDeviceId',
+    // Older controllers save a fresh task's location with the ordinary
+    // harness field. Its model still belongs to that computer's catalog.
+    const agentKind = schedule.modelAgentKind ??
+      (schedule.agentDeviceId && schedule.modelAgentDeviceId === undefined && !schedule.targetSessionId
+        ? schedule.agentKind : undefined);
+    if (schedule.executionMode === 'script' || !agentKind || !schedule.model?.trim()) return;
+    const routeKeys = ['executionMode', 'targetSessionId', 'agentKind', 'agentDeviceId', 'modelAgentDeviceId',
       'modelAgentKind', 'model', 'providerId'] as const;
-    if (previous && routeKeys.every(key => schedule[key] === previous[key])) return;
-    if (schedule.modelAgentKind === 'acp') {
+    const explicitLocation = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
+    const axesChanged = this.deps.validateRemoteScheduleAxes && explicitLocation && previous &&
+      (schedule.effort !== previous.effort || schedule.fastMode !== previous.fastMode);
+    if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
+    if (agentKind === 'acp') {
       // 插件引擎在保存时就确认本机或目标电脑此刻提供它(停用 / 卸载 / 不可用 / 离线都明确拒绝)。
       const target = schedule.targetSessionId
         ? await this.runtime.getSessionRowSnapshot(schedule.targetSessionId) : null;
@@ -783,12 +800,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : schedule.modelAgentDeviceId || null;
     if (!this.deps.resolveModelSelection) throw new Error('Scheduled model selection is not available');
     try {
-      await this.deps.resolveModelSelection({
-        agentKind: schedule.modelAgentKind, agentDeviceId,
+      const selection: ScheduledModelSelection = {
+        agentKind, agentDeviceId,
         model: schedule.model, providerId: schedule.providerId?.trim() || null,
         effort: (schedule.effort as Effort | undefined) ?? null,
         fastMode: schedule.fastMode ?? false,
-      });
+      };
+      if (agentDeviceId && this.deps.validateRemoteScheduleAxes) {
+        await this.deps.resolveModelSelection(selection, { agentDeviceId, validateAxes: true });
+      } else {
+        await this.deps.resolveModelSelection(selection);
+      }
     } catch (error) {
       // Keep the original failure (including offline/permission errors) visible;
       // missing location is not evidence that a model was removed everywhere.
@@ -1440,8 +1462,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (ctx.confirmDispatch && (!await ctx.confirmDispatch() || ctx.canDispatch?.() === false)) {
         return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId ?? '');
       }
+      const effectiveHookCommand = this.deps.resolvePluginSkillProjection
+        ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
+        : schedule.preRunHook.command;
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
-        command: schedule.preRunHook.command,
+        command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: effectiveHookCwd,
         // pause/delete 的 abortInflightAndWait 只等几秒:信号透传进执行器,abort
@@ -1459,7 +1484,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
         },
-      }), schedule.preRunHook.command, this.deps.diagnosePreRunHookFailure);
+      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         // 本轮已被 pause/delete 中止:不留痕、不继续执行,直接抛回 engine
@@ -2402,7 +2427,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const applied = await this.deps.applyPiModelSelectionUnderLock(
         sessionId, model, createProviderId,
         { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
-        { refreshPiConfiguration: true, source: 'agent' },
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
       );
       if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
       resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
@@ -2509,7 +2534,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const applied = await this.deps.applyPiModelSelectionUnderLock(
             session.id, model, reusedPiRouteProviderId,
             { model: session.model, providerId: getSessionProvider(session.id) ?? heartbeatProviderId },
-            { refreshPiConfiguration: true, source: 'agent' },
+            { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
           );
           if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
           // A protected window handoff can retire the old Pi handle. Resume from
@@ -2845,7 +2870,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const applied = await this.deps.applyPiModelSelectionUnderLock(
           session.id, runtimeModel, verdict.providerId,
           { model: session.model, providerId: currentProviderId },
-          { refreshPiConfiguration: true, source: 'agent' },
+          { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
         );
         if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
         if (this.deps.maker.getSession(session.id) !== session) {
@@ -4312,7 +4337,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const applied = await this.deps.applyPiModelSelectionUnderLock(
       sessionId, model, providerId,
       { model: live?.model ?? baseline.model ?? model, providerId: currentProviderId },
-      { refreshPiConfiguration: true, source: 'agent' },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
     );
     if (applied.status !== 'applied') {
       throw new QueuedPiRouteSyncError('Scheduled Pi model selection was deferred');

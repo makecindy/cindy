@@ -135,6 +135,7 @@ export function createGroupContinuityClient(deps: {
       }));
       const picked = pickRouteMember(members, first.config.strategy, {
         exclude: excluded, lastPicked: cursors.get(cursor), weightCounters: weightCounters.get(cursor),
+        rotateTies: true,
       });
       const key = picked.key;
       if (!key) throw routeMembersFull(members, { exclude: excluded }) ? new Error(PROVIDER_GROUP_FULL_ERROR) : original;

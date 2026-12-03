@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Anpassen",
+    "chooseToAdjust": "Modell zum Anpassen wählen",
+    "useModel": "Modell verwenden",
+    "otherModels": "Weitere Modelle ({{count}})",
     "title": "Modell",
     "permissionTitle": "Berechtigungen",
     "searchAccessibility": "Modelle suchen",
@@ -110,23 +114,43 @@
     "quotaResetSoon": "Bald zurückgesetzt",
     "quotaResetIn": "Zurücksetzung in {{duration}}",
     "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden."
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "mixed": {
+      "current": "In Verwendung",
+      "sources": "Alle Quellen",
+      "expiringShort": "Läuft ab",
+      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
+      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringMore_one": "{{count}} weitere",
+      "expiringMore_other": "{{count}} weitere",
+      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen.",
+      "memberNote": "{{name}}: {{note}}",
+      "off": "Nicht in Verwendung",
+      "unreadable": "Kontingent nicht lesbar"
+    },
+    "brandTabs": "Nach Hersteller filtern"
   },
   "modelGroups": {
     "title": "Modellgruppen",
+    "routing": "Smartes Routing",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
-      "expiring": "Bald Verfallendes zuerst",
+      "expiring": "Automatisch",
       "order": "Der Reihe nach",
       "rotate": "Abwechselnd",
       "cheapest": "Am günstigsten",
-      "drain": "Aufbrauchen, dann weiter",
+      "drain": "Eine aufbrauchen, dann weiter",
       "headroom": "Meistes Restkontingent",
-      "weighted": "Nach Gewichtung"
+      "weighted": "Nach Verhältnis aufteilen"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "In dieser Route deaktiviert",
+      "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
+      "limited": "Kontingent aufgebraucht",
+      "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
+      "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
       "expiring": "Nach Kontingent an erster Stelle",
       "order": "Die erste verfügbare Quelle",
@@ -140,7 +164,7 @@
       "drainNext": "Die vorige Quelle war aufgebraucht oder nicht verfügbar, daher diese",
       "headroom": "Meistes Restkontingent",
       "headroomQuota": "Noch {{left}} % Kontingent, mehr als jede andere Quelle",
-      "weighted": "Laut Gewichtung an der Reihe",
+      "weighted": "Laut Verhältnis an der Reihe",
       "exceptionImage": "Die Nachricht enthält Bilder, daher wurden nur Quellen berücksichtigt, die Bilder sehen können",
       "exceptionImageFallback": "Die Nachricht enthält Bilder, aber keine Quelle kann Bilder sehen – daher wie üblich gewählt",
       "exceptionHours": "In diesem Zeitraum wird „{{name}}“ verwendet",
@@ -155,10 +179,15 @@
     "picker": {
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
-      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv."
+      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
+      "autoTab": "Auto",
+      "routeDefault": "Routenstandard",
+      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
+      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
     },
     "anotherDevice": "Anderer Computer",
     "sourceRouteTitle_one": "{{name}} · Smarte Route ({{count}} Quelle)",

@@ -168,7 +168,17 @@ import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js'
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
-import { captureRemoteControlTargetAccess, isSharedTaskAvailable, isSharedTaskRelayOnline, openRemoteLink, remoteBackgroundInvoke, remoteInvoke, setProviderShareDirectTargetActiveCheck, waitForSharedTaskRelay } from '../device-link/index.js';
+import {
+  captureRemoteControlTargetAccess,
+  getSelfDeviceId,
+  isSharedTaskAvailable,
+  isSharedTaskRelayOnline,
+  openRemoteLink,
+  remoteBackgroundInvoke,
+  remoteInvoke,
+  setProviderShareDirectTargetActiveCheck,
+  waitForSharedTaskRelay,
+} from '../device-link/index.js';
 import { captureSharedTaskAgentCommand } from '../device-link/sharedTaskCommands.js';
 import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
 import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
@@ -272,6 +282,7 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -438,7 +449,11 @@ import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
 } from './mcp-tool-approval-policy.js';
-import { mapCodexAppServerModelsToCatalog } from './codex-model-discovery.js';
+import {
+  isDesktopCodexModelsCacheStale,
+  mapCodexAppServerModelsToCatalog,
+} from './codex-model-discovery.js';
+import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
 import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
@@ -1134,6 +1149,7 @@ export function getMaker(): Maker {
       // read so long-lived providers never retain the no-owner/previous owner registry.
       get pluginRegistry() { return createPluginRegistry(); },
       invokeRemote: remoteInvoke,
+      getLocalDeviceId: getSelfDeviceId,
       captureRemoteControlTargetAccess,
       captureSharedTaskCommand: (sessionId: string, assertCurrent: () => void) => captureSharedTaskAgentCommand(sessionId, assertCurrent, {
         ready: waitForSharedTaskRelay, online: isSharedTaskRelayOnline, available: isSharedTaskAvailable,
@@ -2633,6 +2649,8 @@ export function getMaker(): Maker {
         ensureWorktreeReady: (sessionId, signal) =>
           WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
+        // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
+        backgroundCommandWork: noteExecutorBackgroundCommandWork,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -2645,7 +2663,13 @@ export function getMaker(): Maker {
         // 插件工具经隧道回到本机：对方 Agent 的插件花名册也按本机真实工作目录给。
         ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
         // 内置与插件带的 Skill 同样以本机为准：说明与它要用的工具、脚本都在本机。
-        managedSkills: listCindyManagedSkills,
+        managedSkills: async (sessionId) => {
+          const skills = await listCindyManagedSkills();
+          if (!sessionId || !isGroupCindyTask(sessionId)) return skills;
+          const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch(() => null);
+          return mount ? [{ kind: 'agent-skill', source: 'skill', name: mount.name, path: mount.filePath,
+            claudeCommandName: `cindy-group:${mount.name}` }, ...skills] : skills;
+        },
         disabledSkillPaths: (kind) => kind === 'pi' ? readDisabledSkillPaths() : readRuntimeDisabledSkillPaths(),
         captureKnownFileBefore,
         noteOpaqueTurnChange,
@@ -2813,7 +2837,7 @@ export function getMaker(): Maker {
           }
           // A group's Cindy task starts with Cindy's 「群协作」 Skill, mounted for that task alone
           // (bot-group-chat.md §9). A missing Skill never keeps the task from starting.
-          if (!createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+          if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });
               return null;
@@ -3043,6 +3067,8 @@ export function getMaker(): Maker {
       hasCodexModels: () =>
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
+      // 超过一天或由更旧 Codex 写的 cache 可能缺少上游新型号，即使非空也重新读一次账号清单。
+      isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
       refreshLive: () =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
@@ -3090,11 +3116,11 @@ export function getMaker(): Maker {
  * 按 auth 事件请求一次 Codex 模型补拉(幂等 + 并发去重 + 失败封顶,见 coordinator 注释)。
  * maker 未构造时是 no-op —— 它的补拉会在构造时自己跑第一轮。
  */
-export async function requestCodexModelBackfill(): Promise<void> {
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
   const coordinator = _codexModelBackfill;
   if (!coordinator) return;
   try {
-    const outcome = await coordinator.request();
+    const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
   } catch (err) {
     // coordinator 内部已吞异常并转成 outcome;这里只兜住理论上的意外,绝不让 auth 收口抛穿。

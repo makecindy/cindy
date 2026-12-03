@@ -400,9 +400,13 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   };
   const changes = [];
   const confirmations = createHostConfirmations({ current: () => current });
+  const plugin = { enabled: true, dir: path.join(profile, 'project-tools'),
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: { schemaVersion: 3, id: 'project-tools', name: 'Project tools', version: '1.0.0',
+      kind: 'chip', entry: 'main.js', agent: { hostTools: ['control'] } } };
   const toolOptions = { profileDir: profile, ownerId: 'projects-owner', current: () => current,
     owner: () => getActiveDataOwnerPushStamp(), deviceId: () => 'this-host', onProjectsChanged: catalogChanged => { changes.push(catalogChanged); },
-    getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    getGhost: id => id === 'project-tools' ? plugin : null, getSession: () => undefined, confirmations, t: key => key,
     taskActions: { input: () => ({ key: 'input', ownerInput: true, boundary: 'input' }) },
   };
   const service = createHostToolService({ ...toolOptions, profileHold });
@@ -568,8 +572,43 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     assert.equal(changes.length, beforePushes);
   });
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Updated' })).ok, true);
+  // Integration: the installed plugin gateway has no caller task. One project
+  // read exposed a rejected owner-only call that the Agent-only cases missed.
+  const pluginCall = async (tool, args) => body(await service.request('project-tools', {
+    type: 'host-tool-request', server: 'cindy_helper', tool, args,
+  }, () => true));
+  const expectedName = 'Plugin updated';
+  const nameChange = { project_key: created.project_key, field: 'name', value: expectedName };
+  const pluginProject = await pluginCall('get_project_info', { project_key: created.project_key });
+  assert.equal(pluginProject.project?.name, 'Updated', JSON.stringify(pluginProject));
+  held = holdMessage;
+  assert.equal((await pluginCall('update_project_info', nameChange)).errorCode, 'PRECONDITION_FAILED');
+  held = null;
+  const pluginWrite = await pluginCall('update_project_info', nameChange);
+  assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+  // Integration: a successful admission is stale if the plugin is disabled
+  // while the existing sidebar store acquires its write lock.
+  await t.test('plugin project removal rechecks approval inside the visibility lock', async t => {
+    const open = fs.open;
+    const lock = ownerScopedUserDataPath('sidebar-settings.json.lock');
+    const mockedOpen = t.mock.method(fs, 'open', async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (file === lock && args[0] === 'wx') plugin.enabled = false;
+      return handle;
+    });
+    try {
+      assert.equal((await pluginCall('remove_project', { working_dir: created.working_dir })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(plugin.enabled, false);
+    } finally {
+      mockedOpen.mock.restore();
+      plugin.enabled = true;
+    }
+    const projects = await pluginCall('list_projects', { include_hidden: false });
+    assert.ok(projects.projects.some(item => item.working_dir === created.working_dir), JSON.stringify(projects));
+  });
   current = false;
   const stale = await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Wrong owner' });
   assert.equal(stale.ok, false);
-  assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, 'Updated');
+  assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
+  assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
 });

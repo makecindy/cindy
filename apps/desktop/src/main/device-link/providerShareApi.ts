@@ -19,13 +19,15 @@ import { createLogger } from '../logger.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
 import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitationRoute, agentNetSharingRoute,
   listAgentNetProviderShares, rememberAgentNetSharingAliases, rememberAgentNetSharingGuest, rememberAgentNetSharingHost,
   rememberAgentNetSharingService, requestAgentNetSharing, retireAgentNetSharingGuest, selectedAgentNetSharingRoute,
-  forgetAgentNetProviderShareMember,
+  forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority, captureAgentNetProviderShareMemberCommit,
+  type ProviderShareMemberCommit,
   type AgentNetSharingRoute } from './agentNetSharing.js';
 import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor } from './agentNetSharing.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
@@ -139,16 +141,34 @@ const listingApi = createProviderShareApi({ captureScope, request: async (path, 
     baseUrl: () => { if (!options.isCurrent()) throw new ProviderShareScopeChangedError(); return getClientEndpoint('deviceLinkApiBaseUrl'); },
     timeoutMs: 1500, transientGatewayRetries: 1, cache: 'no-store', logLabel: '/api/device-link/provider-shares', redactErrorDetails: true,
     allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES });
-  return await listAgentNetProviderShares(received, legacy) ?? legacy();
+  return listAgentNetProviderShares(received, legacy);
 } });
+/** Failures before source construction (for example an unreadable authority
+ * vault) cannot borrow a previous runtime's lease. Retired requests remain inert. */
+async function readProviderShareList<T>(received: boolean, read: () => Promise<T>): Promise<T> {
+  const scope = captureScope();
+  try { return await read(); }
+  catch (error) {
+    if (!scope.isCurrent() || error instanceof ProviderShareListUnavailableError
+      || error instanceof ProviderShareScopeChangedError
+      || error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED') throw error;
+    invalidateAgentNetProviderListAuthority(received);
+    publishProviderShareAuthorityObservation({ received, shareIds: new Set(), unavailableAll: true,
+      incomplete: true, isCurrent: scope.isCurrent });
+    throw new ProviderShareListUnavailableError([], scope.isCurrent);
+  }
+}
 type CreateLink = ProviderShareApi['createLink'];
+type SetMember = ProviderShareApi['setMember'];
 type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string };
-export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
+export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'> & {
   createLink(input: CreateLinkInput, assertCurrent?: () => void): ReturnType<CreateLink>;
+  /** Main-only incarnation proof; never included in the management IPC result. */
+  setMember(...input: Parameters<SetMember>): Promise<Awaited<ReturnType<SetMember>> & { authorityCommit: ProviderShareMemberCommit }>;
 } = {
   ...legacyProviderShareApi,
-  listOwned: () => listingApi.listOwned(),
-  listReceived: () => listingApi.listReceived(),
+  listOwned: () => readProviderShareList(false, () => listingApi.listOwned()),
+  listReceived: () => readProviderShareList(true, () => listingApi.listReceived()),
   async createLink(input, assertCurrent) {
     const scope = captureScope();
     const route = selectedAgentNetSharingRoute('provider-share');
@@ -191,7 +211,16 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
   },
   reject: id => aliasApi('requests', id).api.reject(id),
   withdraw: id => aliasApi('requests', id).api.withdraw(id),
-  setMember: (id, action) => aliasApi('members', id).api.setMember(id, action),
+  async setMember(id, action) {
+    const scope = captureScope();
+    const { route, api } = aliasApi('members', id);
+    const commit = captureAgentNetProviderShareMemberCommit(id, route);
+    const result = await api.setMember(id, action);
+    if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
+    const proof = commit(result.status);
+    return { ...result, authorityCommit: { ...proof,
+      isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
+  },
   async leave(id) {
     const { route, api } = aliasApi('members', id); await api.leave(id);
     forgetAgentNetProviderShareMember(id, route);

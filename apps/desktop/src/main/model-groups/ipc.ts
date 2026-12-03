@@ -5,11 +5,13 @@ import { and, asc, eq } from 'drizzle-orm';
 import { ipcMain } from 'electron';
 
 import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult, type ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -99,7 +101,11 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   cancelDeferredRouteChoice: async (sessionId) => pendingSelectionPorts.cancelDeferredRouteChoice?.(sessionId) ?? false,
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
-      await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
+      if (pluginEngineKeyFromProviderId(providerId)) {
+        await bindSessionPluginEngineAccount(sessionId, providerId, accountId).catch(() => undefined);
+      } else {
+        await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
+      }
     }
     if (readProviderGroup(providerId)) {
       await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);

@@ -228,18 +228,20 @@ describe('explicit read of a remote automation result', () => {
     ]);
     const readRemoteScheduleIndex = vi.fn().mockResolvedValue(remoteIndex);
     const markScheduleRunsReadAndSync = vi.fn().mockResolvedValue({ processed: ['current-run'], failed: [] });
+    const invalidateSessionScrollBookmark = vi.fn();
     const toast = { error: vi.fn() };
     const read = callback('markSessionsRead', {
-      clearSessionAttentionMany: vi.fn(), readRemoteScheduleIndex, markScheduleRunsReadAndSync,
+      clearSessionAttentionMany: vi.fn(), invalidateSessionScrollBookmark, readRemoteScheduleIndex, markScheduleRunsReadAndSync,
       remoteProjectsStore: { getSessionScheduleInfo: () => undefined },
       getPublishedAutomationScheduleSessionIndex: () => new Map([['task', { unreadRunIds: ['local-run'] }]]),
       toast, t: (key: string) => key,
     }, readSource);
-    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, toast };
+    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, invalidateSessionScrollBookmark, toast };
   }
   it('reads the owner snapshot when the completion arrives before the mirrored run', async () => {
     const h = remoteRead();
     expect(await h.read()).toBe(true);
+    expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
     expect(h.readRemoteScheduleIndex).toHaveBeenCalledWith('studio');
     expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith(['current-run'], 'studio');
   });
@@ -247,6 +249,7 @@ describe('explicit read of a remote automation result', () => {
     const h = remoteRead();
     h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: ['current-run'], firstError: 'offline' });
     expect(await h.read()).toBe(false);
+    expect(h.invalidateSessionScrollBookmark).not.toHaveBeenCalled();
     expect(h.toast.error).toHaveBeenCalled();
   });
   // PR #11796: writes can all succeed while the controller mirror stays stale.

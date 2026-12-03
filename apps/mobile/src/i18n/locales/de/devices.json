@@ -53,7 +53,75 @@
       "memory": "Arbeitsspeicher",
       "lastSeen": "Zuletzt online",
       "deviceId": "Geräte-ID"
-    }
+    },
+    "quickActionsSection": "Schnellaktionen",
+    "infoSection": "Geräteinfo",
+    "manageSection": "Verwalten",
+    "liveStatus": {
+      "sectionTitle": "Live-Status",
+      "refreshA11y": "Live-Status aktualisieren",
+      "loading": "Live-Status wird geladen…",
+      "updateRequired": "Aktualisiere Cindy auf diesem Computer, um den Live-Status anzuzeigen.",
+      "unavailable": "Live-Status kann derzeit nicht abgerufen werden.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Arbeitsspeicher",
+      "diskLabel": "Speicher",
+      "cpuValue": "{{percent}} % · {{cores}} Kerne",
+      "cpuCoresOnly": "{{cores}} Kerne",
+      "memoryValue": "{{available}} frei / {{total}}",
+      "diskValue": "{{free}} frei / {{total}}",
+      "activeNow": "Aktiv",
+      "idleMinutes": "{{count}} Min. inaktiv",
+      "idleHours": "{{count}} Std. inaktiv",
+      "onBattery": "Akkubetrieb",
+      "onBatteryShort": "Akku",
+      "pluggedIn": "Netzbetrieb",
+      "noRunningTasks": "Bereit",
+      "runningTasksCount": "{{count}} aktiv",
+      "compactCpu": "CPU {{percent}} %",
+      "compactMemoryFree": "RAM {{size}} frei",
+      "compactDiskFree": "Disk {{size}} frei",
+      "availableShort": "frei",
+      "freeShort": "frei",
+      "totalAndUsed": "{{total}} gesamt · {{percent}} % belegt",
+      "totalOnly": "{{total}} gesamt",
+      "coresMeta": "{{cores}} Kerne",
+      "loadMeta": "Last {{load}}",
+      "refreshShort": "Aktualisieren"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Cindy-Update",
+      "checking": "Suche nach Updates…",
+      "availableTitle": "Version {{version}} verfügbar",
+      "currentVersion": "Aktuelle Version {{version}}",
+      "action": "Aktualisieren",
+      "actionA11y": "Cindy auf {{version}} aktualisieren",
+      "downloading": "{{version}} wird geladen…",
+      "relaunching": "Neustart für {{version}}…",
+      "updatingShort": "Wird aktualisiert",
+      "updatingFooter": "Cindy verbindet sich nach dem Neustart automatisch wieder. Du kannst diese Ansicht verlassen.",
+      "upToDate": "Aktuell",
+      "recheckA11y": "Erneut nach Updates suchen",
+      "checkFailed": "Update-Prüfung fehlgeschlagen.",
+      "listBadgeA11y": "Cindy auf {{name}} auf {{version}} aktualisieren",
+      "confirm": {
+        "title": "Cindy auf „{{name}}“ aktualisieren?",
+        "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Die Fernverbindung wird kurz unterbrochen.",
+        "busyWarning": "Laufende Aufgaben oder Hintergrundprozesse auf diesem Gerät werden durch den Neustart unterbrochen.",
+        "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielcomputer ggf. ein Systempasswort erforderlich.",
+        "windowsPermissionHint": "Bei Installationen in einem geschützten Ordner ist auf dem Zielcomputer ggf. eine Systemberechtigung erforderlich.",
+        "action": "Jetzt aktualisieren"
+      },
+      "feedback": {
+        "started": "„{{name}}“ wird auf {{version}} aktualisiert",
+        "relaunching": "„{{name}}“ startet für {{version}} neu",
+        "versionChanged": "Die verfügbare Version auf „{{name}}“ hat sich geändert. Bitte erneut prüfen.",
+        "noUpdate": "Auf „{{name}}“ ist kein installierbares Update verfügbar.",
+        "busy": "Auf „{{name}}“ läuft bereits ein Update. Versuche es gleich erneut.",
+        "failed": "Cindy auf „{{name}}“ konnte nicht aktualisiert werden."
+      }
+    },
+    "systemSection": "System & Version"
   },
   "common": {
     "cancel": "Abbrechen",
@@ -443,7 +511,8 @@
       "view": {
         "card": "Karten",
         "text": "Text",
-        "list": "Liste"
+        "list": "Liste",
+        "avatars": "Avatare"
       },
       "taskInfoHeading": "Aufgabeninfo",
       "taskInfo": {
@@ -521,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "Zum Posteingang",
         "leaveInbox": "Zur Aufgabenliste"
+      },
+      "sortByHeading": "Sortieren nach",
+      "groupHint": {
+        "device": "Äußerste Ebene",
+        "dialogue": "Sitzungen ohne Projekt",
+        "automation": "Automatisierungsläufe"
+      },
+      "sortByHint": {
+        "priority": "Wartet auf dich zuerst",
+        "recency": "Zuletzt aktiv zuerst",
+        "created": "Neueste zuerst"
+      },
+      "projectOrderHint": {
+        "custom": "Projektzeilen gedrückt halten & ziehen"
+      },
+      "filterSelectedHarnesses": "{{count}} ausgewählt",
+      "filterVendorPluginHeading": "Aus Plugins",
+      "hideHeading": "Ausblenden",
+      "hideOptions": {
+        "automations": "Automatisierte Aufgaben",
+        "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
+        "teammates": "Aufgaben von Freunden"
+      },
+      "taskInfoSection": {
+        "identity": "Sitzungskennzeichen",
+        "meta": "Details rechts · in Auswahlreihenfolge"
       }
     },
     "search": {
@@ -571,6 +666,8 @@
       "saveA11y": "Gerätenamen speichern"
     },
     "renameSession": {
+      "aiAction": "Mit KI umbenennen",
+      "aiGenerate": "Mit KI erstellen",
       "title": "Sitzung umbenennen",
       "placeholder": "Sitzungstitel",
       "savingA11y": "Sitzungstitel wird gespeichert",

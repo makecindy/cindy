@@ -12,6 +12,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
+import { pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
@@ -583,6 +584,89 @@ describe('plugin engine menubar and widget projection', () => {
     expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
   });
 
+  // #14509:agy 类插件同时报 5h 与 weekly 窗口时,主数字必须读周窗口(设计规则:
+  // Every subscription tube shows its weekly window),不能回落到更紧的 5h。
+  // 端到端:真实 pluginEngineSource 采集 → buildMenubarView 投影。
+  it('#14509: plugin headline reads the weekly window instead of the tighter 5h window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ id: source.id, value: '80', valueUnit: '%', fill: 0.8 });
+    // 详情页按既有设计报告「实际最紧窗口」(snapshot.ts tightest 注释),主数字/小组件读周窗口。
+    expect(view.details[source.id]).toMatchObject({ bigValue: '40', bigUnit: '%' });
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+  });
+
+  it('#14509: plugin windows without period info still fall back to the tightest window', () => {
+    const source = pluginEngineSource(
+      { key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', name: 'DeepSeek Harness' },
+      { updatedAt: NOW, windows: [
+        { label: 'Pro quota', remainingPercent: 75, resetsAt: NOW + 2 * DAY },
+        { label: 'Fast lane', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '40', valueUnit: '%', fill: 0.4 });
+  });
+
+  // review:30 天窗口不得被当成周窗口;只有日+月窗口时主数字仍取最紧(日 5%),低额度提醒不被抑制。
+  it('#14509: monthly window does not outrank the tighter daily window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * DAY, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + DAY, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '5', valueUnit: '%', fill: 0.05 });
+    expect(isLowOnEverything(input([source]))).toBe(true);
+  });
+
+  // review:单池（未触发多池分组）的已分类插件保留原始标签且 5h 窗口不显示成 0 小时；跨多池 3+ 窗口进入模型池分组，同样不显示成 0 小时。
+  it('#14509: detail legend keeps original plugin labels for classified windows', () => {
+    const singlePool = pluginEngineSource(
+      { key: 'agy:single', providerId: 'acp-plugin:agy:single', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const singleView = buildMenubarView(input([singlePool]));
+    expect(singleView.details[singlePool.id].groups).toBeUndefined();
+    expect(singleView.details[singlePool.id].legend.map((item) => item.label)).toEqual([
+      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%',
+    ]);
+
+    const multiPool = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const multiView = buildMenubarView(input([multiPool]));
+    expect(multiView.details[multiPool.id].groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '40%'],
+      ['Claude & GPT', '60%'],
+    ]);
+    expect(multiView.details[multiPool.id].legend.map((item) => item.label)).toEqual([
+      'Weekly 80%', '5-hour 40%',
+    ]);
+  });
+
   it('renders a balance-only plugin engine as a filled tube and keeps it in widgets and low-quota checks', () => {
     const positive: MenubarSubscriptionInput = {
       kind: 'subscription',
@@ -647,5 +731,86 @@ describe('plugin engine menubar and widget projection', () => {
     expect(JSON.stringify(privateView)).not.toContain('pricky@gmail.com');
     expect(JSON.stringify(privateView)).not.toContain('work@corp.example');
     expect(privateView.sources[0]?.name).toBe('w•••k@corp.example');
+  });
+
+  // Unit: multi-pool plugin engines (e.g. Antigravity Gemini + Claude & GPT × weekly/5h) previously
+  // stacked 4 identical gray rings that collided with the center caption and truncated all legend items;
+  // pluginEngineSource also classifies weekly/5h labels into week/session while keeping displayLabel.
+  // Minimal failing input: 4 `<pool> · <period>` windows constructed via pluginEngineSource across 2 pools.
+  it('groups multi-pool plugin windows into two-ring tabs and preserves widget color compatibility', () => {
+    const antigravity: MenubarSubscriptionInput = {
+      ...pluginEngineSource(
+        { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },
+        {
+          updatedAt: NOW - 3 * 60_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * HOUR },
+            { label: 'Gemini Models · weekly', remainingPercent: 94, resetsAt: NOW + 6 * DAY },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * DAY },
+            { label: 'Claude and GPT models · 5h', remainingPercent: 100 },
+          ],
+        },
+        NOW,
+        'grok-bot',
+      ),
+      id: 'remote:grok-bot:antigravity',
+      device: { id: 'grok-bot', name: 'grok-bot' },
+    };
+    // Verify the test exercises the real classified week/session windows emitted by pluginEngineSource.
+    expect(antigravity.windows.map((window) => window.kind)).toEqual(['session', 'week', 'week', 'session']);
+    const view = buildMenubarView(input([antigravity]));
+    const detail = view.details[antigravity.id];
+    expect(detail.defaultGroupId).toBe('claude and gpt models');
+    expect(detail.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '94%'],
+      ['Claude & GPT', '92%'],
+    ]);
+    // Top-level mirrors the tightest pool so older consumers also get a clean 2-ring view.
+    expect(detail.rings).toEqual([
+      { fraction: 0.92, color: 'fill' },
+      { fraction: 1, color: 'fill2' },
+    ]);
+    expect(detail.bigValue).toBe('92');
+    expect(detail.bigCaption).toBe('Weekly left');
+    expect(detail.legend.map((item) => item.label)).toEqual(['Weekly 92%', '5-hour 100%']);
+    // Unstarted 100% 5h window still gets a paired reset fact instead of disappearing.
+    expect(detail.facts).toHaveLength(2);
+    expect(detail.facts[1]).toMatchObject({ value: 'Full', sub: 'Starts on use' });
+    expect(detail.footnote).toContain('grok-bot');
+    // Older mobile widgets map fill2 down to ink3 and retain the active pool name in plan.
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0].detail).toMatchObject({
+      title: 'Antigravity · grok-bot',
+      plan: 'Claude & GPT',
+      rings: [
+        { fraction: 0.92, color: 'fill' },
+        { fraction: 1, color: 'ink3' },
+      ],
+    });
+
+    // Standard multi-ring accounts (e.g. Claude 5h + weekly + scoped model) stay ungrouped with original shades.
+    const claudeThreeRing: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'claude-max',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: familyLogo('claude'),
+      brand: 'Claude',
+      account: 'kiro@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 78, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        { kind: 'scoped', label: 'Sonnet', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const claudeDetail = buildMenubarView(input([claudeThreeRing])).details[claudeThreeRing.id];
+    expect(claudeDetail.groups).toBeUndefined();
+    expect(claudeDetail.footnote).toBeUndefined();
+    expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
 });

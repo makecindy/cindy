@@ -53,7 +53,75 @@
       "memory": "内存",
       "lastSeen": "近上线",
       "deviceId": "器 ID"
-    }
+    },
+    "quickActionsSection": "捷径",
+    "infoSection": "器物详录",
+    "manageSection": "治理",
+    "liveStatus": {
+      "sectionTitle": "即时机况",
+      "refreshA11y": "重察即时机况",
+      "loading": "方察机况…",
+      "updateRequired": "须更此机 Cindy，方得观即时机况。",
+      "unavailable": "暂未能察即时机况。",
+      "cpuLabel": "算核",
+      "memoryLabel": "内存",
+      "diskLabel": "仓容",
+      "cpuValue": "{{percent}}% · {{cores}} 核",
+      "cpuCoresOnly": "{{cores}} 核",
+      "memoryValue": "尚余 {{available}} / {{total}}",
+      "diskValue": "尚余 {{free}} / {{total}}",
+      "activeNow": "方用",
+      "idleMinutes": "闲 {{count}} 分",
+      "idleHours": "闲 {{count}} 时",
+      "onBattery": "蓄电",
+      "onBatteryShort": "蓄电",
+      "pluggedIn": "通电",
+      "noRunningTasks": "清闲待命",
+      "runningTasksCount": "行务 {{count}} 项",
+      "compactCpu": "算核 {{percent}}%",
+      "compactMemoryFree": "内存余 {{size}}",
+      "compactDiskFree": "仓余 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "尚余",
+      "totalAndUsed": "凡 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "凡 {{total}}",
+      "coresMeta": "{{cores}} 核",
+      "loadMeta": "负载 {{load}}",
+      "refreshShort": "重察"
+    },
+    "peerUpdate": {
+      "sectionTitle": "版次更新",
+      "checking": "方查新版…",
+      "availableTitle": "得新版 {{version}}",
+      "currentVersion": "现行 {{version}}",
+      "action": "更新",
+      "actionA11y": "更 Cindy 至 {{version}}",
+      "downloading": "方取 {{version}}…",
+      "relaunching": "方重启以易 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更毕重启自复连，可先退此页。",
+      "upToDate": "已是最新",
+      "recheckA11y": "复查 Cindy 新版",
+      "checkFailed": "暂未能查新版。",
+      "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "confirm": {
+        "title": "更「{{name}}」上之 Cindy 乎？",
+        "description": "将自 {{from}} 更至 {{to}}。更毕此机将重启 Cindy，远连暂断。",
+        "busyWarning": "此机尚有行务或暗工，重启必致中断。",
+        "linuxPermissionHint": "Linux 受管所装者，或须于彼机键入密令。",
+        "windowsPermissionHint": "若装于护目录中，或须于彼机准许权柄。",
+        "action": "即刻更新"
+      },
+      "feedback": {
+        "started": "已始更「{{name}}」至 {{version}}",
+        "relaunching": "「{{name}}」方重启以易 {{version}}",
+        "versionChanged": "「{{name}}」新版已变，请复核。",
+        "noUpdate": "「{{name}}」现无可易之新版。",
+        "busy": "「{{name}}」方行别次更新，请少候再试。",
+        "failed": "未能更「{{name}}」上之 Cindy。"
+      }
+    },
+    "systemSection": "系统与版次"
   },
   "common": {
     "cancel": "罢",
@@ -443,7 +511,8 @@
       "view": {
         "card": "卡",
         "text": "文",
-        "list": "列"
+        "list": "列",
+        "avatars": "头像"
       },
       "taskInfoHeading": "差事信息",
       "taskInfo": {
@@ -521,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "转至收件箱",
         "leaveInbox": "转至任务列"
+      },
+      "sortByHeading": "次第",
+      "groupHint": {
+        "device": "最外之层",
+        "dialogue": "无案之差事",
+        "automation": "自运所行之差事"
+      },
+      "sortByHint": {
+        "priority": "待君者先",
+        "recency": "新动者先",
+        "created": "新立者先"
+      },
+      "projectOrderHint": {
+        "custom": "长按拖案列"
+      },
+      "filterSelectedHarnesses": "已择 {{count}} 项",
+      "filterVendorPluginHeading": "出自法器",
+      "hideHeading": "隐",
+      "hideOptions": {
+        "automations": "自动之务",
+        "taskCreated": "他差事所立之务",
+        "teammates": "同伴之务"
+      },
+      "taskInfoSection": {
+        "identity": "差事之识",
+        "meta": "右侧之讯 · 依勾选之序"
       }
     },
     "search": {
@@ -571,6 +666,8 @@
       "saveA11y": "存器名"
     },
     "renameSession": {
+      "aiAction": "使 AI 更名",
+      "aiGenerate": "使 AI 拟题",
       "title": "为差事易名",
       "placeholder": "差事标题",
       "savingA11y": "方存差事标题",
