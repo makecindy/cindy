@@ -683,6 +683,7 @@ import { disposeWindowsProcessScanWorkers } from './process-monitor/windowsProce
 import {
   initAppBadgeService,
   clearAllSessionAttention,
+  clearLinuxAttentionFlash,
   refreshWindowsAppBadge,
 } from './appBadgeService';
 import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification } from './notificationService';
@@ -4571,7 +4572,10 @@ function scheduleAppFocusSync(): void {
 
 app.on('browser-window-focus', (_event, win) => {
   retryPiRuntimeAfterNetworkRecovery?.();
-  if (win === mainWindowRef) updatePresentationRecovery?.onWindowFocused();
+  if (win === mainWindowRef) {
+    updatePresentationRecovery?.onWindowFocused();
+    clearLinuxAttentionFlash();
+  }
   if (appFocusSyncTimer) {
     clearTimeout(appFocusSyncTimer);
     appFocusSyncTimer = null;
