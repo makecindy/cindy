@@ -453,6 +453,11 @@ interface ActiveStream {
   hash: crypto.Hash;
   /** 首次进入提交阶段后缓存的 sha256，供可重试 writeCommit 复用，避免重复调用 Hash.digest()。 */
   digestHex?: string;
+  /**
+   * 算出 digestHex 时暂存文件（tmpAbs）的身份。重试耗尽后流被保留，下一次同 streamId 的
+   * writeCommit 复用摘要前必须复验它仍是收字节的那个文件；未记下（首次 lstat 失败）时 fail-closed。
+   */
+  stagedIdentity?: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
   written: number;
   nextSeq: number;
   ifNotExists: boolean;
@@ -1584,8 +1589,24 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return checkpoint;
       }
+      const reusingDigest = stream.digestHex !== undefined;
       const sha256 = stream.digestHex ?? stream.hash.digest('hex');
       stream.digestHex = sha256;
+      const stagedSt = await this.lstatTargetBigInt(stream.tmpAbs);
+      if (reusingDigest) {
+        // 上次提交重试耗尽后保留的暂存文件：两次调用之间若被替换或改写，缓存摘要已不对应磁盘字节。
+        const expected = stream.stagedIdentity;
+        const current = expected !== undefined && stagedSt !== null && stagedSt.isFile()
+          && stagedSt.size === expected.size && stagedSt.mtimeNs === expected.mtimeNs
+          // ino=0(部分网络盘拿不到稳定身份)时只比大小与修改时间，不误拒存量卷。
+          && (expected.ino === 0n || (stagedSt.dev === expected.dev && stagedSt.ino === expected.ino));
+        if (!current) {
+          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+          return fail('INTERNAL', '暂存文件在两次提交之间已变更，分块提交已中止');
+        }
+      } else if (stagedSt !== null && stagedSt.isFile()) {
+        stream.stagedIdentity = { dev: stagedSt.dev, ino: stagedSt.ino, size: stagedSt.size, mtimeNs: stagedSt.mtimeNs };
+      }
       if (stream.sha256Declared !== null && sha256 !== stream.sha256Declared) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', 'sha256 校验失败(声明值与实际字节不一致)');

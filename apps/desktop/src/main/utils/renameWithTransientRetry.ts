@@ -24,7 +24,7 @@ export class TransientRetryAbortedError extends Error {
 }
 
 /**
- * 退避窗口内源文件被替换（dev/ino、类型或大小变化）时抛出。与会话/目录失效的
+ * 退避窗口内源文件被替换或原地改写（dev/ino、类型、大小或修改时间变化）时抛出。与会话/目录失效的
  * {@link TransientRetryAbortedError} 同属不可重试，调用方应中止并丢弃缓存摘要。
  */
 export class TransientRetrySourceChangedError extends TransientRetryAbortedError {
@@ -42,7 +42,7 @@ export interface Win32TransientRetryOptions {
    */
   assertCurrent: () => void | boolean | Promise<void | boolean>;
   /**
-   * 被搬运/链接的源路径。给出时在首次尝试前记下它的身份（dev/ino/类型/文件大小），
+   * 被搬运/链接的源路径。给出时在首次尝试前记下它的身份（dev/ino/类型/文件大小/修改时间），
    * 每次重试前与重试耗尽放弃前复验；被替换即抛 {@link TransientRetrySourceChangedError}。
    * `renameWithTransientRetry` 总是以 oldPath 填入。
    */
@@ -54,6 +54,8 @@ interface SourceIdentity {
   dev: bigint;
   ino: bigint;
   size: bigint;
+  /** 修改时间（纳秒）：识别同 inode、同长度的原地改写。不用 ctime——Windows 杀毒改属性会刷新它。 */
+  mtimeNs: bigint;
   kind: 'file' | 'dir' | 'symlink' | 'other';
 }
 
@@ -67,14 +69,14 @@ function toSourceKind(st: fs.BigIntStats): SourceIdentity['kind'] {
 async function readSourceIdentity(sourcePath: string): Promise<SourceIdentity | null> {
   try {
     const st = await fs.promises.lstat(sourcePath, { bigint: true });
-    return { dev: st.dev, ino: st.ino, size: st.size, kind: toSourceKind(st) };
+    return { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, kind: toSourceKind(st) };
   } catch {
     return null;
   }
 }
 
 /**
- * ino=0（部分 Windows 网络盘拿不到稳定身份）时只比对类型与文件大小，不误拒存量卷；
+ * ino=0（部分 Windows 网络盘拿不到稳定身份）时只比对类型、文件大小与修改时间，不误拒存量卷；
  * 首次未能读到身份时 fail-closed，不在无身份的情况下重试。
  */
 async function isSourceIdentityCurrent(sourcePath: string, expected: SourceIdentity | null): Promise<boolean> {
@@ -82,6 +84,7 @@ async function isSourceIdentityCurrent(sourcePath: string, expected: SourceIdent
   const current = await readSourceIdentity(sourcePath);
   if (current === null || current.kind !== expected.kind) return false;
   if (expected.kind === 'file' && current.size !== expected.size) return false;
+  if (current.mtimeNs !== expected.mtimeNs) return false;
   if (expected.ino === 0n) return true;
   return current.dev === expected.dev && current.ino === expected.ino;
 }

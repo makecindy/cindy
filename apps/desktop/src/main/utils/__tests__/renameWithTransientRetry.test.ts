@@ -20,20 +20,31 @@ import {
  * - Bug / 规则依据：makecindy/cindy#14943（Windows Defender / 索引器占句柄导致作品库 rename 偶发 EPERM/EBUSY/EACCES）。
  * - 现有覆盖缺口：replaceFile.test.ts 仅测单次回退，不含 Win32 退避序列、assertCurrent 闸与 retryable 标记。
  * - 最小失败输入：win32 下 rename 前 N 次抛 EPERM；移除重试后 N=2 用例立即变红。
- * - 源身份复验：退避期间源文件被原子替换（dev/ino 变）、改写（大小变）或删除时，重试与耗尽放弃前都抛
+ * - 源身份复验：退避期间源文件被原子替换（dev/ino 变）、改写（大小变）、原地同长度改写（mtime 变）或删除时，重试与耗尽放弃前都抛
  *   TransientRetrySourceChangedError 且不再执行 rename；移除复验后对应用例变红。
- * - tier：unit（fake timers + spy，零真实等待；源文件为 os.tmpdir 下的小文件，仅 lstat/写入）。
+ * - tier：unit（fake timers + spy，零真实等待，定时器推进由「已排定时器 / 已结算」信号驱动；源文件为 os.tmpdir 下的小文件，仅 lstat/写入）。
  */
 
 function errnoError(code: string, message = code): NodeJS.ErrnoException {
   return Object.assign(new Error(message), { code });
 }
 
+/**
+ * 信号驱动推进退避定时器（与 libraryVault.test.ts 的 driveFakeRetryTimers 同一写法）：
+ * 有已排定时器就推进；没有就挂起，直到被测函数排下一个定时器或已结算才醒来。
+ * 源身份复验做的真实 lstat 再慢也只是推迟唤醒，不靠固定轮数赌 IO 跑完（engineering-conventions.md §3.4）。
+ */
 async function runWithRecordedBackoff<T>(
   work: () => Promise<T>,
-  steps = WIN32_TRANSIENT_RETRY_DELAYS_MS.length,
 ): Promise<{ outcome: { ok: true; value: T } | { ok: false; error: unknown }; delays: number[] }> {
   const delays: number[] = [];
+  let settled = false;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    const fn = wake;
+    wake = null;
+    fn?.();
+  };
   const origSetTimeout = globalThis.setTimeout;
   const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
     cb: (...args: unknown[]) => void,
@@ -41,19 +52,32 @@ async function runWithRecordedBackoff<T>(
     ...args: unknown[]
   ) => {
     delays.push(Number(ms ?? 0));
-    return origSetTimeout(cb, ms, ...args);
+    const handle = origSetTimeout(cb, ms, ...args);
+    notify();
+    return handle;
   }) as typeof globalThis.setTimeout);
 
   let outcome: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
   const pending = work().then(
     (value) => { outcome = { ok: true, value }; },
     (error) => { outcome = { ok: false, error }; },
-  );
+  ).finally(() => {
+    settled = true;
+    notify();
+  });
   try {
-    // 源身份复验会做真实 lstat：每轮先让出给 IO（setImmediate 未被 fake），再推进下一个退避定时器。
-    for (let i = 0; i <= steps * 50 && outcome === undefined; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+    while (!settled) {
+      if (vi.getTimerCount() > 0) {
+        await vi.advanceTimersToNextTimerAsync();
+      } else {
+        await new Promise<void>((resolve) => {
+          if (settled || vi.getTimerCount() > 0) {
+            resolve();
+            return;
+          }
+          wake = resolve;
+        });
+      }
     }
     await pending;
     return { outcome: outcome!, delays };
@@ -250,6 +274,52 @@ describe('renameWithTransientRetry (#14943)', () => {
       expect(fs.existsSync(src('target.json'))).toBe(false);
     },
   );
+
+  it('退避期间源文件被原地改写（同 inode、同长度，GOOD→EVIL）时，重试前抛 TransientRetrySourceChangedError，旧目标不动', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const source = src('tmp.part');
+    const target = src('target.json');
+    await fs.promises.writeFile(source, 'GOOD!!');
+    // 把修改时间拨到过去，保证原地改写后的 mtime 必然不同（不依赖文件系统时间精度）
+    const past = new Date('2020-01-01T00:00:00Z');
+    await fs.promises.utimes(source, past, past);
+    await fs.promises.writeFile(target, 'old!!');
+    const inoBefore = (await fs.promises.lstat(source, { bigint: true })).ino;
+    let calls = 0;
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (from === source && to === target) {
+        calls += 1;
+        // 原地覆盖内容：inode、长度都不变
+        const fh = await fs.promises.open(source, 'r+');
+        try {
+          await fh.write('EVIL!!', 0);
+        } finally {
+          await fh.close();
+        }
+        throw errnoError('EBUSY');
+      }
+      return realRename(from, to);
+    });
+    const assertCurrent = vi.fn(() => true);
+
+    const { outcome, delays } = await runWithRecordedBackoff(() =>
+      renameWithTransientRetry(source, target, { assertCurrent }),
+    );
+
+    const after = await fs.promises.lstat(source, { bigint: true });
+    expect(after.ino).toBe(inoBefore);
+    expect(after.size).toBe(6n);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.error).toBeInstanceOf(TransientRetrySourceChangedError);
+      expect(isRetryableFsError(outcome.error)).toBe(false);
+    }
+    expect(calls).toBe(1);
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([50]);
+    expect(await fs.promises.readFile(target, 'utf8')).toBe('old!!');
+  });
 
   it('重试耗尽放弃前也复验源身份：最后一次尝试期间被替换时不返回 retryable 原错误', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');

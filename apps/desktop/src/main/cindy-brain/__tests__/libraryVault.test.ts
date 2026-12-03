@@ -1858,6 +1858,48 @@ describe('LibraryVault', () => {
       expect((await fs.promises.readdir(path.dirname(target))).filter(n => n.startsWith('.cindy-library-publish-'))).toEqual([]);
     });
 
+    it('win32 writeCommit 重试耗尽保留流后、两次提交之间 .stream 被同长度文件原子替换时，第二次提交中止且不复用旧摘要、旧目标保留', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'stream/keep.bin', content: 'old!!' })).toMatchObject({ ok: true });
+
+      const begin = await vault.writeBegin({ path: 'stream/keep.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const target = path.join(libraryRoot, 'stream', 'keep.bin');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let blockTarget = true;
+      let stagedPath = '';
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(src).endsWith('.stream')) stagedPath = String(src);
+        if (blockTarget && String(dst) === target) throw errno('EBUSY', 'publishing locked');
+        await realRename(src, dst);
+      });
+      const exhausted = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
+      expect(stagedPath).not.toBe('');
+      expect(await fs.promises.readFile(stagedPath, 'utf8')).toBe('hello');
+
+      // 两次调用之间：保留的 .stream 被同长度的新文件原子替换(dev/ino、mtime 变化)。
+      const swap = `${stagedPath}.swap`;
+      await fs.promises.writeFile(swap, 'evil!');
+      await realRename(swap, stagedPath);
+      blockTarget = false;
+
+      const retried = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(retried).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(retried.ok === false && retried.retryable).toBeUndefined();
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('old!!');
+      expect(await vault.writeCommit({ streamId: begin.streamId })).toMatchObject({
+        ok: false,
+        errorCode: 'STREAM_INVALID',
+      });
+      renameSpy.mockRestore();
+    });
+
     it('win32 write 原子就位(临时文件→目标)退避期间临时文件被原子替换时中止，不就位替换内容、旧目标保留', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
