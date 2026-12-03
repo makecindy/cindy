@@ -3642,14 +3642,25 @@ function rememberRetiredLocalArchive(sessionId: string): void {
   }
 }
 
-function retireLocalArchiveIfIdle(sessionId: string): boolean {
-  const state = sessions.get(sessionId);
-  if (!state || !localArchivedStates.has(state) || isRemoteSessionSticky(sessionId)
-    || _activeViewSessions.has(sessionId) || _visibleSurfaceSessions.has(sessionId)
+/** Whole-slice reclamation must not discard mounted or unconfirmed work. */
+function isWholeSliceReclamationProtected(sessionId: string, state: SessionChatState): boolean {
+  return _activeViewSessions.has(sessionId) || _visibleSurfaceSessions.has(sessionId)
     || hasPendingAgentSendDispatch(sessionId)
     || _isSessionBusy(sessionId, state) || state.pendingQueue.length > 0
     || state.streamingClientId !== null
-    || state.messages.some(message => message.isPendingPersist === true || message.isStreaming)) return false;
+    || state.messages.some(message => message.isPendingPersist === true || message.isStreaming);
+}
+
+/** Visible archive surfaces consume raw rows without a scroll-window floor. */
+function hasProtectedLocalArchiveRows(sessionId: string, state: SessionChatState): boolean {
+  return localArchivedStates.has(state) && !isRemoteSessionSticky(sessionId)
+    && _visibleSurfaceSessions.has(sessionId);
+}
+
+function retireLocalArchiveIfIdle(sessionId: string): boolean {
+  const state = sessions.get(sessionId);
+  if (!state || !localArchivedStates.has(state) || isRemoteSessionSticky(sessionId)
+    || isWholeSliceReclamationProtected(sessionId, state)) return false;
   rememberRetiredLocalArchive(sessionId);
   _purgeSession(sessionId, { preserveSubscriptions: true });
   // A running/protected slice can retire from setState. Publish its final
@@ -4012,19 +4023,12 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
     const candidate = _accessOrder.find((id) => {
       if (id === protectSessionId) return false;
       const s = sessions.get(id);
-      // 与 _trimMessagesIfNeeded / _softEvictIdleSessions 对齐:绝不回收仍被 mounted view
-      // 看着的 session(多窗/分屏副屏钉的 idle 会话),否则 _purgeSession 删 listeners
-      // 会把活 view 打成 stale/blank。
-      // 后台 subagent 空窗(hasBackgroundAgentWork)同样算 in-flight,
-      // 驱逐会丢 taskUpdates 让 sidebar spinner 熄灭。远程会话豁免(同折算口径)。
-      return (
-        s &&
-        !_isSessionBusy(id, s) &&
-        !_activeViewSessions.has(id)
-      );
+      // Count pressure must not bypass archive/view/send retention. This is a
+      // whole-slice guard; ordinary partial history trimming keeps its policy.
+      return s && !isWholeSliceReclamationProtected(id, s);
     });
     if (!candidate) break; // all sessions are active — can't evict safely
-    _purgeSession(candidate);
+    if (!retireLocalArchiveIfIdle(candidate)) _purgeSession(candidate);
   }
 }
 
@@ -4634,9 +4638,15 @@ async function hydrateCompactedMessage(
 
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
+  if (!state || state.messages.length <= TRIM_THRESHOLD || hasProtectedLocalArchiveRows(sessionId, state)) return;
   // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
   const floors: number[] = [];
+  if (localArchivedStates.has(state) && !isRemoteSessionSticky(sessionId)) {
+    // Losing the last unconfirmed row could falsely make this archive idle.
+    // Keep that row while still allowing older persisted history to trim.
+    const unconfirmedFloor = state.messages.findIndex(message => message.isPendingPersist === true || message.isStreaming);
+    if (unconfirmedFloor >= 0) floors.push(unconfirmedFloor);
+  }
   // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理
   // 内部行 —— 贴底不代表原始前缀已离屏（一轮提问+300 条折叠工具行+回答可以同屏），
   // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
@@ -5164,6 +5174,7 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
 function _isSoftEvictionCandidate(sessionId: string, state: SessionChatState): boolean {
   return (
     _lastViewedAt.has(sessionId) &&
+    !hasProtectedLocalArchiveRows(sessionId, state) &&
     !_activeViewSessions.has(sessionId) &&
     !_isSessionBusy(sessionId, state) &&
     state.pendingQueue.length === 0 &&
@@ -5245,6 +5256,7 @@ function _softEvictIdleSessions(): void {
   for (const [sessionId, state] of sessions) {
     // Legacy raw-only readers require their contiguous window. A history view
     // refreshes on return; never-opened sessions will read history on first open.
+    if (hasProtectedLocalArchiveRows(sessionId, state)) continue;
     const view = getRemoteHistoryView(sessionId);
     const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
     const canRetireUnopenedRemote =
