@@ -970,6 +970,7 @@
     "hint": "클릭하여 창이나 요소 선택, 드래그하여 영역 선택 · 스크롤로 범위 변경 · Space 창 전체 선택 · C 색상 복사 · Esc 종료",
     "hintWithLast": "클릭하여 창이나 요소 선택, 드래그하여 영역 선택 · 스크롤로 범위 변경 · Space 창 전체 선택 · R 이전 영역 · C 색상 복사 · Esc 종료",
     "copy": "복사",
+    "composerEntry": "스크린샷 찍기…",
     "cancel": "스크린샷 종료",
     "captureFailed": "화면을 캡처하지 못했습니다",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "{{appName}}에 묻기",
+      "attach": "입력창에 추가",
       "translate": "번역",
       "explain": "설명",
       "extract": "텍스트 추출"

@@ -64,8 +64,8 @@ describe('screenshot draft restoration', () => {
   it('retains the original draft across consecutive quick actions', async () => {
     vi.useFakeTimers();
     drafts.current = original;
-    applyScreenshotComposeRequest(request('a'), vi.fn());
-    applyScreenshotComposeRequest(request('b'), vi.fn());
+    applyScreenshotComposeRequest(request('a'), vi.fn(), '/');
+    applyScreenshotComposeRequest(request('b'), vi.fn(), '/');
     await vi.advanceTimersByTimeAsync(500);
     drafts.current = undefined;
     await vi.advanceTimersByTimeAsync(500);
@@ -74,7 +74,7 @@ describe('screenshot draft restoration', () => {
   it('merges the original with text entered after a successful send', async () => {
     vi.useFakeTimers();
     drafts.current = original;
-    applyScreenshotComposeRequest(request('c'), vi.fn());
+    applyScreenshotComposeRequest(request('c'), vi.fn(), '/');
     drafts.current = {
       text: {
         type: 'doc',
@@ -89,8 +89,8 @@ describe('screenshot draft restoration', () => {
   it('preserves ask attachments alongside an outstanding automatic action', async () => {
     vi.useFakeTimers();
     drafts.current = original;
-    applyScreenshotComposeRequest(request('d'), vi.fn());
-    applyScreenshotComposeRequest(request('e', 'ask'), vi.fn());
+    applyScreenshotComposeRequest(request('d'), vi.fn(), '/');
+    applyScreenshotComposeRequest(request('e', 'ask'), vi.fn(), '/');
     await vi.advanceTimersByTimeAsync(30_000);
     expect(JSON.stringify(drafts.current)).toContain('my original draft');
     expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:d', 'image:e']);
@@ -100,7 +100,7 @@ describe('screenshot draft restoration', () => {
   // the captured namespace. Real draft storage also protects explicitly discarded input.
   it.each(['generation', 'account', 'discard'] as const)('preserves recovery boundaries after %s', async (change) => {
     drafts.current = original;
-    applyScreenshotComposeRequest(request('recovery'), vi.fn());
+    applyScreenshotComposeRequest(request('recovery'), vi.fn(), '/');
     if (change === 'account') {
       setDataOwnerGeneration('owner-b', 2);
       setComposerDraftOwner('owner-b');
@@ -123,7 +123,7 @@ describe('screenshot draft restoration', () => {
     drafts.current = original;
     setDataOwnerGeneration('owner-b', 2);
     const navigate = vi.fn();
-    applyScreenshotComposeRequest(request('stale'), navigate);
+    applyScreenshotComposeRequest(request('stale'), navigate, '/');
     expect(drafts.current).toEqual(original);
     expect(navigate).not.toHaveBeenCalled();
     expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
@@ -139,7 +139,7 @@ describe('screenshot draft restoration', () => {
     await i18n.changeLanguage(locale);
     // Fallback resources are English, while the active UI locale is under test.
     i18n.resolvedLanguage = locale;
-    applyScreenshotComposeRequest({ ...request('language'), translationLanguage: target }, vi.fn());
+    applyScreenshotComposeRequest({ ...request('language'), translationLanguage: target }, vi.fn(), '/');
     const text = JSON.stringify(drafts.current?.text);
     // Language display names are localized to the UI locale.
     const tag = target === 'zh-TW' ? 'zh-Hant' : target ?? locale;
@@ -159,9 +159,29 @@ describe('screenshot draft restoration', () => {
     expect(resolveScreenshotTranslationLanguage('ui', locale)).toBe(expected);
     await i18n.changeLanguage(locale);
     i18n.resolvedLanguage = locale;
-    applyScreenshotComposeRequest(request('expanded-language'), vi.fn());
+    applyScreenshotComposeRequest(request('expanded-language'), vi.fn(), '/');
     expect(JSON.stringify(drafts.current?.text)).not.toContain('{{language}}');
     expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)?.attachmentUrl).toBe('image:expanded-language');
     await i18n.changeLanguage('en');
+  });
+
+  // 用户需求：截图「添加到输入框」回到发起的输入框或当前打开的任务，不开新任务也不发送。
+  // 既有用例只覆盖新任务草稿；最小失败输入为带 target 的 attach，以及任务页 / 设置页路由。
+  // tier: unit，使用真实进程内草稿存储。
+  it.each([
+    ['composer target', { draftKey: 'task-a' }, '/settings', 'task-a', null],
+    ['visible task', undefined, '/cc-agent/task-b', 'task-b', null],
+    ['no open task', undefined, '/settings', NEW_MAKER_DRAFT_KEY, '/cc-agent/new'],
+  ] as const)('adds the screenshot to the %s input box', (_case, target, pathname, draftKey, route) => {
+    saveDraft(draftKey, original);
+    const navigate = vi.fn();
+    applyScreenshotComposeRequest({ ...request('attach', 'attach'), ...(target ? { target } : {}) }, navigate, pathname);
+    const draft = getDraft(draftKey);
+    expect(JSON.stringify(draft?.text)).toContain('my original draft');
+    expect(draft?.attachments.map((file) => file.url)).toEqual(['image:attach']);
+    expect(takeComposerSubmitRequest(draftKey)).toBeNull();
+    if (route) expect(navigate).toHaveBeenCalledWith(route);
+    else expect(navigate).not.toHaveBeenCalled();
+    clearDraft(draftKey);
   });
 });

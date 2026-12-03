@@ -982,6 +982,7 @@
     "hint": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · C: Farbe kopieren · Esc: Beenden",
     "hintWithLast": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · R: letzter Bereich · C: Farbe kopieren · Esc: Beenden",
     "copy": "Kopieren",
+    "composerEntry": "Screenshot aufnehmen…",
     "cancel": "Screenshot-Modus verlassen",
     "captureFailed": "Bildschirm konnte nicht aufgenommen werden",
     "permission": {
@@ -1020,6 +1021,7 @@
     },
     "ai": {
       "ask": "{{appName}} fragen",
+      "attach": "Zum Eingabefeld hinzufügen",
       "translate": "Übersetzen",
       "explain": "Erklären",
       "extract": "Text extrahieren"

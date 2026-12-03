@@ -3506,10 +3506,12 @@ interface ElectronAPI {
     | null
   >;
 
-  /** 全局截图交给新任务: main 唤醒后取走待处理请求 (只有主窗口能取)。 */
+  /** 全局截图交给主窗口: main 唤醒后取走待处理请求 (只有主窗口能取)。 */
   regionScreenshotCompose?: {
     onWake: (callback: () => void) => () => void;
     take: () => Promise<import('../shared/regionScreenshot').RegionScreenshotComposeRequest | null>;
+    /** 从输入框发起截图, 完成后添加到该输入框; 已在截图中或平台不支持时为 false。 */
+    start: (target: import('../shared/regionScreenshot').RegionScreenshotComposeTarget) => Promise<boolean>;
   };
 
   // ── TextLightbox (text-lightbox F4/F5) ──

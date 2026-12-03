@@ -999,6 +999,7 @@
     "hint": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · C: copiar color · Esc: salir",
     "hintWithLast": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · R: última área · C: copiar color · Esc: salir",
     "copy": "Copiar",
+    "composerEntry": "Hacer una captura de pantalla…",
     "cancel": "Salir de la captura de pantalla",
     "captureFailed": "No se pudo capturar la pantalla",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Pregunta a {{appName}}",
+      "attach": "Agregar al editor",
       "translate": "Traducir",
       "explain": "Explicar",
       "extract": "Extraer texto"

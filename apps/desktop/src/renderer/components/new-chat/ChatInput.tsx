@@ -332,6 +332,7 @@ import {
   type ComposerSuggestionAction,
   type ComposerSuggestionEntry,
 } from '@/lib/composerSuggestion';
+import { canStartComposerScreenshot, startComposerScreenshot } from '@/features/region-screenshot/composerScreenshot';
 import {
   addRecentWritableDir,
   countUserExtraDirs,
@@ -5129,6 +5130,15 @@ export function ChatInput({
         disabled: composerMutationLocked,
         run: () => suggestionFileInputRef.current?.click(),
       });
+      // 截图完成后添加回本输入框; 只在 macOS / Windows 主窗口提供 (见 composerScreenshot)。
+      if (storageKey && canStartComposerScreenshot()) {
+        actions.push({
+          id: 'capture-screenshot',
+          label: t('regionScreenshot.composerEntry'),
+          disabled: composerMutationLocked,
+          run: () => void startComposerScreenshot(storageKey),
+        });
+      }
     }
     if (inSessionGoalEnabled || onNewGoal) {
       actions.push({
@@ -5229,6 +5239,7 @@ export function ChatInput({
     runNewGoalAction,
     remoteComposerGhosts.failed,
     remoteComposerGhosts.reload,
+    storageKey,
     t,
     deviceLinkDeviceId,
     writableDirs,

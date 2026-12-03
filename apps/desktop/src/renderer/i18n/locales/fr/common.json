@@ -999,6 +999,7 @@
     "hint": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · C : copier la couleur · Échap : quitter",
     "hintWithLast": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · R : dernière zone · C : copier la couleur · Échap : quitter",
     "copy": "Copier",
+    "composerEntry": "Faire une capture d'écran…",
     "cancel": "Quitter la capture d'écran",
     "captureFailed": "Impossible de capturer l'écran",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Demander à {{appName}}",
+      "attach": "Ajouter à la saisie",
       "translate": "Traduire",
       "explain": "Expliquer",
       "extract": "Extraire le texte"

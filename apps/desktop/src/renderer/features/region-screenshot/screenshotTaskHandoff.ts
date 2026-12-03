@@ -1,7 +1,10 @@
 /**
- * 截图交给新任务 (主窗口侧)。
+ * 截图交给主窗口 (主窗口侧)。
  *
- * main 已把截图按粘贴图片同一条草稿链路入仓, 这里只写 New Maker 草稿:
+ * main 已把截图按粘贴图片同一条草稿链路入仓, 这里只写草稿:
+ * - 「添加到输入框」: 截图追加到输入框草稿, 不改文字也不发送。从输入框「+」发起的
+ *   截图回到发起的那个输入框; 从全局快捷键发起时添加到当前打开的任务, 没有打开的
+ *   任务就添加到新任务输入框;
  * - 「问 Cindy」: 截图追加到新任务草稿, 保留已有文字与附件, 用户自己写问题再发;
  * - 「翻译 / 解释 / 提取文字」: 一键出结果 —— 截图 + 预设提示词作为新任务直接发出
  *   (用户点的就是这个动作, 不再叠确认)。发送走输入框的普通发送路径
@@ -13,6 +16,7 @@
  */
 
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVisibleSessionRoute';
 import i18n from '@/i18n';
 import { resolveScreenshotTranslationLanguage, screenshotTranslationLanguageName } from '../../../shared/screenshotTranslation';
 import { requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
@@ -24,6 +28,7 @@ import {
 import {
   draftHasContent,
   captureDraftRecoveryScope,
+  flushDraft,
   getDraft,
   plainTextToTiptapDoc,
   saveDraft,
@@ -107,11 +112,42 @@ function restoreAfterSend(previous: ComposerDraft, url: string): void {
   timer = setTimeout(check, RESTORE_POLL_MS);
 }
 
+/** 追加到草稿末尾, 保留文字、引用与已有附件; 先落盘输入框里还没保存的按键。 */
+function appendScreenshotToDraft(draftKey: string, attachment: AttachedFile): void {
+  flushDraft(draftKey);
+  const existing = getDraft(draftKey);
+  saveDraft(
+    draftKey,
+    {
+      ...existing,
+      text: existing?.text ?? null,
+      attachments: [...(existing?.attachments ?? []), attachment],
+      quotes: existing?.quotes ?? [],
+      browserComments: existing?.browserComments ?? [],
+      focusAtEnd: true,
+    },
+    { preserveRemoteOptimisticRecovery: true },
+  );
+}
+
 export function applyScreenshotComposeRequest(
   request: RegionScreenshotComposeRequest,
   navigate: (path: string) => void,
+  pathname: string,
 ): void {
   if (!isDataOwnerPushStampCurrent(request.ownerStamp)) return;
+  if (request.action === 'attach') {
+    const draftKey = request.target?.draftKey
+      ?? resolveAgentIslandVisibleSessionIdFromPath(pathname)
+      ?? NEW_MAKER_DRAFT_KEY;
+    // 新任务草稿可能正被上一次「翻译」等保管着, 先放回原稿再追加。
+    if (draftKey === NEW_MAKER_DRAFT_KEY) finishPendingRestore?.();
+    appendScreenshotToDraft(draftKey, screenshotAttachment(request));
+    if (!request.target && draftKey === NEW_MAKER_DRAFT_KEY && pathname !== '/cc-agent/new') {
+      navigate('/cc-agent/new');
+    }
+    return;
+  }
   // 先收回上一轮保管的草稿，再开始下一轮；旧 timer 不能把原稿遗失或覆盖新稿。
   finishPendingRestore?.();
   takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
