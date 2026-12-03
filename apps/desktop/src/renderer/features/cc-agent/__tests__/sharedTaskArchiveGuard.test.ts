@@ -5,6 +5,11 @@ import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import {
+  deleteWorktreeWarningKey,
+  resetDirtyWorktreePreflightCache,
+  resolveWorktreeRemovalPreflight,
+} from '@/lib/worktreeRemovalWarning';
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
@@ -36,7 +41,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const toast = { error: vi.fn(), warning: vi.fn() };
   const session = { id: 'task', deviceLinkDeviceId: 'device-1' };
   const archiveBlockedByRunning = vi.fn(() => false);
-  const preflight = vi.fn(async () => 'clean');
+  const preflight = vi.fn(async (_id: string, _deviceId?: string | null): Promise<string> => 'clean');
   const confirmDialog = vi.fn(async () => true);
   const bindings = {
     window: { electronAPI: { sharedTask: { account }, binding: { resolveSession: async () => ({ attached: false }) } } },
@@ -46,6 +51,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
     loadActiveBoundScheduleNames: async () => new Map(),
     loadActiveBoundSchedules: async () => new Map(),
     isRemoteSessionWriteBlocked: () => false, resolveWorktreeRemovalPreflight: preflight,
+    deleteWorktreeWarningKey,
     archiveBlockedByRunning, confirmTaskArchive: confirmDialog,
     viewedSessionIdRef: { current: 'other' }, viewedSessionId: 'other',
     resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
@@ -59,6 +65,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   return {
     account, runSessionAction, toast, setConfirm, archiveBlockedByRunning, preflight, confirmDialog,
     archive: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'archive', sharedTaskId),
+    requestDelete: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'delete', sharedTaskId),
     confirm: (action: string) => callback('handleConfirm', { ...bindings, closeOwnedSharedTask,
       confirm: { sessionId: 'task', action, sharedTaskId },
     })(),
@@ -129,6 +136,61 @@ describe('sidebar shared-task archive/delete guard', () => {
     expect(h.account).not.toHaveBeenCalled();
     expect(h.runSessionAction).toHaveBeenCalledTimes(2);
   });
+  // Production entry: CCAgentSidebarUpper handleActionClick('delete').
+  // Replaces the legacy regex scan in sidebarUpperSingleButton.test.ts; verifies deletion always
+  // opens the confirm dialog after preflight with the honest worktree warning key.
+  // Minimal failing input: handleActionClick('task', 'delete') across each preflight classification.
+  it.each([
+    ['clean', null],
+    ['dirty', 'ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning'],
+    ['git-operation', 'ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning'],
+    ['timed-out', 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning'],
+    ['unknown', 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning'],
+  ] as const)(
+    'always opens the delete confirm dialog with the honest warning key for %s preflight',
+    async (preflightState, expectedWarningKey) => {
+      const h = harness(undefined, false, '');
+      h.preflight.mockResolvedValueOnce(preflightState);
+      await h.requestDelete();
+      expect(h.preflight).toHaveBeenCalledWith('task', 'device-1');
+      expect(h.setConfirm).toHaveBeenCalledWith({
+        open: true,
+        sessionId: 'task',
+        action: 'delete',
+        worktreeWarningKey: expectedWarningKey,
+      });
+      expect(h.runSessionAction).not.toHaveBeenCalled();
+    },
+  );
+  // Production entry: real resolveWorktreeRemovalPreflight -> CCAgentSidebarUpper prepareArchive.
+  // Verifies empty/null/undefined remote preview responses never bypass archive confirmation.
+  it.each([null, undefined, {}])(
+    'requires archive confirmation instead of silently archiving when remote removal-preview returns %j',
+    async (malformedPreview) => {
+      resetDirtyWorktreePreflightCache();
+      const invoke = vi.fn().mockResolvedValueOnce(malformedPreview);
+      vi.stubGlobal('window', {
+        electronAPI: {
+          worktreeRemovalPreview: vi.fn(),
+          deviceLink: { invoke },
+        },
+      });
+      try {
+        const h = harness(undefined, false, '');
+        h.preflight.mockImplementation((id: string, deviceId?: string | null) =>
+          resolveWorktreeRemovalPreflight(id, deviceId),
+        );
+        h.confirmDialog.mockResolvedValueOnce(false);
+        await h.archive();
+        expect(invoke).toHaveBeenCalledWith('device-1', 'worktree:removal-preview', ['task']);
+        expect(h.confirmDialog).toHaveBeenCalledWith('unknown', []);
+        expect(h.runSessionAction).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        resetDirtyWorktreePreflightCache();
+      }
+    },
+  );
 });
 
 // 2026-11-18 user decision: archiving recycled the worktree that each automation round rebuilt.

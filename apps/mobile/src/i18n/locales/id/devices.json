@@ -54,6 +54,36 @@
       "lastSeen": "Terakhir online",
       "deviceId": "Device ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Host cloud",
+      "unknown": "Komputer"
+    },
+    "connection": {
+      "direct": "Langsung (E2EE)",
+      "relay": "Relay (E2EE)",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Jalur belum diketahui"
+    },
+    "signal": {
+      "excellent": "Sangat baik",
+      "good": "Baik",
+      "fair": "Sedang",
+      "slow": "Lambat",
+      "unavailable": "Latensi tidak tersedia",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "{{transport}} di perangkat lain",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Tindakan cepat",
     "infoSection": "Info perangkat",
     "manageSection": "Kelola",
