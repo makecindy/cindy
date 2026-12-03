@@ -573,13 +573,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private isSelfPeer(deviceId: string): boolean {
     if (deviceId !== this.deviceId) return false;
     const grant = this.ownDelegation;
+    if (!this.options.client.delegation || grant?.kind !== 'provider-share' || !grant.scope || !this.delegationValid(grant)) return true;
+
+    const endpoint = delegationEndpointCertificate(grant, deviceId);
     const identity = this.options.client.identity;
-    // A provider-share guest uses a separate signing and transport identity,
-    // even when Windows gave both computers the same raw device ID.
-    return !(this.options.client.delegation && grant?.kind === 'provider-share' && grant.scope
-      && grant.hostDeviceId === deviceId && this.delegationValid(grant)
-      && grant.issuerCertificate.signingKey !== identity.signingKey
-      && grant.issuerCertificate.transportKey !== identity.transportKey);
+    // Windows can give the guest and an authorized owner or executor the same ID.
+    return !endpoint || endpoint.signingKey === identity.signingKey || endpoint.transportKey === identity.transportKey;
   }
   private authorized(deviceId: string): boolean {
     const delegate = this.delegations.get(deviceId);
