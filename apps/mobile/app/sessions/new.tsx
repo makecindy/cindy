@@ -593,11 +593,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     visualDraft?: string;
     suggestion?: string;
     draft?: string;
+    shortcutVoiceId?: string;
     recoverySessionId?: string;
     editSessionId?: string;
     creationError?: string;
   }>();
   const routeDeviceId = String(params.deviceId ?? '');
+  const shortcutVoiceId = readRouteString(params.shortcutVoiceId);
   const routeDeviceName = deviceDisplayName(routeDeviceId, typeof params.deviceName === 'string' ? params.deviceName : undefined);
   const initialWorkingDir = readRouteString(params.workingDir);
   const visualFocusComposer = MOBILE_VISUAL_MOCK_ENABLED && readRouteString(params.visualFocusComposer) === '1';
@@ -4014,7 +4016,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       || voiceStopInFlightRef.current
       || voiceRecordingActiveRef.current
     ) return;
-    if (!claimShortcutAutoVoice(pending)) return;
+    if (!claimShortcutAutoVoice(pending, shortcutVoiceId)) return;
     const startup = handleVoiceButtonPressIn();
     voiceStartedOnPressInRef.current = false;
     void Promise.resolve(startup).then((started) => {
@@ -4028,6 +4030,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     isShareTargetFocused,
     pluginAppActive,
     selectedDeviceId,
+    shortcutVoiceId,
     shortcutAutoVoiceTick,
     voiceState,
   ]);

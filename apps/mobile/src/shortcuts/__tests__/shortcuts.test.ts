@@ -551,17 +551,20 @@ describe('iOS Shortcuts & Action Button', () => {
       return { deps, navigate, cancelColdStartRestore, startVoiceCall };
     }
 
-    it('arms auto-voice and opens New Task with resolved deviceOptions for explicit and auto computer', async () => {
+    it('waits for device options, then routes the voice request with its own ID', async () => {
       const { deps, navigate, cancelColdStartRestore } = makeForegroundDeps();
-      await executeShortcutForegroundAction(
+      const opening = executeShortcutForegroundAction(
         { id: 'fg-1', kind: 'voice_new_task', deviceId: 'mac-1', deviceName: 'Mac Studio', initialText: 'Bug:' },
         deps,
       );
+      expect(navigate).not.toHaveBeenCalled();
+      expect(peekShortcutAutoVoice()).toBeNull();
+      await opening;
       expect(cancelColdStartRestore).toHaveBeenCalledTimes(1);
-      expect(peekShortcutAutoVoice()).toMatchObject({ id: 'fg-1', deviceId: 'mac-1' });
       expect(navigate).toHaveBeenCalledWith({
         pathname: '/sessions/new',
         params: {
+          shortcutVoiceId: 'fg-1',
           deviceId: 'mac-1',
           deviceExplicit: '1',
           deviceName: 'Mac Studio',
@@ -570,14 +573,11 @@ describe('iOS Shortcuts & Action Button', () => {
         },
       });
 
-      // Auto computer (default Action Button config) must still supply deviceId + deviceOptions
-      // without setting deviceExplicit, and arm auto-voice without locking to a specific deviceId.
       await executeShortcutForegroundAction({ id: 'fg-1b', kind: 'voice_new_task' }, deps);
-      expect(peekShortcutAutoVoice()).toMatchObject({ id: 'fg-1b' });
-      expect(peekShortcutAutoVoice()?.deviceId).toBeUndefined();
       expect(navigate).toHaveBeenLastCalledWith({
         pathname: '/sessions/new',
         params: {
+          shortcutVoiceId: 'fg-1b',
           deviceId: 'mac-1',
           deviceName: 'Mac Studio',
           deviceOptions: JSON.stringify([{ deviceId: 'mac-1', name: 'Mac Studio' }]),

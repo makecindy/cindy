@@ -296,8 +296,8 @@ export function peekShortcutAutoVoice(now = Date.now()): ShortcutAutoVoiceReques
   return pendingAutoVoice;
 }
 
-export function claimShortcutAutoVoice(expected: ShortcutAutoVoiceRequest): boolean {
-  if (autoVoiceAttempted || peekShortcutAutoVoice() !== expected) return false;
+export function claimShortcutAutoVoice(expected: ShortcutAutoVoiceRequest, routeId: string | null | undefined): boolean {
+  if (routeId !== expected.id || autoVoiceAttempted || peekShortcutAutoVoice() !== expected) return false;
   autoVoiceAttempted = true;
   return true;
 }

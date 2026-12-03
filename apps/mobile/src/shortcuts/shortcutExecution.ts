@@ -26,7 +26,6 @@ import {
   rankShortcutComputers,
   selectTopPriorityTask,
 } from './shortcutCatalog';
-import { armShortcutAutoVoice } from './shortcutIntent';
 
 export interface RemoteBotLookupResult {
   status?: string;
@@ -581,16 +580,12 @@ export async function executeShortcutForegroundAction(
   if (action.kind === 'voice_new_task') {
     const explicitDeviceId =
       action.deviceId && action.deviceId !== 'auto' ? action.deviceId : undefined;
-    armShortcutAutoVoice({
-      id: action.id,
-      ...(explicitDeviceId ? { deviceId: explicitDeviceId } : {}),
-    });
     const params = await buildNewSessionRouteParams(deps, {
       deviceId: explicitDeviceId,
       deviceName: action.deviceName,
       initialText: action.initialText,
     });
-    deps.navigate({ pathname: '/sessions/new', params });
+    deps.navigate({ pathname: '/sessions/new', params: { ...params, shortcutVoiceId: action.id } });
     return;
   }
 

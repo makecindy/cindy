@@ -85,7 +85,7 @@ async function settleCallbacks() {
 function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
   beforeEach(shortcutIntent.resetShortcutIntentStateForTests);
 
-  function setup(voiceState: MobileVoiceState) {
+  function setup(voiceState: MobileVoiceState, route: { voiceId?: string } = { voiceId: 'shortcut' }) {
     const startup = deferred<boolean>();
     const pressIn = vi.fn(() => startup.promise);
     const tick = vi.fn();
@@ -95,6 +95,7 @@ function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
       handleVoiceButtonPressIn: pressIn,
       isShareTargetFocused: true, pluginAppActive: true,
       selectedDeviceId: 'host', creating: false, voiceIsProcessing: false, voiceState,
+      shortcutVoiceId: route.voiceId,
       voicePermissionRequestInFlightRef: { current: false },
       voiceStartupInFlightRef: startupInFlight,
       voiceStopInFlightRef: { current: false },
@@ -105,9 +106,23 @@ function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
     return { runEffect: shortcutAutoVoice!, startup, pressIn, tick, startupInFlight };
   }
 
+  it.each([{}, { voiceId: 'previous-shortcut' }])('only lets the target page claim this voice request (%j)', async (route) => {
+    const previous = setup('idle', route);
+    const target = setup('idle');
+    const ticket = shortcutIntent.armShortcutAutoVoice({ id: 'shortcut', deviceId: 'host' });
+    previous.runEffect();
+    expect(previous.pressIn).not.toHaveBeenCalled();
+    expect(shortcutIntent.peekShortcutAutoVoice()).toBe(ticket);
+    target.runEffect();
+    expect(target.pressIn).toHaveBeenCalledOnce();
+    target.startup.resolve(true);
+    await settleCallbacks();
+    expect(shortcutIntent.peekShortcutAutoVoice()).toBeNull();
+  });
+
   it.each(['idle', 'done', 'error'] as const)('starts from %s and only clears its ticket after startup succeeds', async (voiceState) => {
     const run = setup(voiceState);
-    const ticket = shortcutIntent.armShortcutAutoVoice({ deviceId: 'host' });
+    const ticket = shortcutIntent.armShortcutAutoVoice({ id: 'shortcut', deviceId: 'host' });
     run.runEffect();
     expect(run.pressIn).toHaveBeenCalledOnce();
     expect(shortcutIntent.peekShortcutAutoVoice()).toBe(ticket);
@@ -118,7 +133,7 @@ function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
 
   it('leaves a failed ticket pending without opening the mic again on rerender', async () => {
     const run = setup('idle');
-    const ticket = shortcutIntent.armShortcutAutoVoice();
+    const ticket = shortcutIntent.armShortcutAutoVoice({ id: 'shortcut' });
     run.runEffect();
     run.startup.resolve(false);
     await settleCallbacks();

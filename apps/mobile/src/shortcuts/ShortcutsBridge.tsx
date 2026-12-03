@@ -35,6 +35,7 @@ import {
   type RemoteBotLookupResult,
 } from './shortcutExecution';
 import {
+  armShortcutAutoVoice,
   clearShortcutAutoVoice,
   consumePendingShortcutAction,
   enqueueShortcutForegroundAction,
@@ -475,7 +476,7 @@ export function ShortcutsForegroundBridge() {
           await executeShortcutForegroundAction(action, {
             navigate: ({ pathname, params }) => {
               if (!current()) return;
-              const currentPath = `/${cur.segments.join('/')}`;
+              const currentPath = `/${latestRef.current.segments.join('/')}`;
               const hasParams = params && Object.keys(params).length > 0;
               // Avoid stacking duplicate screens when pressing the Action Button repeatedly.
               if (currentPath === pathname && !hasParams) return;
@@ -483,9 +484,20 @@ export function ShortcutsForegroundBridge() {
                 cur.router.navigate({ pathname: pathname as never, params: params as never });
                 return;
               }
-              if (pathname === '/sessions/new' && currentPath === '/sessions/new') {
-                if (params?.deviceExplicit === '1' || !!params?.draft) {
+              if (pathname === '/sessions/new') {
+                const shortcutVoiceId = params?.shortcutVoiceId;
+                if (currentPath !== pathname) {
+                  cur.router.push({ pathname: pathname as never, params: params as never });
+                } else if (params?.deviceExplicit === '1' || !!params?.draft) {
                   cur.router.replace({ pathname: pathname as never, params: params as never });
+                } else if (shortcutVoiceId) {
+                  cur.router.setParams({ shortcutVoiceId });
+                }
+                if (shortcutVoiceId && current()) {
+                  armShortcutAutoVoice({
+                    id: shortcutVoiceId,
+                    deviceId: params?.deviceExplicit === '1' ? params.deviceId : undefined,
+                  });
                 }
                 return;
               }
