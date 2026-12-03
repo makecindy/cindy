@@ -67,10 +67,15 @@ export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
 /** Never executed: AcpAgent only talks to transports the host opens for plugin entries. */
 const ACP_PLUGIN_BINARY_PLACEHOLDER = 'plugin-provided';
 
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
 /**
- * `acp-plugin:<ghostId>:<harnessId>` → registry key `<ghostId>:<harnessId>`. A provider the user
- * took an account out into (`…:<harnessId>~<suffix>`, subscription-account-pools.md 插件引擎的账号)
- * runs the same engine; harness ids never contain `~`.
+ * `acp-plugin:<ghostId>:<harnessId>` → registry key `<ghostId>:<harnessId>`.
+ * - Taken-out plugin account (`…:<harnessId>~<suffix>`) runs the same engine.
+ * - Host-routed harness (`…:<harnessId>@<hostProviderId>`) pairs the harness with a Cindy host
+ *   model provider and account pool through a single-session loopback proxy.
+ * Harness ids never contain `~` or `@`.
  */
 export function acpHarnessKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
@@ -78,13 +83,35 @@ export function acpHarnessKeyFromProviderId(providerId: string | null | undefine
   const separator = raw.lastIndexOf(':');
   if (separator <= 0 || separator >= raw.length - 1) return null;
   const harness = raw.slice(separator + 1);
+  const at = harness.indexOf('@');
+  if (at >= 0) {
+    const hostProvider = harness.slice(at + 1);
+    return at > 0 && HOST_PROVIDER_ID_RE.test(hostProvider) ? raw.slice(0, separator + 1 + at) : null;
+  }
   const tilde = harness.indexOf('~');
   if (tilde < 0) return raw;
   return tilde > 0 && /^[a-z0-9]{8}$/.test(harness.slice(tilde + 1)) ? raw.slice(0, separator + 1 + tilde) : null;
 }
 
+/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
+export function acpHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
+  const separator = raw.lastIndexOf(':');
+  if (separator <= 0 || separator >= raw.length - 1) return null;
+  const harness = raw.slice(separator + 1);
+  const at = harness.indexOf('@');
+  if (at <= 0) return null;
+  const hostProvider = harness.slice(at + 1);
+  return HOST_PROVIDER_ID_RE.test(hostProvider) ? hostProvider : null;
+}
+
 export function acpProviderIdForHarness(key: string): string {
   return `${ACP_PLUGIN_PROVIDER_PREFIX}${key}`;
+}
+
+export function acpProviderIdForHostRoutedHarness(key: string, hostProviderId: string): string {
+  return `${ACP_PLUGIN_PROVIDER_PREFIX}${key}@${hostProviderId}`;
 }
 
 export interface AcpEndpointConnectOptions {
@@ -104,6 +131,11 @@ export interface AcpEndpointConnectOptions {
    * login): the host starts the entry with that account's directory.
    */
   accountDir?: string;
+  /**
+   * The task pairs this plugin harness with one of Cindy's own model providers / account pools
+   * through a single-session loopback proxy (`acp-plugin:<key>@<hostProviderId>`).
+   */
+  hostModelRoute?: { providerId: string; model?: string };
 }
 
 /** Host side: starts the endpoint process for one task and adapts it to a line transport. */
@@ -266,6 +298,7 @@ export class AcpAgent extends BaseAgent {
     if (!harnessKey) {
       throw new AgentStartupStoppedError(new Error('A plugin engine task needs its harness id (acp-plugin:<plugin>:<harness>)'));
     }
+    const hostProviderId = acpHostProviderIdFromProviderId(opts.providerId);
 
     let reviewReadGrants: ReviewReadGrant[] = [];
     if (reviewMode) {
@@ -278,8 +311,9 @@ export class AcpAgent extends BaseAgent {
 
     const managed = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     // The base provider can rotate through managed logins. Their details belong only to a
-    // separate account provider, never to the original login or a guest's settings.
-    const observedProvider = !hosted && opts.providerId
+    // separate account provider, never to the original login or a guest's settings. Host-routed
+    // harnesses borrow Cindy's own model providers, so never cache their models as standalone.
+    const observedProvider = !hosted && !hostProviderId && opts.providerId
       && (!managed || managed.defaultProfile || opts.providerId !== acpProviderIdForHarness(harnessKey))
       ? opts.providerId
       : undefined;
@@ -461,6 +495,7 @@ export class AcpAgent extends BaseAgent {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(accountDir ? { accountDir } : {}),
+      ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
     };
     // A task hosted for another computer (the same account's or a provider-share guest's) gets the
     // personal instructions that computer sent with the task (`userPrompt` of the remote-agent start

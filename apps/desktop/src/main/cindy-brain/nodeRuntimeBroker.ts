@@ -51,7 +51,12 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
+  GHOST_HARNESS_HOST_MODEL_ID_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
+  type GhostHarnessModelProtocol,
 } from '@cindy/plugin-protocol';
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
@@ -211,6 +216,7 @@ export interface GhostNodeRuntimeBrokerDeps {
     args: string[],
     inheritEnv?: boolean,
     harnessProxy?: string,
+    extraEnv?: Readonly<Record<string, string>>,
   ) => NodeWorkerProcess;
   /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
   prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
@@ -1574,7 +1580,12 @@ export class GhostNodeRuntimeBroker {
   async spawnHarness(
     ghostId: string,
     harnessId: string,
-    options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string },
+    options?: {
+      remoteWorkspace?: boolean;
+      guestWorkspace?: boolean;
+      accountDir?: string;
+      hostModelProxy?: { url: string; token: string; protocol: GhostHarnessModelProtocol; modelId: string };
+    },
   ): Promise<NodeWorkerProcess> {
     const readGhostSafely = (): InstalledGhost | null => {
       try {
@@ -1654,8 +1665,19 @@ export class GhostNodeRuntimeBroker {
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
       if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
-      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-        ghost.manifest.node?.inheritEnv === true, harnessProxy);
+      const hostModelEnv = options?.hostModelProxy
+        ? {
+            [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: options.hostModelProxy.url,
+            [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: options.hostModelProxy.token,
+            [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: options.hostModelProxy.protocol,
+            [GHOST_HARNESS_HOST_MODEL_ID_ENV]: options.hostModelProxy.modelId,
+          }
+        : undefined;
+      proc = hostModelEnv
+        ? this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+            ghost.manifest.node?.inheritEnv === true, harnessProxy, hostModelEnv)
+        : this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+            ghost.manifest.node?.inheritEnv === true, harnessProxy);
     } catch (error) {
       return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }

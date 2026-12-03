@@ -233,6 +233,50 @@ describe('Ghost manifest contract', () => {
         ],
       });
     });
+
+    it('parses hostModelRouting when available, skips unknown protocols, and rejects malformed shapes', () => {
+      const parsed = parseGhostHarnessAvailability({
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+          },
+          {
+            id: 'offline',
+            available: false,
+            hostModelRouting: { protocols: ['openai-responses'] },
+          },
+          {
+            id: 'future-only',
+            available: true,
+            hostModelRouting: { protocols: ['future-proto-v9'] },
+          },
+        ],
+      }, ['grok', 'offline', 'future-only']);
+      expect(parsed).toEqual({
+        ok: true,
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+          },
+          { id: 'offline', available: false },
+          { id: 'future-only', available: true },
+        ],
+      });
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: [] } }],
+      }, ['grok']).ok).toBe(false);
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      }, ['grok']).ok).toBe(false);
+    });
   });
 
   it('validates static task prompt declarations while preserving older installed plugin behavior', () => {

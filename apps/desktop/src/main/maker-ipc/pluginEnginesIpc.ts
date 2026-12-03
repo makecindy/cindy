@@ -202,6 +202,12 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
+    ...(harness.hostModelRouting ? {
+      hostModelRouting: {
+        protocols: [...harness.hostModelRouting.protocols],
+        ...(harness.hostModelRouting.providers ? { providers: [...harness.hostModelRouting.providers] } : {}),
+      },
+    } : {}),
   };
 }
 

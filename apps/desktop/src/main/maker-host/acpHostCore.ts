@@ -12,6 +12,7 @@
 
 import {
   AcpAgent,
+  AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   isTerminalTurnEvent,
   type AcpAgentDeps,
@@ -29,7 +30,9 @@ import {
   recordPluginHarnessActivity,
   trackPluginEngineSession,
   type PluginHarness,
+  type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
+import type { PluginHarnessModelProxyHandle } from './pluginHarnessModelProxy.js';
 import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
@@ -67,7 +70,15 @@ export interface BuildAcpAgentCoreOpts {
   /** Prepares runtime MCP bridge and extra spawn env for the ACP session (Desktop or Node Host). */
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   /** Starts the declared entry of a listed harness in raw-stdio mode. */
-  spawnHarness(key: string, options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string }): Promise<NodeWorkerProcess>;
+  spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
+  /**
+   * Opens a single-session loopback model proxy bound to one Cindy host provider + model when a
+   * host-routed plugin harness (`acp-plugin:<key>@<hostProviderId>`) starts.
+   */
+  openHostModelProxy?(
+    key: string,
+    route: { providerId: string; model?: string },
+  ): Promise<PluginHarnessModelProxyHandle>;
   /** Optional in-task account verification recovery hook (Desktop only). */
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   /** Optional host persistence for ACP context compaction watermarks across cold resume. */
@@ -148,16 +159,60 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     endpoints: {
       // The official agy relay buffers an incomplete NDJSON line up to 16 MiB.
       imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
-      connect: async (key, options) => createAcpProcessTransport(
-        options?.remoteWorkspace || options?.guestWorkspace || options?.accountDir
-          ? await opts.spawnHarness(key, {
-              ...(options.remoteWorkspace ? { remoteWorkspace: true } : {}),
-              ...(options.guestWorkspace ? { guestWorkspace: true } : {}),
-              ...(options.accountDir ? { accountDir: options.accountDir } : {}),
-            })
-          : await opts.spawnHarness(key),
-        logger,
-      ),
+      connect: async (key, options) => {
+        let modelProxy: PluginHarnessModelProxyHandle | undefined;
+        if (options?.hostModelRoute) {
+          if (!opts.openHostModelProxy) {
+            throw new AgentStartupStoppedError(new Error('Host model routing for plugin harnesses is not available in this host'));
+          }
+          try {
+            modelProxy = await opts.openHostModelProxy(key, options.hostModelRoute);
+          } catch (error) {
+            throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
+          }
+        }
+        let proc: NodeWorkerProcess;
+        try {
+          const spawnOptions: PluginHarnessSpawnOptions = {
+            ...(options?.remoteWorkspace ? { remoteWorkspace: true } : {}),
+            ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
+            ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
+            ...(modelProxy ? {
+              hostModelProxy: {
+                url: modelProxy.url,
+                token: modelProxy.token,
+                protocol: modelProxy.protocol,
+                modelId: modelProxy.modelId,
+              },
+            } : {}),
+          };
+          proc = Object.keys(spawnOptions).length
+            ? await opts.spawnHarness(key, spawnOptions)
+            : await opts.spawnHarness(key);
+        } catch (error) {
+          if (modelProxy) await modelProxy.close().catch(() => {});
+          throw error;
+        }
+        const transport = createAcpProcessTransport(proc, logger);
+        if (!modelProxy) return transport;
+        const activeProxy = modelProxy;
+        let proxyClosePromise: Promise<void> | null = null;
+        const closeProxyOnce = () => {
+          proxyClosePromise ??= activeProxy.close().catch(() => {});
+          return proxyClosePromise;
+        };
+        transport.onClose(() => { void closeProxyOnce(); });
+        return {
+          ...transport,
+          async close() {
+            try {
+              await transport.close();
+            } finally {
+              await closeProxyOnce();
+            }
+          },
+        };
+      },
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
@@ -245,6 +300,7 @@ export interface InstallPluginEnginesCoreOpts {
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
+  openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
@@ -274,6 +330,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
         ? opts.getMcpToolApprovalEvidence
         : getDesktopMcpToolApprovalEvidence,
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
+      ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),

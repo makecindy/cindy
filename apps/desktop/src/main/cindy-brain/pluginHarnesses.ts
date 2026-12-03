@@ -29,8 +29,10 @@ import {
   type GhostHarnessAccountLoginResult,
   type GhostHarnessAccountMethod,
   type GhostHarnessAccountStatus,
+  type GhostHarnessHostModelRouting,
   type GhostHarnessMode,
   type GhostHarnessModel,
+  type GhostHarnessModelProtocol,
   type GhostHarnessUsage,
 } from '@cindy/plugin-protocol';
 import { AgentStartupStoppedError } from '@cindy/maker-core';
@@ -56,6 +58,14 @@ export type PluginHarnessAccountMethod = 'accountStatus' | 'accountLogin' | 'acc
 export const PLUGIN_HARNESS_ACCOUNT_LOGIN_TIMING = { timeoutMs: 60_000, maxTotalMs: 11 * 60_000 } as const;
 const ACCOUNT_STATUS_TIMING = { timeoutMs: 26_000 } as const;
 
+/** Ephemeral single-session loopback model proxy handed to a host-routed plugin harness. */
+export interface PluginHarnessHostModelProxyConfig {
+  url: string;
+  token: string;
+  protocol: GhostHarnessModelProtocol;
+  modelId: string;
+}
+
 /** How one engine process is started. */
 export interface PluginHarnessSpawnOptions {
   /**
@@ -76,6 +86,11 @@ export interface PluginHarnessSpawnOptions {
    * the plugin published both `remoteWorkspace` and `guestWorkspace` for this engine.
    */
   guestWorkspace?: boolean;
+  /**
+   * Single-session loopback proxy bound to one Cindy host provider + model. Refused unless the
+   * plugin published `hostModelRouting` supporting `protocol`.
+   */
+  hostModelProxy?: PluginHarnessHostModelProxyConfig;
 }
 
 export interface PluginHarness {
@@ -89,6 +104,8 @@ export interface PluginHarness {
   remoteWorkspace?: true;
   /** The plugin says this engine isolates personal context/tools for shared users. */
   guestWorkspace?: true;
+  /** The plugin says this engine can run against Cindy's host model providers via loopback proxy. */
+  hostModelRouting?: GhostHarnessHostModelRouting;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
   key: string;
   ghostId: string;
@@ -231,6 +248,12 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           : {}),
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
+        ...(status?.hostModelRouting ? {
+          hostModelRouting: {
+            protocols: [...status.hostModelRouting.protocols],
+            ...(status.hostModelRouting.providers ? { providers: [...status.hostModelRouting.providers] } : {}),
+          },
+        } : {}),
         ...(status?.models ? { models: status.models.map((model) => ({ ...model, ...(model.efforts ? { efforts: [...model.efforts] } : {}) })) } : {}),
         ...(status?.modes ? { modes: [...status.modes] } : {}),
         ...(status?.defaultMode ? { defaultMode: status.defaultMode } : {}),
@@ -612,6 +635,11 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if (options?.guestWorkspace && !current.guestWorkspace) {
           throw new Error(`Task engine ${current.name} cannot be shared with other accounts`);
         }
+        if (options?.hostModelProxy) {
+          if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
+            throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
+          }
+        }
         harness = current;
       } catch (error) {
         throw new AgentStartupStoppedError(error);
@@ -620,6 +648,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.remoteWorkspace || options?.guestWorkspace ? { remoteWorkspace: true } : {}),
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
+        ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };
       return Object.keys(spawnOptions).length
         ? deps.spawn(harness.ghostId, harness.harnessId, spawnOptions)

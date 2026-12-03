@@ -578,4 +578,31 @@ describe('plugin harness registry', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(scan).toHaveBeenCalledTimes(2);
   });
+
+  // 宿主模型路由（protocol-compatibility/plugin-harnesses.md）：仅在插件显式声明对应协议时才允许注入
+  // hostModelProxy，且不可用引擎不保留 hostModelRouting。
+  it('projects hostModelRouting and refuses hostModelProxy when protocol is unsupported', async () => {
+    const proxy = {
+      url: 'http://127.0.0.1:41234',
+      token: 'tok-123',
+      protocol: 'openai-responses' as const,
+      modelId: 'grok-4.6',
+    };
+    const r = setup([ghost()], { harnesses: [{ id: 'dsh', available: true }] });
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: proxy }))
+      .rejects.toThrow('host model routing for protocol');
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, hostModelRouting: { protocols: ['openai-responses'] } }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({ hostModelRouting: { protocols: ['openai-responses'] } });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: { ...proxy, protocol: 'anthropic-messages' } }))
+      .rejects.toThrow('host model routing for protocol');
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: proxy })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { hostModelProxy: proxy });
+
+    r.publish({ harnesses: [{ id: 'dsh', available: false, hostModelRouting: { protocols: ['openai-responses'] } }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+  });
 });

@@ -20,6 +20,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
   isPluginEngineEffort,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -79,6 +80,18 @@ export function admitPluginEngineSession(
     const hint = harness.availability.message?.trim();
     throw new SessionModelUnavailableError(hint ? `${harness.name} 当前不可用：${hint}` : `${harness.name} 当前不可用。`);
   }
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(body.providerId);
+  if (hostProviderId) {
+    if (!harness.hostModelRouting?.protocols.length) {
+      throw new SessionModelUnavailableError(`${harness.name} 不支持绑定 Cindy 模型供应商，请重新选择模型或引擎。`);
+    }
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : '';
+    if (!model || model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      throw new SessionModelUnavailableError(`${harness.name} 需要指定具体模型才能使用 Cindy 供应商。`);
+    }
+    const effort = isPluginEngineEffort(body.effort) ? body.effort : '';
+    return { ...body, model, effort, fastMode: false };
+  }
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   if (isPluginEngineModelDisabled(model, settings?.disabledModels)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(harness.name));
   const requested = body.effort;
@@ -137,7 +150,15 @@ export function admitDispatchedPluginEngineTarget(
 ): PluginEngineSwitchTarget {
   const model = target.model?.trim() || PLUGIN_ENGINE_DEFAULT_MODEL;
   const engine = engines.find(item => item.key === pluginEngineKeyFromProviderId(target.providerId));
-  if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine?.models.some(item => item.id === model)) {
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
+  if (hostProviderId) {
+    if (!engine?.hostModelRouting?.protocols.length) {
+      throw new Error('The selected plugin engine does not support host model routing');
+    }
+    if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      throw new Error('Host-routed plugin engine requires a concrete model');
+    }
+  } else if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine?.models.some(item => item.id === model)) {
     throw new Error('The selected plugin engine does not offer this model');
   }
   return admitPluginEngineSwitchTarget({ ...target, model, providerId: target.providerId }, engines);
@@ -165,6 +186,26 @@ export function admitPluginEngineSwitchTarget(
     throw new SessionModelUnavailableError(hint ? `${engine.name} 当前不可用：${hint}` : `${engine.name} 当前不可用。`);
   }
   const model = target.model.trim() ? target.model : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
+  if (hostProviderId) {
+    if (!engine.hostModelRouting?.protocols.length) {
+      throw new SessionModelUnavailableError(`${engine.name} 不支持通过 Cindy 宿主模型供应商运行。请重新选择执行引擎。`);
+    }
+    if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      throw new SessionModelUnavailableError(`使用 ${engine.name} 搭配宿主模型时必须指定具体模型。请重新选择模型。`);
+    }
+    const permissionMode = resolvePermissionModeForOptions(
+      target.permissionMode,
+      engine.permissionModes.map((mode) => mode.id),
+      engine.defaultPermissionMode,
+    ) as PluginEnginePermissionModeId;
+    return {
+      model,
+      effort: isPluginEngineEffort(target.effort) ? target.effort : '',
+      permissionMode,
+      engineName: engine.name,
+    };
+  }
   if (engine.disabledModels?.some((item) => item.id === model)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(engine.name));
   if (engine.defaultModelAllowed === false
     && (model === PLUGIN_ENGINE_DEFAULT_MODEL || !engine.models.some((item) => item.id === model))) {

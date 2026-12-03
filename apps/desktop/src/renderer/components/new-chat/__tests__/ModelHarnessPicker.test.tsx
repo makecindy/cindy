@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import dictionary from '../../../i18n/locales/zh-CN/common.json';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { pluginEngineSessionCreateFields, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import { ModelHarnessPicker } from '../ModelHarnessPicker';
 import { ModelConfigFlyout } from '../ModelConfigFlyout';
 
@@ -224,5 +225,59 @@ describe('model harness choices', () => {
       expect((button as HTMLButtonElement).disabled).toBe(true);
     }
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // 测试价值(2026-12-04)：宿主路由插件 Harness 出现在统一模型选择器的引擎列表里，
+  // 点击时触发插件引擎选择且不会误触发内置引擎 onChange。tier: unit (jsdom)。
+  it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {
+    const onChange = vi.fn();
+    const onSelectPlugin = vi.fn();
+    const grokEngine = {
+      key: '_root__grok-acp:grok',
+      providerId: 'acp-plugin:_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+      defaultPermissionMode: 'default' as const,
+      hostModelRouting: { protocols: ['openai-responses' as const] },
+    };
+    render(
+      <ModelHarnessPicker
+        entry={entry()}
+        value="pi"
+        onChange={onChange}
+        pluginHarnesses={[{
+          engine: grokEngine,
+          active: false,
+          onSelect: onSelectPlugin,
+        }]}
+      />,
+    );
+    const grokBtn = screen.getByRole('button', { name: 'Grok' });
+    fireEvent.click(grokBtn);
+    expect(onSelectPlugin).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Selecting the host-routed providerId resolves back to an active draft preserving @<hostProviderId> and concrete model.
+    const active = resolveActivePluginEngine([grokEngine], {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      modelId: 'grok-4.6',
+      effort: 'high',
+      permissionMode: 'default',
+    });
+    expect(active).not.toBeNull();
+    expect(pluginEngineSessionCreateFields(active!)).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      model: 'grok-4.6',
+      effort: 'high',
+    });
+    expect(resolveActivePluginEngine([grokEngine], {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      modelId: 'default',
+    })).toBeNull();
   });
 });

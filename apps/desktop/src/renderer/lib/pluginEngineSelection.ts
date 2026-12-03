@@ -12,6 +12,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -80,6 +81,49 @@ export function isPluginEngineSelectable(engine: PluginEngineView): boolean {
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+export function isPureHostRoutedPluginEngine(engine: Pick<PluginEngineView, 'hostModelRouting' | 'models'>): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+}
+
+/**
+ * Returns host-routed plugin harnesses that can execute a Cindy model row (`entry`) on `deviceId`.
+ * Matches by device scope, optional provider allowlist, and advertised wire protocol.
+ */
+export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+): T[] {
+  const entryProtocols = new Set<string>();
+  const addProtocol = (api: string | null | undefined) => {
+    if (!api) return;
+    entryProtocols.add(api);
+    if (api === 'openai-completions') entryProtocols.add('openai-chat');
+  };
+  for (const cap of Object.values(entry.capabilities)) {
+    addProtocol(cap?.outboundApi);
+    addProtocol(cap?.nativeApi);
+  }
+  const targetDevice = deviceId ?? null;
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    if ((engine.deviceId ?? null) !== targetDevice) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || entry.providerId.startsWith(`${slug}-`) || entry.providerId.startsWith(`${slug}~`));
+      if (!providerMatches) return false;
+    }
+    if (entryProtocols.size === 0) return true;
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
 /**
  * Engines shown in a model picker: engines reported unavailable (for example, plugin installed
  * locally without signing in, or turned off in Settings → Model providers) and engines the user
@@ -132,7 +176,24 @@ export function resolveActivePluginEngine(
   selection: PluginEngineSelection | null | undefined,
   draftPermissionMode?: PermissionMode | null,
 ): ActivePluginEngine | null {
-  if (!selection || !pluginEngineKeyFromProviderId(selection.providerId)) return null;
+  const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
+  if (!selection || !key) return null;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(selection.providerId);
+  if (hostProviderId) {
+    const engine = engines.find((item) =>
+      item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+    if (!engine || !isPluginEngineSelectable(engine) || !engine.hostModelRouting?.protocols.length) {
+      return null;
+    }
+    const modelId = selection.modelId?.trim();
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    return {
+      engine: { ...engine, providerId: selection.providerId },
+      modelId,
+      permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
+      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+    };
+  }
   // An engine of another computer never falls back to this computer's engine of the same plugin.
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine)) return null;

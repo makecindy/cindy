@@ -264,4 +264,89 @@ describe('plugin engine turn tracking', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // 回归：宿主模型路由会话在 endpoints.connect 时拉起单会话代理并注入 spawnHarness，
+  // 传输关闭或 spawn 失败时必须立即关闭代理，不得泄漏环回端口。
+  it('opens and tears down a per-session host model proxy around harness spawn and transport close', async () => {
+    const closeProxy = vi.fn(async () => {});
+    const openHostModelProxy = vi.fn(async () => ({
+      url: 'http://127.0.0.1:43210',
+      token: 'ephemeral-token',
+      protocol: 'openai-responses' as const,
+      modelId: 'grok-4.6',
+      close: closeProxy,
+    }));
+    const exitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const emitExit = () => {
+      for (const listener of exitListeners.splice(0)) listener(0, null);
+    };
+    const child = {
+      stdin: { write: vi.fn(() => true), end: vi.fn(() => { emitExit(); }), on: vi.fn(), off: vi.fn() },
+      stdout: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      on: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') exitListeners.push(listener);
+      }),
+      once: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') exitListeners.push(listener);
+      }),
+      off: vi.fn(),
+      sendControl: vi.fn(() => {
+        emitExit();
+      }),
+      kill: vi.fn(() => {
+        emitExit();
+        return true;
+      }),
+      killed: false,
+      exitCode: null,
+    };
+    const spawnHarness = vi.fn(async () => child as never);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: spawnHarness as never,
+      openHostModelProxy,
+    });
+    const endpoints = capturedDeps[0]?.endpoints;
+    expect(endpoints).toBeDefined();
+
+    const transport = await endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    });
+    expect(openHostModelProxy).toHaveBeenCalledWith('grok-acp:grok', {
+      providerId: 'xai',
+      model: 'grok-4.6',
+    });
+    expect(spawnHarness).toHaveBeenCalledWith(
+      'grok-acp:grok',
+      expect.objectContaining({
+        hostModelProxy: {
+          url: 'http://127.0.0.1:43210',
+          token: 'ephemeral-token',
+          protocol: 'openai-responses',
+          modelId: 'grok-4.6',
+        },
+      }),
+    );
+    expect(closeProxy).not.toHaveBeenCalled();
+    await transport.close();
+    expect(closeProxy).toHaveBeenCalledTimes(1);
+
+    // Spawn failure must close the newly opened proxy immediately.
+    const closeFailedProxy = vi.fn(async () => {});
+    openHostModelProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43211',
+      token: 'ephemeral-token-2',
+      protocol: 'openai-responses',
+      modelId: 'grok-4.6',
+      close: closeFailedProxy,
+    });
+    spawnHarness.mockRejectedValueOnce(new Error('spawn failed'));
+    await expect(endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow('spawn failed');
+    expect(closeFailedProxy).toHaveBeenCalledTimes(1);
+  });
 });
