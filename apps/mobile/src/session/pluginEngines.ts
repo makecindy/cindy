@@ -1848,7 +1848,28 @@ const appForegroundListeners = new Set<() => void>();
 export function setMobileAppForegroundForPluginEngines(active: boolean): void {
   if (mobileAppForeground === active) return;
   mobileAppForeground = active;
+  // #14511: the push that says a catalogue changed cannot reach a backgrounded app, so the
+  // entry left behind resumes "fresh" and a consumer that only reads a fresh cache (the
+  // recovered-engine verdict) would trust a list it may have missed. Coming back to the
+  // foreground therefore asks every known catalogue for one re-read.
+  if (active) invalidateKnownPluginEngineCataloguesForResume();
   for (const listener of appForegroundListeners) listener();
+}
+
+function invalidateKnownPluginEngineCataloguesForResume(): void {
+  for (const deviceId of new Set([...cache.keys(), ...inFlight.keys()])) {
+    invalidatePluginEnginesCache(deviceId);
+  }
+  for (const key of controlledCache.keys()) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+        invalidateControlledPluginEnginesCache(pair[0], pair[1]);
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
 }
 
 function useMobileAppForeground(): boolean {

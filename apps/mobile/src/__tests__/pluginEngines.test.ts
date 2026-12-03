@@ -57,6 +57,7 @@ import {
   resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
+  setMobileAppForegroundForPluginEngines,
   type MobilePluginEngine,
 } from '@/session/pluginEngines';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
@@ -1228,4 +1229,34 @@ it('does not treat an invalidated local catalogue as a settled answer', () => {
   expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(true);
   invalidatePluginEnginesCache('settled-local');
   expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(false);
+});
+
+// #14511 review: a backgrounded app never receives `maker:plugin-engines:changed`, so the
+// entry it left behind resumes "fresh" and the recovered-engine verdict would trust a list
+// read before the gap. Coming back to the foreground must ask for one re-read instead.
+it('asks every known catalogue for a re-read after the app returns to the foreground', async () => {
+  setMobileAuthOwner('resume-owner');
+  try {
+    setCachedPluginEngines('resume-local', [], true);
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('resume-host', 'resume-studio', emptyInvoke, { force: true });
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
+    expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(true);
+
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true);
+
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(false);
+    expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(false);
+
+    // 补读落定后，同一个空目录才重新算作「已读到的答案」。
+    await loadPluginEngines('resume-local', {
+      listPluginEngines: async () => [],
+      refreshPluginEngines: async () => undefined,
+    }, { isActive: () => true });
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
+  } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
 });
