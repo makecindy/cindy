@@ -1,4 +1,4 @@
-import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice } from '../localDb/sessionModelChoice.js';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
@@ -352,7 +352,7 @@ import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
-import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -12261,6 +12261,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   // turn 运行中登记的切换意图(下一条消息发送时刻由 send 事务 apply)。
   const modelChoiceStore = createSessionModelChoiceStore(getDbClient);
+  const resolveBuiltinPermissionMode: NonNullable<MakerSessionAgentSwitchHandlerDeps['resolveBuiltinPermissionMode']> = (agent, mode) =>
+    resolvePermissionModeForOptions(mode, maker.getCapabilities(agent).permissionModes.map(({ id }) => id));
+  const prepareSameEngineModelChoice = async (
+    sessionId: string, model: string, providerId: string | null | undefined, commit: SessionModelChoiceCommit,
+  ): Promise<SessionModelChoiceCommit> => {
+    if (commit.scheduledBaseline === null) return commit;
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    const row = await readAgentSwitchSessionRow(sessionId);
+    const scheduledBaseline = row?.scheduledModelBaseline ?? null;
+    if (!row || (commit.scheduledBaseline !== undefined && commit.scheduledBaseline !== scheduledBaseline)) {
+      throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
+    }
+    const savedMode = parseScheduledModelBaseline(scheduledBaseline)?.permissionMode;
+    let permissionMode: SessionModelChoiceCommit['permissionMode'];
+    if (savedMode !== undefined && savedMode !== row.permissionMode) {
+      const agent = dbToMakerEngineKind(row.agentKind);
+      if (agent === 'acp') {
+        const target = { model, providerId: providerId ?? row.providerId ?? '', permissionMode: savedMode };
+        const admitted = row.agentDeviceId
+          ? await agentSwitchDeps.admitRemotePluginEngineTarget!(row.agentDeviceId, target)
+          : admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+        if (isScheduledBaselinePermissionMode(admitted.permissionMode)) permissionMode = admitted.permissionMode;
+      } else {
+        permissionMode = resolveBuiltinPermissionMode(agent, savedMode);
+      }
+    }
+    if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+    return { ...commit, scheduledBaseline, ...(permissionMode !== row.permissionMode ? { permissionMode } : {}) };
+  };
   const agentSwitchPending = createPendingAgentSwitchRegistry({
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
@@ -12293,6 +12322,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the route');
       agentSwitchPending.forget(sessionId);
+      usageLimitAutoResume.noteUserAction(sessionId);
+      providerGroupService?.noteUserAction(sessionId);
+      agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
       await broadcastSessionRuntimeProjection(sessionId);
     },
@@ -12419,6 +12451,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     describePluginEngine,
     getSessionRow: readAgentSwitchSessionRow,
+    resolveBuiltinPermissionMode,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     closeSession: (sessionId) => maker.closeSession(sessionId, 'agent-switch'),
     listMessagesForHandoff: (sessionId, after) =>
@@ -12444,7 +12477,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     withCloseSuppressed: withRehydrateCloseSuppressed,
     pendingSwitches: agentSwitchPending,
     selectSameAgentModel: createSelectSameAgentModel({
-      applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
+      applySessionRuntimeSelection: async (sid, model, providerId, selection, options) =>
+        applySessionRuntimeSelection(sid, model, providerId, selection, options?.modelChoiceCommit ? {
+          ...options,
+          modelChoiceCommit: await prepareSameEngineModelChoice(sid, model, providerId, options.modelChoiceCommit),
+        } : options),
     }),
     onPendingSwitchChanged: (sessionId, intent) => {
       if (intent && !intent.preparation) recordUserSessionRuntimeMutation(sessionId);
@@ -12949,6 +12986,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentKind: sessions.agentKind, model: sessions.model, providerId: sessions.providerId,
         effort: sessions.effort, fastMode: sessions.fastMode, permissionMode: sessions.permissionMode,
         baseline: sessions.scheduledModelBaseline,
+        pendingModelChoice: sessions.pendingModelChoice,
         agentDeviceId: sessions.agentDeviceId, source: sessions.source,
         status: sessions.status, botId: botProfiles.id, profileVersion: botProfiles.currentVersion,
       }).from(sessions)
@@ -12957,6 +12995,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
         .where(eq(sessions.id, sessionId)).limit(1);
       return row?.status === 'active' && !(row.agentKind === 'acp' && row.source === 'bot') ? { baseline: row.baseline,
+        pendingModelChoice: row.pendingModelChoice,
         profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
         agentDeviceId: row.agentDeviceId,
@@ -19517,11 +19556,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               lastTurnEndedAt: sessions.lastTurnEndedAt,
               contextTokens: sessions.contextTokens,
               scheduledModelBaseline: sessions.scheduledModelBaseline,
+              permissionMode: sessions.permissionMode,
             })
             .from(sessions)
             .where(eq(sessions.id, sid))
             .limit(1);
-          if (!row || row.scheduledModelBaseline) return null;
+          if (!row) return null;
           return {
             source: row.source,
             agentKind: row.agentKind,
@@ -19534,15 +19574,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             sdkSessionId: row.sdkSessionId,
             lastTurnEndedAt: row.lastTurnEndedAt,
             contextTokens: row.contextTokens,
+            scheduledModelBaseline: row.scheduledModelBaseline,
+            permissionMode: row.permissionMode,
           };
         },
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
         evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
         readDeferredChoice: modelChoiceStore.read,
         clearDeferredChoice: modelChoiceStore.clear,
+        restoreScheduledBaseline: (sid) => scheduledModelScope.restore(sid),
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
-          await modelChoiceStore.write(sid, { kind: 'applied', binding: commit.binding }, commit.expected);
+          await modelChoiceStore.commit(sid, commit);
+          await broadcastSessionRuntimeProjection(sid);
         },
         resolveDeferredSelection: async (request) => {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -19550,7 +19594,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,
-        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution, modelChoiceCommit }) =>
+        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -19558,7 +19602,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             { effort: (effort || null) as SessionRuntimeProfile['effort'], fastMode },
             {
               source: 'fallback',
-              modelChoiceCommit,
+              modelChoiceCommit: modelChoiceCommit ? await prepareSameEngineModelChoice(sid, model, providerId, modelChoiceCommit) : undefined,
               sessionLockHeld: true,
               configStaged: true,
               persistRoute: true,

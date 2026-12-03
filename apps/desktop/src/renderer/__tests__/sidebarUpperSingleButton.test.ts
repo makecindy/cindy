@@ -103,13 +103,6 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
 
 });
 
-describe('archive dirty-worktree warning', () => {
-  // Archive decision and ordering are exercised through the production callbacks
-  // in sharedTaskArchiveGuard.test.ts, rather than matching a removed dialog branch.
-
-  it('keeps the delete confirm dialog — deletion is irreversible', () => {
-    expect(sidebarSource).toMatch(
-      /if \(action === 'delete'\) \{[\s\S]*?resolveWorktreeRemovalPreflight\([\s\S]*?setConfirm\(\{ open: true, sessionId, action, dirtyWorktree \}\);/,
-    );
-  });
-});
+// Archive and delete confirmation flows (including worktree warning key mapping)
+// are exercised through the production handleActionClick callback in
+// src/renderer/features/cc-agent/__tests__/sharedTaskArchiveGuard.test.ts.

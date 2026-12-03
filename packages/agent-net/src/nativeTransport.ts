@@ -1563,29 +1563,20 @@ class NativeChannel implements PeerChannel {
     }
   }
   /** Both paths' round trips as last measured and this side's preference (types.ts `PeerPathMetrics`). */
-  pathMetrics(): PeerPathMetrics {
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
     const isLink = Boolean(this.state?.path && 'link' in this.state.path);
     const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
-    const webrtcRtt = isLink && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
-    const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
-    if (this.router) {
-      const base = this.router.pathMetrics();
-      if (rtcRoute === 'direct') {
-        return { ...base, directRttMs: webrtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
-      }
-      if (rtcRoute === 'turn') {
-        return { ...base, peerRelayVia: 'webrtc' };
-      }
-      return base;
-    }
+    const webrtcRttMs = rtcRoute && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
     const path = this.path();
-    return {
-      directRttMs: path === 'direct' ? (rtcRoute === 'direct' ? (webrtcRtt ?? coreRtt) : coreRtt) : null,
-      relayRttMs: path === 'relay' && rtcRoute !== 'turn' ? coreRtt : null,
+    const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
+    const base: PeerPathMetrics = this.router?.pathMetrics(mode) ?? {
+      directRttMs: path === 'direct' && !rtcRoute ? coreRtt : null,
+      relayRttMs: path === 'relay' && !rtcRoute ? coreRtt : null,
       preference: 'auto',
-      ...(rtcRoute === 'turn' ? { peerRelayVia: 'webrtc' as const } : {}),
-      ...(rtcRoute === 'direct' ? { directTransport: 'webrtc' as const } : {}),
     };
+    if (rtcRoute === 'direct') return { ...base, directRttMs: webrtcRttMs, directTransport: 'webrtc', webrtcRttMs };
+    if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
+    return base;
   }
   /** Prefer the direct or the relay path, or choose by round trip (`auto`); the peer is told and follows. */
   setPathPreference(preference: PathPreference): void {
