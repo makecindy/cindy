@@ -14,7 +14,7 @@ import {
   type TokenEstimatorFit,
   type TokenEstimatorState,
 } from './estimator.js';
-import { TOKEN_METER_RENDER_VERSION, type FeatureCounts } from './features.js';
+import { emptyFeatureCounts, TOKEN_METER_RENDER_VERSION, type FeatureCounts } from './features.js';
 
 /** 每个 turn 最多留存的请求数；超出即视为该 turn 不可用。 */
 const MAX_PENDING_PER_TURN = 256;
@@ -81,7 +81,8 @@ export interface TokenMeterTurnUsage {
 
 export interface PendingRequest {
   orig: FeatureCounts;
-  sent: FeatureCounts;
+  /** 不传且 unchanged 时的同体回退：由 record 合成 sent = orig。 */
+  sent?: FeatureCounts;
   /** 请求体在插件处理后是否未变化（未变化时 sent 与 orig 相同，节省恒 0）。 */
   unchanged: boolean;
   /** 带 previous_response_id 的增量请求：只计量本次请求体，不含服务端历史。 */
@@ -130,6 +131,8 @@ interface SessionState {
   buckets: UsageBucket[];
   /** 终态错误后关闭：忽略 Pi 重试耗尽时 error 之后补发的同结算 done。 */
   closed?: boolean;
+  /** 回合代次：结算/弃样时 +1；过期登记（回合边界后才完成的旁路扫描）按此丢弃。 */
+  epoch: number;
 }
 
 function median(values: number[]): number {
@@ -138,8 +141,8 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-function toFeatureCounts(value: FeatureCounts): FeatureCounts {
-  return { ...value };
+function toFeatureCounts(value: FeatureCounts | undefined): FeatureCounts {
+  return { ...(value ?? emptyFeatureCounts()) };
 }
 
 export class TokenMeterLedger {
@@ -152,6 +155,7 @@ export class TokenMeterLedger {
     route: TokenMeterRouteKey,
     request: PendingRequest,
     at = Date.now(),
+    epoch?: number,
   ): void {
     let session = this.sessions.get(sessionId);
     if (!session) {
@@ -161,6 +165,7 @@ export class TokenMeterLedger {
         interceptBasis: null,
         ready: [],
         buckets: [],
+        epoch: 0,
       };
       this.sessions.set(sessionId, session);
       if (this.sessions.size > MAX_SESSIONS) {
@@ -168,8 +173,12 @@ export class TokenMeterLedger {
         if (oldest !== undefined && oldest !== sessionId) this.sessions.delete(oldest);
       }
     }
+    // 过期登记：扫描跨过回合边界才完成（代次已换代），这些特征不可配对，丢弃。
+    if (epoch !== undefined && epoch !== session.epoch) return;
     // 新回合的第一个请求重新开门（终态错误关闭的会话在这里恢复计量）。
     session.closed = false;
+    // unchanged 意味着插件原样放行：sent 与 orig 同体（估计与校准共用同一体）。
+    const sentCounts = request.unchanged ? request.orig : request.sent;
     if (session.pending.length >= MAX_PENDING_PER_TURN) {
       session.pending.length = 0;
       return;
@@ -178,7 +187,7 @@ export class TokenMeterLedger {
       route: { ...route },
       request: {
         orig: toFeatureCounts(request.orig),
-        sent: toFeatureCounts(request.sent),
+        sent: toFeatureCounts(sentCounts),
         unchanged: request.unchanged,
         bodyOnly: request.bodyOnly,
       },
@@ -196,6 +205,12 @@ export class TokenMeterLedger {
     session.pending.length = 0;
     session.buckets.length = 0;
     session.closed = true;
+    session.epoch += 1;
+  }
+
+  /** 当前回合代次；登记方在旁路回调里比对，过期即丢弃。 */
+  epochOf(sessionId: string): number {
+    return this.sessions.get(sessionId)?.epoch ?? 0;
   }
 
   /**
@@ -229,8 +244,8 @@ export class TokenMeterLedger {
       // 并发派发时响应序可能错位；宁可少拟合也不把真实用量安到别的请求上。
       if (calibratable && Number.isFinite(actual) && actual > 0 && !request.bodyOnly) {
         // 校准只用 sent 的特征：拿 orig 训练会持续把系数压低（用量属于发出正文）。
-        addEstimationSample(state.estimator, request.sent, actual);
-        const estimate = estimateWithFit(fit, request.sent);
+        addEstimationSample(state.estimator, request.sent ?? request.orig, actual);
+        const estimate = estimateWithFit(fit, request.sent ?? request.orig);
         if (actual > 0) {
           state.residuals.push(Math.abs(actual - estimate) / actual);
           if (state.residuals.length > RESIDUAL_WINDOW) state.residuals.shift();
@@ -264,7 +279,11 @@ export class TokenMeterLedger {
       const interceptSum = sessionIntercept ?? 0;
       const errorPct = this.routeErrorPct(this.routeState(key));
       const tokens = (counts: FeatureCounts): number =>
-        Math.max(0, estimateWithFit(refit, counts) + (withIntercept ? interceptSum : 0));
+        Math.max(
+          0,
+          estimateWithFit(refit, counts, { omitIntercept: !withIntercept }) +
+            (withIntercept ? interceptSum : 0),
+        );
       if (request.unchanged) {
         const value = Math.round(tokens(request.orig));
         settlements.push({
@@ -277,7 +296,7 @@ export class TokenMeterLedger {
         continue;
       }
       const origTokens = tokens(request.orig);
-      const sentTokens = tokens(request.sent);
+      const sentTokens = tokens(request.sent ?? request.orig);
       settlements.push({
         origTokens: Math.round(origTokens),
         sentTokens: Math.round(sentTokens),
@@ -321,12 +340,16 @@ export class TokenMeterLedger {
     }
   }
 
-  /** 取走本回合已配对的结算结果；还有没配对的请求与用量时先配对一次。 */
+  /** 取走本回合已配对的结算结果；回合内残留的请求或用量桶先配对一次再清场。 */
   takeSettlements(sessionId: string): RequestSettlement[] {
     const session = this.sessions.get(sessionId);
     if (!session) return [];
-    if (session.ready.length === 0 && session.pending.length > 0) {
+    if (session.ready.length === 0 && (session.pending.length > 0 || session.buckets.length > 0)) {
+      const hadPending = session.pending.length > 0;
       session.ready = this.pair(session);
+      // 真正消耗了请求队列才换代：此后才完成的旁路扫描属于过期代次。
+      // 只有用量桶（计量被关的回合）不算边界，避免顶掉下一回合的有效代次。
+      if (hadPending) session.epoch += 1;
     }
     const ready = session.ready;
     session.ready = [];

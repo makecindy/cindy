@@ -153,6 +153,17 @@ function countText(
   countFeatureChars(counts, text);
 }
 
+/** countUnknown / countUnknownAsync 共用的序列化口径：跳过键名与 data: URI。 */
+function serializeUnknownValue(value: unknown): string {
+  return (
+    JSON.stringify(value, (key, item) => {
+      if (SKIP_KEYS.has(key)) return undefined;
+      if (typeof item === 'string' && item.startsWith('data:')) return undefined;
+      return item;
+    }) ?? ''
+  );
+}
+
 function countUnknown(
   counts: FeatureCounts,
   value: unknown,
@@ -163,20 +174,10 @@ function countUnknown(
       const prepared = prepareUnknownValue(counts, value, resolve);
       // 占位符还原不全：样本将被丢弃，不再计字符（fail closed）。
       if (prepared.unresolved) return;
-      const serialized = JSON.stringify(prepared.value, (key, item) => {
-        if (SKIP_KEYS.has(key)) return undefined;
-        if (typeof item === 'string' && item.startsWith('data:')) return undefined;
-        return item;
-      });
-      countText(counts, serialized ?? '', resolve);
+      countText(counts, serializeUnknownValue(prepared.value), resolve);
       return;
     }
-    const serialized = JSON.stringify(value, (key, item) => {
-      if (SKIP_KEYS.has(key)) return undefined;
-      if (typeof item === 'string' && item.startsWith('data:')) return undefined;
-      return item;
-    });
-    countText(counts, serialized ?? '', resolve);
+    countText(counts, serializeUnknownValue(value), resolve);
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }
@@ -412,9 +413,172 @@ export function countsTotalOf(counts: FeatureCounts): number {
 
 /**
  * `featureCountsOfRequestBody` 的分片版：接近 4 MiB 上限的正文一次扫描会占住
- * 主循环约 33 ms；每累计一段就让一步事件循环，把连续停顿切成小段。
- * 让步粒度是消息条目，单条超大字符串仍是原子的一段，这类体极少见。
+ * 主循环约 33 ms；让步粒度是消息条目与 512k 字符分片，单条超大字符串也按分片计数，
+ * 不再整块占用事件循环。走查决策与同步版逐分支一致，等价性由共享测试向量钉住。
  */
+
+/** 字符串分片计数：每片之间按基线让步，超长字符串不再原子阻塞。 */
+async function countTextAsync(
+  counts: FeatureCounts,
+  text: string,
+  resolve: FeatureCountsResolver | undefined,
+  maybeYield: () => Promise<void>,
+): Promise<void> {
+  for (let from = 0; from < text.length; from += TOKEN_METER_SLICE_CHARS) {
+    countText(counts, text.slice(from, from + TOKEN_METER_SLICE_CHARS), resolve);
+    await maybeYield();
+  }
+}
+
+async function countUnknownAsync(
+  counts: FeatureCounts,
+  value: unknown,
+  resolve: FeatureCountsResolver | undefined,
+  maybeYield: () => Promise<void>,
+): Promise<void> {
+  try {
+    if (resolve) {
+      const prepared = prepareUnknownValue(counts, value, resolve);
+      // 占位符还原不全：样本将被丢弃，不再计字符（fail closed）。
+      if (prepared.unresolved) return;
+      await countTextAsync(counts, serializeUnknownValue(prepared.value), resolve, maybeYield);
+      return;
+    }
+    await countTextAsync(counts, serializeUnknownValue(value), resolve, maybeYield);
+  } catch {
+    // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
+  }
+}
+
+async function walkContentAsync(
+  counts: FeatureCounts,
+  content: unknown,
+  resolve: FeatureCountsResolver | undefined,
+  maybeYield: () => Promise<void>,
+): Promise<void> {
+  if (content === null || content === undefined) return;
+  if (typeof content === 'string') {
+    await countTextAsync(counts, content, resolve, maybeYield);
+    return;
+  }
+  if (Array.isArray(content)) {
+    for (const item of content) {
+      await walkContentAsync(counts, item, resolve, maybeYield);
+      await maybeYield();
+    }
+    return;
+  }
+  if (isRecord(content)) {
+    const kind = typeof content.type === 'string' ? content.type : undefined;
+    if (kind && MEDIA_BLOCK_TYPES.has(kind)) return;
+    // Gemini 把图片与文件放在没有 type 的 part 里，载荷挂在 inlineData/fileData 下。
+    if (
+      isRecord(content.inlineData) ||
+      isRecord(content.inline_data) ||
+      isRecord(content.fileData) ||
+      isRecord(content.file_data)
+    ) {
+      return;
+    }
+    // Gemini 的文本 part 没有 type，只有一个 text 字段。
+    if (kind === undefined && typeof content.text === 'string') {
+      await countTextAsync(counts, content.text, resolve, maybeYield);
+      return;
+    }
+    if (kind && TEXT_BLOCK_TYPES.has(kind)) {
+      const text = typeof content.text === 'string' ? content.text : content[kind];
+      if (typeof text === 'string') await countTextAsync(counts, text, resolve, maybeYield);
+      else await countUnknownAsync(counts, content, resolve, maybeYield);
+      return;
+    }
+    if (kind && CALL_BLOCK_TYPES.has(kind)) {
+      if (typeof content.name === 'string') {
+        await countTextAsync(counts, content.name, resolve, maybeYield);
+      }
+      await walkContentAsync(counts, content.arguments ?? content.input, resolve, maybeYield);
+      return;
+    }
+    if (kind && RESULT_BLOCK_TYPES.has(kind)) {
+      await walkContentAsync(counts, content.content ?? content.output, resolve, maybeYield);
+      return;
+    }
+    if (kind === 'reasoning') {
+      await walkContentAsync(counts, content.summary, resolve, maybeYield);
+      await walkContentAsync(counts, content.content, resolve, maybeYield);
+      return;
+    }
+    // Gemini：{role, parts:[{text}|{functionCall}|{functionResponse}]}
+    if (Array.isArray(content.parts)) {
+      for (const part of content.parts) {
+        await walkContentAsync(counts, part, resolve, maybeYield);
+        await maybeYield();
+      }
+      return;
+    }
+    if (isRecord(content.functionCall)) {
+      await countUnknownAsync(counts, content.functionCall, resolve, maybeYield);
+      return;
+    }
+    if (isRecord(content.functionResponse)) {
+      await countUnknownAsync(counts, content.functionResponse, resolve, maybeYield);
+      return;
+    }
+    // OpenAI 风格 tool_calls：{function:{name, arguments}}
+    const fn = content.function;
+    if (isRecord(fn)) {
+      if (typeof fn.name === 'string') {
+        await countTextAsync(counts, fn.name, resolve, maybeYield);
+      }
+      if (typeof fn.arguments === 'string') {
+        await countTextAsync(counts, fn.arguments, resolve, maybeYield);
+      }
+      return;
+    }
+    await countUnknownAsync(counts, content, resolve, maybeYield);
+    return;
+  }
+  await countUnknownAsync(counts, content, resolve, maybeYield);
+}
+
+async function walkMessageAsync(
+  counts: FeatureCounts,
+  message: unknown,
+  resolve: FeatureCountsResolver | undefined,
+  maybeYield: () => Promise<void>,
+): Promise<void> {
+  if (!isRecord(message)) {
+    await countUnknownAsync(counts, message, resolve, maybeYield);
+    return;
+  }
+  if (typeof message.role === 'string') {
+    await countTextAsync(counts, message.role, resolve, maybeYield);
+  }
+  if (message.content !== undefined) {
+    await walkContentAsync(counts, message.content, resolve, maybeYield);
+  }
+  if (Array.isArray(message.parts)) {
+    for (const part of message.parts) {
+      await walkContentAsync(counts, part, resolve, maybeYield);
+      await maybeYield();
+    }
+  }
+  if (Array.isArray(message.tool_calls)) {
+    for (const call of message.tool_calls) {
+      await walkContentAsync(counts, call, resolve, maybeYield);
+      await maybeYield();
+    }
+  }
+  // Responses 的 input 项（function_call / function_call_output / reasoning）没有
+  // role，也没有 content/parts：整项按内容块处理。
+  if (
+    typeof message.type === 'string' &&
+    message.content === undefined &&
+    !Array.isArray(message.parts)
+  ) {
+    await walkContentAsync(counts, message, resolve, maybeYield);
+  }
+}
+
 export async function featureCountsOfRequestBodyAsync(
   body: unknown,
   resolve?: FeatureCountsResolver,
@@ -430,23 +594,25 @@ export async function featureCountsOfRequestBodyAsync(
     await new Promise<void>((step) => setImmediate(step));
   };
   for (const key of SYSTEM_KEYS) {
-    if (body[key] !== undefined) walkContent(counts, body[key], resolve);
+    if (body[key] !== undefined) await walkContentAsync(counts, body[key], resolve, maybeYield);
   }
   await maybeYield();
   if (Array.isArray(body.tools)) {
-    for (const tool of body.tools) countUnknown(counts, tool, resolve);
+    for (const tool of body.tools) {
+      await countUnknownAsync(counts, tool, resolve, maybeYield);
+      await maybeYield();
+    }
   }
   await maybeYield();
   for (const key of MESSAGE_KEYS) {
     const list = body[key];
     if (typeof list === 'string') {
-      countText(counts, list, resolve);
-      await maybeYield();
+      await countTextAsync(counts, list, resolve, maybeYield);
       continue;
     }
     if (!Array.isArray(list)) continue;
     for (const item of list) {
-      walkMessage(counts, item, resolve);
+      await walkMessageAsync(counts, item, resolve, maybeYield);
       await maybeYield();
     }
   }

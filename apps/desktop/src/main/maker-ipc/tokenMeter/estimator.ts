@@ -198,9 +198,14 @@ export function estimateTokens(counts: FeatureCounts): number {
 }
 
 /** 用拟合结果估算一组特征。 */
-export function estimateWithFit(fit: TokenEstimatorFit | null, counts: FeatureCounts): number {
+export function estimateWithFit(
+  fit: TokenEstimatorFit | null,
+  counts: FeatureCounts,
+  opts?: { omitIntercept?: boolean },
+): number {
   if (!fit) return estimateTokens(counts);
-  let total = fit.intercept;
+  // body-only 续写体里没有会话常量，拟合截距（训练自全量样本）也不得叠加。
+  let total = opts?.omitIntercept ? 0 : fit.intercept;
   for (const key of FEATURE_KEYS) total += fit.weights[key] * counts[key];
   return Math.max(0, total);
 }

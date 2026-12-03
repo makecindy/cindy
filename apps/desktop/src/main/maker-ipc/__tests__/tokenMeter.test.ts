@@ -338,6 +338,23 @@ describe('token meter features', () => {
     });
     expect(gemini.latin).toBe('describe'.length + 'user'.length);
   });
+
+  it('chunks oversized strings identically in the async walker', async () => {
+    // 单条超过两个分片的字符串：同步与异步走查必须逐类一致。
+    const long =
+      '工具输出正文带中文与 ascii mix '.repeat(36_000) + 'trailing ascii tail\n'.repeat(12_000);
+    const body = {
+      system: '你是助手。',
+      messages: [
+        { role: 'user', content: [{ type: 'tool_result', content: long }] },
+        { role: 'assistant', content: [{ type: 'text', text: long }] },
+      ],
+    };
+    const syncCounts = featureCountsOfRequestBody(body);
+    const asyncCounts = await featureCountsOfRequestBodyAsync(body);
+    expect(asyncCounts).toEqual(syncCounts);
+    expect(syncCounts.han + syncCounts.latin).toBeGreaterThan(400_000);
+  });
 });
 
 describe('token meter estimator', () => {
@@ -458,6 +475,12 @@ function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false):
 }
 
 /** 逐边界增量用量行（null 键按序追加）。 */
+function latinCounts(n: number) {
+  const counts = emptyFeatureCounts();
+  counts.latin = n;
+  return counts;
+}
+
 function usageRows(...inputs: number[]): Array<{ key: string | null; input: number }> {
   return inputs.map((input) => ({ key: null, input, mode: 'window' as const }));
 }
@@ -600,6 +623,89 @@ describe('token meter ledger', () => {
     // 强收缩（alpha=30）在小样本上本来就留几个百分点的偏差；关键是不被折叠掉的那
     // 九千字符带偏。若拿 orig 校准，这里的误差会是数倍。
     expect(error).toBeLessThan(0.08);
+  });
+
+  it('omits the fitted intercept from body-only estimates', () => {
+    const ledger = new TokenMeterLedger();
+    // 30 个全量样本，真实用量 >> 先验：拟合出一个大的正截距。特征需跨样本变化，
+    // 否则矩阵退化、拟合按设计退回先验。
+    let at = 0;
+    for (let i = 0; i < 30; i += 1) {
+      const orig = emptyFeatureCounts();
+      orig.latin = 400 + i * 20;
+      ledger.record('session-1', ROUTE, { orig, unchanged: true, bodyOnly: false }, (at += 1_000));
+      ledger.noteTurnUsage('session-1', {
+        inputTokens: snapshotRows(['k', 60_000 + i * 100]),
+      });
+      ledger.takeSettlements('session-1');
+    }
+    const fit = ledger.inspectRoute(ROUTE).fit;
+    expect(fit).not.toBeNull();
+    expect(fit!.intercept).toBeGreaterThan(30_000);
+
+    const delta = 240;
+    ledger.record(
+      'session-1',
+      ROUTE,
+      {
+        orig: latinCounts(400),
+        sent: latinCounts(400 + delta),
+        unchanged: false,
+        bodyOnly: true,
+      },
+      (at += 1_000),
+    );
+    ledger.noteTurnUsage('session-1', { inputTokens: snapshotRows(['k', 70_000]) });
+    const bodyOnlySettlement = ledger.takeSettlements('session-1')[0]!;
+    // body-only 只报特征增量（约 0.4 token/字符量级的小值），不得叠加约 6 万的拟合截距。
+    expect(bodyOnlySettlement.sentTokens).toBeLessThan(5_000);
+    expect(bodyOnlySettlement.origTokens).toBeLessThan(bodyOnlySettlement.sentTokens);
+
+    // 全量对照：同一份 sent 特征，全量估计必须包含基线。
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(400), sent: latinCounts(400 + delta), unchanged: false, bodyOnly: false },
+      (at += 1_000),
+    );
+    ledger.noteTurnUsage('session-1', { inputTokens: snapshotRows(['k', 70_000]) });
+    const fullSettlement = ledger.takeSettlements('session-1')[0]!;
+    expect(fullSettlement.sentTokens).toBeGreaterThan(30_000);
+    // saved 只由特征差决定，两种 scope 一致（截距相减抵消）。
+    expect(fullSettlement.savedTokens).toBe(bodyOnlySettlement.savedTokens);
+  });
+
+  it('drops requests whose deferred scan crosses the turn boundary', () => {
+    const ledger = new TokenMeterLedger();
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      1_000,
+      0,
+    );
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
+    ledger.takeSettlements('session-1');
+    // 旁路扫描这时才提交：代次已换代，必须丢弃。
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      2_000,
+      0,
+    );
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
+    expect(ledger.takeSettlements('session-1')).toEqual([]);
+    // 新回合按当前代次登记：恢复正常。
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      3_000,
+      1,
+    );
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(4_000) });
+    expect(ledger.takeSettlements('session-1')).toHaveLength(1);
   });
 });
 

@@ -121,12 +121,15 @@ export interface TokenMeterRecordInput {
  * 4 MiB 上限约 65 ms，不应占发送路径。体在该 tick 内不会被调用方改写。
  */
 export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
+  // request-too-large 等路径下请求体不可见（input.request 缺失）；
+  // 零特征样本会教坏路由系数，宁可不计。
+  const origBody = input.origBody;
+  if (!origBody) return;
+  // 回合代次在派发时捕获：扫描若跨过回合边界才完成，提交时按此丢弃。
+  const epoch = tokenMeter().epochOf(input.sessionId);
   setImmediate(() => {
     void (async () => {
       try {
-        // request-too-large 等路径下请求体不可见（input.request 缺失）；
-        // 零特征样本会教坏路由系数，宁可不计。
-        if (!input.origBody) return;
         const ownerId = input.readOwnerId();
         const measure = (
           body: Record<string, unknown>,
@@ -141,16 +144,23 @@ export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
             }));
           return measureRetained(body, input.retention, ownerId);
         };
-        const orig = await measure(input.origBody);
+        const orig = await measure(origBody);
         const sent = input.sentBody === undefined ? orig : await measure(input.sentBody);
         // 占位符还原不全说明我们看不到真实发送文本；这样的样本会系统性低估，宁可不记。
         if (orig.unfilled > 0 || sent.unfilled > 0) return;
-        tokenMeter().recordRequest(input.sessionId, input.route, {
-          origCounts: orig.counts,
-          sentCounts: input.sentBody === undefined ? undefined : sent.counts,
-          unchanged: input.sentBody === undefined,
-          bodyOnly: input.bodyOnly,
-        });
+        // 扫描期间回合已结束（结算换代）：这些特征属于上一回合，丢弃。
+        if (tokenMeter().epochOf(input.sessionId) !== epoch) return;
+        tokenMeter().recordRequest(
+          input.sessionId,
+          input.route,
+          {
+            origCounts: orig.counts,
+            sentCounts: input.sentBody === undefined ? undefined : sent.counts,
+            unchanged: input.sentBody === undefined,
+            bodyOnly: input.bodyOnly,
+          },
+          epoch,
+        );
       } catch {
         // 计量是旁路：任何失败都不影响请求本身。
       }

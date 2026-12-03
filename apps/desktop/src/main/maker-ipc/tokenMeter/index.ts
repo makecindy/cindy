@@ -74,13 +74,25 @@ export class TokenMeter {
       unchanged: boolean;
       bodyOnly: boolean;
     },
+    epoch?: number,
   ): void {
-    this.ledger.record(sessionId, route, {
-      orig: input.origCounts,
-      sent: input.sentCounts ?? input.origCounts,
-      unchanged: input.unchanged,
-      bodyOnly: input.bodyOnly,
-    });
+    this.ledger.record(
+      sessionId,
+      route,
+      {
+        orig: input.origCounts,
+        sent: input.sentCounts ?? input.origCounts,
+        unchanged: input.unchanged,
+        bodyOnly: input.bodyOnly,
+      },
+      Date.now(),
+      epoch,
+    );
+  }
+
+  /** 当前回合代次；旁路扫描用它在提交时丢弃跨边界的过期样本。 */
+  epochOf(sessionId: string): number {
+    return this.ledger.epochOf(sessionId);
   }
 
   discardTurn(sessionId: string): void {
