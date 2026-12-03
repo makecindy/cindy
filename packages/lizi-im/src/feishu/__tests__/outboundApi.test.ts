@@ -96,4 +96,36 @@ describe('feishu outbound callApi', () => {
     await outbound.recallMessage('om_2');
     expect(larkMocks.request).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'DELETE', url: 'open-apis/im/v1/messages/om_2' }));
   });
+
+  it('非 JSON / 二进制响应(如 resources 下载返回的 PNG 串或 Buffer)拒绝并抛明确 FeishuApiError', async () => {
+    larkMocks.request.mockResolvedValueOnce('\uFFFDPNG\r\n\x1a\n\x00\x00\x00\rIHDR');
+    await expect(
+      outbound.callApi({
+        method: 'GET',
+        path: '/open-apis/im/v1/messages/om_bundle/resources/img_key',
+        params: { type: 'image' },
+      }),
+    ).rejects.toMatchObject({
+      name: 'FeishuApiError',
+      httpStatus: 200,
+      apiMsg: expect.stringContaining('Binary or non-JSON'),
+    });
+
+    larkMocks.request.mockResolvedValueOnce(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await expect(
+      outbound.callApi({
+        method: 'GET',
+        path: '/open-apis/im/v1/messages/om_bundle/resources/img_key',
+        params: { type: 'image' },
+      }),
+    ).rejects.toMatchObject({
+      name: 'FeishuApiError',
+      httpStatus: 200,
+      apiMsg: expect.stringContaining('Binary or non-JSON'),
+    });
+
+    // Empty body (e.g. 204 No Content) remains valid and returns {}.
+    larkMocks.request.mockResolvedValueOnce('');
+    expect(await outbound.callApi({ method: 'DELETE', path: '/open-apis/im/v1/pins/om_1' })).toEqual({});
+  });
 });
