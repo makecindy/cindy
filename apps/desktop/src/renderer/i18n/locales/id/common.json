@@ -1599,6 +1599,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "Rute penyedia",
+      "scopeRoutes": "Rute model",
+      "scopeAccounts": "Akun",
+      "left": "{{name}} tersisa {{n}}%.",
+      "unread": "Sisa {{name}} belum terbaca.",
+      "expiring_one": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
+      "expiring_other": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
+      "expiringShort": "Segera kedaluwarsa",
+      "accounts_one": "{{count}} akun",
+      "accounts_other": "{{count}} akun",
+      "sources_one": "{{count}} sumber",
+      "sources_other": "{{count}} sumber",
+      "models_one": "{{count}} model",
+      "models_other": "{{count}} model",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Belum terbaca",
+      "a11y": "{{name}}, sisa {{n}}%, {{detail}}"
+    },
     "cell": {
       "payg": "Per pemakaian",
       "plan": "Langganan",
@@ -1851,7 +1870,10 @@
       "showSource": "Tampilkan {{name}} di menu",
       "reorderHint": "Seret, atau pakai menu tindakan untuk mengubah urutan",
       "moveUp": "Naikkan",
-      "moveDown": "Turunkan"
+      "moveDown": "Turunkan",
+      "routingScope": "Tampilan kuota",
+      "routingManage": "Kelola grup model",
+      "routingOpenLayer": "Lihat isi {{name}}"
     }
   },
   "settings": {

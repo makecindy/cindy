@@ -1580,6 +1580,21 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "묶은 제공자",
+      "scopeRoutes": "사용자 지정 라우트",
+      "scopeAccounts": "계정",
+      "left": "{{name}}에 {{n}}% 남았어요.",
+      "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
+      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "곧 만료",
+      "accounts_other": "계정 {{count}}개",
+      "sources_other": "소스 {{count}}개",
+      "models_other": "모델 {{count}}개",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "읽지 못함",
+      "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
+    },
     "cell": {
       "payg": "종량",
       "plan": "플랜",
@@ -1821,7 +1836,10 @@
       "showSource": "메뉴에 {{name}} 표시",
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
-      "moveDown": "아래로 이동"
+      "moveDown": "아래로 이동",
+      "routingScope": "남은 양 보기 범위",
+      "routingManage": "스마트 라우팅 관리",
+      "routingOpenLayer": "{{name}} 구성 보기"
     }
   },
   "settings": {

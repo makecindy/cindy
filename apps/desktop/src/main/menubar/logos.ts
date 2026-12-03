@@ -76,6 +76,16 @@ export function familyLogo(family: MenubarFamily): string {
   return logoForKind('xai', 'Grok');
 }
 
+/**
+ * A custom route belongs to no single provider: one line in, splitting toward two sources
+ * (the fork the routing map draws between a route and its sources).
+ */
+export const MENUBAR_ROUTE_LOGO = svg(
+  '<path fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+    + 'd="M3 12h5.5c3 0 3.6-6 7-6H18M8.5 12c3 0 3.6 6 7 6H18"/>'
+    + '<circle cx="19.6" cy="6" r="2" fill="#000"/><circle cx="19.6" cy="18" r="2" fill="#000"/>',
+);
+
 /** Agent identity marks for task rows and the usage chart legend. */
 export const MENUBAR_HARNESS_LOGOS: Record<MenubarHarness, string> = {
   acp: MENUBAR_CINDY_LOGO,

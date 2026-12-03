@@ -1580,6 +1580,21 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "routing": {
+      "scopeMerged": "合併的供應商",
+      "scopeRoutes": "自訂路由",
+      "scopeAccounts": "帳號",
+      "left": "{{name}} 還剩 {{n}}%。",
+      "unread": "{{name}} 還沒讀到餘量。",
+      "expiring_other": "{{count}} 份配額快過期，還沒用完",
+      "expiringShort": "快過期",
+      "accounts_other": "{{count}} 個帳號",
+      "sources_other": "{{count}} 個來源",
+      "models_other": "{{count}} 個模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "讀不到",
+      "a11y": "{{name}}，剩餘 {{n}}%，{{detail}}"
+    },
     "cell": {
       "payg": "按量",
       "plan": "訂閱",
@@ -1821,7 +1836,10 @@
       "showSource": "在選單裡顯示 {{name}}",
       "reorderHint": "拖動，或用操作選單調整順序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "routingScope": "餘量範圍",
+      "routingManage": "管理智慧路由",
+      "routingOpenLayer": "查看 {{name}} 的組成"
     }
   },
   "settings": {

@@ -1626,6 +1626,29 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "Provedores combinados",
+      "scopeRoutes": "Rotas personalizadas",
+      "scopeAccounts": "Contas",
+      "left": "{{name}} ainda tem {{n}}%.",
+      "unread": "{{name}} ainda sem dados.",
+      "expiring_one": "{{count}} cota prestes a reiniciar sem ser usada",
+      "expiring_many": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiring_other": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiringShort": "Expirando",
+      "accounts_one": "{{count}} conta",
+      "accounts_many": "{{count}} contas",
+      "accounts_other": "{{count}} contas",
+      "sources_one": "{{count}} fonte",
+      "sources_many": "{{count}} fontes",
+      "sources_other": "{{count}} fontes",
+      "models_one": "{{count}} modelo",
+      "models_many": "{{count}} modelos",
+      "models_other": "{{count}} modelos",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Sem dados",
+      "a11y": "{{name}}, {{n}}% restantes, {{detail}}"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plano",
@@ -1889,7 +1912,10 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da assinatura",
-      "listModels_many": "Modelos · {{n}} dias"
+      "listModels_many": "Modelos · {{n}} dias",
+      "routingScope": "Visão de cota",
+      "routingManage": "Gerenciar roteamento inteligente",
+      "routingOpenLayer": "Ver a composição de {{name}}"
     }
   },
   "settings": {

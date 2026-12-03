@@ -32,7 +32,9 @@ import { pluginQuotaWindowKind } from '@cindy/maker-shared/plugin-engine-quota';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
+import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { ANTIGRAVITY_LOGO, familyLogo, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
+import { menubarRouteInputs, type MenubarRouteInput } from './routing.js';
 import {
   topModels,
   type MenubarBalanceInput,
@@ -101,6 +103,8 @@ export interface MenubarCollectDeps {
   readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
   readRemoteSubscriptions?(): Promise<MenubarSubscriptionInput[]>;
+  /** Effective smart-routing config (merged providers expanded); absent or null keeps the flat view. */
+  readRoutes?(): Promise<ModelGroupsConfig | null> | ModelGroupsConfig | null;
   /** Null when the account has no Cindy balance (organization accounts, signed out). */
   readBalance(): Promise<MenubarBalanceReading | null>;
   readUsage(scope: MenubarUsageScope): Promise<UsageHistoryPayload | null>;
@@ -113,6 +117,8 @@ export interface MenubarCollectDeps {
 
 export interface MenubarCollected {
   sources: MenubarSourceInput[];
+  /** Merged providers and custom routes for the routing tree; empty when the user has none. */
+  routes?: MenubarRouteInput[];
   tasks: MenubarTaskInput[];
   usage: MenubarUsageInput;
   updatedAtMs: number | null;
@@ -128,9 +134,10 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
   };
 
-  const [providers, pluginEngines, balance, localUsage, allUsage, remote] = await Promise.all([
+  const [providers, pluginEngines, routeConfig, balance, localUsage, allUsage, remote] = await Promise.all([
     safe('providers', () => deps.listProviders(), [] as ProviderView[]),
     safe('plugin-engines', async () => (await deps.listPluginEngines?.()) ?? [], [] as readonly PluginEngineView[]),
+    safe('routes', async () => (await deps.readRoutes?.()) ?? null, null as ModelGroupsConfig | null),
     safe('balance', () => deps.readBalance(), null),
     safe('usage:local', () => deps.readUsage('local'), null),
     safe('usage:all', () => deps.readUsage('all'), null),
@@ -248,7 +255,10 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     if (at !== null && (updatedAtMs === null || at > updatedAtMs)) updatedAtMs = at;
   }
 
-  return { sources, tasks, usage, updatedAtMs };
+  const routes = routeConfig
+    ? menubarRouteInputs(routeConfig, { providers, pluginEngines, modelName: (id) => modelNames.get(usageModelKey(id)) ?? null })
+    : [];
+  return { sources, ...(routes.length > 0 ? { routes } : {}), tasks, usage, updatedAtMs };
 }
 
 /** Nothing read: the inputs behind the sign-in gate. */

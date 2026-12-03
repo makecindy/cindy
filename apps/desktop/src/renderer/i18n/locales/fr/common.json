@@ -1626,6 +1626,29 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "Fournisseurs regroupés",
+      "scopeRoutes": "Routes personnalisées",
+      "scopeAccounts": "Comptes",
+      "left": "Il reste {{n}} % sur {{name}}.",
+      "unread": "{{name}} n'a pas encore été lu.",
+      "expiring_one": "{{count}} quota bientôt réinitialisé sans être utilisé",
+      "expiring_many": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiring_other": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringShort": "Expire bientôt",
+      "accounts_one": "{{count}} compte",
+      "accounts_many": "{{count}} comptes",
+      "accounts_other": "{{count}} comptes",
+      "sources_one": "{{count}} source",
+      "sources_many": "{{count}} sources",
+      "sources_other": "{{count}} sources",
+      "models_one": "{{count}} modèle",
+      "models_many": "{{count}} modèles",
+      "models_other": "{{count}} modèles",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Illisible",
+      "a11y": "{{name}}, {{n}} % restants, {{detail}}"
+    },
     "cell": {
       "payg": "API",
       "plan": "Forfait",
@@ -1889,7 +1912,10 @@
       "updatedDays_many": "Mis à jour il y a {{n}} jours",
       "moreTasks_many": "{{n}} autres tâches",
       "wideCaptionMoney_many": "{{n}} derniers jours · Valeur de l'abonnement",
-      "listModels_many": "Modèles · {{n}} jours"
+      "listModels_many": "Modèles · {{n}} jours",
+      "routingScope": "Vue des quotas",
+      "routingManage": "Gérer le routage intelligent",
+      "routingOpenLayer": "Voir la composition de {{name}}"
     }
   },
   "settings": {

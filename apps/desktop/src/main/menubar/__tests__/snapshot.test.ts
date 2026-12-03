@@ -4,6 +4,7 @@ import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
+import type { MenubarRouteInput, MenubarRouteMemberInput } from '../routing';
 import {
   buildMenubarView,
   isLowOnEverything,
@@ -812,5 +813,111 @@ describe('plugin engine menubar and widget projection', () => {
     expect(claudeDetail.groups).toBeUndefined();
     expect(claudeDetail.footnote).toBeUndefined();
     expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
+  });
+});
+
+// Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
+// 测试价值
+// - 生产入口与可观察结果：buildMenubarView 的 `routing`，即面板逐层画出的管子、数字、标题与可点开的详情。
+// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「快过期」是外层提醒、
+//   只读到一个账号时不画合并管、只借同名模型的引擎保留自己的管子。
+// - 现有覆盖缺口：此前视图没有 `routing`，相邻用例只覆盖平铺的 `sources`。
+// - 最小失败输入：见各用例的两三个来源加一条路由。
+// - tier：unit（纯函数，无 I/O）。实测耗时见 PR。
+describe('buildMenubarView routing tree', () => {
+  const fable = { id: 'claude-fable-5-2', name: 'Fable 5.2' };
+  const pooled = (id: string, providerId: string, usedPercent: number, extra: Partial<MenubarSubscriptionInput> = {}) =>
+    codex(id, usedPercent, { providerId, pooled: true, account: `${id.split(':').pop()}@example.com`, plan: null, ...extra });
+  const member = (providerId: string, accountId?: string, extra: Partial<MenubarRouteMemberInput> = {}): MenubarRouteMemberInput =>
+    ({ providerId, ...(accountId ? { accountId } : {}), name: providerId, logoSvg: '', ...extra });
+  const routed = (sources: MenubarSourceInput[], routes: MenubarRouteInput[], settings: Partial<MenubarSettings> = {}) =>
+    buildMenubarView({ ...input(sources, { settings }), routes });
+  const anthropicPool = [pooled('anthropic', 'anthropic', 100), pooled('anthropic:account:sub2', 'anthropic', 8)];
+  const anthropicRoute: MenubarRouteInput = {
+    kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
+  };
+
+  it('opens on merged providers: one tube averaging its accounts, a lane and a detail for each', () => {
+    const view = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]);
+    const routing = view.routing!;
+    expect(routing).toMatchObject({ defaultScope: 'merged', scopes: [{ id: 'merged', nodeIds: ['m:auto:anthropic', 'a:solo'], headlinePrimary: 'solo has the most left.' }] });
+    const merged = routing.nodes['m:auto:anthropic'];
+    expect(merged).toMatchObject({
+      cell: { name: 'Anthropic', value: '46', valueUnit: '%', fill: 0.46, when: '2 accounts', emphasized: false },
+      lanes: [{ fill: 0, level: 'error' }, { fill: 0.92, level: 'normal' }],
+      headlinePrimary: 'Anthropic has 46% left.',
+      headlineSecondary: 'sub2 has the most left.',
+    });
+    // Each lane is the account one layer down, and that account opens the same detail as its flat tube.
+    const accounts = merged.childIds.map((id) => routing.nodes[id]);
+    expect(accounts.map((node) => [node.cell.value, node.cell.emphasized, node.detailId])).toEqual([
+      ['0', false, 'anthropic'], ['92', true, 'anthropic:account:sub2'],
+    ]);
+    for (const node of accounts) expect(view.details[node.detailId!]).toBeDefined();
+    // Older helpers, the Windows card and the widgets keep reading the flat list.
+    expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
+  });
+
+  it('keeps the account view first without a merged provider, and reads each row of a custom route for its model', () => {
+    const claude = codex('anthropic', 8, { providerId: 'anthropic', family: 'claude', windows: [
+      { kind: 'week', usedPercent: 8, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      { kind: 'scoped', label: 'Fable', usedPercent: 31, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ] });
+    const routes: MenubarRouteInput[] = [{ kind: 'custom', id: 'daily', name: 'Daily driver', sources: [
+      { model: fable, name: 'Anthropic', logoSvg: '', members: [member('anthropic', undefined, { models: [fable] })] },
+      { model: { id: 'gpt-6-astra', name: 'GPT-6 Astra' }, name: 'OpenAI', logoSvg: '', members: [member('codex-solo')] },
+      { model: { id: 'gone', name: 'Gone' }, name: 'Signed out', logoSvg: '', members: [member('signed-out')] },
+    ] }];
+    const view = routed([claude, codex('solo', 1)], routes);
+    const routing = view.routing!;
+    expect(routing.defaultScope).toBe('accounts');
+    expect(routing.scopes.map((scope) => [scope.id, scope.label])).toEqual([['accounts', 'Accounts'], ['routes', 'Custom routes']]);
+    expect(routing.scopes[0]).toMatchObject({ headlinePrimary: view.headlinePrimary, nodeIds: ['a:anthropic', 'a:solo'] });
+    // The account's own tube is its weekly window (92); the Fable row is capped by Fable's weekly limit (69).
+    expect(routing.nodes['a:anthropic'].cell.value).toBe('92');
+    const rows = routing.nodes['r:daily'].childIds.map((id) => routing.nodes[id]);
+    expect(rows.map((node) => [node.title, node.cell.name, node.cell.value, node.cell.when])).toEqual([
+      ['Fable 5.2 · Anthropic', 'Fable 5.2', '69', routing.nodes['a:anthropic'].cell.when],
+      ['GPT-6 Astra · OpenAI', 'GPT-6 Astra', '99', routing.nodes['a:solo'].cell.when],
+      // A row the panel reads nothing for stays listed, out of the average: the route is the user's own list.
+      ['Gone · Signed out', 'Gone', null, 'No reading'],
+    ]);
+    expect(routing.nodes['r:daily']).toMatchObject({ cell: { value: '84', when: '3 models' }, headlinePrimary: 'Daily driver has 84% left.' });
+    // The scope the user last picked in the panel wins over the default.
+    expect(routed([claude, codex('solo', 1)], routes, { routingScope: 'routes' }).routing!.defaultScope).toBe('routes');
+  });
+
+  it('draws no merged tube of one: a provider read as a single account keeps that account\'s tube', () => {
+    const view = routed(anthropicPool, [anthropicRoute], { hidden: ['anthropic:account:sub2'] });
+    expect(view.routing).toBeUndefined();
+    expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic']);
+  });
+
+  it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
+    const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', windows: [
+      { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      { kind: 'week', label: 'Claude and GPT models', models: [fable.id], usedPercent: 56, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ] };
+    const routing = routed([codex('anthropic', 50, { providerId: 'anthropic' }), engine], [{
+      kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member('plugin:antigravity', undefined, { models: [fable], partial: true })],
+    }]).routing!;
+    expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:plugin:antigravity']);
+    // Inside the provider it reads the Claude pool (44 left); on its own it reads its tightest pool (8 left).
+    expect(routing.nodes['m:auto:anthropic']).toMatchObject({ cell: { value: '47', when: '2 sources' }, lanes: [{ fill: 0.5 }, { fill: 0.44 }] });
+    expect(routing.nodes['a:plugin:antigravity'].cell.value).toBe('8');
+  });
+
+  it('raises only quota about to reset unused, and only as the yellow reminder', () => {
+    const openai = [
+      pooled('openai', 'openai', 1, { windows: [{ kind: 'week', usedPercent: 1, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 }] }),
+      pooled('openai:account:b', 'openai', 14, { windows: [{ kind: 'week', usedPercent: 14, resetsAtMs: NOW + 20 * HOUR, windowMinutes: 10_080 }] }),
+    ];
+    const routing = routed(openai, [{ kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai', 'default'), member('openai', 'b')] }]).routing!;
+    expect(routing.nodes['m:auto:openai']).toMatchObject({
+      cell: { value: '93', level: 'normal', when: 'Expiring', whenLevel: 'warn' },
+      headlineSecondary: '1 quota expiring unused.', headlineAlert: true,
+    });
+    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota expiring unused.', headlineAlert: true });
   });
 });

@@ -32,6 +32,7 @@ import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
 import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 
 const NOW = Date.UTC(2026, 9, 11, 3, 0, 0);
 const nowSec = NOW / 1000;
@@ -415,6 +416,58 @@ describe('collectMenubarInputs', () => {
       { id: 'openai:account:extra', providerId: 'openai', account: 'extra@example.com', plan: 'Pro', consuming: true,
         windows: [{ usedPercent: 35 }], resetCredits: null },
     ]);
+  });
+
+  // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
+  // 测试价值
+  // - 生产入口与可观察结果：collectMenubarInputs 读到的智能路由配置，经 buildMenubarView 成为面板的两个范围。
+  // - 规则依据：面板只画新任务真能用到的来源——隐藏的路由、路由里关掉的成员不出现；
+  //   自定义路由里引用合并的供应商的那一行，按该供应商在这个模型上的真实成员读余量。
+  // - 现有覆盖缺口：snapshot.test 从已整理好的路由输入开始，不经过配置和账号池到来源的对应。
+  // - 最小失败输入：一个两账号的池、一条自动合并路由（含一个关掉的成员）、一条引用它的自定义路由、各一条隐藏的。
+  // - tier：unit（依赖全部注入，无 I/O）。
+  it('turns the smart-routing config into the merged and custom scopes, without hidden routes or members switched off', async () => {
+    const strategy: ModelGroupsConfig['routes'][number]['strategy'] = 'expiring';
+    const account = (accountId: string) => ({ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId });
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', strategy, auto: true, sources: [
+          { providerId: 'openai', accountId: 'default' }, { providerId: 'openai', accountId: 'extra' },
+          { providerId: 'openai', accountId: 'benched', off: true },
+        ] },
+        { id: 'auto:hidden', name: 'Hidden provider', strategy, auto: true, hidden: true, sources: [{ providerId: 'openai' }] },
+      ],
+      routes: [
+        { id: 'daily', name: 'Daily', strategy, candidates: [
+          { ...account('default'), merged: { id: 'auto:openai', model: 'gpt-5.5' } },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5-mini', off: true },
+        ] },
+        { id: 'tucked', name: 'Tucked away', strategy, hidden: true, candidates: [account('default')] },
+        // What the runtime adds on read: the merged provider expanded on one model.
+        { id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
+          candidates: [account('default'), account('extra'), { ...account('benched'), off: true }] },
+      ],
+    };
+    const collectDeps = deps({
+      listProviders: async () => [provider({ id: 'openai', name: 'OpenAI' })],
+      readSubscriptionPool: async () => pool,
+      readRoutes: () => config,
+    });
+    const collected = await collectMenubarInputs(collectDeps);
+    expect(collected.routes).toMatchObject([
+      { kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [{ providerId: 'openai', accountId: 'default', name: 'OpenAI' }, { accountId: 'extra' }] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [{ name: 'OpenAI', model: { id: 'gpt-5.5' }, members: [{ accountId: 'default' }, { accountId: 'extra' }] }] },
+    ]);
+    expect(collected.routes).toHaveLength(2);
+    const routing = (await panel(collectDeps)).routing!;
+    expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
+    // default has 10% left, extra 65%: the provider reads their average, and so does the route's only row.
+    expect(routing.nodes['m:auto:openai']).toMatchObject({ cell: { value: '38' }, lanes: [{ fill: 0.1 }, { fill: 0.65 }] });
+    const row = routing.nodes[routing.nodes['r:daily'].childIds[0]];
+    expect(row).toMatchObject({ cell: { value: '38' }, lanes: [{ fill: 0.1 }, { fill: 0.65 }] });
+    expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
+    // No routes at all: the view carries no routing and the panel stays the flat list.
+    expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
   });
 
   // #10405, unit: a legacy connection can own several accounts. Previous fixtures only

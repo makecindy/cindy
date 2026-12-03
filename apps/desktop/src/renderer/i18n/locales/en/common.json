@@ -1599,6 +1599,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "Combined providers",
+      "scopeRoutes": "Custom routes",
+      "scopeAccounts": "Accounts",
+      "left": "{{name}} has {{n}}% left.",
+      "unread": "{{name}} has no reading yet.",
+      "expiring_one": "{{count}} quota expiring unused",
+      "expiring_other": "{{count}} quotas expiring unused",
+      "expiringShort": "Expiring",
+      "accounts_one": "{{count}} account",
+      "accounts_other": "{{count}} accounts",
+      "sources_one": "{{count}} source",
+      "sources_other": "{{count}} sources",
+      "models_one": "{{count}} model",
+      "models_other": "{{count}} models",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "No reading",
+      "a11y": "{{name}}, {{n}}% left, {{detail}}"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1851,7 +1870,10 @@
       "showSource": "Show {{name}} in the menu",
       "reorderHint": "Drag, or use the actions menu to reorder",
       "moveUp": "Move up",
-      "moveDown": "Move down"
+      "moveDown": "Move down",
+      "routingScope": "Quota view",
+      "routingManage": "Manage smart routing",
+      "routingOpenLayer": "Show what makes up {{name}}"
     }
   },
   "settings": {

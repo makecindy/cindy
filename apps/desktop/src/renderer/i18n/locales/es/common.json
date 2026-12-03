@@ -1626,6 +1626,29 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "Proveedores combinados",
+      "scopeRoutes": "Rutas personalizadas",
+      "scopeAccounts": "Cuentas",
+      "left": "A {{name}} le queda un {{n}}%.",
+      "unread": "Aún no hay datos de {{name}}.",
+      "expiring_one": "{{count}} cuota a punto de reiniciarse sin usar",
+      "expiring_many": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiring_other": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiringShort": "Por vencer",
+      "accounts_one": "{{count}} cuenta",
+      "accounts_many": "{{count}} cuentas",
+      "accounts_other": "{{count}} cuentas",
+      "sources_one": "{{count}} fuente",
+      "sources_many": "{{count}} fuentes",
+      "sources_other": "{{count}} fuentes",
+      "models_one": "{{count}} modelo",
+      "models_many": "{{count}} modelos",
+      "models_other": "{{count}} modelos",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Sin datos",
+      "a11y": "{{name}}, {{n}}% restante, {{detail}}"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1889,7 +1912,10 @@
       "updatedDays_many": "Actualizado {{n}} hace días",
       "moreTasks_many": "{{n}} más tareas",
       "wideCaptionMoney_many": "Últimos días de {{n}} · Valor de suscripción",
-      "listModels_many": "Modelos · {{n}} días"
+      "listModels_many": "Modelos · {{n}} días",
+      "routingScope": "Vista de cuota",
+      "routingManage": "Gestionar enrutamiento inteligente",
+      "routingOpenLayer": "Ver qué compone {{name}}"
     }
   },
   "settings": {

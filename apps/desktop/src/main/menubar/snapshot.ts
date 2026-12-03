@@ -11,7 +11,10 @@
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { ANTIGRAVITY_LOGO } from './logos.js';
+import { scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { selectPluginWindowsForModel, type PluginQuotaWindow } from '@cindy/maker-shared/plugin-engine-quota';
+import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
+import { buildMenubarRouting, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -30,6 +33,7 @@ import {
   type MenubarLevel,
   type MenubarManageRow,
   type MenubarModelUsage,
+  type MenubarRouting,
   type MenubarSettings,
   type MenubarSourceCell,
   type MenubarStatusTextMode,
@@ -225,6 +229,8 @@ export interface MenubarBuildInput {
   moneySymbol: string;
   settings: MenubarSettings;
   sources: MenubarSourceInput[];
+  /** Merged providers and custom routes from smart routing; absent or empty keeps the flat view only. */
+  routes?: readonly MenubarRouteInput[];
   tasks: MenubarTaskInput[];
   usage: MenubarUsageInput;
   updatedAtMs: number | null;
@@ -795,6 +801,62 @@ class Builder {
       secondary: sentence(parts),
       alert: parts.length > 0,
     };
+  }
+
+  // ── Routing ───────────────────────────────────────────────────────────────
+
+  /** Windows of `source` that govern `models`: an engine's pool for them, Claude's own weekly limit for that model. */
+  private windowsFor(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): MenubarWindowInput[] {
+    if (source.family === 'plugin') {
+      const rows = new Map<PluginQuotaWindow, MenubarWindowInput>(source.windows.map((window) => [{
+        label: window.displayLabel ?? window.label ?? '',
+        remainingPercent: 100 - window.usedPercent,
+        ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+        windowMinutes: window.windowMinutes,
+        ...(window.models !== undefined ? { models: window.models } : {}),
+      }, window]));
+      const kept = new Set<MenubarWindowInput>();
+      for (const model of models) {
+        const picked = selectPluginWindowsForModel([...rows.keys()], { id: model.id, displayName: model.name }, this.input.nowMs, {
+          strictModelMatch: false,
+          includeExpired: false,
+        });
+        for (const row of picked.windows) kept.add(rows.get(row)!);
+      }
+      return source.windows.filter((window) => kept.has(window));
+    }
+    return source.windows.filter((window) =>
+      window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name })));
+  }
+
+  /**
+   * Percent left as a tube in the routing tree reads it. Without `models` it is the account's own
+   * tube (the weekly window); with them only the windows governing those models count, and a
+   * per-model weekly limit caps the number, so "Fable · Anthropic" never reads fuller than Fable can run.
+   */
+  private routedRemaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null {
+    if (source.kind !== 'subscription' || source.lastSeenAtMs) return null;
+    if (!models?.length) return this.remaining(source);
+    const state = subscriptionState({ ...source, windows: this.windowsFor(source, models) }, this.input.nowMs);
+    const scoped = state.windows.filter((item) => item.window.kind === 'scoped').map((item) => item.remaining);
+    const values = [state.remaining, ...scoped].filter((value): value is number => value !== null);
+    return values.length > 0 ? Math.min(...values) : null;
+  }
+
+  private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
+    const routes = this.input.routes ?? [];
+    if (this.input.gate || routes.length === 0) return undefined;
+    const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
+    return buildMenubarRouting(routes, {
+      t: this.t,
+      settings: this.input.settings,
+      visible: this.visible,
+      routable: this.ordered.filter((source) => this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id))),
+      cell: (source) => this.cell(source, false, roomy),
+      remaining: (source, models) => this.routedRemaining(source, models),
+      flat,
+      routeLogo: MENUBAR_ROUTE_LOGO,
+    });
   }
 
   // ── Cells ─────────────────────────────────────────────────────────────────
@@ -1585,6 +1647,7 @@ class Builder {
   build(): MenubarView {
     const headline = this.headline();
     const tasks = this.tasks();
+    const routing = this.routing(headline);
     return {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
@@ -1596,6 +1659,7 @@ class Builder {
       headlineSecondary: headline.secondary,
       headlineAlert: headline.alert,
       sources: this.cells(),
+      ...(routing ? { routing } : {}),
       details: this.details(),
       taskSummary: tasks.summary,
       tasks: tasks.tasks,

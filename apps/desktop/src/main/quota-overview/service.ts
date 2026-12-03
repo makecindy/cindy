@@ -83,6 +83,7 @@ import {
 } from '../menubar/collect.js';
 import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { OwnedInFlight } from '../menubar/ownedInFlight.js';
+import { onMenubarRouteConfigChanged, readMenubarRouteConfig } from '../menubar/routeConfig.js';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, type RemoteSeen } from '../menubar/remoteSubscriptions.js';
 import { readMenubarSettings, writeMenubarSettings } from '../menubar/settingsStore.js';
 import { SharedQuotaReader } from '../menubar/sharedSubscriptions.js';
@@ -375,6 +376,7 @@ export class QuotaOverviewService {
       observeUsageChanges(() => this.scheduleRebuild()),
       onProviderPresentationChanged(() => this.scheduleRebuild(0)),
       onActiveCatalogChanged(() => this.scheduleRebuild()),
+      onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
       onProviderDisableChange(() => this.scheduleRebuild()),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
@@ -578,6 +580,7 @@ export class QuotaOverviewService {
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
       readCodexResets: (providerId) => this.readCodexResets(providerId, force, nowMs),
       readRemoteSubscriptions: () => this.readRemote(force, nowMs),
+      readRoutes: () => readMenubarRouteConfig(),
       readBalance: () => this.readBalance(force, nowMs),
       readUsage: async (scope: MenubarUsageScope) => {
         const payload = await this.readUsage(scope, force, nowMs, currency);
@@ -625,6 +628,7 @@ export class QuotaOverviewService {
       settings: this.currentSettings,
       // Shares have no disclosed account identity, so they are never merged with other accounts.
       sources: gate ? collected.sources : [...collected.sources, ...this.sharedSources(t)],
+      ...(!gate && collected.routes?.length ? { routes: collected.routes } : {}),
       tasks: collected.tasks,
       usage: collected.usage,
       updatedAtMs: collected.updatedAtMs,

@@ -25,6 +25,8 @@ struct MBSettings: Codable, Equatable {
   var privacy: Bool
   var scope: String
   var currency: String?
+  /// Quota scope the user last chose; main already applies it as `routing.defaultScope`.
+  var routingScope: String?
 }
 
 struct MBCell: Decodable, Identifiable, Equatable {
@@ -192,6 +194,43 @@ struct MBManageRow: Decodable, Identifiable, Equatable {
   let hidden: Bool
 }
 
+/// One member's liquid inside a merged tube.
+struct MBRouteLane: Decodable, Equatable {
+  let fill: Double?
+  let level: String
+  let active: Bool
+}
+
+/// A tube in the routing tree: a merged provider, a custom route, one of its rows, or an account.
+struct MBRouteNode: Decodable, Equatable, Identifiable {
+  let id: String
+  let cell: MBCell
+  let lanes: [MBRouteLane]?
+  let title: String
+  let subtitle: String
+  let headlinePrimary: String
+  let headlineSecondary: String?
+  let headlineAlert: Bool
+  let childIds: [String]
+  let detailId: String?
+}
+
+struct MBRoutingScope: Decodable, Equatable, Identifiable {
+  let id: String
+  let label: String
+  let headlinePrimary: String
+  let headlineSecondary: String?
+  let headlineAlert: Bool
+  let nodeIds: [String]
+}
+
+/// Merged providers and custom routes as a tree; absent when the user has neither.
+struct MBRouting: Decodable, Equatable {
+  let defaultScope: String
+  let scopes: [MBRoutingScope]
+  let nodes: [String: MBRouteNode]
+}
+
 struct MBPanelDesign: Decodable, Equatable {
   let metrics: [String: Double]
   let colors: [String: [String]]
@@ -222,6 +261,8 @@ struct MBView: Decodable, Equatable {
   /// The second line warns about sources running low; it gets the warning dot.
   let headlineAlert: Bool?
   let sources: [MBCell]
+  /// Optional for older main: without it the quota area is the flat list of `sources`.
+  let routing: MBRouting?
   let details: [String: MBDetail]
   let taskSummary: String
   let tasks: [MBTask]
@@ -339,6 +380,10 @@ enum Palette {
   static var wellTop: Color { shared("wellTop", dynamic(NSColor(white: 1, alpha: 0.7), hex(warmWhite, 0.07))) }
   static var wellBottom: Color { shared("wellBottom", dynamic(NSColor(white: 1, alpha: 0.5), hex(warmWhite, 0.025))) }
   static var wellShade: Color { shared("wellShade", dynamic(NSColor(white: 0, alpha: 0.08), NSColor(white: 0, alpha: 0.5))) }
+  /// Light caught by the glass itself (rim and a narrow band); the liquid stays one flat tone.
+  static var sheen: Color { shared("sheen", dynamic(NSColor(white: 1, alpha: 0.62), hex(warmWhite, 0.16))) }
+  /// Channel behind one member's liquid inside a merged tube.
+  static var lane: Color { shared("lane", dynamic(hex(warmBlack, 0.045), hex(warmWhite, 0.045))) }
   /// Red of the Cindy logo's ">" mark (the logo red, not a state color).
   static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
   /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
@@ -399,6 +444,10 @@ enum Motion {
   static let liquid = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.9)
   static let page = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
   static let quick = Animation.easeOut(duration: 0.2)
+  /// Walking the routing tree: tubes travel between layers with a little weight and no bounce-back.
+  static let route = Animation.spring(response: 0.5, dampingFraction: 0.84)
+  /// The layer being left clears out of the way before the next one has settled.
+  static let routeExit = Animation.easeOut(duration: 0.16)
 }
 
 // MARK: - Formatting
@@ -672,6 +721,12 @@ final class MenubarStore: ObservableObject {
   /// are not rendered, so their clocks and repeating animations stop instead of running in a
   /// hidden window.
   @Published var panelVisible = false
+  /// Quota scope picked in this panel; nil follows `routing.defaultScope` (what main remembers).
+  @Published var routeScope: String?
+  /// Nodes walked into, outermost first; each has a layer below it.
+  @Published var routePath: [String] = []
+  /// How the layer now on screen arrived, so it can choreograph its own entrance.
+  @Published var routeMotion: RouteMotion = .open
 
   var strings: [String: String] { view?.strings ?? [:] }
 
@@ -714,8 +769,74 @@ final class MenubarStore: ObservableObject {
     }
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
-    let width = Self.narrowWidth(tubes: next.gate == nil ? next.sources.filter { $0.fill != nil }.count : 0)
+    reconcileRoute(next.routing)
+    let width = Self.narrowWidth(tubes: next.gate == nil ? Self.widestLayer(next) : 0)
     if width != narrowWidth { narrowWidth = width }
+  }
+
+  /// Every layer shares one panel width, so walking the tree never resizes the window.
+  private static func widestLayer(_ view: MBView) -> Int {
+    guard let routing = view.routing else { return view.sources.filter { $0.fill != nil }.count }
+    let measured: ([String]) -> Int = { ids in ids.filter { routing.nodes[$0]?.cell.fill != nil }.count }
+    return max(routing.scopes.map { measured($0.nodeIds) }.max() ?? 0, routing.nodes.values.map { measured($0.childIds) }.max() ?? 0)
+  }
+
+  // MARK: Routing tree
+
+  /// Keeps the scope and path pointing at things that still exist after an update.
+  private func reconcileRoute(_ routing: MBRouting?) {
+    guard let routing else {
+      if routeScope != nil { routeScope = nil }
+      if !routePath.isEmpty { routePath = [] }
+      return
+    }
+    if let scope = routeScope, !routing.scopes.contains(where: { $0.id == scope }) { routeScope = nil }
+    let resolved = routeLayer(routing)?.crumbs.map(\.id) ?? []
+    if resolved != routePath { routePath = resolved }
+  }
+
+  func routeLayer(_ routing: MBRouting) -> RouteLayer? {
+    guard let scope = routing.scopes.first(where: { $0.id == (routeScope ?? routing.defaultScope) }) ?? routing.scopes.first else { return nil }
+    var crumbs: [MBRouteNode] = []
+    var ids = scope.nodeIds
+    for id in routePath {
+      guard ids.contains(id), let node = routing.nodes[id], !node.childIds.isEmpty else { break }
+      crumbs.append(node)
+      ids = node.childIds
+    }
+    return RouteLayer(scope: scope, crumbs: crumbs, nodes: ids.compactMap { routing.nodes[$0] })
+  }
+
+  private func animateRoute(_ motion: RouteMotion, _ change: () -> Void) {
+    routeMotion = motion
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+  }
+
+  func selectRouteScope(_ id: String) {
+    guard let routing = view?.routing, let current = routeLayer(routing)?.scope.id, current != id else { return }
+    let order = routing.scopes.map(\.id)
+    let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: current) ?? 0)
+    animateRoute(.scope(forward: forward)) {
+      routeScope = id
+      routePath = []
+    }
+    Bridge.emitSettings(["routingScope": id])
+  }
+
+  /// A tube with a layer below opens it; an account opens its detail page.
+  func openRoute(_ node: MBRouteNode) {
+    if !node.childIds.isEmpty {
+      animateRoute(.drill(matched: node.lanes != nil)) { routePath.append(node.id) }
+    } else if let detail = node.detailId, view?.details[detail] != nil {
+      go(.detail(detail))
+    }
+  }
+
+  /// Back out to `depth` layers deep (0 = the scope's own tubes).
+  func popRoute(to depth: Int? = nil) {
+    guard !routePath.isEmpty else { return }
+    let target = max(0, min(depth ?? routePath.count - 1, routePath.count - 1))
+    animateRoute(.pop(hero: routePath[target])) { routePath = Array(routePath.prefix(target)) }
   }
 
   /// Five or more tubes use the full 368pt; fewer give width back, down to 320pt, which still
@@ -1009,6 +1130,9 @@ final class StatusController: NSObject, NSWindowDelegate {
     let short = forceShort || (screen.map { $0.visibleFrame.height < Self.shortScreenHeight } ?? false)
     if store.short != short { store.short = short }
     store.page = .main
+    // A menu reopens at the top of the tree; the scope the user chose stays.
+    store.routePath = []
+    store.routeMotion = .open
     store.openTaskTab()
     store.fillToken += 1
     layoutPanel(for: .main, animated: false)
@@ -1192,11 +1316,14 @@ final class StatusController: NSObject, NSWindowDelegate {
     let command = event.modifierFlags.contains(.command)
     let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
     if event.keyCode == 53 {
-      if store.page == .main { close() } else { store.go(.main) }
+      // Escape climbs one level at a time: detail, then each layer of the tree, then the panel.
+      if store.page != .main { store.go(.main) } else if !store.routePath.isEmpty { store.popRoute() } else { close() }
       return true
     }
     guard command else { return false }
     switch key {
+    case "[":
+      if store.page != .main { store.go(.main) } else if !store.routePath.isEmpty { store.popRoute() } else { return false }
     case "r":
       store.refresh()
     case "o":
@@ -1237,9 +1364,13 @@ final class StatusController: NSObject, NSWindowDelegate {
   /// Preview mode only: open without a click so screenshots show the panel.
   /// `ready` runs once the requested page is showing, so a snapshot timed from it never
   /// captures the main page instead.
-  func openForPreview(page: Page, ready: @escaping () -> Void) {
+  func openForPreview(page: Page, route: [String] = [], ready: @escaping () -> Void) {
     pinned = true
     open()
+    if let scope = route.first, !scope.isEmpty {
+      store.routeScope = scope
+      store.routePath = Array(route.dropFirst())
+    }
     // `open` may retry until the status item is placed and then shows the main page; switch
     // pages only after it has settled.
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -1544,6 +1675,14 @@ struct TubeView: View {
   let index: Int
   let fillToken: Int
   var height: CGFloat = 104
+  /// Takes whatever size it is given instead of 40pt by `height`: a tube travelling between
+  /// layers of the routing tree is resized by its container while it moves.
+  var flexible = false
+  /// One member's channel inside a merged tube: no glass shell of its own, square to the shell.
+  var lane = false
+  /// How the liquid arrives when the tube appears: rising from empty, or already at its level
+  /// and sloshing from having just been carried here.
+  var entry: TubeEntry = .rise
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown = true
   /// Set while the opening slosh plays; the wave clock runs for every tube meanwhile.
@@ -1562,6 +1701,10 @@ struct TubeView: View {
 
   private static let inset: CGFloat = 3
   private static let outerRadius: CGFloat = 13
+  /// A lane is a slim channel: its ends are fully round up to this radius.
+  private static let laneRadius: CGFloat = 6
+  /// Seconds a carried tube takes to land before its liquid swings.
+  private static let settleLanding: Double = 0.26
   /// Peak height of the ripple; small enough that the level still reads exactly.
   private static let rippleAmplitude: CGFloat = 1.5
 
@@ -1585,43 +1728,14 @@ struct TubeView: View {
   private static let nudgeDuration: Double = 2.2
 
   var body: some View {
-    let wellHeight = height - Self.inset * 2
-    let fraction = max(0, min(1, fill ?? 0))
-    let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
     let warn = Palette.level(level)
-    ZStack {
-      if fill == nil {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-      } else {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
-            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
-        if reserve {
-          HatchPattern()
-            .stroke(Palette.ink4, lineWidth: 2)
-            .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
-            .padding(Self.inset)
-        }
-        // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
-        // levels, so the liquid never touches the tube wall.
-        VStack(spacing: 0) {
-          Spacer(minLength: 0)
-          surface(warn: warn)
-            .frame(height: liquid)
-            .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
-        .padding(Self.inset)
-        .animation(Motion.liquid, value: liquid)
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
-          // selection; the headline names the source it marks.
-          .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
-      }
+    // The reader gives the drawing its real size: fixed for a tube in a row, changing every
+    // frame for one that is being carried to another layer.
+    GeometryReader { proxy in
+      vessel(size: proxy.size, warn: warn)
     }
     .background(alignment: .bottom) {
-      if warn != nil && fill != nil {
+      if warn != nil && fill != nil && !lane {
         Ellipse()
           .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: 18))
           .frame(width: 34, height: 14)
@@ -1631,8 +1745,8 @@ struct TubeView: View {
           .allowsHitTesting(false)
       }
     }
-    .frame(maxWidth: 40)
-    .frame(height: height)
+    .frame(maxWidth: flexible ? .infinity : 40)
+    .frame(height: flexible ? nil : height)
     .onChange(of: fillToken) { replay() }
     .onChange(of: active) { updateRipple() }
     .onChange(of: hovered) { _, isHovered in if isHovered { nudge() } }
@@ -1640,6 +1754,56 @@ struct TubeView: View {
       replay()
       updateRipple()
     }
+  }
+
+  @ViewBuilder
+  private func vessel(size: CGSize, warn: Color?) -> some View {
+    let inset = lane ? 0 : Self.inset
+    let outer = lane ? min(Self.laneRadius, size.width / 2) : Self.outerRadius
+    let wellHeight = max(0, size.height - inset * 2)
+    let fraction = max(0, min(1, fill ?? 0))
+    let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
+    ZStack {
+      if fill == nil && !lane {
+        RoundedRectangle(cornerRadius: outer, style: .circular)
+          .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+      } else {
+        if lane {
+          // A member's channel: just enough tone to count the members of an empty merged tube.
+          RoundedRectangle(cornerRadius: outer, style: .circular).fill(Palette.lane)
+        } else {
+          RoundedRectangle(cornerRadius: outer, style: .circular)
+            .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+              .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
+        }
+        if reserve {
+          HatchPattern()
+            .stroke(Palette.ink4, lineWidth: 2)
+            .clipShape(RoundedRectangle(cornerRadius: outer - inset, style: .circular))
+            .padding(inset)
+        }
+        // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
+        // levels, so the liquid never touches the tube wall.
+        VStack(spacing: 0) {
+          Spacer(minLength: 0)
+          surface(warn: warn)
+            .frame(height: liquid)
+            .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: outer - inset, style: .circular))
+        .padding(inset)
+        // Follows a new reading, not a new size: a carried tube keeps its liquid glued to the glass.
+        .animation(Motion.liquid, value: fraction)
+        if !lane {
+          GlassSheen(radius: outer)
+          RoundedRectangle(cornerRadius: outer, style: .circular)
+            // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
+            // selection; the headline names the source it marks.
+            .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
+        }
+      }
+    }
+    .frame(width: size.width, height: size.height)
   }
 
   /// The standing ripple at `now`, easing from where it was toward its goal.
@@ -1750,6 +1914,27 @@ struct TubeView: View {
       return
     }
     let delay = Double(index) * 0.06
+    if entry == .settle {
+      // Carried here already holding its level: nothing rises. The slosh clock is set so the
+      // liquid is "arriving" exactly as the tube lands, then swings from that stop.
+      let landing = Self.settleLanding + Double(index) * 0.03
+      let started = Date().addingTimeInterval(landing - Self.arrival - delay)
+      var transaction = Transaction()
+      transaction.disablesAnimations = true
+      withTransaction(transaction) {
+        shown = true
+        openedAt = started
+        slosh = SloshProfile.random()
+        rippleFrom = 0
+        rippleGoal = 0
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + landing + 0.1 + Self.sloshDuration) {
+        guard openedAt == started else { return }
+        openedAt = nil
+        updateRipple()
+      }
+      return
+    }
     let started = Date()
     var transaction = Transaction()
     transaction.disablesAnimations = true
@@ -1770,6 +1955,39 @@ struct TubeView: View {
       openedAt = nil
       updateRipple()
     }
+  }
+}
+
+enum TubeEntry {
+  case rise
+  case settle
+}
+
+/// Light on the glass, never on the liquid: a rim that is brightest at the top-left and a narrow
+/// band down the left side. It is what makes the well read as glass rather than a drawn outline.
+struct GlassSheen: View {
+  let radius: CGFloat
+
+  var body: some View {
+    GeometryReader { proxy in
+      let size = proxy.size
+      ZStack(alignment: .topLeading) {
+        RoundedRectangle(cornerRadius: radius, style: .circular)
+          .strokeBorder(
+            LinearGradient(
+              stops: [.init(color: Palette.sheen, location: 0), .init(color: Palette.sheen.opacity(0.25), location: 0.3), .init(color: .clear, location: 0.62)],
+              startPoint: .topLeading, endPoint: .bottomTrailing),
+            lineWidth: 1)
+        if size.width >= 24 {
+          Capsule()
+            .fill(LinearGradient(colors: [Palette.sheen.opacity(0.85), Palette.sheen.opacity(0)], startPoint: .top, endPoint: .bottom))
+            .frame(width: 2.5, height: max(0, size.height * 0.42))
+            .offset(x: 5.5, y: 9)
+            .blur(radius: 0.6)
+        }
+      }
+    }
+    .allowsHitTesting(false)
   }
 }
 
@@ -1990,6 +2208,10 @@ struct MainPage: View {
 
   private var content: some View {
     VStack(alignment: .leading, spacing: 0) {
+      if let routing = view.routing, let layer = store.routeLayer(routing) {
+        // Merged providers or custom routes exist: the quota area is their tree, one layer at a time.
+        RouteSection(store: store, routing: routing, layer: layer, controller: controller)
+      } else {
       Headline(
         primary: view.headlinePrimary,
         secondary: view.headlineSecondary,
@@ -2011,6 +2233,7 @@ struct MainPage: View {
         UnmeasuredSources(store: store, cells: unmeasured)
           .padding(.horizontal, 10)
           .padding(.top, measured.isEmpty ? 12 : 4)
+      }
       }
 
       TaskOverview(store: store, view: view, controller: controller)
@@ -2276,6 +2499,8 @@ struct UnmeasuredSources: View {
 
 struct UnmeasuredRow: View {
   let cell: MBCell
+  /// False for a member of a route the panel has nothing to show for: listed, not a button.
+  var opens = true
   let action: () -> Void
   @State private var hovering = false
 
@@ -2304,12 +2529,14 @@ struct UnmeasuredRow: View {
         Image(systemName: "chevron.right")
           .font(.system(size: 10, weight: .semibold))
           .foregroundStyle(Palette.ink4)
+          .opacity(opens ? 1 : 0)
       }
       .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering && opens ? Palette.ink5 : .clear))
       .contentShape(RoundedRectangle(cornerRadius: 10, style: .circular))
     }
     .buttonStyle(.plain)
+    .disabled(!opens)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .accessibilityLabel(cell.accessibilityLabel)
   }
@@ -2320,38 +2547,59 @@ struct CellView: View {
   let index: Int
   let fillToken: Int
   var tubeHeight: CGFloat = 96
+  /// Set for a tube of the routing tree: it may hold lanes, and it arrives from another layer.
+  var route: RouteCellContext? = nil
   let action: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var hovering = false
+  /// Routing tree only: the labels (and a tube nothing carried here) ease in after the glass.
+  @State private var labelsIn = true
+  @State private var vesselIn = true
 
   var body: some View {
     Button(action: action) {
       VStack(spacing: 7) {
         valueLabel.frame(height: 22, alignment: .bottom)
-        TubeView(
-          fill: cell.kind == "payg" ? nil : cell.fill,
-          level: cell.level,
-          reserve: cell.reserve,
-          emphasized: cell.emphasized,
-          active: cell.active == true,
-          hovered: hovering,
-          index: index,
-          fillToken: fillToken,
-          height: tubeHeight
-        )
-        VStack(spacing: 4) {
-          LogoView(svg: cell.logoSvg, size: 12)
-          Text(cell.name)
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(1)
-            .truncationMode(.tail)
+          .opacity(labelsIn ? 1 : 0)
+          .offset(y: labelsIn ? 0 : 5)
+        if let route {
+          RouteVessel(route: route, cell: cell, hovered: hovering, index: index, fillToken: fillToken)
+            .matchedGeometryEffect(id: route.node.id, in: route.space)
+            .frame(maxWidth: route.vesselWidth)
+            .frame(height: tubeHeight)
+            .opacity(vesselIn ? 1 : 0)
+            .scaleEffect(vesselIn ? 1 : 0.86, anchor: .bottom)
+        } else {
+          TubeView(
+            fill: cell.kind == "payg" ? nil : cell.fill,
+            level: cell.level,
+            reserve: cell.reserve,
+            emphasized: cell.emphasized,
+            active: cell.active == true,
+            hovered: hovering,
+            index: index,
+            fillToken: fillToken,
+            height: tubeHeight
+          )
         }
-        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-          .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-          .frame(height: 15)
-          .padding(.top, -4)
+        Group {
+          VStack(spacing: 4) {
+            LogoView(svg: cell.logoSvg, size: 12)
+            Text(cell.name)
+              .font(.system(size: 10.5))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
+            .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(height: 15)
+            .padding(.top, -4)
+        }
+        .opacity(labelsIn ? 1 : 0)
+        .offset(y: labelsIn ? 0 : -5)
       }
       .padding(.top, 4)
       .padding(.bottom, 2)
@@ -2364,6 +2612,29 @@ struct CellView: View {
       withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25)) { self.hovering = hovering }
     }
     .accessibilityLabel(cell.accessibilityLabel)
+    .accessibilityHint(route?.hint ?? "")
+    .help(route?.hint ?? "")
+    .onAppear { arrive() }
+  }
+
+  /// A tube carried from the layer just left is already in place; everything else follows it in,
+  /// one column after another.
+  private func arrive() {
+    guard let route, !reduceMotion, route.motion != .open else { return }
+    let carried = route.carried
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      labelsIn = false
+      vesselIn = carried
+    }
+    let stagger = Double(index) * 0.035
+    DispatchQueue.main.async {
+      withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.42).delay((carried ? 0.14 : 0.06) + stagger)) { labelsIn = true }
+      if !carried {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.78).delay(0.03 + stagger)) { vesselIn = true }
+      }
+    }
   }
 
   @ViewBuilder
@@ -2383,7 +2654,8 @@ struct CellView: View {
     } else if let value = cell.value {
       // The % sign uses the number font at about 60% of the value, on the same baseline.
       HStack(alignment: .firstTextBaseline, spacing: 1) {
-        CountUpText(text: value, font: NumFont.font(cell.kind == "balance" ? 16 : 18), replayToken: fillToken, delay: Double(index) * 0.06)
+        CountUpText(text: value, font: NumFont.font(cell.kind == "balance" ? 16 : 18), replayToken: fillToken, delay: Double(index) * 0.06,
+                    countsOnAppear: route?.returning != true)
           .lineLimit(1)
           .minimumScaleFactor(0.75)
         if let unit = cell.valueUnit {
@@ -2413,6 +2685,9 @@ struct CountUpText: View {
   let font: Font
   let replayToken: Int
   var delay: Double = 0
+  /// False for a number the user was looking at a moment ago (stepping back up the routing
+  /// tree): it is simply there again, and only a new opening counts it up.
+  var countsOnAppear = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var progress: Double = 1
 
@@ -2422,7 +2697,7 @@ struct CountUpText: View {
         .opacity(0)
         .modifier(CountUpModifier(progress: progress, parts: parts))
         .font(font.monospacedDigit())
-        .onAppear { replay() }
+        .onAppear { if countsOnAppear { replay() } }
         .onChange(of: replayToken) { replay() }
     } else {
       Text(text).font(font.monospacedDigit())
@@ -2509,6 +2784,491 @@ struct CellPressStyle: ButtonStyle {
     configuration.label
       .scaleEffect(!reduceMotion && configuration.isPressed ? 0.95 : 1)
       .animation(configuration.isPressed ? .easeOut(duration: 0.1) : .spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
+  }
+}
+
+// MARK: - Routing tree
+
+/// How the layer on screen got there; it decides which tubes were carried and which fade in.
+enum RouteMotion: Equatable {
+  /// The panel just opened: every liquid rises, as in the flat view.
+  case open
+  /// The other scope was picked; `forward` is the direction the switch moved.
+  case scope(forward: Bool)
+  /// A tube was opened. `matched`: it showed a lane per child, so each child grows out of its lane.
+  case drill(matched: Bool)
+  /// Back to the layer holding `hero`, whose lanes take the returning tubes.
+  case pop(hero: String)
+}
+
+/// The tubes on screen and the way down to them.
+struct RouteLayer: Equatable {
+  let scope: MBRoutingScope
+  /// Opened nodes, outermost first; empty at the top of a scope.
+  let crumbs: [MBRouteNode]
+  let nodes: [MBRouteNode]
+
+  var parent: MBRouteNode? { crumbs.last }
+  var key: String { ([scope.id] + crumbs.map(\.id)).joined(separator: "\u{1F}") }
+  var headlinePrimary: String { parent?.headlinePrimary ?? scope.headlinePrimary }
+  var headlineSecondary: String? { parent.map(\.headlineSecondary) ?? scope.headlineSecondary }
+  var headlineAlert: Bool { parent?.headlineAlert ?? scope.headlineAlert }
+}
+
+struct RouteCellContext {
+  let node: MBRouteNode
+  let space: Namespace.ID
+  let motion: RouteMotion
+  /// Read by VoiceOver and the tooltip of a tube that opens a layer.
+  let hint: String
+
+  private var laneCount: Int {
+    guard let lanes = node.lanes, lanes.count == node.childIds.count, lanes.count > 1 else { return 0 }
+    return lanes.count
+  }
+
+  /// The glass arrived from the layer just left, so it must not fade in over itself.
+  var carried: Bool {
+    switch motion {
+    case .drill(let matched): return matched
+    case .pop(let hero): return hero == node.id && laneCount > 0
+    default: return false
+    }
+  }
+
+  /// Stepping back to a layer already seen: its numbers and levels are simply there again.
+  var returning: Bool {
+    if case .pop = motion { return true }
+    return false
+  }
+
+  /// A tube that was on screen a moment ago keeps its level and only sloshes from the move.
+  var entry: TubeEntry {
+    switch motion {
+    case .open, .scope: return .rise
+    case .drill(let matched): return matched ? .settle : .rise
+    case .pop: return .settle
+    }
+  }
+
+  /// A merged tube is wider the more members it holds, so its lanes stay readable.
+  var vesselWidth: CGFloat {
+    switch laneCount {
+    case 0: return 40
+    case 2: return 48
+    case 3: return 56
+    default: return 64
+    }
+  }
+}
+
+/// One tube of the routing tree: a plain tube for an account, a shell of lanes for several.
+struct RouteVessel: View {
+  let route: RouteCellContext
+  let cell: MBCell
+  let hovered: Bool
+  let index: Int
+  let fillToken: Int
+
+  private static let radius: CGFloat = 13
+
+  var body: some View {
+    if let lanes = route.node.lanes, lanes.count == route.node.childIds.count, lanes.count > 1 {
+      bundle(lanes)
+    } else {
+      TubeView(
+        fill: cell.kind == "payg" ? nil : cell.fill,
+        level: cell.level,
+        reserve: cell.reserve,
+        emphasized: cell.emphasized,
+        active: cell.active == true,
+        hovered: hovered,
+        index: index,
+        fillToken: fillToken,
+        flexible: true,
+        entry: route.entry
+      )
+    }
+  }
+
+  /// One glass shell, one channel per member. Each channel shares its place with that member's
+  /// tube in the layer below, so opening the shell lets the channels travel out and widen.
+  private func bundle(_ lanes: [MBRouteLane]) -> some View {
+    let warn = Palette.level(cell.level)
+    return ZStack {
+      RoundedRectangle(cornerRadius: Self.radius, style: .circular)
+        .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+          .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
+      // Under the pointer the channels ease apart: the shell is about to come open.
+      HStack(spacing: hovered ? 3.5 : 2) {
+        ForEach(Array(lanes.enumerated()), id: \.offset) { offset, lane in
+          TubeView(
+            fill: lane.fill,
+            level: lane.level,
+            reserve: false,
+            emphasized: false,
+            active: lane.active,
+            hovered: hovered,
+            index: index + offset,
+            fillToken: fillToken,
+            flexible: true,
+            lane: true,
+            entry: route.entry
+          )
+          .matchedGeometryEffect(id: route.node.childIds[offset], in: route.space)
+        }
+      }
+      .padding(3)
+      GlassSheen(radius: Self.radius)
+      RoundedRectangle(cornerRadius: Self.radius, style: .circular)
+        .strokeBorder(cell.emphasized ? Palette.ink2 : Palette.ink4, lineWidth: cell.emphasized ? 1 : 0.5)
+    }
+    .background(alignment: .bottom) {
+      if let warn {
+        Ellipse()
+          .fill(RadialGradient(colors: [warn.opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: 24))
+          .frame(width: 46, height: 14)
+          .blur(radius: 4)
+          .offset(y: 7)
+          .opacity(0.45)
+          .allowsHitTesting(false)
+      }
+    }
+  }
+}
+
+/// Above the tubes: the scope switch at the top of the tree, the way back once inside it.
+struct RouteBar: View {
+  @ObservedObject var store: MenubarStore
+  let routing: MBRouting
+  let layer: RouteLayer
+  let controller: StatusController
+
+  var body: some View {
+    HStack(spacing: 4) {
+      ZStack(alignment: .leading) {
+        if layer.crumbs.isEmpty {
+          top
+            .transition(.asymmetric(
+              insertion: .offset(x: -16).combined(with: .opacity),
+              removal: .offset(x: -16).combined(with: .opacity).animation(Motion.routeExit)))
+        } else {
+          RouteBreadcrumb(store: store, layer: layer)
+            .transition(.asymmetric(
+              insertion: .offset(x: 16).combined(with: .opacity),
+              removal: .offset(x: 16).combined(with: .opacity).animation(Motion.routeExit)))
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      IconButton(systemName: "slider.horizontal.3", label: store.s("routingManage")) {
+        controller.emitAndClose(["type": "open-routing-settings"])
+      }
+    }
+    .frame(height: 30)
+  }
+
+  @ViewBuilder
+  private var top: some View {
+    if routing.scopes.count > 1 {
+      RouteScopeSwitch(store: store, scopes: routing.scopes, selectedId: layer.scope.id)
+    } else {
+      Text(layer.scope.label)
+        .font(.system(size: 11.5, weight: .semibold))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .padding(.leading, 4)
+    }
+  }
+}
+
+/// Two scopes, one thumb that slides between them. Hugs its labels, so it fits every language.
+struct RouteScopeSwitch: View {
+  @ObservedObject var store: MenubarStore
+  let scopes: [MBRoutingScope]
+  let selectedId: String
+  @Namespace private var thumbSpace
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(scopes) { scope in
+        let active = scope.id == selectedId
+        Button {
+          store.selectRouteScope(scope.id)
+        } label: {
+          Text(scope.label)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(active ? Palette.ink : Palette.ink2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background {
+              if active {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  .fill(Palette.segmentThumb)
+                  .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+                  .shadow(color: Color.black.opacity(0.10), radius: 2.5, y: 1)
+                  .matchedGeometryEffect(id: "route-scope-thumb", in: thumbSpace)
+              }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityAddTraits(active ? .isSelected : [])
+      }
+    }
+    .padding(3)
+    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Palette.ink5))
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(store.s("routingScope"))
+  }
+}
+
+/// Back, then every level walked through. Each earlier level is a way straight back to it.
+struct RouteBreadcrumb: View {
+  @ObservedObject var store: MenubarStore
+  let layer: RouteLayer
+
+  var body: some View {
+    HStack(spacing: 2) {
+      IconButton(systemName: "chevron.left", label: store.s("back")) { store.popRoute() }
+        .padding(.leading, -4)
+      crumb(layer.scope.label, depth: 0, last: false)
+      ForEach(Array(layer.crumbs.enumerated()), id: \.element.id) { index, node in
+        Image(systemName: "chevron.right")
+          .font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+          .accessibilityHidden(true)
+        crumb(label(at: index), depth: index + 1, last: index == layer.crumbs.count - 1)
+          .transition(.asymmetric(
+            insertion: .offset(x: 10).combined(with: .opacity),
+            removal: .opacity.animation(Motion.routeExit)))
+      }
+    }
+  }
+
+  /// A provider inside the merged provider of the same name ("Anthropic › Anthropic") reads as
+  /// what that step holds instead ("Anthropic › 3 个账号").
+  private func label(at index: Int) -> String {
+    let node = layer.crumbs[index]
+    let before = index == 0 ? layer.scope.label : layer.crumbs[index - 1].title
+    return node.title == before && !node.subtitle.isEmpty ? node.subtitle : node.title
+  }
+
+  @ViewBuilder
+  private func crumb(_ title: String, depth: Int, last: Bool) -> some View {
+    if last {
+      Text(title)
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1)
+        .layoutPriority(1)
+        .padding(.horizontal, 4)
+        .accessibilityAddTraits(.isHeader)
+    } else {
+      RouteCrumbButton(title: title) { store.popRoute(to: depth) }
+    }
+  }
+}
+
+struct RouteCrumbButton: View {
+  let title: String
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      Text(title)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(hovering ? Palette.ink : Palette.ink3)
+        .lineLimit(1)
+        .padding(.horizontal, 4)
+        .frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Palette.ink5 : .clear))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+  }
+}
+
+/// The fork of the routing map, drawn over a layer's tubes: a stem from the level above that
+/// spreads to every tube of this one. It grows outward from the middle once, when the layer
+/// arrives, and then stays.
+struct BranchRail: Shape {
+  var progress: CGFloat
+  let columns: Int
+  let spacing: CGFloat
+
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    guard columns > 0, rect.width > 0, progress > 0 else { return path }
+    let column = (rect.width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+    let centers = (0..<columns).map { rect.minX + column / 2 + CGFloat($0) * (column + spacing) }
+    let middle = rect.midX
+    let railY = rect.minY + rect.height * 0.45
+    let corner: CGFloat = 3
+    // Stem first, then the rail spreads; a drop falls as the rail passes over each tube.
+    let stem = min(1, progress / 0.25)
+    path.move(to: CGPoint(x: middle, y: rect.minY))
+    path.addLine(to: CGPoint(x: middle, y: rect.minY + (railY - rect.minY) * stem))
+    guard progress > 0.25, let first = centers.first, let last = centers.last else { return path }
+    let spread = (progress - 0.25) / 0.75
+    let reach = max(middle - first, last - middle) * spread
+    let left = max(first, middle - reach)
+    let right = min(last, middle + reach)
+    if right > left {
+      path.move(to: CGPoint(x: left, y: railY))
+      path.addLine(to: CGPoint(x: right, y: railY))
+    }
+    for center in centers where abs(center - middle) <= reach + 0.5 {
+      // How long ago the rail reached this tube, as a share of the whole spread.
+      let passed = reach <= 0 ? 1 : min(1, (reach - abs(center - middle)) / max(1, reach) * 3 + (columns == 1 ? 1 : 0))
+      let drop = (rect.maxY - railY) * max(0, min(1, passed + (spread >= 1 ? 1 : 0)))
+      guard drop > 0 else { continue }
+      if abs(center - middle) < 0.5 || columns == 1 {
+        path.move(to: CGPoint(x: center, y: railY))
+        path.addLine(to: CGPoint(x: center, y: railY + drop))
+      } else {
+        // The ends of the rail turn down in a small corner instead of a hard elbow.
+        let outer = center == first || center == last
+        let sign: CGFloat = center < middle ? 1 : -1
+        if outer {
+          path.move(to: CGPoint(x: center + sign * corner, y: railY))
+          path.addQuadCurve(to: CGPoint(x: center, y: railY + min(corner, drop)), control: CGPoint(x: center, y: railY))
+          path.addLine(to: CGPoint(x: center, y: railY + drop))
+        } else {
+          path.move(to: CGPoint(x: center, y: railY))
+          path.addLine(to: CGPoint(x: center, y: railY + drop))
+        }
+      }
+    }
+    return path
+  }
+}
+
+/// The tubes of one layer. Each layer is its own view, so entering and leaving are transitions
+/// and the tubes they share travel between them.
+struct RouteLayerView: View {
+  @ObservedObject var store: MenubarStore
+  let layer: RouteLayer
+  let motion: RouteMotion
+  let space: Namespace.ID
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var rail: CGFloat = 1
+
+  static let railHeight: CGFloat = 12
+
+  var body: some View {
+    // Only nodes with a level get a tube; the rest are listed as quiet rows, as in the flat view.
+    let measured = layer.nodes.filter { $0.cell.fill != nil }
+    let unmeasured = layer.nodes.filter { $0.cell.fill == nil }
+    let spacing: CGFloat = measured.count > 6 ? 4 : 8
+    VStack(spacing: 0) {
+      Group {
+        if layer.parent != nil, !measured.isEmpty {
+          BranchRail(progress: rail, columns: measured.count, spacing: spacing)
+            .stroke(Palette.ink4, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+        } else {
+          Color.clear
+        }
+      }
+      .frame(height: Self.railHeight)
+      .padding(.horizontal, 16)
+      .accessibilityHidden(true)
+      if !measured.isEmpty {
+        HStack(alignment: .top, spacing: spacing) {
+          ForEach(Array(measured.enumerated()), id: \.element.id) { index, node in
+            CellView(
+              cell: node.cell,
+              index: index,
+              fillToken: store.fillToken,
+              tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
+              route: RouteCellContext(
+                node: node, space: space, motion: motion,
+                hint: node.childIds.isEmpty ? "" : store.s("routingOpenLayer", ["name": node.title]))
+            ) {
+              store.openRoute(node)
+            }
+          }
+        }
+        .padding(.horizontal, 16)
+      }
+      if !unmeasured.isEmpty {
+        VStack(spacing: 2) {
+          ForEach(unmeasured) { node in
+            UnmeasuredRow(cell: node.cell, opens: !node.childIds.isEmpty || node.detailId != nil) { store.openRoute(node) }
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, measured.isEmpty ? 0 : 4)
+      }
+    }
+    .onAppear { drawRail() }
+  }
+
+  private func drawRail() {
+    guard layer.parent != nil, !reduceMotion, motion != .open else { rail = 1; return }
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) { rail = 0 }
+    DispatchQueue.main.async {
+      withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.6).delay(0.05)) { rail = 1 }
+    }
+  }
+}
+
+/// Headline, bar and tubes of the routing view; replaces the flat row of sources on the main page.
+struct RouteSection: View {
+  @ObservedObject var store: MenubarStore
+  let routing: MBRouting
+  let layer: RouteLayer
+  let controller: StatusController
+  @Namespace private var space
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      // Two lines are reserved, so stepping between levels never moves what is below.
+      ZStack(alignment: .topLeading) {
+        Headline(primary: "X", secondary: "X", short: store.short).hidden().accessibilityHidden(true)
+        Headline(
+          primary: layer.headlinePrimary,
+          secondary: layer.headlineSecondary,
+          alert: layer.headlineAlert,
+          short: store.short
+        )
+        .id(layer.key)
+        .transition(.asymmetric(
+          insertion: .offset(y: 8).combined(with: .opacity),
+          removal: .offset(y: -6).combined(with: .opacity).animation(Motion.routeExit)))
+      }
+      .frame(maxWidth: .infinity, alignment: .topLeading)
+      .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 20, bottom: 0, trailing: 20))
+
+      RouteBar(store: store, routing: routing, layer: layer, controller: controller)
+        .padding(EdgeInsets(top: store.short ? 6 : 8, leading: 14, bottom: 0, trailing: 10))
+
+      ZStack(alignment: .top) {
+        RouteLayerView(store: store, layer: layer, motion: store.routeMotion, space: space)
+          .id(layer.key)
+          .transition(.asymmetric(insertion: insertion, removal: .opacity.animation(Motion.routeExit)))
+      }
+      .frame(maxWidth: .infinity, alignment: .top)
+    }
+  }
+
+  /// A scope slides in from the side its tab is on; a layer of the tree is assembled by its own
+  /// tubes (carried in, or easing in one by one), so the layer itself must not fade over them.
+  private var insertion: AnyTransition {
+    if case .scope(let forward) = store.routeMotion {
+      return .offset(x: forward ? 28 : -28).combined(with: .opacity)
+    }
+    return .identity
   }
 }
 
@@ -4166,6 +4926,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if value.hasPrefix("detail:") { page = .detail(String(value.dropFirst(7))) }
     }
     if args.contains("--short") { controller?.forceShort = true }
+    // --route "<scope>\t<node>\t<node>" opens the tree at that layer; --route-action runs one step
+    // ("open:<node>", "back", "scope:<id>") right before the snapshot timer starts, so --delay
+    // samples any moment of the transition.
+    var routeStart: [String] = []
+    if let index = args.firstIndex(of: "--route"), index + 1 < args.count {
+      routeStart = args[index + 1].components(separatedBy: "\t")
+    }
+    var routeAction: String?
+    if let index = args.firstIndex(of: "--route-action"), index + 1 < args.count { routeAction = args[index + 1] }
+    // --record <dir> writes numbered frames (--frames, 24 by default, one every --frame-gap seconds)
+    // from the moment the step runs, to review a transition as a sequence; then quits.
+    var recordDir: String?
+    if let index = args.firstIndex(of: "--record"), index + 1 < args.count { recordDir = args[index + 1] }
+    var recordFrames = 24
+    if let index = args.firstIndex(of: "--frames"), index + 1 < args.count, let value = Int(args[index + 1]) { recordFrames = value }
+    var recordGap = 0.04
+    if let index = args.firstIndex(of: "--frame-gap"), index + 1 < args.count, let value = Double(args[index + 1]) { recordGap = value }
     if let index = args.firstIndex(of: "--list"), index + 1 < args.count, args[index + 1] == "tasks" {
       store.usageList = .tasks
     }
@@ -4178,16 +4955,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       snapshotDelay = value
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-      self?.controller?.openForPreview(page: page) {
+      self?.controller?.openForPreview(page: page, route: routeStart) {
         guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else { return }
         FileHandle.standardError.write(Data("menubar: preview window \(window.windowNumber)\n".utf8))
-        guard let snapshotPath else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
-          Self.writeSnapshot(of: window, to: snapshotPath)
-          NSApp.terminate(nil)
+        let shoot = {
+          if let recordDir {
+            Self.record(window, into: recordDir, frames: recordFrames, gap: recordGap)
+            return
+          }
+          guard let snapshotPath else { return }
+          DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
+            Self.writeSnapshot(of: window, to: snapshotPath)
+            NSApp.terminate(nil)
+          }
+        }
+        guard let routeAction, let store = self?.store else { shoot(); return }
+        // Let the starting layer settle first, so the step is seen from rest.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+          if routeAction == "back" {
+            store.popRoute()
+          } else if routeAction.hasPrefix("scope:") {
+            store.selectRouteScope(String(routeAction.dropFirst(6)))
+          } else if routeAction.hasPrefix("open:"), let node = store.view?.routing?.nodes[String(routeAction.dropFirst(5))] {
+            store.openRoute(node)
+          }
+          shoot()
         }
       }
     }
+  }
+
+  /// Preview only: frames of whatever is animating, named by the milliseconds since the first.
+  private static func record(_ window: NSWindow, into dir: String, frames: Int, gap: Double) {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let started = Date()
+    var taken = 0
+    func next() {
+      let elapsed = Int((Date().timeIntervalSince(started) * 1000).rounded())
+      writeSnapshot(of: window, to: (dir as NSString).appendingPathComponent(String(format: "frame-%05d.png", elapsed)))
+      taken += 1
+      guard taken < frames else { NSApp.terminate(nil); return }
+      // Timed from the start, so a slow capture does not push every later frame back.
+      let due = started.addingTimeInterval(Double(taken) * gap)
+      DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, due.timeIntervalSinceNow)) { next() }
+    }
+    next()
   }
 
   /// Renders the panel into a PNG without screen recording access. The frosted material

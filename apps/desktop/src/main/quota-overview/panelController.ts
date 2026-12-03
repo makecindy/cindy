@@ -26,6 +26,7 @@ import {
   openMainWindowBillingTopUp,
   openMainWindowSession,
   openMainWindowRemoteControlSettings,
+  openMainWindowSmartRoutingSettings,
   openMainWindowVoiceSettings,
 } from '../deepLink.js';
 import { getActiveControllers } from '../device-link/dispatch.desktop.js';
@@ -257,6 +258,9 @@ export class QuotaPanelController {
         return;
       case 'open-remote-control-settings':
         openMainWindowRemoteControlSettings();
+        return;
+      case 'open-routing-settings':
+        openMainWindowSmartRoutingSettings();
         return;
       case 'settings':
         this.updateSettings(command.patch);

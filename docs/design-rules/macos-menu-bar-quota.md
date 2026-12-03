@@ -59,6 +59,64 @@ Icon refinement reference (2026-10-18, macOS AppKit rendering; enlarged and actu
 - Keep the main panel's original order: model quota first, tasks second, then the usage chart (owner correction, 2026-10-26). The task section uses three quiet text tabs: Unread, In progress and Today's usage. These are deliberately frameless, with no filled segment track; ink emphasis and a short underline identify selection. Each keeps a 28pt hit height and native keyboard/selected accessibility. Opening with attention selects Unread; otherwise it restores the last manually selected non-unread tab for this helper lifetime. Before any manual choice, prefer In progress when work exists, otherwise Today's usage. Updates never switch an already-open panel, including when the last unread item clears. Opening or switching tabs never acknowledges messages.
 - Unread and In progress reuse the island's full candidate projection before current-card clipping, including remote tasks and restored companion chats. Unread counts the exact attention candidates; In progress includes running and waiting-for-input tasks. Preserve the island's candidate order: waiting items come first in In progress, then the latest user/scheduler prompt; agent output and tool progress never reorder running rows (owner correction, 2026-10-27). Rows show identity, a single-line message/status preview with tail truncation, and time; no full-content hover tooltip (owner correction, 2026-10-27). Privacy mode masks both identity and preview. Clicking uses the island's existing device-aware navigation and read acknowledgement. Two rows on short screens, otherwise three, with an in-place All tasks / Collapse action; usage keeps its existing money ranking and usage-page link.
 
+### Routing tree
+
+Owner request, 2026-12-03: when smart routing has merged providers, the panel shows them first; the user switches between
+merged providers and custom routes to read each balance, and taps a tube to see what is below it, layer by layer, as on the
+routing map in Settings. Main builds the whole tree (`src/main/menubar/routing.ts`, sent as `MenubarView.routing`); the helper
+only keeps which scope and layer the user is looking at.
+
+- **When it appears.** The quota area becomes the tree when the user has a merged provider the panel can read as two or more
+  tubes, or a visible custom route. Otherwise the panel is the flat row of accounts, unchanged. `MenubarView.sources` and the
+  flat headline are always sent as before: older helpers and the phone widgets keep reading them, and so does the Windows tray
+  card, which still shows the flat row, without the glass highlight below, until it is brought to parity with this section
+  (new controls must reach both renderers; owed before this ships on Windows).
+- **Two scopes, merged providers first.** “Merged providers” opens by default whenever there is one; “Custom routes” sits
+  beside it. Without a merged provider the first scope is “Accounts” (the flat row, with the flat headline) and custom routes
+  are second. The switch is a two-segment control with a sliding thumb that hugs its labels, so it fits every language; with a
+  single scope there is no switch, only its name as a quiet caption. The scope picked in the panel is remembered
+  (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
+- **What each scope lists.** Merged providers: one tube per merged provider, then every account no merged provider took
+  whole, in the user's source order. A pool of several such accounts reads as one tube that opens to its accounts. An engine
+  that only lends its same-named models (Antigravity's Claude models inside “Anthropic”) counts inside the provider for those
+  models and keeps its own tube beside it. Custom routes: one tube per visible route. Hidden routes and members switched off
+  in a route are never drawn: the panel shows what a new task can draw on.
+- **Layers.** Merged provider → its connections (a provider on one computer, an engine, a share) → that connection's accounts;
+  with a single connection the accounts come directly. Custom route → its rows, named by model (“Fable 5.2”, path title
+  “Fable 5.2 · Anthropic”) → the accounts serving that row. A member with one account is that account: no layer of one. An
+  account opens its existing detail page; back from the detail returns to the layer it was opened from.
+- **One number per tube, and the layer below adds up to it.** A tube is the average of the tubes directly below it
+  (`averageRemainingPercent`; unread and pay-as-you-go members are left out of the average). An account reads the same weekly
+  window as its flat tube (the panel's one scale, owner decision 2026-10-31), so its number is the same in both views. A row
+  of a custom route reads its accounts for that model only: an engine's pool for the model, and Claude's per-model weekly
+  limit caps the weekly number, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. The routing map and the model
+  picker use each account's tightest window, the 5-hour one included ([model-groups.md](../product-rules/model-groups.md));
+  the panel does not, so the same provider can read higher here while a 5-hour window is the tight one.
+- **A merged tube shows its members.** Inside one glass shell there is a lane per member, in the order of the layer below, up
+  to six (48 / 56 / 64pt wide for two / three / four or more; beyond six it is a plain tube at the average level). Each lane
+  is that member's own level in its own color, so one empty account is visible without opening anything; the number above
+  carries the color of the mixed balance (yellow at 30%, red at 10%). The line under the name says what is inside
+  (“3 accounts”, “2 sources”, “3 models”).
+- **Only one reminder reaches the outside.** “Expiring” (yellow, never red) replaces that line when an account below resets
+  within a day with quota still unused at the current pace, the shared rule of the routing map. The headline of a scope names
+  the tube with the most left and, when it applies, how many quotas are expiring; inside a layer the headline is the opened
+  tube's own balance (“Anthropic has 36% left.”) with the same second line.
+- **Unreadable members.** A member of a merged provider the panel reads nothing for is left out (an account signed in on two
+  computers is one source, so its second member is not missing). A row of a custom route is always listed, because the route
+  is the user's own list: “No reading” as a quiet row under the tubes, like any unmeasured source.
+- **Finding the way.** Inside a layer the scope switch gives way to a path: back, the scope, then each tube opened. Earlier
+  steps are buttons straight back to that layer. A step named like the one before it shows what it holds instead (“Anthropic ›
+  3 accounts”, not “Anthropic › Anthropic”). Escape and ⌘[ climb one level at a time (detail, each layer, then the panel). A
+  thin fork is drawn from the path down to the tubes of the layer, the same picture as the routing map. The slider button at
+  the right of this bar opens Settings → Smart routing.
+- **Nothing below moves.** The panel width is that of the widest layer in the tree, the headline always reserves two lines,
+  and the fork's 12pt band is reserved at the top of a scope too, so walking the tree never resizes the window or shifts the
+  task list.
+- **Glass.** Tubes gain a highlight on the glass itself: a rim that is brightest at the top-left and, on tubes 24pt or wider, a
+  narrow band down the left side (`sheen`: white 62% Light, warm white 16% Dark). It is never drawn on the liquid, which
+  stays one flat tone. A lane's empty channel is warm black / warm white at 4.5% (`lane`), enough to count the members of an
+  empty merged tube. Both tokens live in `quotaPanelDesign.ts`.
+
 ### Windows tray quota card
 
 - **Windows tray quota card — same picture as the macOS menu bar panel.** `styles/quota-tray.css` keeps the two gradients the Swift panel draws natively: the tube's glass well (`wellTop → wellBottom`, the pair `TubeView` fills with) and the card background that stands in for the macOS blur material (warm glows over one base tone). They belong to this card only; the liquid itself stays one flat tone. See the macOS panel section above.
@@ -72,5 +130,15 @@ The task total reads "3M token · $66.46": tokens first, so the amount ends flus
 Today's task total (19pt) reads larger than each task's amount (14pt). After the opening settles, continuous motion carries one meaning only — **tokens are being spent right now**: the liquid surface of a source that a running task on this computer is drawing on ripples gently (about 1.5pt, a 3.6s period; main marks it `active` from the running session's provider, with Cindy-managed providers marking the Cindy balance), and a running task's share bar carries a travelling highlight.
 Two "running" markers in the task lists share that meaning: a running task's icon tile has an outline ring that expands and fades on a 2.2s ease-out loop (scale 0.92 → 1.12, opacity 0.7 → 0; In progress rows and Today's usage task rows), and a breathing dot pulses opacity 1 ↔ 0.2 on a 0.8s ease-in-out reversing loop (before "Running 00:12" in a task row, and as the harness-colored dot of a running task in the usage page list).
 Under Reduce Motion the ring is not drawn and the dot stays still — in the usage page list a static ring around the dot marks it as running instead. When the task stops, the ripple eases to a flat, still surface over 1.4s; every other tube and the warning glow stay still. Feedback: moving the pointer onto a tube gives its liquid a small nudge (about a third of the opening slosh, scaled by its level, random first direction) that dies down within about a second, and sweeping across the row does not restart a nudge that just began; a pressed tube squeezes to 95% and springs back; the "Open Cindy" `>` slides in once as the panel opens, leans 2pt forward on hover and pushes 4pt on press.
+**Routing tree (owner request, 2026-12-03).** Walking the tree is one physical move, a spring (response 0.5s, damping 0.84)
+with no bounce-back. Opening a merged tube: each lane leaves the shell and widens into that member's own tube while the
+shell and the other tubes fade (0.16s ease-out), so the user watches the provider come apart into its accounts; labels ease
+in after the glass (0.42s, 35ms later per column), and the fork above draws from its stem outward over 0.6s. A carried
+tube keeps its level, nothing re-rises, and its liquid sloshes once from the landing. A tube with more members than lanes has
+nothing to carry, so its layer eases in column by column (scale 0.86 → 1 from the base) and its liquids rise. Going back
+reverses it: the tubes narrow into their lanes, and numbers the user was just looking at do not count up again. Switching
+scope slides the thumb, and the new scope's tubes come in 28pt from the side its tab is on, liquids rising as on opening;
+the headline crosses over with an 8pt vertical drift. Under the pointer the lanes of a merged tube ease apart (2pt → 3.5pt):
+the shell is about to open. Reduce Motion replaces all of it with an immediate change.
 These are SwiftUI motions, not Web duration tiers: the Web tokens do not apply inside the native helper. Reduced motion shows the final values without animation and keeps every surface still. The usage card in Mobile’s drawer repeats the opening only, once each time the drawer opens — the 0.9s rise staggered 60ms per tube, the rock and slosh with their lengths scaled to its narrower well, and the count-up of the tube values and of today’s total (0.2s later, like the month total).
 The drawer card has no in-use ripple, pointer nudge or press squeeze, and its liquid is drawn on the UI thread by Reanimated (`apps/mobile/src/widgets/usageOpeningMotion.tsx`), not with the Mobile duration tiers. Beyond that card, this exception does not apply to any other Mobile or Web surface.

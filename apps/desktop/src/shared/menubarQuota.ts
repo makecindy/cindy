@@ -27,6 +27,8 @@ export interface MenubarSettings {
   privacy: boolean;
   scope: MenubarUsageScope;
   currency?: 'USD' | 'CNY' | 'auto';
+  /** Quota scope the user last chose in the panel; absent follows `MenubarRouting.defaultScope`. */
+  routingScope?: MenubarRoutingScopeId;
 }
 
 export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
@@ -230,6 +232,64 @@ export interface MenubarManageRow {
   hidden: boolean;
 }
 
+/**
+ * Smart-routing view of the quota area (owner request, 2026-12-03): merged providers and custom
+ * routes drawn as a tree the panel walks one layer at a time. Main decides every number and
+ * sentence; the helper only keeps which scope and path the user is looking at.
+ */
+export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts';
+export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts'];
+
+/** One member's liquid inside a merged tube, in child order. */
+export interface MenubarRouteLane {
+  /** 0...1; null when the member has no readable quota (pay-as-you-go, not read). */
+  fill: number | null;
+  level: MenubarLevel;
+  /** A running task on this computer is drawing on this member. */
+  active: boolean;
+}
+
+export interface MenubarRouteNode {
+  id: string;
+  /** How the node draws as a tube; `cell.id` equals `id`. */
+  cell: MenubarSourceCell;
+  /** Present when the node stands for several members: one lane per child, at most `MENUBAR_ROUTE_MAX_LANES`. */
+  lanes?: MenubarRouteLane[];
+  /** Name in the path above the tubes. */
+  title: string;
+  /** What the layer below holds ("3 个账号"); empty for a leaf. */
+  subtitle: string;
+  /** Headline while this node's children are on screen. */
+  headlinePrimary: string;
+  headlineSecondary: string | null;
+  headlineAlert: boolean;
+  /** Next layer, in display order; empty for a leaf. */
+  childIds: string[];
+  /** Leaf: the account detail to open (a key of `MenubarView.details`). */
+  detailId?: string;
+}
+
+export interface MenubarRoutingScope {
+  id: MenubarRoutingScopeId;
+  label: string;
+  headlinePrimary: string;
+  headlineSecondary: string | null;
+  headlineAlert: boolean;
+  /** Top layer, in display order. */
+  nodeIds: string[];
+}
+
+export interface MenubarRouting {
+  /** Scope a freshly opened panel shows: merged providers whenever there are any. */
+  defaultScope: MenubarRoutingScopeId;
+  /** One or two scopes; the switch appears only with two. */
+  scopes: MenubarRoutingScope[];
+  nodes: Record<string, MenubarRouteNode>;
+}
+
+/** More members than this share one liquid at the average level instead of a lane each. */
+export const MENUBAR_ROUTE_MAX_LANES = 6;
+
 export interface MenubarStrings {
   [key: string]: string;
 }
@@ -258,6 +318,11 @@ export interface MenubarView {
   /** The second line is about sources running low or resetting, so it carries the warning mark. */
   headlineAlert: boolean;
   sources: MenubarSourceCell[];
+  /**
+   * Present when the user has a merged provider or a custom route. `sources` and the headline
+   * above stay the flat account view, which older helpers and the widgets keep reading.
+   */
+  routing?: MenubarRouting;
   details: Record<string, MenubarDetail>;
   taskSummary: string;
   tasks: MenubarTask[];
@@ -283,6 +348,7 @@ export type MenubarHelperMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
+  | { type: 'open-routing-settings' }
   | { type: 'open-remote-control-settings' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
 

@@ -1580,6 +1580,21 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "routing": {
+      "scopeMerged": "合并的供应商",
+      "scopeRoutes": "自定义路由",
+      "scopeAccounts": "账号",
+      "left": "{{name}} 还剩 {{n}}%。",
+      "unread": "{{name}} 还没读到余量。",
+      "expiring_other": "{{count}} 份配额快过期，还没用完",
+      "expiringShort": "快过期",
+      "accounts_other": "{{count}} 个账号",
+      "sources_other": "{{count}} 个来源",
+      "models_other": "{{count}} 个模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "读不到",
+      "a11y": "{{name}}，剩余 {{n}}%，{{detail}}"
+    },
     "cell": {
       "payg": "按量",
       "plan": "订阅",
@@ -1821,7 +1836,10 @@
       "showSource": "在菜单里显示 {{name}}",
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "routingScope": "余量范围",
+      "routingManage": "管理智能路由",
+      "routingOpenLayer": "查看 {{name}} 的组成"
     }
   },
   "settings": {

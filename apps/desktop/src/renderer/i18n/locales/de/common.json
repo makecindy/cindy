@@ -1599,6 +1599,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "routing": {
+      "scopeMerged": "Zusammengefasste Anbieter",
+      "scopeRoutes": "Eigene Routen",
+      "scopeAccounts": "Konten",
+      "left": "{{name}} hat noch {{n}} %.",
+      "unread": "{{name}} wurde noch nicht gelesen.",
+      "expiring_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
+      "expiring_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringShort": "Läuft ab",
+      "accounts_one": "{{count}} Konto",
+      "accounts_other": "{{count}} Konten",
+      "sources_one": "{{count}} Quelle",
+      "sources_other": "{{count}} Quellen",
+      "models_one": "{{count}} Modell",
+      "models_other": "{{count}} Modelle",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Nicht lesbar",
+      "a11y": "{{name}}, noch {{n}} %, {{detail}}"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1851,7 +1870,10 @@
       "showSource": "{{name}} im Menü anzeigen",
       "reorderHint": "Zum Neuordnen ziehen oder das Aktionsmenü verwenden",
       "moveUp": "Nach oben verschieben",
-      "moveDown": "Nach unten verschieben"
+      "moveDown": "Nach unten verschieben",
+      "routingScope": "Kontingentansicht",
+      "routingManage": "Smartes Routing verwalten",
+      "routingOpenLayer": "Zusammensetzung von {{name}} anzeigen"
     }
   },
   "settings": {

@@ -25,6 +25,7 @@ import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAc
 import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { readProviderGroup } from '../provider-group/store.js';
+import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -352,6 +353,9 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   now: () => Date.now(),
 });
+
+// The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
+registerMenubarRouteCatalogRefresh(() => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false }));
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;
