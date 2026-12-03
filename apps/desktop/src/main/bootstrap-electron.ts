@@ -6859,7 +6859,7 @@ const registerIpcHandlers = () => {
     }
   });
   // 手动窗口拖拽:no-drag 元素(会话标题文字等,需要同时响应双击)按住移动
-  // 时由 renderer 发起,main 用光标位置驱动窗口跟随;pointerup 后 stop。
+  // 时由 renderer 发起,Windows 交给系统移动循环，其余路径跟随光标直到 stop。
   // 详见 windowManualDrag.ts 头注释。
   let nativeWindowDrag: Awaited<ReturnType<typeof loadWindowsTaskbarNative>> | null = null;
   if (process.platform === 'win32') {
@@ -6874,6 +6874,7 @@ const registerIpcHandlers = () => {
       const native = nativeWindowDrag;
       const handle = win.getNativeWindowHandle?.();
       if (!native || !handle) return null;
+      if (native.startWindowDrag(handle)) return 'system';
       const offset = native.windowDragOffset(handle);
       return () => native.moveWindowAtCursor(handle, offset.x, offset.y);
     } : undefined, (error: unknown) => {
@@ -6885,11 +6886,13 @@ const registerIpcHandlers = () => {
   // 意外粘附光标并误停他窗的合法拖拽,stop 会误停主窗拖拽。已销毁窗口的
   // 拖拽由 controller 的 isDestroyed 巡检自停,无需兜底。
   ipcMain.on('window-drag-move-start', (event) => {
+    assertTrustedAppRendererEvent(event);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
     windowManualDrag.start(win);
   });
   ipcMain.on('window-drag-move-stop', (event) => {
+    assertTrustedAppRendererEvent(event);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
     windowManualDrag.stop(win);
