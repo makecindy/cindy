@@ -508,9 +508,14 @@ function loadRejectedToolCallFilter(): (
     .trim();
   // 校验前缀与文本提取由生产调用点从闭包注入（切片装载拿不到闭包常量），
   // 测试侧传入与生产 tool_result 记录器一致的字面量与提取逻辑。
+  // 切片终点是 before_provider_request 注册行：其间夹着 tool_result / session_start
+  // 记账钩子的注册语句，引用宿主注入的 pi —— eval 体前置空转桩让注册成为空操作。
+  // 载荷约束：注册表达式只能引用切片内标识符与 pi（handler 体不在注册期求值）；
+  // 若未来在注册期引用其它闭包标识符，这里会 ReferenceError——那是切片边界又漂了，
+  // 届时按整源装载重构，勿再扩桩。
   const raw = new Function(
     'payload', 'rejectedIds', 'join',
-    `${ts.transpileModule(source.slice(start, end), {
+    `const pi = { on() {} };\n${ts.transpileModule(source.slice(start, end), {
       compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
     }).outputText}; return dropRejectedToolCalls;`,
   )() as (
@@ -1903,13 +1908,13 @@ describe('cindy-bridge extension source', () => {
     // OpenAI chat：assistant.tool_calls 与 role=tool 结果同时清理。
     const chat = {
       messages: [
-        { role: 'assistant', content: null, tool_calls: [{ id: 'call_bad', type: 'function' }] },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
         { role: 'tool', tool_call_id: 'call_bad', content: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' },
-        { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function' }] },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
       ],
     };
     expect(filter(chat, rejected).messages).toEqual([
-      { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function' }] },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
     ]);
 
     // 未拒绝过任何调用时不触碰 payload（同一对象返回）。
@@ -1940,7 +1945,7 @@ describe('cindy-bridge extension source', () => {
     // Chat：助手正文可以是字符串，剪掉坏调用时不能把这段正常文字一起删掉。
     const chatWithText = {
       messages: [
-        { role: 'assistant', content: '先说明一下现状。', tool_calls: [{ id: 'call_bad', type: 'function' }] },
+        { role: 'assistant', content: '先说明一下现状。', tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
         { role: 'tool', tool_call_id: 'call_bad', content: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' },
       ],
     };
@@ -1952,7 +1957,7 @@ describe('cindy-bridge extension source', () => {
     // 空白字符串不算正文：整条消息仍然该被删掉。
     const chatWithBlank = {
       messages: [
-        { role: 'assistant', content: '   ', tool_calls: [{ id: 'call_bad', type: 'function' }] },
+        { role: 'assistant', content: '   ', tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
       ],
     };
     expect(filter(chatWithBlank, rejected).messages).toEqual([]);
