@@ -742,7 +742,14 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         || typeof deltaObj.baseSnapshotId !== 'string' || !UUID_RE.test(deltaObj.baseSnapshotId)) {
         throw new Error('Invalid provider share usage delta: header');
       }
-      if (loadedBaseSnapshotId !== null && deltaObj.baseSnapshotId === loadedBaseSnapshotId) {
+      if (loadedBaseSnapshotId === null) {
+        // Base has no `snapshotId` (old-format v1 rewrite by a client that ignores `.delta.json`),
+        // while a delta sidecar is still present on disk. The causal order between the old-format
+        // base rewrite and the sidecar is ambiguous (the sidecar may contain newer route
+        // revocations, cleanup fences, or usage updates); fail closed rather than discarding it.
+        throw new Error('Provider share usage ledger is unavailable');
+      }
+      if (deltaObj.baseSnapshotId === loadedBaseSnapshotId) {
         const rowsDelta = parseDeltaSection(deltaObj.rows, 'rows', parseRow, keyOf);
         const standbyDelta = parseDeltaSection(deltaObj.standbyTotals, 'standbyTotals', parseStandbyTotal, row => row.id);
         const routesDelta = parseDeltaSection(deltaObj.directReceiptRoutes, 'directReceiptRoutes', parseDirectReceiptRoute, directReceiptRouteKey);
@@ -802,8 +809,9 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         };
         loadedHasDelta = true;
       } else {
-        // Delta was anchored to a superseded base snapshot (e.g. crash between base rename and
-        // delta unlink, or downgrade rewrite). Ignore it and remove on next compaction/flush.
+        // Base carries a different valid `snapshotId` stamped by a delta-aware full compaction
+        // (which merged the prior delta before atomically replacing `filePath` and crashed before
+        // unlinking `deltaPath`). Ignore the superseded sidecar and remove it on next flush.
         loadedStaleDelta = true;
       }
     }

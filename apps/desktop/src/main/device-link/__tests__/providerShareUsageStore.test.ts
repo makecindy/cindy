@@ -1013,7 +1013,8 @@ describe('provider share usage store', () => {
   });
 
   // Unit, production ledger entry: delta mode must preserve rollback atomicity, fail closed on
-  // corrupt/orphan delta, recover cleanupPersistenceFailed, and ignore superseded/downgraded deltas.
+  // corrupt/orphan/ambiguous-downgrade deltas, recover cleanupPersistenceFailed, and ignore
+  // provably superseded deltas left by a crash between base compaction rename and delta unlink.
   it('preserves rollback, fail-closed safety, and crash/downgrade compatibility in delta mode', async () => {
     const now = new Date(2026, 9, 27, 12).getTime();
     const file = path.join(dir, 'delta-safety.json');
@@ -1057,7 +1058,6 @@ describe('provider share usage store', () => {
     expect(afterCleanup.listPendingDirectCleanup(route.ownerScope)).toHaveLength(1);
 
     // 3. Corrupt delta fails closed without overwriting disk and recovers on the same store once repaired.
-    const baseSnapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
     fs.writeFileSync(deltaFile, '{corrupt-delta');
     const guarded = createProviderShareUsageStore(file, { now: () => now });
     expect(() => guarded.listPendingDirectCleanup(route.ownerScope)).toThrow('ledger');
@@ -1074,18 +1074,71 @@ describe('provider share usage store', () => {
     await guarded.flush();
     expect(fs.existsSync(deltaFile)).toBe(false);
 
-    // 5. Downgrade rewrite (older client drops snapshotId while leaving old delta) ignores stale delta.
-    fs.writeFileSync(deltaFile, JSON.stringify({
+    // 5. Downgrade rewrite with an uncompacted revocation/cleanup delta must fail closed so
+    // an older v1 base rewrite without snapshotId can never discard the delta and revive a route.
+    const downgradeFile = path.join(dir, 'downgrade-revocation-delta.json');
+    const downgradeDeltaFile = `${downgradeFile}.delta.json`;
+    const activeRoute = {
+      ...baseRoute,
+      sessionId: 'active-before-downgrade',
+      generation: '33333333-3333-4333-8333-333333333331',
+      committedAt: now,
+    };
+    const cleanupRoute = {
+      ...baseRoute,
+      memberId: 'member-cleaned',
+      guestDeviceId: 'guest-cleaned',
+      sessionId: 'cleaned-before-downgrade',
+      generation: '33333333-3333-4333-8333-333333333332',
+      committedAt: now,
+    };
+    fs.writeFileSync(downgradeFile, JSON.stringify({
       version: 1,
-      baseSnapshotId: baseSnapshot.snapshotId,
-      directTaskLocations: { set: [{ ...route, committedAt: now }] },
+      snapshotId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+      rows: [],
+      directReceiptRoutes: [activeRoute, cleanupRoute],
+      directTaskLocations: [...seedLocations, activeRoute, cleanupRoute],
+      directCleanupTargets: [
+        { ...activeRoute, cleanupEpoch: 1 },
+        { ...cleanupRoute, cleanupEpoch: 1 },
+      ],
     }));
-    const downgradedBase = { ...baseSnapshot };
-    delete downgradedBase.snapshotId;
-    fs.writeFileSync(file, JSON.stringify(downgradedBase));
-    expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(route)).toBeNull();
+    const liveBeforeCrash = createProviderShareUsageStore(downgradeFile, { now: () => now });
+    await liveBeforeCrash.markDirectReceiptRouteRevoked(activeRoute);
+    await liveBeforeCrash.enqueueDirectCleanup(cleanupRoute.ownerScope, (t) => t.memberId === cleanupRoute.memberId);
+    expect(fs.existsSync(downgradeDeltaFile)).toBe(true);
+    // Simulate crash before compaction followed by an older v1 client rewriting the base without snapshotId.
+    const oldClientBase = JSON.parse(fs.readFileSync(downgradeFile, 'utf8')) as Record<string, unknown>;
+    delete oldClientBase.snapshotId;
+    fs.writeFileSync(downgradeFile, JSON.stringify(oldClientBase));
+    const deltaSnapshotBeforeReload = fs.readFileSync(downgradeDeltaFile, 'utf8');
+
+    const afterDowngradeCrash = createProviderShareUsageStore(downgradeFile, { now: () => now });
+    expect(() => afterDowngradeCrash.listActiveDirectReceiptRoutes(activeRoute.ownerScope)).toThrow('ledger');
+    expect(() => afterDowngradeCrash.findDirectTaskLocation(cleanupRoute)).toThrow('ledger');
+    expect(() => afterDowngradeCrash.listPendingDirectCleanup(cleanupRoute.ownerScope)).toThrow('ledger');
+    expect(afterDowngradeCrash.memberTokenSnapshot(new Set([activeRoute.shareId]), activeRoute.providerId, activeRoute.memberId, now).available).toBe(false);
+    await expect(afterDowngradeCrash.flush()).rejects.toThrow('ledger');
+    expect(fs.readFileSync(downgradeDeltaFile, 'utf8')).toBe(deltaSnapshotBeforeReload);
+
+    // By contrast, a clean shutdown flush compacts base and removes the sidecar, so a subsequent
+    // old-client v1 rewrite without snapshotId reloads cleanly with revocation & cleanup preserved.
+    await liveBeforeCrash.flush();
+    expect(fs.existsSync(downgradeDeltaFile)).toBe(false);
+    const cleanDowngradedBase = JSON.parse(fs.readFileSync(downgradeFile, 'utf8')) as Record<string, unknown>;
+    delete cleanDowngradedBase.snapshotId;
+    fs.writeFileSync(downgradeFile, JSON.stringify(cleanDowngradedBase));
+    const afterCleanDowngrade = createProviderShareUsageStore(downgradeFile, { now: () => now });
+    expect(afterCleanDowngrade.listActiveDirectReceiptRoutes(activeRoute.ownerScope)).toEqual([]);
+    expect(afterCleanDowngrade.findDirectTaskLocation(cleanupRoute)).toBeNull();
+    expect(afterCleanDowngrade.listPendingDirectCleanup(cleanupRoute.ownerScope)).toHaveLength(1);
 
     // 6. Orphan delta without base file fails closed rather than silently starting empty.
+    fs.writeFileSync(deltaFile, JSON.stringify({
+      version: 1,
+      baseSnapshotId: '99999999-9999-4999-8999-999999999999',
+      directTaskLocations: { set: [{ ...route, committedAt: now }] },
+    }));
     fs.rmSync(file, { force: true });
     expect(() => createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')).toThrow('ledger');
   });
