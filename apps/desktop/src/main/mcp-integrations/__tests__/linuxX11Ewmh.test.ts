@@ -216,9 +216,7 @@ ns["main"]([])
       timeout: 5_000,
     });
     // Every byte must be pure 7-bit ASCII so arbitrary chunk splits cannot bisect multi-byte UTF-8.
-    for (const byte of rawBuf) {
-      expect(byte).toBeLessThan(0x80);
-    }
+    expect(rawBuf.every((byte) => byte < 0x80)).toBe(true);
 
     // Reproduce computer.ts runProcess per-chunk toString('utf8') across odd 17-byte boundaries.
     let reassembled = '';

@@ -174,6 +174,9 @@ vi.mock('@/components/settings/LlamaCppProviderDetail', () => ({ LlamaCppProvide
 
 vi.mock('@/components/settings/OllamaProviderDetail', () => ({ OllamaProviderDetail: () => null }));
 
+// The deep link owns pane selection; ModelGroupsRouteType and ModelGroupsOverview test its contents.
+vi.mock('@/components/settings/ModelGroupsSection', () => ({ ModelGroupsSection: () => null }));
+
 // Other computers of this account; empty unless a test opts in (the real list needs device-link presence).
 const controllableDevices = vi.hoisted(() => ({ value: [] as Array<{ deviceId: string; name: string; platform: string | null }> }));
 vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => {
@@ -1904,6 +1907,7 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
+    providersState.providers[0] = makeProvider('anthropic', { name: 'Anthropic', connected: true });
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');
@@ -1916,8 +1920,7 @@ describe('opening the providers page on Smart routing', () => {
     expect(onRoutingChange).toHaveBeenCalledWith(true);
 
     // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
-    const firstProvider = within(list).getAllByRole('button')[0]!;
-    fireEvent.click(firstProvider);
+    fireEvent.click(within(list).getByRole('button', { name: 'Anthropic' }));
     expect(onRoutingChange).toHaveBeenCalledWith(false);
     expect(routingEntry.getAttribute('aria-current')).toBeNull();
   });
