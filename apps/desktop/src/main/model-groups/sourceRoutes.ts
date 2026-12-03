@@ -344,6 +344,22 @@ function autoSourceRouteName(family: string, own: readonly FamilyMember[]): stri
 }
 
 /**
+ * Anthropic 账号池目前不产出工作区级 `subscriptionAccountKeys`（见 subscription-account-pools.md）。
+ * 在自动路由合成时，只要本机或远端任一侧是缺少完整账号键的 Anthropic 订阅池，就不能让通用浏览折叠
+ * `listedSourceFolds` 退化为按供应商 ID（`"anthropic" === "anthropic"`）提前把远端成员剔除——
+ * 交由后续保守的 `withoutRepeatedAccounts` 在确实能证明完整账号覆盖时再收起。
+ */
+function isUnverifiedAnthropicPool(
+  view: ProviderView,
+  localAccounts?: ReadonlyMap<string, readonly SourceCatalogAccount[]>,
+): boolean {
+  if ((effectiveSubscriptionAccountKeys(view)?.length ?? 0) > 0) return false;
+  if (view.subscriptionAccountPool === 'anthropic' || view.subscriptionPool === 'anthropic') return true;
+  const isAnthropic = view.id === 'anthropic' || view.auth?.native === 'claude';
+  return isAnthropic && (localAccounts?.get(view.id)?.length ?? 0) >= 2;
+}
+
+/**
  * 同一家有两个以上能用的独立来源时自动合成一条：本机多账号池先拆平为各自独立的账号来源（不再两层自动），
  * 再与本机其他同品牌供应商、其他电脑上的、别人分享来的一并汇总。同一个登录在几处出现只算一个；
  * 名字用这一家里排在最前的那个的品牌/基础名（去掉单账号详情与副本编号）。
@@ -358,7 +374,24 @@ export function buildAutoSourceRoutes(
   const others = [...(catalog.remote ?? [])].map(([deviceId, providers]) => ({ deviceId, providers: providers.filter(view => !view.subscriptionPoolAlias) }));
   // 去重只在自己的电脑之间做(同一个登录在两台电脑上算一个)。别人分享来的各是各的账号，即使供应商同名也都算成员，
   // 与选择器一致：分享不参与这条合并规则。
-  const folds = listedSourceFolds({ base: views, others: others.filter((other) => !isProviderShareAgentDeviceId(other.deviceId)) });
+  // 本机或远端任一侧为缺少完整账号键的 Anthropic 订阅池时，跳过 listedSourceFolds 的按供应商 ID 折叠，
+  // 交由下方保守的 withoutRepeatedAccounts 仅在可核实完整账号覆盖时收起(#15255)。
+  const unverifiedAnthropicLocalIds = new Set(
+    views.filter((view) => isUnverifiedAnthropicPool(view, catalog.localAccounts)).map((view) => view.id),
+  );
+  const folds = listedSourceFolds({
+    base: views,
+    baseExempt: (id) => unverifiedAnthropicLocalIds.has(id),
+    others: others
+      .filter((other) => !isProviderShareAgentDeviceId(other.deviceId))
+      .map((other) => ({
+        ...other,
+        providers: other.providers.filter((view) =>
+          !isUnverifiedAnthropicPool(view)
+          && !(unverifiedAnthropicLocalIds.has(view.id) && !(effectiveSubscriptionAccountKeys(view)?.length)),
+        ),
+      })),
+  });
   const families = new Map<string, FamilyMember[]>();
   const add = (view: ProviderView, agentDeviceId?: string) => {
     const family = usable(view) ? providerFamily(view) : null;
