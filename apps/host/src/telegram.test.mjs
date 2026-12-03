@@ -1431,6 +1431,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     // One official dispatch without a personal bot must expose interactive_card and send it over this hook.
     await t.test('an official-only Feishu Host sends interactive_card through the active hook', async t => {
       assert.equal((await telegram.feishuControl({ action: 'list' })).appId, null);
+      let stage = 'starting the card turn';
+      t.after(() => { if (!t.passed) t.diagnostic('Last Feishu step: ' + stage); });
       const started = Promise.withResolvers();
       takeModelTurn = started.resolve;
       t.after(() => { takeModelTurn = undefined; });
@@ -1454,6 +1456,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       const [clientWire, serverWire] = InMemoryTransport.createLinkedPair();
       t.after(async () => { await mcp.close(); await instance.close(); });
       await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
+      stage = 'creating the card';
       const result = await mcp.callTool({ name: 'interactive_card', arguments: {
         op: 'create', operationId: 'create-card', card: { forms: [{ name: 'details', fields: [{ name: 'name', label: 'Name', type: 'input', required: true }] }],
           actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
@@ -1463,9 +1466,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
       assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
       // F3: a successful turn has no pending reopen. Submit through the actual WS receiver,
       // queue behind another turn, and check the final on the wire, including duplicate delivery.
+      stage = 'finishing the card turn';
       const ended = nextFeishuFrame('turn.end', p => p.requestId === requestId);
       session.emit({ type: 'done', data: {} });
       await ended;
+      // turn.end can arrive before the Host finishes its local history writes.
+      await until(() => !queue.isTurnRunning(session.id), readTestLog);
+      stage = 'starting the busy turn';
       const busy = Promise.withResolvers();
       takeModelTurn = busy.resolve;
       sendFeishu(dispatch(orgBinding, 'busy-before-submit'));
@@ -1475,21 +1482,24 @@ test('local Telegram management validates, receives, resumes and removes the enc
         submissionId: 'submit-once', action: 'save', fields: { name: 'sample' }, scopeId: orgBinding.scopeId,
         bindingId: orgBinding.bindingId, actorOpenId: orgBinding.principalId });
       const received = nextFeishuFrame('feishu.card.receipt', p => p.submissionId === 'submit-once');
+      stage = 'accepting the submission while the task is busy';
       sendFeishu(submit);
-      await flushFeishuFrames();
+      // A pong only orders socket reads. The receipt proves the input is already queued.
+      assert.equal((await received).payload.status, 'accepted');
       const outbound = () => feishuFrames.filter(f => f.type === 'tool.request' && f.payload.tool === 'im.send_message');
       assert.equal(outbound().length, 0);
+      stage = 'dispatching the queued answer';
       let answerSession;
       takeModelTurn = turn => { answerSession = turn.session; };
       busySession.emit({ type: 'text', data: { text: 'unrelated busy answer', isFinal: true } });
       busySession.emit({ type: 'done', data: {} });
-      assert.equal((await received).payload.status, 'accepted');
       assert.equal((await exchange(submit, 'feishu.card.receipt', 'submissionId', 'submit-once')).status, 'accepted');
       await until(() => !!answerSession, readTestLog);
       assert.equal(answerSession.id, session.id);
       answerSession.emit({ type: 'text', data: { text: 'submitted answer', isFinal: true } });
       answerSession.emit({ type: 'done', data: {} });
-      await until(() => outbound().length > 0);
+      stage = 'sending the final reply';
+      await until(() => outbound().length > 0, readTestLog);
       assert.deepEqual(outbound().map(f => [f.payload.args.bindingId, f.payload.args.chatId, f.payload.args.text]),
         [[orgBinding.bindingId, orgBinding.principalId, 'submitted answer']]);
     });
