@@ -126,9 +126,9 @@ import {
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
 import {
-  isExecMcpHandshakeIncomplete,
   isRemoteExecMcpUnreadyError,
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
@@ -2319,11 +2319,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
-        const execMcp = tunnel.execMcpHandshake?.();
-        if (execMcp && isExecMcpHandshakeIncomplete(execMcp)) {
-          deps.log?.warn('remote agent: plugin engine started with incomplete cindy_exec MCP handshake; rejecting run', {
+        // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
+        const handshakes = tunnel.mcpHandshakes();
+        const unready = unreadyStartupMcpServers(handshakes);
+        if (unready.length) {
+          // 只记个数：自定义 MCP 的名字由用户起，不进日志。
+          deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            ...execMcp,
+            execReady: !unready.includes('cindy_exec'),
+            unreadyServers: unready.length,
+            attemptedServers: Object.keys(handshakes).length,
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
           throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);

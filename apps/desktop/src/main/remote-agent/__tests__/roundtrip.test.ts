@@ -298,6 +298,22 @@ function makeDeps(host: ReturnType<typeof createRemoteAgentHost>, controller = C
   };
 }
 
+/**
+ * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
+ * 否则启动期门禁按「没有工具」拒绝。
+ */
+async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+  for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+    });
+    await response.arrayBuffer();
+    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+  }
+}
+
 beforeEach(() => {
   guestPermission.epoch++; guestPermission.status = 'active'; guestPermission.listeners.clear();
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ra-')));
@@ -1895,6 +1911,7 @@ describe('a plugin engine of another computer', () => {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
+            await connectStartupTools(input.tunnel);
             return {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
@@ -2003,17 +2020,20 @@ describe('a plugin engine of another computer', () => {
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
         isOffered: (providerId: string) => providerId === ENGINE,
-        start: async (input) => ({
-          ...fakeHostedAgent({ ...input, kind: 'pi' }),
-          agentKind: 'acp' as const,
-          get negotiatedCapabilities() {
-            return currentCapabilities;
-          },
-          onCapabilitiesChange(listener) {
-            listeners.add(listener);
-            return () => { listeners.delete(listener); };
-          },
-        }),
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return {
+            ...fakeHostedAgent({ ...input, kind: 'pi' }),
+            agentKind: 'acp' as const,
+            get negotiatedCapabilities() {
+              return currentCapabilities;
+            },
+            onCapabilitiesChange(listener) {
+              listeners.add(listener);
+              return () => { listeners.delete(listener); };
+            },
+          };
+        },
       },
       isControllerAuthorized: () => true,
       captureOwner: () => 'owner',
@@ -2055,18 +2075,21 @@ describe('a plugin engine of another computer', () => {
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
         isOffered: (providerId) => providerId === ENGINE,
-        start: async (input) => ({
-          ...fakeHostedAgent({ ...input, kind: 'pi' }),
-          agentKind: 'acp' as const,
-          negotiatedCapabilities: {
-            ...ENGINE_CAPABILITIES,
-            extraDirs: recycle ? { supported: true } : { supported: false, reason: 'not-implemented' },
-          } as unknown as AgentSessionHandle['negotiatedCapabilities'],
-          setExtraDirs: async (dirs) => {
-            hostExtraDirs.push([...dirs]);
-          },
-          requiresRuntimeRecycleForExtraDirs: () => recycle,
-        }),
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return {
+            ...fakeHostedAgent({ ...input, kind: 'pi' }),
+            agentKind: 'acp' as const,
+            negotiatedCapabilities: {
+              ...ENGINE_CAPABILITIES,
+              extraDirs: recycle ? { supported: true } : { supported: false, reason: 'not-implemented' },
+            } as unknown as AgentSessionHandle['negotiatedCapabilities'],
+            setExtraDirs: async (dirs: string[]) => {
+              hostExtraDirs.push([...dirs]);
+            },
+            requiresRuntimeRecycleForExtraDirs: () => recycle,
+          };
+        },
       },
       isControllerAuthorized: () => true,
       captureOwner: () => 'owner',
@@ -2219,6 +2242,7 @@ describe('a plugin engine of another computer', () => {
           providerId === ENGINE && offered && (model === undefined || allowedModels.has(model)),
         start: async (input) => {
           started.push(input);
+          await connectStartupTools(input.tunnel);
           const base = fakeHostedAgent({ ...input, kind: 'pi' });
           const forced = forceHandshakeModel;
           return {
@@ -2359,6 +2383,7 @@ describe('a plugin engine of another computer', () => {
                   : new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'),
               );
             }
+            await connectStartupTools(input.tunnel);
             const nativeId = input.options.resumeSessionId ?? `acp-native-${started.length}`;
             const events = queue();
             const base = fakeHostedAgent({ ...input, kind: 'pi' });
@@ -2638,6 +2663,7 @@ describe('a plugin engine of another computer', () => {
           canUse: () => true,
           isOffered: (providerId) => providerId === ENGINE,
           start: async (input) => {
+            await connectStartupTools(input.tunnel);
             const events = queue();
             const base = fakeHostedAgent({ ...input, kind: 'pi' });
             return {
@@ -2877,6 +2903,97 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + createRunTunnel，控制端经
+  //   真实反向路由转发本机 Cindy MCP；引擎启动期没把任务电脑的工具连上时，用户看到的是重开一次后明确的
+  //   REMOTE_EXEC_MCP_UNREADY 错误，而不是一个没有工具、只会说「工具被禁用」的会话。
+  // - Bug／规则依据：2026-12-03 bd7b181d（#13143）：中继拥塞时 agy 的 MCP 预加载超时、整批丢弃，会话里
+  //   cindy_exec、cindy、cindy_helper 一个都没有，启动仍报成功。
+  // - 现有覆盖缺口：上一条用例只覆盖 cindy_exec 自己握手失败；启动期一次都没连 cindy_exec，或 cindy_exec
+  //   就绪而另一个 MCP 超时（agy 整批丢弃）时，两侧门禁都放行。
+  // - 最小失败输入：启动期不发任何握手；或 cindy_exec initialize + tools/list 成功、/mcp/cindy 的第一步
+  //   server/discover 就回 504（agy 的 5 秒预加载在这一步超时）。
+  //   对照：agy 先对 cindy_exec 发 server/discover、收到「方法不存在」后改用 initialize；/mcp/cindy 以 SSE 正文
+  //   正常答复。两者都照常启动（能力探测落空与 Streamable HTTP 的合法回包都不能被误判）。
+  // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与往返，MCP 回包由注入的 fetchMcp 给出）。
+  it.each([
+    ['never connects cindy_exec during startup', 'none', false],
+    ['connects cindy_exec while another Cindy MCP times out (agy drops the whole batch)', 'other-fails', false],
+    ['probes server/discover first and connects a Cindy MCP that answers as an event stream', 'other-sse', true],
+  ] as const)('a remote ACP run that %s', async (_label, mode, accepted) => {
+    const post = (url: string, token: string, server: string, id: number, method: string) => fetch(`${url}/mcp/${server}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+    }).then(response => response.arrayBuffer().then(() => response.status));
+    let starts = 0;
+    let closedHandles = 0;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === ENGINE,
+        start: async (input) => {
+          starts += 1;
+          const { url, token } = input.tunnel;
+          if (mode === 'other-fails') {
+            await connectStartupTools(input.tunnel);
+            expect(await post(url, token, 'cindy', 1, 'server/discover')).toBe(504);
+          } else if (mode === 'other-sse') {
+            // cindy_exec answers the discover probe with "method not found"; agy then initializes.
+            expect(await post(url, token, 'cindy_exec', 1, 'server/discover')).toBe(200);
+            await connectStartupTools(input.tunnel);
+            await post(url, token, 'cindy', 1, 'initialize');
+            await post(url, token, 'cindy', 2, 'tools/list');
+          }
+          // agy answers session/new even when its MCP preload was dropped.
+          const inner = fakeHostedAgent({ ...input, kind: 'pi' });
+          return {
+            ...inner,
+            agentKind: 'acp' as const,
+            async close(opts?: Parameters<AgentSessionHandle['close']>[0]) {
+              closedHandles += 1;
+              await inner.close(opts);
+            },
+          };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const deps: StartRemoteAgentDeps = {
+      ...makeDeps(host),
+      prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+      fetchMcp: async (_url, init) => {
+        if (mode === 'other-fails') return new Response('upstream timed out', { status: 504 });
+        const { id } = JSON.parse(String(init?.body ? Buffer.from(init.body as Uint8Array) : '{}')) as { id: number };
+        return new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [] } })}\n\n`, {
+          status: 200, headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+    };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const starting = startRemoteAgentSession('acp', {
+        sessionId: `plugin-mcp-${mode}`, workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, deps);
+      if (!accepted) {
+        await expect(starting).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        expect(starts).toBe(2);
+        expect(closedHandles).toBe(2);
+        return;
+      }
+      handle = await starting;
+      expect(starts).toBe(1);
+      expect(closedHandles).toBe(0);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it('bounds cindy_exec startup retries to one and allows internal client recovery on the same attempt', async () => {
     const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
       method: 'POST',
@@ -2995,7 +3112,12 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
-  it('rejects an old host that emits started after cancelled cindy_exec handshake, closes it, and recovers on retry', async () => {
+  // 旧版对方电脑（如 0.1.156）自己不拦：控制端按到达本机的握手判定。第二格是 bd7b181d 的形态（#13143）：
+  // 对方一次都没连上本机工具就报启动成功；修复前控制端只在发生过 cindy_exec 握手时才检查，照样放行。
+  it.each([
+    ['after a cancelled cindy_exec handshake', 'cancelled'],
+    ['without any startup MCP handshake', 'none'],
+  ] as const)('rejects an old host that emits started %s, closes it, and recovers on retry', async (_label, firstAttempt) => {
     const openedRuns: string[] = [];
     const closedRuns: string[] = [];
     const streams = new Map<string, string[]>();
@@ -3020,10 +3142,13 @@ describe('a plugin engine of another computer', () => {
         openedRuns.push(req.runId);
         const attempt = openedRuns.length;
         if (attempt === 1) {
-          // Simulate an old host where agy aborted initialize during a link outage and still emitted started.
+          // Simulate an old host where agy aborted initialize during a link outage (or never reached this
+          // computer's tools at all) and still emitted started.
           streams.set(req.runId, [
-            JSON.stringify({ t: 'request', requestId: rInit1, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
-            JSON.stringify({ t: 'cancel', requestId: rInit1 }),
+            ...(firstAttempt === 'cancelled' ? [
+              JSON.stringify({ t: 'request', requestId: rInit1, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
+              JSON.stringify({ t: 'cancel', requestId: rInit1 }),
+            ] : []),
             startedFrame('native-broken-1'),
           ]);
         } else {
@@ -3080,7 +3205,7 @@ describe('a plugin engine of another computer', () => {
     };
 
     const handle = await startRemoteAgentSession('acp', {
-      sessionId: 'plugin-old-host-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      sessionId: `plugin-old-host-mcp-guard-${firstAttempt}`, workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
     }, {
       invoke,
       rgPath: RG,
@@ -3215,7 +3340,19 @@ describe('shared startup lease budget', () => {
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
+    // A plugin engine reports started only after it reached this computer's cindy_exec (#13143).
+    const toolHandshakes = new Map<string, Run>();
+    const connectedTools = new WeakSet<Run>();
     const started = (run: Run) => {
+      if (state.pluginEngine && !connectedTools.has(run)) {
+        connectedTools.add(run);
+        const requestId = randomUUID();
+        toolHandshakes.set(requestId, run);
+        emit(run, { t: 'request', requestId, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec',
+          headers: [['content-type', 'application/json']],
+          body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64') } });
+        return;
+      }
       const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel'], state: {} } };
       const end = state.startupEnd;
       if (end && end.reason !== 'missing') {
@@ -3237,7 +3374,7 @@ describe('shared startup lease budget', () => {
     vi.spyOn(RemoteAgentPoller.prototype, 'unregister').mockImplementation(() => {});
     const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
       const request = args[0] as { op: string; method?: string; sessionId?: string; generation?: string; admissionId?: string; preferredExecutorDeviceId?: string;
-        runId?: string; callId?: string; payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true } } };
+        runId?: string; callId?: string; requestId?: string; payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true } } };
       calls.push({ device, ...request });
       if (device === owner && state.ownerOffline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
       // remoteBackgroundInvoke resolves `share:` before any transport and throws the share's own state.
@@ -3282,6 +3419,10 @@ describe('shared startup lease budget', () => {
         sessions.set(request.runId!, request.payload!.json!.sessionId);
         mcpSessions.add(request.payload!.json!.sessionId);
         if (state.loseOpenAck) return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'open acknowledgement lost' } };
+      }
+      if (request.op === 'reply' && request.requestId && toolHandshakes.has(request.requestId)) {
+        started(toolHandshakes.get(request.requestId)!);
+        return { ok: true, result: {} };
       }
       if (request.op === 'close') {
         if (state.blockClose) await pendingClose.promise;

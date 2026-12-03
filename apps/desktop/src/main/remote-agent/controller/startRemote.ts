@@ -54,12 +54,12 @@ import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
 import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
 import {
-  isExecMcpHandshakeIncomplete,
-  isExecMcpHandshakeResponseOk,
+  createMcpHandshakeTracker,
+  mcpHandshakeOutcome,
   isRemoteExecMcpUnreadyError,
-  parseExecMcpHandshakeRequest,
+  parseMcpHandshakeRequest,
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
-  type ExecMcpHandshakeSnapshot,
+  unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import type {
@@ -888,12 +888,8 @@ async function prepareAndStartRemoteAgentSession(
     let projectionReady = false;
     let opened = false;
     const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
-    const execMcpStartEntries: Array<{
-      hasInitialize: boolean;
-      hasToolsList: boolean;
-      signal: AbortSignal;
-      ok: boolean;
-    }> = [];
+    // 插件引擎启动期间经隧道到达本机的 MCP 握手；旧版对方电脑不拦时由这里拦（#13143）。
+    const startupHandshakes = createMcpHandshakeTracker();
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
     const capture = reconnectOfferCapture.getStore();
@@ -972,16 +968,17 @@ async function prepareAndStartRemoteAgentSession(
         if (request.type === 'http') {
           if (pluginEngine && !opened) {
             const reqBody = request.body ? Buffer.from(request.body, 'base64') : undefined;
-            const handshake = parseExecMcpHandshakeRequest(request.method, request.path, reqBody);
+            const handshake = parseMcpHandshakeRequest(request.method, request.path, reqBody);
             if (handshake) {
-              const entry = { ...handshake, signal, ok: false };
-              execMcpStartEntries.push(entry);
-              const reply = await router(request, signal);
-              if (!signal.aborted && reply.type === 'http') {
-                const replyBody = reply.body ? Buffer.from(reply.body, 'base64') : undefined;
-                entry.ok = isExecMcpHandshakeResponseOk(reply.status, replyBody);
+              const settle = startupHandshakes.begin(handshake);
+              try {
+                const reply = await router(request, signal);
+                settle(signal.aborted || reply.type !== 'http' ? 'failed'
+                  : mcpHandshakeOutcome(reply.status, reply.body ? Buffer.from(reply.body, 'base64') : undefined));
+                return reply;
+              } finally {
+                settle('failed');
               }
-              return reply;
             }
           }
           return router(request, signal);
@@ -1100,36 +1097,17 @@ async function prepareAndStartRemoteAgentSession(
           fastMode: payload.options.fastMode ?? false,
         }, started.model);
       }
-      if (pluginEngine && execMcpStartEntries.length > 0) {
-        let failed = 0;
-        let initialized = false;
-        let toolsListAttempted = false;
-        let toolsListed = false;
-        for (const entry of execMcpStartEntries) {
-          if (entry.hasToolsList) toolsListAttempted = true;
-          if (entry.ok && !entry.signal.aborted) {
-            if (entry.hasInitialize) initialized = true;
-            if (entry.hasToolsList) toolsListed = true;
-          } else {
-            failed += 1;
-          }
-        }
-        const execMcpSnapshot: ExecMcpHandshakeSnapshot = {
-          attempted: execMcpStartEntries.length,
-          failed,
-          initialized,
-          toolsListAttempted,
-          toolsListed,
-        };
-        if (isExecMcpHandshakeIncomplete(execMcpSnapshot)) {
-          deps.log?.warn('remote agent: rejecting started plugin engine run with incomplete cindy_exec MCP handshake', {
-            runId: client.runId,
-            ...execMcpSnapshot,
-          });
-          if (active === client) active = null;
-          await closeStartedRun(client).catch(() => undefined);
-          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
-        }
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.snapshot()) : [];
+      if (unreadyMcp.length) {
+        // 只记个数：自定义 MCP 的名字由用户起，不进日志。
+        deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
+          runId: client.runId,
+          execReady: !unreadyMcp.includes('cindy_exec'),
+          unreadyServers: unreadyMcp.length,
+        });
+        if (active === client) active = null;
+        await closeStartedRun(client).catch(() => undefined);
+        throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
       }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
