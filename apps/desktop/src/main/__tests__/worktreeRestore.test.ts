@@ -575,6 +575,68 @@ describe('worktree restore', () => {
     }
   });
 
+  // Regression (#14454 review): when legacy snapshot apply fails after Multibox restore,
+  // retrying enters the existing-directory branch and previously dropped multibox/multiboxEnv.
+  // Real entry: restoreWorktreeForSession; unit tier with fake Git I/O.
+  it('preserves multibox and multiboxEnv when retrying legacy restore after a failed snapshot apply', async () => {
+    fsSync.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
+    let snapshotFailOnce = true;
+    let snapshotCleared = false;
+    gitExecMock.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes('refs/heads/xdt/wt1')) {
+        return { stdout: 'deadbeef\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args.includes('refs/xdt/snapshots/s1')) {
+        if (snapshotCleared) throw new Error('unknown revision');
+        return { stdout: `${SHA}\n`, stderr: '' };
+      }
+      if (args[0] === 'symbolic-ref' && args.includes('HEAD')) {
+        return { stdout: 'refs/heads/xdt/wt1\n', stderr: '' };
+      }
+      if (args.includes('multibox') && args.includes('add')) {
+        fsSync.mkdirSync(wtPath, { recursive: true });
+        return {
+          stdout: '{"method":"reflink","seconds":0.8,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":[]}\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'stash' && args[1] === 'apply') {
+        if (snapshotFailOnce) {
+          snapshotFailOnce = false;
+          throw new Error('conflict while applying snapshot');
+        }
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/xdt/snapshots/s1') {
+        snapshotCleared = true;
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
+      ok: true,
+      snapshotApplied: false,
+    });
+    expect(storeDelMock).toHaveBeenCalledWith('s1');
+    expect(storeSetMock).not.toHaveBeenCalled();
+
+    // Retry once user resolves the snapshot conflict: enters the present-directory branch.
+    await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
+      ok: true,
+      snapshotApplied: true,
+    });
+    expect(storeSetMock).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        sessionId: 's1',
+        path: wtPath,
+        branch: 'xdt/wt1',
+        multibox: true,
+        multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
+      }),
+    );
+  });
+
   it('restore: recreates a deleted local branch from origin before worktree add', async () => {
     let localBranchCreated = false;
     gitExecMock.mockImplementation(async (args: string[]) => {

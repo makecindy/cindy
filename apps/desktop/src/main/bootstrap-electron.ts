@@ -243,6 +243,7 @@ app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
   stopWorktreeRecycleMaintenance();
+  stopMultiboxAutoUpdate();
   // Do not terminate Main while one workspace patch command is settling.
   await waitForTurnChangeSetActions();
   // 退出前先把 onClose 重副作用(worktree stash/删除、临时附件清理)一刀切抑制掉:
@@ -731,7 +732,7 @@ import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
 import { instanceLoginRecoveryHandlers } from './instance-runtime/login-recovery.js';
 import { startInstanceStatus } from './instance-runtime/status.js';
-import { registerCloudProviderSettings } from './instance-runtime/providerSettingsRegistration.js';
+import { registerCloudProviderSettings, registerRemoteDeviceSettings } from './instance-runtime/providerSettingsRegistration.js';
 import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
 import { startCloudSettingsWebTransport } from './host-settings/webRuntime.js';
@@ -839,6 +840,8 @@ import {
   WorktreeManager,
   WorktreePool,
   reconcilePendingSafeDirectoryCleanups,
+  startMultiboxAutoUpdate,
+  stopMultiboxAutoUpdate,
   worktreeStore,
 } from './worktree';
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
@@ -8003,6 +8006,16 @@ const registerIpcHandlers = () => {
     });
 
     startReadyWorktreeMaintenance();
+    startMultiboxAutoUpdate({
+      getStateDir: () => {
+        try {
+          return app.getPath('userData');
+        } catch {
+          return null;
+        }
+      },
+      isReady: () => !isQuitting,
+    });
     // 删除 worktree 时因拿不到全局 safe.directory 锁而落盘的残留路径, 启动期补清。
     void reconcilePendingSafeDirectoryCleanups().catch((err) => {
       console.error(
@@ -11764,6 +11777,9 @@ app.on('ready', async () => {
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
+  // 全设备通用的远程设置（模型/供应商、IM 机器人、个性化、存储、通用设置等），走同账号 Device Link。
+  const stopRemoteDeviceSettings = registerRemoteDeviceSettings();
+  app.once('will-quit', stopRemoteDeviceSettings);
   registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   // 0.1.137–0.1.139 拆坏的内置订阅供应商自动并回(subscription-account-pools.md「升级拆坏的自动并回」)。

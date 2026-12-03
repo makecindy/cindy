@@ -1,6 +1,5 @@
 import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
 import type { DurableOutboxRecord, DurableOutboxStore } from '@/session/durableOutbox';
-import { recordMobileBotGroupMentionedTargets } from '@/session/botGroupMentionRecency';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { chatAccessLost, chatRejection, chatThreadMetadata, type ChatSendInput, type createChatServerClient } from './chatServerClient';
 import { cacheChatMessages, peekChatMessages } from './chatMessageCache';
@@ -153,13 +152,7 @@ export function createChatOutboxDelivery(deps: {
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id) throw new Error('INVALID_CHAT_RECEIPT');
         // Keep the receipt until a durable history page contains the actual message.
         // This closes the restart gap between POST success and the next history read.
-        const original = row.chat!.input;
         await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
-        const actorId = original.mentionRecencyActorId;
-        if (actorId) {
-          const targets = original.conversationKind === 'direct' ? original.mentions.botIds.filter(id => id !== actorId) : original.mentions.botIds;
-          recordMobileBotGroupMentionedTargets(actorId, room, targets);
-        }
       } catch (error) {
         if (!current(row) || !deps.current()) return;
         const status = (error as { status?: number })?.status;

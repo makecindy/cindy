@@ -30,7 +30,7 @@ const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
-const evidence = vi.hoisted(() => ({ openURL: vi.fn() }));
+const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
 // As in LegendList, setters are inert outside a list item. The composer card
 // needs ordinary React state to upgrade a reference after its remote stat.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -71,6 +71,7 @@ vi.mock('react-native', async () => {
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
   return { View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+    Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
     Dimensions: { get: () => window, addEventListener: () => ({ remove() {} }) },
@@ -308,7 +309,9 @@ it.each(['stop', 'live'] as const)('retains text and permits manual correction a
   expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')!.value).toBe('保留文字');
   expect(host.querySelector('[data-testid="interaction.ask.voiceError"]')!.textContent).toBe('识别失败');
   await type('interaction.ask.textInput', '修改后的回答');
+  evidence.keyboardDismiss.mockClear();
   await click('interaction.ask.submitButton');
+  expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(resolveInteraction).toHaveBeenCalledOnce();
   expect(JSON.stringify(resolveInteraction.mock.calls[0])).toContain('修改后的回答');
 });
@@ -903,7 +906,9 @@ it.each([true, false])('preserves edited plan and feedback through rejected rece
   }
   const action = approve ? 'interaction.plan.approveButton' : 'interaction.plan.submitFeedbackButton';
   resolveInteraction.mockResolvedValueOnce({ accepted: false });
+  evidence.keyboardDismiss.mockClear();
   await click(action);
+  if (!approve) expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(readPlanReviewDraft(requestId)?.planText).toBe('# Revised plan\nRead only.');
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await click(action);
