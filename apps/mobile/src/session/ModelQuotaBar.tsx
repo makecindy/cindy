@@ -1,13 +1,17 @@
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { radius, useTheme } from "@/theme";
 import { QUOTA_PIE_SIZE, QuotaLeftPie } from "./QuotaLeftPie";
 
-/** Both pickers draw the real remainder, without a native minimum fill width. */
+/**
+ * Both pickers draw the real remainder, without a native minimum fill width.
+ * `style` only resizes the track (the picker's 24pt default, or a row-wide bar without the expiring pie); the fill colors are fixed.
+ */
 export function ModelQuotaBar({
   remaining,
   label,
   expiringLeft,
+  style,
   testID,
 }: {
   remaining: number;
@@ -17,6 +21,7 @@ export function ModelQuotaBar({
    * 整体仍是原来的宽度(来源页里各行的图标与标题才对得齐)。
    */
   expiringLeft?: number;
+  style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
   const { colors } = useTheme();
@@ -35,7 +40,7 @@ export function ModelQuotaBar({
       accessibilityLabel={label}
       accessibilityRole="progressbar"
       accessibilityValue={{ min: 0, max: 100, now }}
-      style={[styles.track, expiringLeft !== undefined && styles.trackBesidePie, { backgroundColor: colors.surfaceChip }]}
+      style={[styles.track, expiringLeft !== undefined && styles.trackBesidePie, { backgroundColor: colors.surfaceChip }, style]}
       testID={testID}
     >
       <View
