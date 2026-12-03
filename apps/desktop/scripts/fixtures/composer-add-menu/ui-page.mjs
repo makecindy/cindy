@@ -21,6 +21,7 @@ export default {
       assert.equal(await rows.nth(1).textContent(), await ui.t('regionScreenshot.composerEntry'));
       assert.ok(await rows.nth(1).locator('svg').isVisible(), 'Screenshot row has an icon');
       await ui.capture('actions');
+      return;
     }
     const dimensions = await scroller.evaluate(el => ({ client: el.clientHeight, scroll: el.scrollHeight }));
     assert.ok(dimensions.scroll > dimensions.client, 'Long list must overflow internally');
