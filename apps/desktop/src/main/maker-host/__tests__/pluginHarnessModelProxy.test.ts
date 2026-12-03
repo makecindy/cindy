@@ -210,6 +210,7 @@ describe('pluginHarnessModelProxy', () => {
         codex: {
           baseUrl: 'https://openrouter.ai/api/v1',
           wireProtocol: 'openai-chat',
+          requestPath: '/legacy-chat',
           models: [
             { id: 'x-ai/grok-4', name: 'Grok 4' },
             {
@@ -221,11 +222,20 @@ describe('pluginHarnessModelProxy', () => {
                 requestPath: '/custom/responses',
               },
             },
+            {
+              id: 'x-ai/grok-responses-default-path',
+              name: 'Grok Responses Default Path',
+              route: {
+                baseUrl: 'https://responses.openrouter.example/v1',
+                wireProtocol: 'openai-responses',
+              },
+            },
           ],
         },
         pi: {
           baseUrl: 'https://pi.openrouter.example/v1',
           wireProtocol: 'openai-chat',
+          requestPath: '/legacy-pi-chat',
           models: [
             {
               id: 'x-ai/grok-pi-responses',
@@ -251,6 +261,7 @@ describe('pluginHarnessModelProxy', () => {
     );
     expect(chatRoute.upstreamModelId).toBe('x-ai/grok-4');
     expect(chatRoute.protocol).toBe('openai-chat');
+    expect(chatRoute.requestPath).toBe('/legacy-chat');
 
     // Per-model route override (baseUrl, wireProtocol, requestPath) wins over runtime default.
     const modelOverrideRoute = await resolveHostModelProxyRoute(
@@ -262,13 +273,23 @@ describe('pluginHarnessModelProxy', () => {
     expect(modelOverrideRoute.requestPath).toBe('/custom/responses');
     expect(modelOverrideRoute.upstreamModelId).toBe('x-ai/grok-responses');
 
-    // Pi per-model `piApi` override routes to Pi runtime even when codex runtime exists with openai-chat.
+    // Per-model route without explicit requestPath clears inherited runtime requestPath (matching providerRoutingForModel).
+    const clearedPathRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: 'openrouter', modelId: 'x-ai/grok-responses-default-path', supportedProtocols: ['openai-responses'] },
+      deps,
+    );
+    expect(clearedPathRoute.protocol).toBe('openai-responses');
+    expect(clearedPathRoute.upstreamBaseUrl).toBe('https://responses.openrouter.example/v1');
+    expect(clearedPathRoute.requestPath).toBeUndefined();
+
+    // Pi per-model `piApi` override routes to Pi runtime and clears inherited runtime requestPath.
     const piRoute = await resolveHostModelProxyRoute(
       { hostProviderId: 'openrouter', modelId: 'x-ai/grok-pi-responses', supportedProtocols: ['openai-responses'] },
       deps,
     );
     expect(piRoute.protocol).toBe('openai-responses');
     expect(piRoute.upstreamBaseUrl).toBe('https://pi.openrouter.example/v1');
+    expect(piRoute.requestPath).toBeUndefined();
     expect(piRoute.upstreamModelId).toBe('x-ai/grok-pi-responses');
 
     // Listed model whose effective protocol is incompatible fails closed instead of falling back to another runtime.

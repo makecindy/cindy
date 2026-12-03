@@ -336,5 +336,32 @@ describe('model harness choices', () => {
         { source: 'builtin', auth: { native: 'xai' } },
       ),
     ).toEqual([grokEngine]);
+
+    // Matching uses the provider's actual `outboundApi`, never the model vendor's `nativeApi`.
+    const anthropicHarness = {
+      ...grokEngine,
+      key: '_root__claude-acp:claude',
+      providerId: 'acp-plugin:_root__claude-acp:claude',
+      hostModelRouting: { protocols: ['anthropic-messages' as const] },
+    };
+    const chatHarness = {
+      ...grokEngine,
+      key: '_root__chat-acp:chat',
+      providerId: 'acp-plugin:_root__chat-acp:chat',
+      hostModelRouting: { protocols: ['openai-chat' as const] },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [anthropicHarness, chatHarness],
+        {
+          providerId: 'my-chat-relay',
+          capabilities: {
+            pi: { outboundApi: 'openai-completions', nativeApi: 'anthropic-messages' },
+          },
+        },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([chatHarness]);
   });
 });

@@ -126,10 +126,12 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
     entryProtocols.add(api);
     if (api === 'openai-completions') entryProtocols.add('openai-chat');
   };
+  // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
+  // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
   for (const cap of Object.values(entry.capabilities)) {
     addProtocol(cap?.outboundApi);
-    addProtocol(cap?.nativeApi);
   }
+  if (entryProtocols.size === 0) return [];
   const targetDevice = deviceId ?? null;
   return engines.filter((engine) => {
     if (!engine.hostModelRouting?.protocols.length) return false;
@@ -142,7 +144,6 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
         entry.providerId === slug || entry.providerId.startsWith(`${slug}-`) || entry.providerId.startsWith(`${slug}~`));
       if (!providerMatches) return false;
     }
-    if (entryProtocols.size === 0) return true;
     return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
   });
 }

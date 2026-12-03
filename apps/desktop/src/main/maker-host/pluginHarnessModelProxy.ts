@@ -20,14 +20,13 @@ import { Readable } from 'node:stream';
 
 import {
   appendProviderRequestPath,
-  resolvePiModelRoute,
+  buildUserProvider,
   storedCustomProviderId,
   type CustomProviderConfig,
-  type CustomProviderRuntimeConfig,
-  type ProviderRuntimeModelConfig,
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { providerRoutingForModel } from './provider-route.js';
 
 const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_XAI_OAUTH_UPSTREAM_BASE = 'https://cli-chat-proxy.grok.com/v1';
@@ -429,45 +428,36 @@ interface ResolvedCustomRuntimeTarget {
 }
 
 function resolveCustomRuntimeTarget(
+  provider: ReturnType<typeof buildUserProvider>,
   agent: AgentKind,
-  runtime: CustomProviderRuntimeConfig,
-  model: ProviderRuntimeModelConfig | undefined,
+  wireModel: string | undefined,
 ): ResolvedCustomRuntimeTarget | null {
-  const defaultBaseUrl = runtime.baseUrl?.trim() ?? '';
-  if (agent === 'pi') {
-    const piRoute = resolvePiModelRoute(model, {
-      baseUrl: defaultBaseUrl,
-      wireProtocol: runtime.wireProtocol,
-    });
-    if (!piRoute) return null;
-    const baseUrl = piRoute.baseUrl.trim();
-    if (!baseUrl) return null;
-    return {
-      agent,
-      protocol: piRoute.wireProtocol,
-      baseUrl,
-      ...(piRoute.requestPath ?? runtime.requestPath ? { requestPath: piRoute.requestPath ?? runtime.requestPath } : {}),
-    };
+  let descriptor;
+  try {
+    descriptor = providerRoutingForModel(provider, agent, wireModel);
+  } catch {
+    return null;
   }
-  const modelRoute = model?.route;
-  const rawWire = modelRoute?.wireProtocol ?? runtime.wireProtocol;
-  const protocol: GhostHarnessModelProtocol | null =
-    rawWire === 'openai-responses' || rawWire === 'openai-chat' || rawWire === 'anthropic-messages'
-      ? rawWire
-      : rawWire === 'google-generative-ai'
-        ? null
-        : agent === 'codex'
-          ? 'openai-responses'
-          : 'anthropic-messages';
-  if (!protocol) return null;
-  const baseUrl = (modelRoute?.baseUrl ?? defaultBaseUrl).trim();
+  if (!descriptor || descriptor.disabled) return null;
+  const baseUrl = descriptor.upstream?.trim();
   if (!baseUrl) return null;
-  const requestPath = modelRoute?.requestPath ?? runtime.requestPath;
+  // `buildUserProvider` omits `wireProtocol` when it equals the runtime's implicit default
+  // (codex=openai-responses, claude-code=anthropic-messages); Pi has no implicit default.
+  const rawWire = descriptor.wireProtocol ?? (
+    agent === 'codex'
+      ? 'openai-responses'
+      : agent === 'claude-code'
+        ? 'anthropic-messages'
+        : undefined
+  );
+  if (rawWire !== 'openai-responses' && rawWire !== 'openai-chat' && rawWire !== 'anthropic-messages') {
+    return null;
+  }
   return {
     agent,
-    protocol,
+    protocol: rawWire,
     baseUrl,
-    ...(requestPath ? { requestPath } : {}),
+    ...(descriptor.requestPath ? { requestPath: descriptor.requestPath } : {}),
   };
 }
 
@@ -540,18 +530,21 @@ export async function resolveHostModelProxyRoute(
     throw new Error(`Host model provider ${hostProviderId} is not available for plugin harness routing`);
   }
 
+  const provider = buildUserProvider(custom);
   const candidateModelId = stripCustomProviderModelPrefix(trimmedModel, hostProviderId, storedId);
   let matched: (ResolvedCustomRuntimeTarget & { upstreamModelId: string }) | null = null;
   let modelListedOnAnyRuntime = false;
 
-  // Prefer the runtime that explicitly configures the selected model and honors per-model route/api overrides.
+  // Prefer the runtime that explicitly configures the selected model, resolving its effective
+  // route through Cindy's shared providerRoutingForModel() SSoT (clearing inherited requestPath
+  // when a per-model route or Pi api switches protocol/endpoint).
   for (const agent of RUNTIME_PREFERENCE) {
     const runtime = custom.runtimes[agent];
     if (!runtime) continue;
     const modelEntry = runtime.models?.find((item) => item.id === candidateModelId || item.id === trimmedModel);
     if (!modelEntry) continue;
     modelListedOnAnyRuntime = true;
-    const target = resolveCustomRuntimeTarget(agent, runtime, modelEntry);
+    const target = resolveCustomRuntimeTarget(provider, agent, modelEntry.id);
     if (!target || !supportedProtocols.includes(target.protocol)) continue;
     matched = { ...target, upstreamModelId: modelEntry.id };
     break;
@@ -560,9 +553,8 @@ export async function resolveHostModelProxyRoute(
   // Only fall back to runtime defaults when the model id is not explicitly listed on any runtime (freeform id).
   if (!matched && !modelListedOnAnyRuntime) {
     for (const agent of RUNTIME_PREFERENCE) {
-      const runtime = custom.runtimes[agent];
-      if (!runtime) continue;
-      const target = resolveCustomRuntimeTarget(agent, runtime, undefined);
+      if (!custom.runtimes[agent]) continue;
+      const target = resolveCustomRuntimeTarget(provider, agent, undefined);
       if (!target || !supportedProtocols.includes(target.protocol)) continue;
       matched = { ...target, upstreamModelId: candidateModelId };
       break;
@@ -575,6 +567,7 @@ export async function resolveHostModelProxyRoute(
 
   const { agent, protocol, baseUrl, requestPath, upstreamModelId } = matched;
   const authMethod = custom.auth?.method ?? 'apiKey';
+  const runtimeHeaders = custom.runtimes[agent]?.headers;
 
   return {
     providerId: hostProviderId,
@@ -586,7 +579,7 @@ export async function resolveHostModelProxyRoute(
     resolveUpstreamHeaders: async () => {
       deps.assertOwnerBoundary?.();
       const customHeaders = deps.readCustomProviderHeaders?.(storedId, agent) ?? {};
-      const headers: Record<string, string> = { ...customHeaders };
+      const headers: Record<string, string> = { ...(runtimeHeaders ?? {}), ...customHeaders };
       if (authMethod === 'oauth') {
         const token = await deps.readGenericOAuthToken?.(storedId);
         if (!token) throw new Error(`Provider ${custom.name} OAuth sign-in is unavailable`);
