@@ -79,4 +79,40 @@ describe('ModelGroupsPickerSection', () => {
     expect(onPicked).toHaveBeenCalledTimes(1);
     view.unmount();
   });
+
+  // 回归(PR #14880 review): 插件表单 / 选模弹窗传入临时 favoritesOverride 时，点星标只改草稿副本，不写全局 localStorage。Tier: unit。
+  it('routes star toggles to favoritesOverride without mutating localStorage', () => {
+    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
+    let draft = ['dev'];
+    const toggle = vi.fn((id: string) => {
+      draft = draft.includes(id) ? draft.filter((item) => item !== id) : [...draft, id];
+    });
+    const picker = { config, active: null, onSelect: vi.fn() };
+    const view = render(
+      <ModelGroupsPickerSection
+        picker={picker}
+        query=""
+        onPicked={vi.fn()}
+        variant="all"
+        favoritesOverride={{ items: draft, toggle }}
+      />,
+    );
+    expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(view.container.querySelector('[data-model-group-favorite="cheap"]')!);
+    expect(toggle).toHaveBeenCalledExactlyOnceWith('cheap');
+    expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBe(JSON.stringify(['dev']));
+
+    view.rerender(
+      <ModelGroupsPickerSection
+        picker={picker}
+        query=""
+        onPicked={vi.fn()}
+        variant="favorites"
+        favoritesOverride={{ items: draft, toggle }}
+      />,
+    );
+    expect(screen.getByText('Dev')).toBeTruthy();
+    expect(screen.getByText('Cheap')).toBeTruthy();
+    view.unmount();
+  });
 });

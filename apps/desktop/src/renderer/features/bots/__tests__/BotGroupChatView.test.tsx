@@ -19,7 +19,6 @@ import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTes
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
 import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
-import { resetBotGroupMentionRecencyForTests } from '../botGroupMentionRecency';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
@@ -30,7 +29,6 @@ import { BotGroupChatView } from '../BotGroupChatView';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
-import { ControlledBanner, __resetControlledBannerForTests } from '../../remote-device/ControlledBanner';
 import type {
   BotGroupChangedPayload,
   BotGroupDetail,
@@ -379,7 +377,6 @@ beforeEach(() => {
   mocks.cacheImageFromPath.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/photo.png', filename: 'photo.png' });
   resetBotReadStateForTests();
   resetBotGroupOutboxForTests();
-  resetBotGroupMentionRecencyForTests();
   mocks.groupId = 'g1';
   mocks.locationState = null;
   mocks.navigationType = 'POP';
@@ -387,7 +384,6 @@ beforeEach(() => {
   mocks.locationSearch = '';
   mocks.locationKey = 'initial';
   mocks.createInvite.mockReset().mockResolvedValue({ ok: true, link: 'cindy://chat-invite/preview', expiresAt: null, reusable: true });
-  __resetControlledBannerForTests();
   mocks.controlledPush = null;
   mocks.getControlledState.mockReset().mockResolvedValue({ controlledBy: [] });
   mocks.revoke.mockReset();
@@ -621,7 +617,6 @@ describe('BotGroupChatView', () => {
   });
 
   it('offers jump to bottom while scrolling down through read history', async () => {
-    mocks.getControlledState.mockResolvedValue({ controlledBy: [{ deviceId: 'studio', name: 'Mac Studio' }] });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail() });
     const mask = {
       groupId: 'g1',
@@ -657,13 +652,8 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
       const jump = screen.getByRole('button', { name: 'chat.jumpToBottom' });
       expect(jump.parentElement?.className).toContain('opacity-100');
-      const chip = view.container.querySelector('[data-controlled-banner-chip]')!;
-      expect(chip).toBeTruthy();
-      expect(chip.closest('[inert]')).not.toBeNull();
       act(() => vi.advanceTimersByTime(2000));
-      expect(chip.closest('[inert]')).toBeNull();
       expect(screen.queryByRole('dialog')).toBeNull();
-      expect(view.container.querySelector('[data-controlled-banner-chip]')).toBe(chip);
       expect(jump.parentElement?.className).toContain('opacity-0');
       scroll.scrollTop = 200; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-100');
@@ -673,9 +663,7 @@ describe('BotGroupChatView', () => {
       const scrollTo = vi.fn(); scroll.scrollTo = scrollTo;
       fireEvent.click(jump);
       expect(scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'smooth' });
-      expect(chip.closest('[inert]')).not.toBeNull();
       scroll.scrollTop = 400; fireEvent.scroll(scroll);
-      expect(chip.closest('[inert]')).not.toBeNull();
       scroll.scrollTop = 1500; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-0');
     } finally { view.unmount(); vi.useRealTimers(); }
@@ -1761,39 +1749,6 @@ describe('BotGroupChatView', () => {
     expect(screen.getByText('Hello from another account').closest('article')?.className).not.toContain('justify-end');
   });
 
-  it.each([true, false])('preserves the reader position when the notice changes (pinned=%s)', async (pinned) => {
-    const view = renderView();
-    await screen.findByRole('textbox');
-    const scroller = view.container.querySelector('main > div') as HTMLDivElement;
-    const main = scroller.parentElement!;
-    let top = 0;
-    // jsdom has no layout. Model a fixed content height and the viewport consumed
-    // by the mounted notice; scrollTop follows the browser's clamping behavior.
-    Object.defineProperties(scroller, {
-      scrollHeight: { configurable: true, get: () => 1600 },
-      clientHeight: {
-        configurable: true,
-        get: () => main.querySelector('[data-controlled-banner-chip]') ? 564
-          : main.querySelector('[data-controlled-banner="collapsed"]') ? 572 : 600,
-      },
-      scrollTop: {
-        configurable: true,
-        get: () => top,
-        set: (value: number) => { top = Math.min(value, scroller.scrollHeight - scroller.clientHeight); },
-      },
-    });
-    scroller.scrollTop = pinned ? 1000 : 180;
-    fireEvent.scroll(scroller);
-    act(() => mocks.controlledPush?.({ controllers: [{ deviceId: 'studio', name: 'Mac Studio' }] }));
-    expect(scroller.scrollTop).toBe(pinned ? 1036 : 180);
-    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.collapseControlledNotice' }));
-    expect(scroller.scrollTop).toBe(pinned ? 1028 : 180);
-    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.expandControlledNotice' }));
-    expect(scroller.scrollTop).toBe(pinned ? 1036 : 180);
-    act(() => mocks.controlledPush?.({ controllers: [] }));
-    expect(scroller.scrollTop).toBe(pinned ? 1000 : 180);
-  });
-
   it('keeps initial bottom follow when content expands before the first scroll event arrives', async () => {
     let resizeCallback: (() => void) | null = null;
     const originalRO = globalThis.ResizeObserver;
@@ -1836,81 +1791,15 @@ describe('BotGroupChatView', () => {
     }
   });
 
-  it('reuses the composer close and restore controls with independent group state', async () => {
-    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: detail({ id: mocks.groupId }) }));
+  it('keeps the composer visible without an inline remote connection notice', async () => {
     mocks.getControlledState.mockResolvedValue({
       controlledBy: [{ deviceId: 'studio', name: 'Mac Studio' }],
     });
-    const fallback = render(<ControlledBanner />);
-    let groupView = renderView();
-    fireEvent.click(await screen.findByRole('button', { name: 'remoteDevice.collapseControlledNotice' }));
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeNull();
-    expect(screen.getByRole('button', { name: 'remoteDevice.expandControlledNotice' })).toBeTruthy();
-    expect(fallback.container.childElementCount).toBe(0);
-    expect(mocks.revoke).not.toHaveBeenCalled();
-    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
-    groupView.unmount();
-
-    // A task with the same raw ID must not inherit the group's collapse state.
-    const task = render(<ControlledBanner placement="composer" sessionId="g1" />);
-    expect(task.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    task.unmount();
-    mocks.groupId = 'g2';
-    groupView = renderView();
-    await screen.findByRole('textbox');
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    groupView.unmount();
-
-    mocks.groupId = 'g1';
-    groupView = renderView();
-    await screen.findByRole('textbox');
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.expandControlledNotice' }));
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'remoteDevice.revokeAccess' })).toBeTruthy();
-    expect(fallback.container.childElementCount).toBe(0);
-  });
-
-  it('hosts the connection notice before the composer and restores the global fallback on exit', async () => {
-    mocks.getControlledState.mockResolvedValue({
-      controlledBy: [{ deviceId: 'studio', name: 'Mac Studio' }],
-    });
-    const fallback = render(<ControlledBanner />);
     const view = renderView();
-    const input = await screen.findByRole('textbox');
-    await waitFor(() => expect(fallback.container.childElementCount).toBe(0));
-    expect(screen.getAllByText('remoteDevice.controlledBy:Mac Studio')).toHaveLength(1);
-    const chip = view.container.querySelector('[data-controlled-banner-chip]')!;
-    expect(chip).toBeTruthy();
-    expect(chip.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(chip.closest('main')).toBe(input.closest('main'));
-    expect(screen.getByRole('button', { name: 'remoteDevice.revokeAccess' })).toBeTruthy();
-
-    fireEvent.change(input, { target: { value: '第一行\n第二行\n第三行' } });
-    expect(view.container.querySelector('[data-controlled-banner-chip]')).toBe(chip);
-    expect(fallback.container.childElementCount).toBe(0);
-    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
-    expect(mocks.revoke).not.toHaveBeenCalled();
-
-    view.unmount();
-    expect(fallback.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-  });
-
-  it('adds and removes the inline notice as connections change without leaving an empty row', async () => {
-    const fallback = render(<ControlledBanner />);
-    const view = renderView();
-    await screen.findByRole('textbox');
-    const main = view.container.querySelector('main')!;
-    const bottomStack = main.querySelector('[data-group-bottom-bubbles]')!;
-    const originalRows = bottomStack.childElementCount;
-    expect(main.querySelector('[data-controlled-banner-chip]')).toBeNull();
-    act(() => mocks.controlledPush?.({ controllers: [{ deviceId: 'studio', name: 'Mac Studio' }] }));
-    expect(bottomStack.childElementCount).toBe(originalRows + 1);
-    expect(main.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    expect(fallback.container.childElementCount).toBe(0);
-    act(() => mocks.controlledPush?.({ controllers: [] }));
-    expect(bottomStack.childElementCount).toBe(originalRows);
-    expect(document.querySelector('[data-controlled-banner-chip]')).toBeNull();
+    expect(await screen.findByRole('textbox')).toBeTruthy();
+    expect(view.container.querySelector('[data-controlled-banner-chip]')).toBeNull();
+    expect(mocks.getControlledState).not.toHaveBeenCalled();
+    expect(mocks.controlledPush).toBeNull();
   });
 
   it('renders a joined member as a localized system line without message actions', async () => {
@@ -2133,9 +2022,7 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('keep this draft');
   });
 
-  // §9, integration: with an empty local history, only a previously loaded main page
-  // mentions 小满. The topic opened from the latest page must keep that member first.
-  it('keeps an older main-page mention ahead of other members in the topic picker', async () => {
+  it('keeps the topic picker stable after loading older main-page mentions', async () => {
     const root = msg({ id: 'u1', sequence: 50, content: 'Topic root' });
     const old = msg({ id: 'old', sequence: 1, isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } });
     const base = detail({ serverBacked: true });
@@ -2152,12 +2039,10 @@ describe('BotGroupChatView', () => {
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
     const names = (await panel.findAllByRole('option')).map(option => option.textContent);
-    expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['小满', '咪咪']);
+    expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['咪咪', '小满']);
   });
 
-  // §9, integration: only the old topic contains my cross-device mention. Both open
-  // composers must recover it, whether it was in the topic root or in a reply.
-  it.each(['root', 'reply'])('shares a mention found only in the topic %s with the main picker', async source => {
+  it.each(['root', 'reply'])('keeps both pickers stable when a mention appears in the topic %s', async source => {
     const rootId = `40000000-0000-4000-8000-00000000010${source === 'root' ? 1 : 2}`;
     const replyId = '40000000-0000-4000-8000-000000000103';
     const mention = { isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } };
@@ -2176,7 +2061,7 @@ describe('BotGroupChatView', () => {
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
       const options = await screen.findAllByRole('option');
-      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['小满', '咪咪']);
+      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['咪咪', '小满']);
       fireEvent.keyDown(input, { key: 'Escape' });
     }
   });
@@ -2407,18 +2292,19 @@ describe('BotGroupChatView', () => {
     }
   });
 
-  it('opens the @ picker with Everyone first and inserts the chosen teammate', async () => {
+  it('lists local buddies before Everyone and inserts the chosen buddy', async () => {
+    const members = detail().members.map(member => ({ ...member, actorKind: 'bot' as const }));
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members }) });
     renderView();
     const input = (await screen.findByRole('textbox')) as HTMLTextAreaElement;
     act(() => input.focus());
     fireEvent.change(input, { target: { value: '查一下 @', selectionStart: 5 } });
     const options = await screen.findAllByRole('option');
     expect(options.map((option) => option.textContent)).toEqual([
+      '咪咪bots.groupChat.server.settings.teammateTag',
+      '小满bots.groupChat.server.settings.teammateTag',
       'bots.groupChat.mention.allbots.groupChat.mention.allHint',
-      '咪咪',
-      '小满',
     ]);
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(input.value).toBe('查一下 @小满 ');

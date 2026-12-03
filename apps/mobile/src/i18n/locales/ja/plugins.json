@@ -194,6 +194,8 @@
     "uninstallBody": "{{device}} からプラグイン、認証情報、専用設定を削除します。ライブラリと既存のセッション内容は保持されます。",
     "reject": "キャンセル",
     "allow": "許可して続行",
+    "confirmUpdateRunningEngine": "中断して更新",
+    "runningEngineTasksWarning": "このプラグインのエンジンを使用中のタスクが {{count}} 件あります。更新するとエンジンが再起動され、これらのタスクは中断されます。",
     "review": "提供元と権限を確認",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "インストールするバージョン：{{version}}",

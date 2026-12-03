@@ -63,6 +63,7 @@
     "label": "Freund erwähnen",
     "avatarHint": "Erwähnt diesen Freund am Ende des Entwurfs.",
     "allBots": "Alle Freunde",
+    "groupBuddyTag": "Gruppenfreund",
     "allBotsHint": "Nur Freunde"
   },
   "composer": {
