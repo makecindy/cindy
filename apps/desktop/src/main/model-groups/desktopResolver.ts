@@ -31,8 +31,9 @@ import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalo
 import {
   listPluginEnginePoolSources,
   onPluginEngineAccountsChanged,
-  readPluginEnginePoolView,
+  probeLocalPluginEngineCandidateAvailable,
   readSessionBoundPluginEngineAccount,
+  warmPluginEnginePoolAccounts,
 } from '../plugin-engine-accounts/runtime.js';
 import {
   isSubscriptionPoolAccountCooling,
@@ -148,7 +149,7 @@ function readLocalAccounts(
   for (const engine of pluginEngines ?? []) {
     if (engine.suspended || engine.availability.state === 'unavailable' || !engine.accounts?.methods.length) continue;
     const raw = listPluginEnginePoolSources(engine.providerId);
-    if (!raw || raw.length === 0) continue;
+    if (!raw) continue;
     map.set(engine.providerId, raw.map((item, index) => ({
       ...item,
       label: accountDisplayLabel(item.label, index),
@@ -195,7 +196,7 @@ async function warmLocalAccounts(
   };
   await Promise.all([
     ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
-    ...coldPluginIds.map((providerId) => warmOne(() => readPluginEnginePoolView(providerId))),
+    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
   ]);
 }
 
@@ -320,6 +321,8 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localCandidateAvailable: (view, agent) => !!view.subscriptionAccountPool
     || !isOpenAiGroupAccountUnavailable(view.id, agent) || !!readProviderGroup(view.id),
   localAccount: readLocalAccountFact,
+  localPluginEngineAvailable: (providerId, model, accountId, options) =>
+    probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: (sessionId, providerId) => (
     pluginEngineKeyFromProviderId(providerId)
       ? readSessionBoundPluginEngineAccount(sessionId, providerId)
