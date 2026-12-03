@@ -22,7 +22,7 @@ import type { RelayAuthCrypto } from '@cindy/device-link';
  */
 const verifiedSignatures = new Map<string, true>();
 const VERIFIED_SIGNATURES_LIMIT = 512;
-// RelayFrameAuthenticator 在证书有效期间传入同一公钥对象。证书表换掉公钥对象后，预计算可随之回收。
+// 同一设备 ID 和公钥编码沿用同一公钥对象。换钥或移除设备后，旧对象及其预计算可回收。
 const relayFrameVerifiers = new WeakMap<Uint8Array, typeof ed25519.verify>();
 function signatureKey(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): string {
   const all = new Uint8Array(publicKey.length + signature.length + message.length);
