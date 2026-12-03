@@ -903,6 +903,41 @@ describe('switching computers within a group on another computer', () => {
     await h.service.beforeSend('s1');
     expect(h.remote.view).toHaveBeenCalledWith(OWNER, 'anthropic', MODEL, 'claude-code');
   });
+
+  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing the group owner's local member
+  // ("暂停对外分配") or any member on a remote group must immediately move or block tasks on other own computers.
+  it('moves or blocks a remote-group task before send when the owner pauses its local member', async () => {
+    const pausedConfig: ProviderGroupConfig = {
+      strategy: 'expiring',
+      autoSwitch: true,
+      members: [{ ...OWNER_LOCAL, paused: true }, STUDIO],
+    };
+    const movable = bound({
+      config: pausedConfig,
+      picks: [STUDIO],
+      row: { agentDeviceId: OWNER, providerId: 'anthropic', sdkSessionId: 'native-1' },
+    });
+    movable.bindings.set('s1', { providerId: 'anthropic', groupDeviceId: OWNER, memberKey: OWNER_LOCAL.key, at: 1 });
+    await movable.service.beforeSend('s1');
+    expect(movable.deps.switchAgentLocation).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ agentDeviceId: 'studio', providerId: STUDIO.providerId }),
+      { beforeSend: true, isCurrent: expect.any(Function) },
+    );
+
+    const blocked = bound({
+      config: pausedConfig,
+      picks: [],
+      row: { agentDeviceId: OWNER, providerId: 'anthropic', sdkSessionId: 'native-1' },
+    });
+    blocked.bindings.set('s1', { providerId: 'anthropic', groupDeviceId: OWNER, memberKey: OWNER_LOCAL.key, at: 1 });
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    blocked.remote.pick.mockRejectedValueOnce(new Error('group computer disconnected during replacement selection'));
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(OWNER_LOCAL.key);
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+  });
 });
 
 describe('old tasks already running on the group computer', () => {

@@ -1,3 +1,4 @@
+import { isLinuxX11Session } from '../linuxX11Session.js';
 import { getAppShortcutStore } from '../app-shortcuts/index.js';
 import { getAppShortcutDefinition, isAppShortcutAvailableOnPlatform, type AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import { SETTINGS_READ_SHORTCUT_IDS } from '../../shared/settingsReadCatalog.js';
@@ -8,7 +9,7 @@ import { HostSettingsError } from './operations.js';
 // 云设置沿用已发布的封闭目录；本机新增键既不下发，也不进入恢复默认的 editableIds。
 const ids = () => SETTINGS_READ_SHORTCUT_IDS.filter(id => {
   const definition = getAppShortcutDefinition(id);
-  return definition.rebindable && !definition.hiddenInSettings && isAppShortcutAvailableOnPlatform(id, process.platform);
+  return definition.rebindable && !definition.hiddenInSettings && isAppShortcutAvailableOnPlatform(id, process.platform, isLinuxX11Session());
 });
 const disabled = { code: null, ctrl: false, meta: false, alt: false, shift: false };
 function project(state: ReturnType<ReturnType<typeof getAppShortcutStore>['inspectHost']>) {

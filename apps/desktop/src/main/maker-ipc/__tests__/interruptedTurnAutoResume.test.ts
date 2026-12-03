@@ -351,6 +351,20 @@ describe('isInterruptedTurnError', () => {
     expect(isInterruptedTurnError({ reason: 'empty-response' })).toBe(true);
   });
 
+  it('accepts the classified malformed-tool-markup reason (#2518)', () => {
+    // translator 只在「零结构化 tool_use、正文命中泄漏工具调用标记对」的严格
+    // 形态下盖这个 key —— 模型把写坏的工具调用块当纯文本输出,工具没执行;
+    // 泄漏正文已落库,恢复走「已有进展 → 续跑提示」分支,模型基于上下文重发
+    // 调用即可救回。止损与其他放行 reason 共用同一套上限与退避。
+    expect(
+      isInterruptedTurnError({
+        reason: 'malformed-tool-markup',
+        message: '模型输出了格式错误的工具调用块。',
+      }),
+    ).toBe(true);
+    expect(isInterruptedTurnError({ reason: 'malformed-tool-markup' })).toBe(true);
+  });
+
   it('rejects errors that carry a stable reason (已分类,另有处置路径)', () => {
     for (const reason of ['turn-failed', 'silent-stop-exhausted', 'output-limit']) {
       expect(
@@ -1064,6 +1078,55 @@ describe('InterruptedTurnAutoResumeGuard', () => {
       'ACP ECONNRESET 连接重置放行自动续跑',
       { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): read ECONNRESET' },
       true,
+    ],
+    [
+      'ACP 上游瞬时 NOT_FOUND (code 404): Requested entity was not found 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 上游瞬时 NOT_FOUND 附带 errorStatus 404 同样放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 普通 404（非 Requested entity was not found）不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): Model not found' },
+      false,
+    ],
+    [
+      'ACP 404 带 model_not_found sdkError 不自动续跑',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        sdkError: 'model_not_found',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      '非 acp-request-failed 即使文案含 NOT_FOUND (code 404) 也不放行',
+      {
+        errorStatus: 404,
+        message: 'NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      'ACP 非 404 的 4xx（如 400）即使文案含 NOT_FOUND 也不放行',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
     ],
     [
       'ACP 权限拒绝不自动续跑',

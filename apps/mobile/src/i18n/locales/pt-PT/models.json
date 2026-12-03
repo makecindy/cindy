@@ -179,7 +179,9 @@
       "autoBalance": "Assume a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Equilibrada por folga de quota e carga ({{left}}% de quota restante)",
       "lessBusy": "Outras fontes estão a executar tarefas, pelo que esta livre vai primeiro",
-      "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização"
+      "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização",
+      "secondaryFallback": "Fontes principais indisponíveis ou limitadas; a usar fonte de reserva",
+      "tierFallback": "Fontes principais e de reserva indisponíveis; a usar fonte de contingência"
     },
     "picker": {
       "switched": "«{{name}}» mudou esta tarefa para {{model}}",

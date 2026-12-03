@@ -3530,12 +3530,15 @@ function startDeviceLink(): void {
     isBusyForProjectArchive: isHostTaskBusyForArchive,
     sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
       || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
-    closeRuntimeSession: id => {
+    closeRuntimeSession: (id, rawOpts) => {
       const owner = activeOwnerScopeKey();
+      const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null
+        && (rawOpts as { onlyIfIdle?: unknown }).onlyIfIdle === true;
       return withSendToSessionLock(id, async () => {
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
         if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
+        if (onlyIfIdle && isHostTaskBusyForArchive(id)) return;
         await agentGraph?.maker.closeSession(id);
         interactions.detach(id, 'session_closed');
       });

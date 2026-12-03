@@ -192,11 +192,12 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
+  timelineDay?: number;
   /** A reply to bring into view; a new nonce repeats the jump. */
   focus?: { messageId: string; nonce: number } | null;
   sharedReplies?: BotGroupSharedReplies;
@@ -564,7 +565,10 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     [realReplies, pendingSends, pendingMatches],
   );
   const rootRows = useMemo(() => projectBotGroupExecutionFailures(root ? [root] : [], executionFailures), [root, executionFailures]);
-  const layout = useMemo(() => layoutBotGroupTimeline(replyRows), [replyRows]);
+  const layout = useMemo(
+    () => layoutBotGroupTimeline(replyRows, { allowDateDividers: false, initialDayTimestamp: root?.createdAt ?? null, now: timelineDay }),
+    [replyRows, root?.createdAt, timelineDay],
+  );
   const lastRealSequenceRef = useRef(0);
   lastRealSequenceRef.current = realReplies[realReplies.length - 1]?.sequence ?? 0;
 
@@ -717,7 +721,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     return () => observer.disconnect();
   }, [pinToBottom]);
 
-  const renderRow = (message: BotGroupTimelineMessage, continued: boolean) => {
+  const renderRow = (message: BotGroupTimelineMessage, continued: boolean, inlineDate = false) => {
     const member = message.authorBotId ? memberById.get(message.authorBotId) : undefined;
     const authorName = (member && !member.assistant && message.authorKind !== 'system' ? botGroupMemberDisplayName(member) : '') || message.authorName || member?.name || '';
     const isOtherHuman = message.authorKind === 'user' && message.isSelf === false;
@@ -732,6 +736,8 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
         pluginUi={pluginUi}
         message={message}
         continued={continued}
+        inlineDate={inlineDate}
+        timelineDay={inlineDate ? timelineDay : undefined}
         authorName={authorName}
         avatar={{ name: authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
         ownerOf={owned || undefined}
@@ -820,7 +826,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
             ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={focus} onLocated={onLocated}
               renderItem={itemIndex => {
                 if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
-                  {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false)}</Fragment>)}
+                  {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true)}</Fragment>)}
                 </ThreadPanelRoot>;
                 if (hasMore && itemIndex === 1) return <div className="mt-2"><Button variant="secondary" size="sm" onClick={() => void read(pageBefore ?? replies[0]?.sequence)}>{t('bots.groupChat.timeline.loadEarlier')}</Button></div>;
                 const index = itemIndex - 1 - Number(hasMore);
@@ -840,7 +846,11 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
                 {message.id === firstNewId ? (
                   <BotGroupUnreadDivider thread />
                 ) : null}
-                {renderRow(message, liveEntries[index - 1]?.kind !== 'work' && firstNewId !== message.id && (layout.get(message.id)?.continued ?? false))}
+                {renderRow(
+                  message,
+                  liveEntries[index - 1]?.kind !== 'work' && firstNewId !== message.id && (layout.get(message.id)?.continued ?? false),
+                  layout.get(message.id)?.inlineDate ?? false,
+                )}
               </Fragment>;
               }} />
           </div>
