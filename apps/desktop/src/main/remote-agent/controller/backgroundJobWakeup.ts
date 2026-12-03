@@ -22,6 +22,8 @@ export interface BackgroundJobExitEvent {
   id: string;
   exitCode: number | null;
   errored: boolean;
+  /** 工作类后台命令超过运行上限被执行器自动终止时为 true。 */
+  timedOut?: boolean;
 }
 
 export interface RemoteExecBackgroundDispatchInput {
@@ -73,6 +75,7 @@ interface TrackedBatch {
 }
 
 function formatExitStatus(job: BackgroundJobExitEvent): string {
+  if (job.timedOut) return 'timed out';
   if (job.errored) return 'failed to run';
   return job.exitCode !== null ? `exit code ${job.exitCode}` : 'status unknown';
 }
@@ -80,6 +83,9 @@ function formatExitStatus(job: BackgroundJobExitEvent): string {
 export function formatBackgroundJobContinuationMessage(jobs: readonly BackgroundJobExitEvent[]): string {
   if (jobs.length === 1) {
     const job = jobs[0]!;
+    if (job.timedOut) {
+      return `Background command ${job.id} timed out. Call BashOutput with bash_id="${job.id}" to read the partial output and continue the task.`;
+    }
     const verb = job.errored ? 'failed to start' : job.exitCode !== null ? 'completed' : 'exited';
     const detail = job.errored
       ? ''

@@ -890,6 +890,7 @@ export interface BotGroupDetail extends BotGroupSummary {
   threadShareVersion?: number;
   hasMoreBefore: boolean;
   /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  forwardCursor?: string | null;
   pageOldestSequence?: number;
   /** Newest sequence in that same page, for detecting gaps on refresh. */
   pageNewestSequence?: number;
@@ -1039,6 +1040,8 @@ export interface BotGroupGetOptions {
   conversationKind?: 'direct';
   /** Load messages with a smaller sequence (older page). */
   beforeSequence?: number;
+  /** Main timeline page immediately following this exact server sequence. */
+  afterSequence?: string;
   limit?: number;
   /** Reconcile execution state for real messages already displayed on older pages. */
   sourceMessageIds?: string[];
