@@ -1724,24 +1724,13 @@ struct TubeView: View {
   let index: Int
   let fillToken: Int
   var height: CGFloat = 104
-  /// Maximum glass width: 40pt in the flat view, or scaled by account count in the routing tree.
-  var maxWidth: CGFloat = TubeView.defaultWidth
+  /// Total measured accounts represented by this tube (> 1 draws subtle glass stack echoes behind it).
+  var stackCount: Int = 1
   /// How the liquid arrives when the tube appears: rising from empty, or already at its level
   /// and sloshing from having just been carried here.
   var entry: TubeEntry = .rise
   /// How the liquid moves to a new level.
   var fillAnimation: Animation = Motion.liquid
-
-  static let defaultWidth: CGFloat = 40
-
-  /// Volume-scaled width in the routing tree: a single account is a slim vial (26pt) and larger
-  /// pools widen smoothly (`26 + 10.5 * sqrt(n - 1)`, capped at 60pt) so liquid area reflects
-  /// real quota volume without crowding adjacent columns.
-  static func volumeWidth(forAccounts count: Int?) -> CGFloat {
-    let n = max(1, count ?? 1)
-    guard n > 1 else { return 26 }
-    return min(60, (26 + 10.5 * sqrt(Double(n - 1))).rounded())
-  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown = true
   /// Set while the opening slosh plays; the wave clock runs for every tube meanwhile.
@@ -1784,26 +1773,31 @@ struct TubeView: View {
   private static let nudgeDecay: Double = 0.5
   private static let nudgeDuration: Double = 2.2
 
+  /// Back glass silhouettes behind a multi-account tube: 1 echo for 2 accounts, 2 for 3+.
+  private var stackLayers: Int {
+    guard fill != nil else { return 0 }
+    if stackCount >= 3 { return 2 }
+    if stackCount == 2 { return 1 }
+    return 0
+  }
+
   var body: some View {
     let wellHeight = height - Self.inset * 2
-    let radius = maxWidth == Self.defaultWidth ? Self.outerRadius : max(11, min(15, 11 + (maxWidth - 26) * (4.0 / 30.0)))
-    let innerRadius = max(6, radius - Self.inset)
-    let glowWidth = max(22, maxWidth - 6)
     let fraction = max(0, min(1, fill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
     let warn = Palette.level(level)
     ZStack {
       if fill == nil {
-        RoundedRectangle(cornerRadius: radius, style: .circular)
+        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
       } else {
-        RoundedRectangle(cornerRadius: radius, style: .circular)
+        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
             .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
         if reserve {
           HatchPattern()
             .stroke(Palette.ink4, lineWidth: 2)
-            .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
+            .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
             .padding(Self.inset)
         }
         // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
@@ -1814,28 +1808,33 @@ struct TubeView: View {
             .frame(height: liquid)
             .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
         }
-        .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
+        .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
         .padding(Self.inset)
         .animation(fillAnimation, value: liquid)
-        GlassSheen(radius: radius)
-        RoundedRectangle(cornerRadius: radius, style: .circular)
+        GlassSheen(radius: Self.outerRadius)
+        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
           // selection; the headline names the source it marks.
           .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
       }
     }
+    .background {
+      if stackLayers > 0 {
+        TubeStackEchoes(layers: stackLayers, radius: Self.outerRadius, hovered: hovered && !reduceMotion)
+      }
+    }
     .background(alignment: .bottom) {
       if warn != nil && fill != nil {
         Ellipse()
-          .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: glowWidth / 2 + 1))
-          .frame(width: glowWidth, height: 14)
+          .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: 18))
+          .frame(width: 34, height: 14)
           .blur(radius: 4)
           .offset(y: 7)
           .opacity(0.45)
           .allowsHitTesting(false)
       }
     }
-    .frame(maxWidth: maxWidth)
+    .frame(maxWidth: 40)
     .frame(height: height)
     .onChange(of: fillToken) { replay() }
     .onChange(of: active) { updateRipple() }
@@ -2028,6 +2027,72 @@ struct GlassSheen: View {
       }
     }
     .allowsHitTesting(false)
+  }
+}
+
+/// Pure vector clip excluding a rounded rectangle (via even-odd fill) so stacked back-glass
+/// echoes never cross the translucent front liquid and never invoke `.blendMode(.destinationOut)`,
+/// which breaks `NSVisualEffectView` backdrop translucency in Dark Mode.
+private struct OutsideRoundedRect: Shape {
+  let hole: CGRect
+  let radius: CGFloat
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.addRect(rect.insetBy(dx: -24, dy: -24))
+    path.addPath(RoundedRectangle(cornerRadius: radius, style: .circular).path(in: hole))
+    return path
+  }
+}
+
+/// Subtle glass silhouettes peeking in centered perspective behind the right edge of a multi-account
+/// tube (1 echo for 2 accounts, 2 for 3+). Pure even-odd vector clipping keeps the front glass
+/// completely untouched in both Light and Dark appearances.
+private struct TubeStackEchoes: View {
+  let layers: Int
+  let radius: CGFloat
+  let hovered: Bool
+
+  var body: some View {
+    GeometryReader { proxy in
+      let w = proxy.size.width
+      let h = proxy.size.height
+      let frontRect = CGRect(x: 0, y: 0, width: w, height: h)
+      let x1: CGFloat = hovered ? 6.5 : 5.0
+      let x2: CGFloat = hovered ? 11.5 : 9.0
+      let r1 = echoRect(w: w, h: h, scale: 0.92, offsetX: x1)
+      let r2 = echoRect(w: w, h: h, scale: 0.84, offsetX: x2)
+      ZStack {
+        if layers >= 2 {
+          echoView(rect: r2, radius: radius * 0.84, fillOpacity: 0.65, strokeOpacity: 0.65)
+            .clipShape(OutsideRoundedRect(hole: r1, radius: radius * 0.92), style: FillStyle(eoFill: true))
+        }
+        if layers >= 1 {
+          echoView(rect: r1, radius: radius * 0.92, fillOpacity: 0.9, strokeOpacity: 0.95)
+        }
+      }
+      .clipShape(OutsideRoundedRect(hole: frontRect, radius: radius), style: FillStyle(eoFill: true))
+    }
+    .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25), value: hovered)
+    .allowsHitTesting(false)
+  }
+
+  private func echoRect(w: CGFloat, h: CGFloat, scale: CGFloat, offsetX: CGFloat) -> CGRect {
+    let ew = w * scale
+    let eh = h * scale
+    return CGRect(x: (w - ew) / 2 + offsetX, y: (h - eh) / 2, width: ew, height: eh)
+  }
+
+  private func echoView(rect: CGRect, radius: CGFloat, fillOpacity: Double, strokeOpacity: Double) -> some View {
+    RoundedRectangle(cornerRadius: radius, style: .circular)
+      .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom))
+      .opacity(fillOpacity)
+      .overlay(
+        RoundedRectangle(cornerRadius: radius, style: .circular)
+          .strokeBorder(Palette.ink4.opacity(strokeOpacity), lineWidth: 0.75)
+      )
+      .frame(width: rect.width, height: rect.height)
+      .position(x: rect.midX, y: rect.midY)
   }
 }
 
@@ -2667,7 +2732,7 @@ struct CellView: View {
             index: index,
             fillToken: fillToken,
             height: tubeHeight,
-            maxWidth: home?.width ?? route.tubeWidth,
+            stackCount: home != nil ? 1 : (cell.accountCount ?? 1),
             entry: route.entry,
             fillAnimation: route.collapsing ? Motion.routeMerge : route.origin != nil ? Motion.routePour : Motion.liquid
           )
@@ -2975,8 +3040,6 @@ struct RouteOrigin: Equatable {
   let emphasized: Bool
   /// The number it read, which each tube pouring out of it counts on from.
   let value: Double?
-  /// The glass width of the opened tube, which children slim down from (and widen back into on return).
-  let width: CGFloat
 }
 
 struct RouteCellContext {
@@ -2984,8 +3047,6 @@ struct RouteCellContext {
   let motion: RouteMotion
   /// Read by VoiceOver and the tooltip of a tube that opens a layer.
   let hint: String
-  /// Volume-scaled width of this tube at rest.
-  var tubeWidth: CGFloat = TubeView.defaultWidth
   /// Nil at the top of a scope, and when the opened node had no tube to pour out of.
   var origin: RouteOrigin? = nil
   /// The one tube that stands for the opened tube while the others are inside it.
@@ -3255,11 +3316,6 @@ struct RouteLayerView: View {
     let originX = store.routeOrigin(of: layer)
     // The tube nearest to where the opened one stood is the one that stays put, visually.
     let anchor = originX.flatMap { x in centers.indices.min { abs(centers[$0] - x) < abs(centers[$1] - x) } }
-    let usesVolumeWidth = store.view?.routing?.nodes.values.contains { ($0.cell.accountCount ?? 1) > 1 } == true
-    let tubeWidth: (MBRouteNode) -> CGFloat = { node in
-      usesVolumeWidth ? TubeView.volumeWidth(forAccounts: node.cell.accountCount) : TubeView.defaultWidth
-    }
-    let parentWidth = parent.map(tubeWidth) ?? TubeView.defaultWidth
     VStack(spacing: 0) {
       Group {
         if parent != nil, !measured.isEmpty {
@@ -3283,12 +3339,10 @@ struct RouteLayerView: View {
               route: RouteCellContext(
                 node: node, motion: motion,
                 hint: node.childIds.isEmpty ? "" : store.s("routingOpenLayer", ["name": node.title]),
-                tubeWidth: tubeWidth(node),
                 origin: originX.map {
                   RouteOrigin(
                     dx: $0 - centers[index], fill: parent?.cell.fill, level: parent?.cell.level ?? node.cell.level,
-                    emphasized: parent?.cell.emphasized ?? false, value: parent?.cell.value.flatMap(Double.init),
-                    width: parentWidth)
+                    emphasized: parent?.cell.emphasized ?? false, value: parent?.cell.value.flatMap(Double.init))
                 },
                 anchor: index == anchor,
                 collapsing: collapsing)

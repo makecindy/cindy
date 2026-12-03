@@ -92,17 +92,16 @@ only keeps which scope and layer the user is looking at.
   limit caps the weekly number, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. The routing map and the model
   picker use each account's tightest window, the 5-hour one included ([model-groups.md](../product-rules/model-groups.md));
   the panel does not, so the same provider can read higher here while a 5-hour window is the tight one.
-- **A merged tube is one tube, scaled by volume.** A merged provider or a route draws as a single glass with one flat liquid
-  at the average level and the number above in the color of the mixed balance (yellow at 30%, red at 10%). It is not divided
-  by member: a lane per member inside the glass read as clutter (owner correction, 2026-12-03), and which member is empty is
-  one tap away. To show the quota weight behind the percentage (owner request, 2026-12-04: 50% across 7 accounts holds much
-  more than 95% on 1 account), when the routing tree contains any multi-account node, tube width scales smoothly with the
-  deduplicated count of measured subscription accounts (`26pt` for 1 account, `26 + 10.5 × √(n − 1)` capped at `60pt`, corner
-  radius `11–15pt`), and multi-account tubes show a quiet `×N` beside the logo (`accountCount`). Opening a wider jar smoothly
-  slims its glass down to each child's width as the children slide out; going back widens them back into the parent jar. A
-  quiet chevron (`›`) after the name marks a drillable group, and its tooltip / breadcrumb carries the inner count (“3
-  accounts”, “2 sources”, “3 models”). Remote connections inside a merged provider append the computer's name (“Anthropic ·
-  Mac mini” in headlines/paths, and “Mac mini” under the brand logo when inside the same-named provider).
+- **A merged tube is one uniform glass with stacked depth echoes.** Every tube keeps the same standard width (`40pt` max,
+  `13pt` radius) — varying tube widths across a row read uneven (owner correction, 2026-12-04). A merged provider or route
+  draws one flat liquid at the average level and the number above in the color of the mixed balance (yellow at 30%, red at
+  10%); it is not divided into internal lanes (owner correction, 2026-12-03). To show how many accounts sit behind the
+  percentage, multi-account tubes display a quiet `×N` beside the logo (`accountCount`, deduplicated count of measured
+  subscription accounts) and subtle frosted glass silhouettes peeking behind the right-rear edge (1 echo for 2 accounts, 2
+  for 3+, knocked out behind the front glass so no edges cross the liquid; fanning slightly on hover and retracting while
+  tubes gather/spread). A quiet chevron (`›`) after the name marks a drillable group, and its tooltip / breadcrumb carries
+  the inner count (“3 accounts”, “2 sources”, “3 models”). Remote connections inside a merged provider append the computer's
+  name (“Anthropic · Mac mini” in headlines/paths, and “Mac mini” under the brand logo when inside the same-named provider).
 - **Next reset time on every node, and the expiring pie.** Every node shows a countdown under its name rather than hiding
   the timing behind a count or the word “Expiring” (owner correction, 2026-12-04):
   - When any descendant account (excluding received shares) has a long window resetting within 24 hours with quota still
