@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { HIDDEN_ANIMATION_ATTR, isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { RunningSparklePart } from '@/components/icons/RunningSparkle';
-import { orbColorRamp, orbGlow, resolveOrbStops } from './lib/runningIndicatorPalette';
+import { orbColorRamp, orbGlow, resolveAccentColor, resolveOrbStops } from './lib/runningIndicatorPalette';
 import {
   useMatrixColorPreference,
   useOrbColorPreference,
@@ -966,7 +966,7 @@ const MATRIX_STILL_SECONDS = 1.5;
 
 function MatrixIndicator({ phase, still }: { phase: RunningIndicatorPhase; still: boolean }) {
   const isDark = useIsDarkMode();
-  // 颜色来自 设置 → 外观 → 状态动画:换色时由状态栏改写 --status-bar-accent,这里重读画布的文字色。
+  // 颜色来自 设置 → 外观 → 状态动画。
   const { color: colorChoice } = useMatrixColorPreference();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const patternRef = useRef(MATRIX_PATTERN[phase]);
@@ -981,11 +981,13 @@ function MatrixIndicator({ phase, still }: { phase: RunningIndicatorPhase; still
   // 静止画面要随阶段重画;转动时每帧读 patternRef,不必为换阶段重启循环。
   const stillPhase = still ? phase : null;
 
-  // 点的颜色取画布自己的文字色(--status-bar-accent,跟随换色、主题与深浅色);变化后重读,静止画面重画。
+  // 点的颜色直接按偏好解析,不读页面样式:状态栏只在有文字状态时才写入 --status-bar-accent,
+  // 聊天栏折叠时挂载的画布读到的会是默认橙色,展开后又不会重读。默认橙(解析为 null)才取画布文字色。
+  // 换色或深浅色变化后重算,静止画面重画。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    colorRef.current = getComputedStyle(canvas).color;
+    colorRef.current = resolveAccentColor(colorChoice, isDark) ?? getComputedStyle(canvas).color;
     renderStillRef.current?.();
   }, [colorChoice, isDark]);
 
