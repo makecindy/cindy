@@ -63,6 +63,7 @@
     "label": "Sebut Rekan",
     "avatarHint": "Menyebut buddy ini di akhir draf.",
     "allBots": "Semua Rekan",
+    "groupBuddyTag": "Rekan grup",
     "allBotsHint": "Hanya Rekan"
   },
   "composer": {

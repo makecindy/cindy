@@ -126,6 +126,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             try {
               lease = await acquirePluginEngineAccount(ref.providerId, options.model, keys, {
                 resuming: !!options.resumeSessionId,
+                ...(options.deviceHosted?.guest ? { stayOnProvider: true } : {}),
                 routedAccountId,
                 ...(tried.size ? { exclude: tried } : {}),
               });

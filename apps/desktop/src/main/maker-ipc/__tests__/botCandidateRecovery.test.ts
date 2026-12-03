@@ -461,6 +461,7 @@ describe('model group failure handling', () => {
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
     ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
     ['a stalled Codex reconnect', { reason: 'codex_reconnect_stalled' }, 'transient'],
+    ['an ACP agent exit mid-turn', { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, 'transient'],
     ['a short rate limit', { errorStatus: 429, sdkError: 'rate_limit' }, 'transient'],
     ['a short rate limit enriched with usageLimit by translator', { errorStatus: 429, sdkError: 'rate_limit', usageLimit: true, message: '429 Too Many Requests: rate_limit_exceeded' }, 'transient'],
     ['a Codex rateLimitExceeded tag', { codexErrorInfo: 'rateLimitExceeded', errorStatus: 429, usageLimit: true, message: 'Too Many Requests' }, 'transient'],
@@ -513,8 +514,10 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true) {
+  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
     const item = { clientId: 'input', createOpts: {} };
+    const botFallbackInputs = new WeakSet<object>();
+    if (isBot) botFallbackInputs.add(item.createOpts);
     const scheduled: Array<() => Promise<void>> = [];
     const delays: number[] = [];
     const fallback = vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => ({ session: null, outcome: 'unchanged' }));
@@ -548,7 +551,7 @@ describe('model group failure handling', () => {
       getStableSessionForTurnBoundary: () => ({}),
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
       log,
-      botFallbackInputs: new WeakSet(),
+      botFallbackInputs,
       modelGroupInputs: {
         get: (opts: object) => opts === item.createOpts ? policy : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
@@ -567,7 +570,7 @@ describe('model group failure handling', () => {
       const call = fallback.mock.calls.at(-1)!;
       return { requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
-    return { fail, fallback, delays, resume, finalize, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   // Unit: an accepted CONTINUE that stalls again gets another chance only after
@@ -810,6 +813,35 @@ describe('model group failure handling', () => {
     },
   );
 
+  // 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks / modelGroupFailureScope 在模型组无其他可用来源时，
+  // 遇到 acp-agent-exited（例如插件热更新重启引擎进程）必须按 transient 先原地退避续跑两次而非 0ms 秒判 exhausted
+  // 弹红框；且日志 interrupted-turn auto-resume scheduled 的 delayMs 与实际 schedule 延迟一致（原地重试记退避、切源记 0）。
+  // Bug／规则依据：2026-12-02 实机故障（Antigravity 更新重启导致 6 个模型组任务在 11ms 内全部放弃自愈）与 model-groups.md §4.1。
+  // 现有覆盖缺口：此前 acp-agent-exited 归在 model scope 触发 0ms 强切源，无唯一来源原地退避与日志延迟一致性回归。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' } + fallback exhausted。
+  it('retries acp-agent-exited in place with backoff on a sole model-group source and logs the effective schedule delay', async () => {
+    const h = groupHarness('enabled', false);
+    const signals = { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' };
+    h.fallback.mockResolvedValue({ session: null, outcome: 'exhausted' });
+
+    await h.fail(signals);
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.finalize).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([3000, 6000]);
+
+    // Third consecutive exit tries to switch at 0ms and surfaces the error when no other candidate exists.
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+
+    const loggedDelays = h.log.info.mock.calls
+      .filter(([msg]) => msg === 'interrupted-turn auto-resume scheduled')
+      .map(([, meta]) => (meta as { delayMs?: number })?.delayMs);
+    expect(loggedDelays).toEqual([3000, 6000, 0]);
+  });
+
   // Same-pool account failover (both ordinary tasks and Smart Routing during its same-model
   // retry attempts): when an overload error can immediately move to another healthy sibling
   // account in the same pool, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS.
@@ -881,5 +913,41 @@ describe('model group failure handling', () => {
     if (expectedReschedules > 0) {
       expect(rescheduleWaitingDelay).toHaveBeenCalledWith('s1', 1, ACCOUNT_SWITCH_RESUME_DELAY_MS);
     }
+  });
+
+  // Basis: model-groups.md (autoSwitch=false forbids switching; companion must not fall into a same-source retry loop on quota/auth errors; REMOTE_AGENT_GROUP_USAGE_LIMIT & provider-rejected-before-dispatch must classify properly).
+  // Coverage gap: previous tests only ran groupHarness('disabled') with isBot=false, and omitted providerGroupUsageLimit / provider-rejected-before-dispatch classification.
+  // Minimal failing input: companion turn with modelGroupPolicy='disabled' receiving 429 usageLimit or 401 auth error; providerGroupUsageLimit object; provider-rejected-before-dispatch with 429 vs acp-image-prompt-too-large. Tier: unit.
+  it.each([
+    ['usage limit', { reason: 'rate_limit', errorStatus: 429, usageLimit: true }],
+    ['auth failure', { sdkError: 'authentication_failed', errorStatus: 401 }],
+  ])('does not loop same-source retries for a companion when Smart Routing autoSwitch is disabled (%s)', async (_label, signals) => {
+    const h = groupHarness('disabled', true, true);
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
+  it('classifies REMOTE_AGENT_GROUP_USAGE_LIMIT and provider-rejected-before-dispatch accurately', () => {
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      providerGroupUsageLimit: { resetAtMs: null },
+      message: 'all computers limited',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      errorStatus: 429,
+      usageLimit: true,
+      message: 'quota exceeded',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      message: 'acp-image-prompt-too-large',
+    })).toBeNull();
   });
 });

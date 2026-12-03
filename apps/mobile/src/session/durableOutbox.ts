@@ -217,11 +217,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       // The disk write is already committed, even if logout raced its completion.
       // Report success to the old caller so it does not delete files now owned by that ledger.
       if (record.accountId !== accountId || epoch !== generation) return next;
-      records = next
-        ? [...records.filter((r) => keyFor(r) !== keyFor(record)), next].sort(
-            (a, b) => a.createdAt - b.createdAt,
-          )
-        : records.filter((r) => keyFor(r) !== keyFor(record));
+      if (!next) records = records.filter(r => r !== current);
+      else if (adding) records = [...records, next].sort((a, b) => a.createdAt - b.createdAt);
+      // Keep FIFO for messages queued in the same millisecond across send/retry writes.
+      else {
+        const updated = records.map(r => r === current ? next : r);
+        records = next.createdAt === current?.createdAt ? updated : updated.sort((a, b) => a.createdAt - b.createdAt);
+      }
       emit();
       return next;
     });

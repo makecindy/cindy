@@ -688,13 +688,11 @@ describe('onTurnError (automatic switch)', () => {
       agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause },
     }));
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    // 限额按模型冷却，过载按账号短暂冷却；其他任务不会立即回到这台。
+    // 限额与过载均按模型冷却（过载为短冷却），避免单个模型容量紧张误伤同机其他可用模型。
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
       1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
     );
-    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBe(
-      cause === 'overload' ? 1_000_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS : null,
-    );
+    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
   });
 
   it('switches back to this computer with its provider when a remote member fails', async () => {
