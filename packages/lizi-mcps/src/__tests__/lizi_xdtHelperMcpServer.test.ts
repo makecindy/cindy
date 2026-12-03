@@ -2613,7 +2613,7 @@ describe('cindy_helper groups progressive tools', () => {
       listSessions: vi.fn(),
       getMessages: vi.fn(),
       searchChatHistory: vi.fn(),
-      getTaskDigest: vi.fn(),
+      taskDigest: vi.fn(),
     };
     const server = createXdtHelperMcpServer(
       { groupChat, history, setSessionsStatus: vi.fn(), resolveSurface: async () => 'default' },
@@ -2656,6 +2656,13 @@ describe('cindy_helper groups progressive tools', () => {
         items: Array<{ key: string }>;
       };
       expect(groupSettings.items[0]?.key).toBe('groups.settings');
+
+      for (const query of ['最新助手回复', '待回答的问题']) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe('native.get_task_digest');
+      }
 
       for (const query of ['查询群历史对话', '群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
