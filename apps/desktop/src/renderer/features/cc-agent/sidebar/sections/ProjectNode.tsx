@@ -1,4 +1,3 @@
-import { deviceDisplayName } from '@/lib/deviceName';
 /**
  * ProjectNode — 单个 Project 节点（Header + 受控折叠的子 sessions）
  * ---------------------------------------------------------------------------
@@ -440,25 +439,22 @@ const ProjectHeader = memo(function ProjectHeader({
             <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
-            <Tip
-              text={
-                remoteIdentity?.displayLabel ??
-                deviceDisplayName(project.deviceLinkDeviceId ?? '', project.deviceLinkDeviceName)
-              }
-            >
-              <RemoteProjectIcon
-                kind="device-link"
-                connectionStatus={project.deviceLinkConnectionStatus}
-                className="text-[var(--folder-item-icon)]"
-              />
-            </Tip>
+            <RemoteProjectIcon
+              kind="device-link"
+              deviceId={project.deviceLinkDeviceId}
+              deviceInfo={{ fallbackName: project.deviceLinkDeviceName }}
+              connectionStatus={project.deviceLinkConnectionStatus}
+              className="text-[var(--folder-item-icon)]"
+            />
           ) : !isEditingName && !isDeviceLink && isRemote ? (
             <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
               <RemoteProjectIcon kind="ssh" className="text-[var(--folder-item-icon)]" />
             </Tip>
           ) : null}
-          {/* 远程机器标注:按设备分组时段头已写明归属,行内不再重复(hideRemoteMachineLabel)。 */}
-          {!isEditingName && remoteIdentity && !hideRemoteMachineLabel ? (
+          {/* 远程机器标注:按设备分组时段头已写明归属,行内不再重复(hideRemoteMachineLabel)。
+              device-link 项目的图标已是那台电脑自己的形态,悬停弹出设备信息卡,不再追加文字;
+              SSH 只有通用地球图标,仍保留 endpoint 文字。 */}
+          {!isEditingName && remoteIdentity && !hideRemoteMachineLabel && !isDeviceLink ? (
             <span
               title={remoteIdentity.displayLabel}
               className="max-w-[45%] shrink truncate text-11 text-[var(--cmd-palette-item-meta)]"

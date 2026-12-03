@@ -980,6 +980,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   {showRemoteIcon && remoteIconKind && (
                     <RemoteProjectIcon
                       kind={remoteIconKind}
+                      deviceId={session.deviceLinkDeviceId}
+                      deviceInfo={{ fallbackName: session.deviceLinkDeviceName }}
                       size={12}
                       strokeWidth={1.8}
                       connectionStatus={remoteIconConnectionStatus}
@@ -1315,6 +1317,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             {showRemoteIcon && remoteIconKind && (
               <RemoteProjectIcon
                 kind={remoteIconKind}
+                deviceId={session.deviceLinkDeviceId}
+                deviceInfo={{ fallbackName: session.deviceLinkDeviceName }}
                 size={11}
                 strokeWidth={1.8}
                 connectionStatus={remoteIconConnectionStatus}

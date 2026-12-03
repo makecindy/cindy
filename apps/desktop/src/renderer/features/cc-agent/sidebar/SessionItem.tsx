@@ -1253,6 +1253,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           {showRemoteIcon && remoteIconKind && (
             <RemoteProjectIcon
               kind={remoteIconKind}
+              deviceId={session.deviceLinkDeviceId}
+              deviceInfo={{ fallbackName: session.deviceLinkDeviceName }}
               size={12}
               strokeWidth={1.8}
               connectionStatus={remoteIconConnectionStatus}

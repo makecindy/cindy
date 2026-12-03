@@ -125,6 +125,7 @@ import type { DialogueDeviceTarget } from '../../lib/dialogueCreateTarget';
 import { MainListScopeHeader } from '../MainListScopeHeader';
 import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
+import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList, SessionEntryRows } from '../SessionEntryList';
 import { TaskInbox, type TaskInboxProps } from '../TaskInbox';
@@ -1343,7 +1344,13 @@ export function ProjectsSection({
                           'text-[var(--cmd-palette-item-meta)] transition-colors hover:text-[var(--sidebar-nav-text)]',
                         )}
                       >
-                        {/* 设备段头去重：左侧保持纯文字对齐，不插前缀点或设备图标；收起时的运行态与提醒点统一放在右侧状态槽。 */}
+                        {/* 设备名前放这台电脑自己的图标（与设备菜单、任务行尾同源），离线时压暗；
+                            收起时的运行态与提醒点仍统一放在右侧状态槽。 */}
+                        <LinkedDeviceIcon
+                          deviceId={section.deviceId ?? 'self'}
+                          size={12}
+                          className={cn('mr-0.5', !online && 'opacity-50')}
+                        />
                         <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
                         {sectionCollapsed ? (
                           <ChevronRight
