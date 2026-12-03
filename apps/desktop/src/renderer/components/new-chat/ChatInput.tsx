@@ -611,7 +611,7 @@ interface ChatInputProps {
    * 不能用 vendorKey 的 Claude Code 默认回退冒充真实身份。
    */
   runtimeAgentKind?: AgentKind | null;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host offers a baseline restoration attempt for this companion, not a connected source. */
   allowBaselineRecovery?: boolean;
@@ -975,7 +975,7 @@ interface ChatInputProps {
   pluginModels?: PluginModelsPickerProps;
   /** 新任务的模型组(只有新任务草稿传)。 */
   modelGroups?: ModelGroupsPickerProps;
-  readModelGroupDevices?(): void;
+  readModelGroupDevices?(): void | (() => void);
   /**
    * 插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)。只有本机新任务草稿在至少有一个引擎时传。
    * 选中引擎时：模型 pill 显示引擎与模型，权限只给引擎的两档，计划模式等内置引擎专属入口不出现，
@@ -2344,8 +2344,14 @@ export function ChatInput({
     activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
     (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
 
+  const pendingManagedRouteSwitch = !!sessionId &&
+    modelGroups?.managedMeta?.pendingSwitch === true &&
+    !agentSwitchIntent && !pendingRemoteSwitch &&
+    activeModel === composerSelection.display.model && currentModelAgentKind === composerSelection.display.agentKind &&
+    (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
+
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
-  const canRecoverManagedSource = unchangedHostSelection && allowManagedSourceSwitch &&
+  const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
     !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、

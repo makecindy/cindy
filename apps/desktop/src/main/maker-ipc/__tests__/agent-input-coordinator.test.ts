@@ -19680,6 +19680,51 @@ describe('usage-limit wait (ordinary tasks)', () => {
     }
   });
 
+  // Unit regression (smart-routing + remote restart): remote_agent_restarted must first
+  // yield to provider-group same-computer reconnect; only after reconnect declines does
+  // resumeAfterProviderGroupDeclined hand off to smart-routing (onResumableTurnError).
+  it.each(['interactive', 'scheduled', 'scheduled-before-persist'] as const)('reconnects before smart routing on remote_agent_restarted (%s)', async input => {
+    const takeover = {
+      reason: 'remote_agent_restarted',
+      attempt: 1,
+      maxAttempts: 5,
+      sessionTotal: 1,
+      attemptToken: 1,
+      episodeAttempt: 1,
+      maxEpisodeAttempts: 5,
+    };
+    const h = createHarness({
+      providerGroupSwitchCandidate: () => 'unavailable',
+    });
+    h.onResumableTurnError.mockReturnValue(takeover);
+    const origin = { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run' } as const;
+    const persisted = input === 'scheduled-before-persist' ? deferred<Record<string, never>>() : null;
+    if (persisted) mocks.createMessage.mockImplementationOnce(() => persisted.promise);
+    const sid = 'restart-smart-routing';
+    h.coordinator.enqueue(sid, makeItem('original', 'continue task', input === 'interactive' ? {} : { origin }));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'supplier restarted', { reason: 'remote_agent_restarted' });
+    persisted?.resolve({});
+    if (persisted) await flush();
+    const candidate = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
+    h.coordinator.onTurnEvent(sid, 'done');
+    expect(h.onResumableTurnError).not.toHaveBeenCalled();
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+    if (input !== 'interactive') expect(h.coordinator.scheduledQuotaOrigin(sid)).toEqual(origin);
+    const adopted = vi.fn();
+    expect(
+      h.coordinator.resumeAfterProviderGroupDeclined(
+        sid,
+        candidate,
+        { reason: 'remote_agent_restarted', message: 'supplier restarted' },
+        adopted,
+      ),
+    ).toBe(true);
+    expect(h.onResumableTurnError).toHaveBeenCalledOnce();
+    expect(adopted).toHaveBeenCalledWith(1);
+  });
+
   const LIMIT_SIGNALS = { sdkError: 'rate_limit', usageResetAt: 5_000_000 };
   // Regression: scheduled quota failures used to discard recovery before the
   // reset-time resolver could run. A real run keeps Retry and the same origin.
@@ -21615,7 +21660,7 @@ describe('provider group computer switch hold', () => {
     let handling: Promise<void> | undefined;
     h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => {
       handling = group.onTurnError(id, signals, token, {
-        notHandled: () => h.coordinator.resumeAfterProviderGroupDeclined(id, token, signals, adopted),
+        notHandled: fallbackToken => h.coordinator.resumeAfterProviderGroupDeclined(id, fallbackToken, signals, adopted),
       });
     });
     h.coordinator.enqueue(sid, makeItem('capacity', 'finish the task'));

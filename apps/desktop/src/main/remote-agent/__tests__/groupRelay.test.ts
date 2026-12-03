@@ -3798,3 +3798,117 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))[digest].nativeIds).toEqual(['native-old', 'native-old-fork']);
   } finally { spy.mockRestore(); await host.dispose(); }
 });
+
+// Unit, production runHost open/fork entry: concurrent non-strict guest-sessions.json writes must
+// coalesce into one JSON.stringify + atomic rename per batch (same-tick and in-flight), while
+// strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
+it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
+  const burstSize = 9;
+  const nativeStartGate = Promise.withResolvers<void>();
+  let nativeStartsReady = 0;
+  const host = fakeAgentHost('index-coalesce', [], {
+    beforeStart: async () => {
+      // Workspace I/O can finish at different times. Start native registration as one burst.
+      if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
+      await nativeStartGate.promise;
+    },
+    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+    directGuestExecution: {
+      ownerScope: () => 'account-one', allocate: async () => null,
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      delegate: async () => true, forget: () => true,
+    },
+  });
+  const file = path.join(root, 'index-coalesce', 'guest-sessions.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const deadTmp = `${file}.999999.11111111-1111-4111-8111-111111111111.tmp`;
+  const agedLegacyTmp = `${file}.22222222-2222-4222-8222-222222222222.tmp`;
+  fs.writeFileSync(deadTmp, 'stale');
+  fs.writeFileSync(agedLegacyTmp, 'stale');
+  const oldTime = new Date(Date.now() - 15 * 60_000);
+  fs.utimesSync(agedLegacyTmp, oldTime, oldTime);
+
+  const realRename = fs.promises.rename.bind(fs.promises);
+  let indexRenames = 0;
+  const firstRenameReady = Promise.withResolvers<void>();
+  const firstRenameGate = Promise.withResolvers<void>();
+  let failStrictWrite = false;
+  const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    if (String(to) === file) {
+      indexRenames++;
+      if (indexRenames === 1) {
+        firstRenameReady.resolve();
+        await firstRenameGate.promise;
+      }
+      if (failStrictWrite && fs.readFileSync(String(from), 'utf8').includes('share-strict')) {
+        failStrictWrite = false;
+        throw new Error('injected strict failure');
+      }
+    }
+    return realRename(from, to);
+  });
+
+  const openGuest = async (index: number) => {
+    const peer = providerShareGuestPeer('share-burst', `member-${index}`, `guest-pc-${index}`);
+    const id = runId();
+    await host.handle(peer, {
+      op: 'open',
+      runId: id,
+      agentKind: 'claude-code',
+      payload: { json: openPayload(`task-${index}`) },
+    });
+    return { peer, id };
+  };
+
+  try {
+    // 1. Same-tick burst of 5 non-strict guest opens starts write #1; hold it in flight.
+    const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
+    await firstRenameReady.promise;
+    // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
+    const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
+    const guests = (await Promise.all([batch1, batch2])).flat();
+    // Let the open continuations enqueue initial registration against the already-loaded index.
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    firstRenameGate.resolve();
+    await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
+
+    // Without coalescing, 9 opens * 2 recordGuestSession calls = 18 full renames; coalescing cuts this sharply.
+    expect(indexRenames).toBeLessThanOrEqual(6);
+    const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
+    for (const { peer } of guests) {
+      const d = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+      expect(savedAfterBurst[d]).toMatchObject({ controller: peer });
+      expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
+    }
+
+    // 3. A failing strict write must reject without dropping a concurrent non-strict update.
+    const directPeer = providerShareGuestPeer('share-strict', 'member-strict', 'guest-strict');
+    failStrictWrite = true;
+    const strictOp = host.handle(OWNER_DEVICE, {
+      op: 'delegate', action: 'grant', shareId: 'share-strict', memberId: 'member-strict', guestDeviceId: 'guest-strict',
+      sessionId: 'strict-task', cleanupEpoch: 1, providerId: 'shared-provider', model: 'claude-opus',
+      generation: '33333333-3333-4333-8333-333333333333',
+    });
+    const nonStrictOp = openGuest(9);
+    await expect(strictOp).rejects.toThrow('injected strict failure');
+    const { peer, id } = await nonStrictOp;
+    await waitForStarted(host, peer, id);
+    const dStrict = createHash('sha256').update(directPeer).digest('hex').slice(0, 32);
+    const dGuest9 = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+    const savedFinal = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(savedFinal[dStrict]).toBeUndefined();
+    expect(savedFinal[dGuest9]).toBeDefined();
+    expect(savedFinal[dGuest9].nativeIds.length).toBeGreaterThan(0);
+  } finally {
+    firstRenameGate.resolve();
+    nativeStartGate.resolve();
+    renameSpy.mockRestore();
+    await host.dispose();
+  }
+
+  // 4. Stale tmp leftovers were swept cleanly.
+  expect(fs.existsSync(deadTmp)).toBe(false);
+  expect(fs.existsSync(agedLegacyTmp)).toBe(false);
+});
