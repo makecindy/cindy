@@ -28,6 +28,7 @@ import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { RemoteConnectionPool } from '../controller/connectionPool';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
@@ -2780,6 +2781,399 @@ describe('a plugin engine of another computer', () => {
 
     await handle.close({ reason: 'navigation' });
     host.dispose();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + createRunTunnel；
+  //   验证远端插件引擎启动期间 cindy_exec 握手失败（超时取消或 502）时不会被静默放行为 0-MCP 裸会话，
+  //   而是关闭半残进程并自动有界重试一次；旧版远端主机漏放时控制端同样拦截并重建；重连两次都失败仍保持 released。
+  // - Bug／规则依据：2026-12-02 线上事故 ec7cc30f（device-link 熔断期间远端 agy 的 MCP 初始化超时，
+  //   agy 静默返回 session/load 成功，导致 cindy_exec 返回 unknown tool 且不自动重建）。
+  // - 现有覆盖缺口：本文件其余 ACP 用例未在启动期触发 /mcp/cindy_exec 握手失败或旧主机漏放。
+  // - 最小失败输入：ACP 启动期 POST /mcp/cindy_exec initialize 或 tools/list 收到非 200 / 中途取消后引擎仍返回 handle。
+  // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与 startRemoteAgentSession 往返，无外部进程/真时钟等待）。
+  it('rejects a remote ACP run whose cindy_exec MCP handshake fails during startup and auto-retries once', async () => {
+    const postExec = (url: string, token: string, body: unknown, signal?: AbortSignal) => fetch(`${url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    let starts = 0;
+    let closedHandles = 0;
+    let failNextExecReply = true;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === ENGINE,
+        start: async (input) => {
+          starts += 1;
+          const { url, token } = input.tunnel;
+          // Standard Streamable HTTP MCP clients probe GET first and expect 405; never count it as failure.
+          const probe = await fetch(`${url}/mcp/cindy_exec`, { headers: { authorization: `Bearer ${token}` } });
+          expect(probe.status).toBe(405);
+          const initRes = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+          if (initRes.status === 200) {
+            const listRes = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+            expect(listRes.status).toBe(200);
+          }
+          // Even when initialize failed on attempt 1, simulate agy silently degrading and resolving session/load.
+          const inner = fakeHostedAgent({ ...input, kind: 'pi' });
+          return {
+            ...inner,
+            agentKind: 'acp' as const,
+            async close(opts?: Parameters<AgentSessionHandle['close']>[0]) {
+              closedHandles += 1;
+              await inner.close(opts);
+            },
+          };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const baseDeps = makeDeps(host);
+    const deps = {
+      ...baseDeps,
+      invoke: async (args: unknown[]) => {
+        const req = args[0] as { op?: string; payload?: { json?: { type?: string; status?: number; body?: string } } };
+        if (req.op === 'reply' && failNextExecReply && req.payload?.json?.type === 'http') {
+          const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
+          if (decoded.includes('"cindy_exec"')) {
+            failNextExecReply = false;
+            return baseDeps.invoke([{
+              ...req,
+              payload: { json: { type: 'http', status: 502, headers: [['content-type', 'application/json']] } },
+            }]);
+          }
+        }
+        return baseDeps.invoke(args);
+      },
+    };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-mcp-retry', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, deps);
+      expect(starts).toBe(2);
+      expect(closedHandles).toBe(1);
+      handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+      const texts: string[] = [];
+      const reader = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'text') texts.push((event.data as { text: string }).text);
+          if (event.type === 'done') break;
+        }
+      })();
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'hi' }] }, { messageUuid: 'mcp-retry-1' });
+      await reader;
+      expect(texts[0]).toBe('read:from-controller');
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('bounds cindy_exec startup retries to one and allows internal client recovery on the same attempt', async () => {
+    const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    // Sub-case 1: client hits one 502 on initialize, retries internally, and succeeds initialize + tools/list -> accepted in 1 open.
+    {
+      let starts = 0;
+      let failFirstReply = true;
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        startHosted: async (input) => fakeHostedAgent(input),
+        pluginEngines: {
+          isOffered: (providerId: string) => providerId === ENGINE,
+          start: async (input) => {
+            starts += 1;
+            const { url, token } = input.tunnel;
+            const first = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+            expect(first.status).toBe(502);
+            const second = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'initialize', params: {} });
+            expect(second.status).toBe(200);
+            const list = await postExec(url, token, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+            expect(list.status).toBe(200);
+            return { ...fakeHostedAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+          },
+        },
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+      const baseDeps = makeDeps(host);
+      let handle: AgentSessionHandle | undefined;
+      try {
+        handle = await startRemoteAgentSession('acp', {
+          sessionId: 'plugin-mcp-self-recover', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+        }, {
+          ...baseDeps,
+          invoke: async (args) => {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
+            if (req.op === 'reply' && failFirstReply && req.payload?.json?.type === 'http') {
+              failFirstReply = false;
+              return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+            }
+            return baseDeps.invoke(args);
+          },
+        });
+        expect(starts).toBe(1);
+      } finally {
+        await handle?.close({ reason: 'navigation' });
+        await host.dispose();
+      }
+    }
+
+    // Sub-case 2: attempt 1 fails tools/list, attempt 2 fails initialize -> stops after 1 retry, closes both handles.
+    {
+      let starts = 0;
+      let closedHandles = 0;
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        startHosted: async (input) => fakeHostedAgent(input),
+        pluginEngines: {
+          isOffered: (providerId: string) => providerId === ENGINE,
+          start: async (input) => {
+            starts += 1;
+            const { url, token } = input.tunnel;
+            if (starts === 1) {
+              const init = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+              expect(init.status).toBe(200);
+              const list = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+              expect(list.status).toBe(502);
+            } else {
+              const init = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+              expect(init.status).toBe(502);
+            }
+            const inner = fakeHostedAgent({ ...input, kind: 'pi' });
+            return {
+              ...inner,
+              agentKind: 'acp' as const,
+              async close(opts?: Parameters<AgentSessionHandle['close']>[0]) {
+                closedHandles += 1;
+                await inner.close(opts);
+              },
+            };
+          },
+        },
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+      const baseDeps = makeDeps(host);
+      try {
+        await expect(startRemoteAgentSession('acp', {
+          sessionId: 'plugin-mcp-bounded-fail', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+        }, {
+          ...baseDeps,
+          invoke: async (args) => {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string; body?: string } } };
+            if (req.op === 'reply' && req.payload?.json?.type === 'http') {
+              const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
+              // Fail tools/list on attempt 1, and fail initialize on attempt 2.
+              if (decoded.includes('"inputSchema"') || starts >= 2) {
+                return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+              }
+            }
+            return baseDeps.invoke(args);
+          },
+        })).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        expect(starts).toBe(2);
+        expect(closedHandles).toBe(2);
+      } finally {
+        await host.dispose();
+      }
+    }
+  });
+
+  it('rejects an old host that emits started after cancelled cindy_exec handshake, closes it, and recovers on retry', async () => {
+    const openedRuns: string[] = [];
+    const closedRuns: string[] = [];
+    const streams = new Map<string, string[]>();
+    const cursors = new Map<string, number>();
+    const pendingReplies = new Map<string, () => void>();
+    const rInit1 = randomUUID();
+    const rInit2 = randomUUID();
+    const rList2 = randomUUID();
+    const initBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64');
+    const listBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })).toString('base64');
+    const startedFrame = (id: string) => JSON.stringify({
+      t: 'started',
+      handle: { id, agentKind: 'acp', model: 'default', shadowDir: '', methods: ['send'], state: {} },
+    });
+
+    const invoke = async (args: unknown[]) => {
+      const req = args[0] as { op: string; runId?: string; requestId?: string; runs?: Array<{ runId: string; cursor: number }> };
+      if (req.op === 'caps') {
+        return { version: 1, agents: [], maxRuns: 4, uploadChunkBytes: 65536, maxPayloadBytes: 1024 * 1024, virtualWorkspace: true, pluginEngines: true };
+      }
+      if (req.op === 'open' && req.runId) {
+        openedRuns.push(req.runId);
+        const attempt = openedRuns.length;
+        if (attempt === 1) {
+          // Simulate an old host where agy aborted initialize during a link outage and still emitted started.
+          streams.set(req.runId, [
+            JSON.stringify({ t: 'request', requestId: rInit1, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
+            JSON.stringify({ t: 'cancel', requestId: rInit1 }),
+            startedFrame('native-broken-1'),
+          ]);
+        } else {
+          // Attempt 2 completes initialize -> tools/list -> started cleanly.
+          streams.set(req.runId, [
+            JSON.stringify({ t: 'request', requestId: rInit2, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
+          ]);
+        }
+        cursors.set(req.runId, 0);
+        return { ok: true };
+      }
+      if (req.op === 'reply' && req.runId && req.requestId) {
+        if (req.requestId === rInit2) {
+          streams.get(req.runId)?.push(
+            JSON.stringify({ t: 'request', requestId: rList2, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: listBody } }),
+          );
+          pendingReplies.get(req.runId)?.();
+        } else if (req.requestId === rList2) {
+          streams.get(req.runId)?.push(startedFrame('native-healthy-2'));
+          pendingReplies.get(req.runId)?.();
+        }
+        return { ok: true };
+      }
+      if (req.op === 'close' && req.runId) {
+        closedRuns.push(req.runId);
+        streams.get(req.runId)?.push(JSON.stringify({ t: 'closed', reason: 'closed' }));
+        pendingReplies.get(req.runId)?.();
+        return { ok: true };
+      }
+      if (req.op === 'poll' && req.runs) {
+        const readOnce = () => req.runs!.map(({ runId, cursor }) => {
+          const all = Buffer.from((streams.get(runId) ?? []).map(line => `${line}\n`).join(''), 'utf8');
+          const done = (streams.get(runId) ?? []).some(line => line.includes('"t":"closed"'));
+          const slice = all.subarray(cursor);
+          return {
+            runId,
+            from: cursor,
+            cursor: all.length,
+            ...(slice.length ? { data: slice.toString('base64') } : {}),
+            ...(done ? { done: true } : {}),
+          };
+        });
+        let items = readOnce();
+        if (items.every(item => !item.data && !item.done)) {
+          await new Promise<void>((resolve) => {
+            const first = req.runs![0]?.runId;
+            if (first) pendingReplies.set(first, resolve);
+          });
+          items = readOnce();
+        }
+        return { runs: items };
+      }
+      return { ok: true };
+    };
+
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: 'plugin-old-host-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+    }, {
+      invoke,
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      isGitRepo: async () => false,
+      newId: () => randomUUID(),
+    });
+    try {
+      expect(openedRuns).toHaveLength(2);
+      expect(closedRuns).toEqual([openedRuns[0]]);
+      expect(handle.id).toBe('native-healthy-2');
+    } finally {
+      await handle.close({ reason: 'navigation' });
+    }
+  });
+
+  it('keeps a released ACP handle reconnectable when reconnect fails both cindy_exec handshake attempts', async () => {
+    const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    let starts = 0;
+    let failHandshake = false;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === ENGINE,
+        start: async (input) => {
+          starts += 1;
+          const { url, token } = input.tunnel;
+          const init = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+          if (init.status === 200) {
+            await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+          }
+          return { ...fakeHostedAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const baseDeps = makeDeps(host);
+    let clock = Date.now();
+    const pool = new RemoteConnectionPool({ idleMinutes: () => 1, now: () => clock });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-reconnect-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, {
+        ...baseDeps,
+        pool,
+        invoke: async (args) => {
+          const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
+          if (failHandshake && req.op === 'reply' && req.payload?.json?.type === 'http') {
+            return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+          }
+          return baseDeps.invoke(args);
+        },
+      });
+      expect(starts).toBe(1);
+      // Advance virtual pool clock past idleMinutes so releaseForRetry releases the idle remote run deterministically.
+      clock += 120_000;
+      const other = { occupiesSlot: () => false, isIdle: () => false, lastActivityAt: () => clock, release: async () => false };
+      expect(await pool.releaseForRetry(other)).toBe(true);
+
+      // Both reconnect attempts fail cindy_exec handshake -> send rejects and handle remains released (not stuck connected).
+      failHandshake = true;
+      await expect(handle.send({ type: 'user', content: [{ type: 'text', text: 'while-outage' }] }, { messageUuid: 'r-fail' }))
+        .rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+      expect(starts).toBe(3);
+
+      // Once link recovers, the next send reconnects cleanly without manual restart.
+      failHandshake = false;
+      handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+      const texts: string[] = [];
+      const reader = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'text') texts.push((event.data as { text: string }).text);
+          if (event.type === 'done') break;
+        }
+      })();
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'after-recovery' }] }, { messageUuid: 'r-ok' });
+      await reader;
+      expect(starts).toBe(4);
+      expect(texts[0]).toBe('read:from-controller');
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
   });
 });
 
