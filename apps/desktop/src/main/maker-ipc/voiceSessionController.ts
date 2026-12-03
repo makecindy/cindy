@@ -11,6 +11,7 @@ import {
   canEditQueuedMessage,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
+import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityProjection.js';
 import type { SessionQueueInspectionEntry } from './sessionQueueInspection.js';
@@ -65,8 +66,14 @@ LEFT JOIN messages tail ON tail.rowid = (
 )
 WHERE s.status = 'active'
   AND s.hidden_at IS NULL
+  AND ${remoteVisibleSessionSql('s')}
   AND s.source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
   AND (s.orca_role IS NULL OR s.orca_role != 'worker')`;
+
+export const VOICE_OPEN_TASK_SQL = `SELECT id, title FROM sessions
+WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
+  AND (orca_role IS NULL OR orca_role != 'worker')
+  AND ${remoteVisibleSessionSql('sessions')}`;
 
 export type VoiceVisibleSessionRow = {
   id: string;

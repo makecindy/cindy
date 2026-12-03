@@ -63,7 +63,12 @@ import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
-import { createVoiceSessionController, VOICE_VISIBLE_SESSIONS_SQL, type VoiceVisibleSessionRow } from './voiceSessionController.js';
+import {
+  createVoiceSessionController,
+  VOICE_OPEN_TASK_SQL,
+  VOICE_VISIBLE_SESSIONS_SQL,
+  type VoiceVisibleSessionRow,
+} from './voiceSessionController.js';
 import { getAuthState } from '../authManager.js';
 import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
@@ -20164,9 +20169,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getVisibleSessionTarget: async (sessionId) => {
       const row = await getDbClient().queryOne<{ id: string; title: string | null }>(
-        `SELECT id, title FROM sessions
-         WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
-           AND (orca_role IS NULL OR orca_role != 'worker')`,
+        VOICE_OPEN_TASK_SQL,
         [sessionId],
       );
       return row ?? null;

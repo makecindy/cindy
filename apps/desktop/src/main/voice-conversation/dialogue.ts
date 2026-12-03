@@ -14,6 +14,7 @@ import {
 } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
 import {
   createMessage,
   broadcastMessageAgentMetaUpdate,
@@ -854,38 +855,21 @@ export class CompanionCallDialogue {
       if (!this.db) {
         return { ok: false, sessionId: targetSessionId, isCurrent: false, session: null, recentMessages: [], reason: 'NOT_FOUND' };
       }
-      let targetRow: {
-        id: string;
-        title?: string | null;
-        workingDir?: string | null;
-        projectDir?: string | null;
-        workspaceKind?: string | null;
+      const targetRow = await this.db.client.queryOne<{
+        title: string | null;
+        workingDir: string | null;
+        projectDir: string | null;
+        workspaceKind: string | null;
         clearedAt: number | null;
-      } | null = null;
-      try {
-        targetRow =
-          (await this.db.client.queryOne<{
-            id: string;
-            title: string | null;
-            workingDir: string | null;
-            projectDir: string | null;
-            workspaceKind: string | null;
-            clearedAt: number | null;
-          }>(
-            `SELECT id, title, working_dir AS workingDir, project_dir AS projectDir,
-              workspace_kind AS workspaceKind, cleared_at AS clearedAt
-             FROM sessions
-             WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
-               AND (orca_role IS NULL OR orca_role != 'worker')`,
-            [targetSessionId],
-          )) ?? null;
-      } catch {
-        targetRow =
-          (await this.db.client.queryOne<{ id: string; clearedAt: number | null }>(
-            `SELECT id, cleared_at AS clearedAt FROM sessions WHERE id = ? AND status != 'deleted'`,
-            [targetSessionId],
-          )) ?? null;
-      }
+      }>(
+        `SELECT title, working_dir AS workingDir, project_dir AS projectDir,
+          workspace_kind AS workspaceKind, cleared_at AS clearedAt
+         FROM sessions
+         WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
+           AND (orca_role IS NULL OR orca_role != 'worker')
+           AND ${remoteVisibleSessionSql('sessions')}`,
+        [targetSessionId],
+      );
       this.assertActive();
       if (!targetRow) {
         return {

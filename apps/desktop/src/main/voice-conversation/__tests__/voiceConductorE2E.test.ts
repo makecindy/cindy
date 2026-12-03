@@ -15,6 +15,7 @@ import {
 import type { SessionQueueInspectionEntry } from '../../maker-ipc/sessionQueueInspection.js';
 import {
   createVoiceSessionController,
+  VOICE_OPEN_TASK_SQL,
   VOICE_VISIBLE_SESSIONS_SQL,
   type VoiceVisibleSessionRow,
 } from '../../maker-ipc/voiceSessionController.js';
@@ -228,7 +229,9 @@ beforeEach(() => {
       id TEXT PRIMARY KEY,
       display_name TEXT,
       canonical_session_id TEXT,
-      current_version INTEGER
+      current_version INTEGER,
+      hidden_at INTEGER,
+      status TEXT NOT NULL DEFAULT 'active'
     );
     CREATE TABLE bot_profile_versions (
       bot_id TEXT,
@@ -363,7 +366,8 @@ beforeEach(() => {
   );
 
   sqlite
-    .prepare(`INSERT INTO bot_profiles VALUES ('bot-cindy', 'Cindy', 'bot-main', 1)`)
+    .prepare(`INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version)
+              VALUES ('bot-cindy', 'Cindy', 'bot-main', 1)`)
     .run();
   sqlite
     .prepare(`INSERT INTO bot_profile_versions VALUES ('bot-cindy', 1, '你是 Cindy', '{}')`)
@@ -592,11 +596,7 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
         .all() as VoiceVisibleSessionRow[],
     getVisibleSessionTarget: async (sessionId) =>
       (sqlite
-        .prepare(
-          `SELECT id, title FROM sessions
-           WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
-             AND (orca_role IS NULL OR orca_role != 'worker')`,
-        )
+        .prepare(VOICE_OPEN_TASK_SQL)
         .get(sessionId) as { id: string; title: string | null } | undefined) ?? null,
     openSessionWindow: (sessionId) => {
       openedWindows.push(sessionId);
@@ -865,6 +865,38 @@ describe('Voice Conductor full-stack E2E', () => {
       reason: 'NOT_FOUND',
     });
     expect(env.openedWindows).toEqual(['task-pr-voice']);
+  });
+
+  it('removes a companion from voice discovery and cross-task access when its profile is hidden', async () => {
+    const sqlite = h.sqlite!;
+    sqlite.exec(`
+      INSERT INTO sessions (id, title, source, summary)
+        VALUES ('bot-peer', 'Voice peer', 'bot', 'Companion summary');
+      INSERT INTO bot_profiles (id, display_name, canonical_session_id, current_version)
+        VALUES ('peer', 'Voice peer', 'bot-peer', 1);
+      INSERT INTO bot_session_links VALUES ('peer-link', 'peer', 'bot-peer', 'canonical');
+    `);
+    const { dialogue, openedWindows } = await bootConductor('openai-realtime');
+    const query = 'Voice peer';
+    expect(await dialogue.listTasks({ query })).toMatchObject({
+      totalMatching: 1,
+      tasks: [{ id: 'bot-peer' }],
+    });
+    expect(await dialogue.getChatState({ sessionId: 'bot-peer' })).toMatchObject({ ok: true });
+    expect(await dialogue.openTask('bot-peer')).toMatchObject({ ok: true });
+
+    sqlite.prepare('UPDATE bot_profiles SET hidden_at = ? WHERE id = ?').run(Date.now(), 'peer');
+
+    const all = await dialogue.listTasks({ limit: 20 });
+    expect(all.tasks.map((task) => task.id)).not.toContain('bot-peer');
+    const search = await dialogue.listTasks({ query, limit: 20 });
+    expect(search).toMatchObject({ totalMatching: 0, tasks: [], queryMatched: false });
+    expect(search.recentInView?.map((task) => task.id)).not.toContain('bot-peer');
+    expect(await dialogue.getChatState({ sessionId: 'bot-peer' })).toMatchObject({
+      ok: false, reason: 'NOT_FOUND', recentMessages: [],
+    });
+    expect(await dialogue.openTask('bot-peer')).toMatchObject({ ok: false, reason: 'NOT_FOUND' });
+    expect(openedWindows).toEqual(['bot-peer']);
   });
 
   it('prunes stale passive liveChatUpdate items via conversation.item.delete and steers + manages queue end-to-end', async () => {

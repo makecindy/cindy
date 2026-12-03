@@ -575,7 +575,7 @@ export function MobileVoiceCallBar({
                   <ActivityIndicator size="small" color={colors.textPrimary} />
                 ) : (
                   <Square
-                    size={Math.max(12, actionIconSize - 4)}
+                    size={iconSize.xs}
                     strokeWidth={iconStroke.regular}
                     color={colors.textPrimary}
                     fill={colors.textPrimary}
