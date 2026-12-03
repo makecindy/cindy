@@ -11,6 +11,11 @@ import { getReferenceModelPricing } from '../usage/referenceModelPricingCore.js'
  *
  * 投影只含基线价（input/output/cacheRead/cacheCreate）；长上下文分段价与 priority 档
  * 暂不投影，消费方需要时应显式扩展本投影而不是自行解释目录内部结构。
+ *
+ * 引擎档（agent）：目录键允许带引擎后缀（如 `model\u0000codex`），同一模型的引擎覆盘价
+ * 可以不同。投影保留 `agent` 字段（null = 基线档），排序规则：基线档永远在前，引擎档按
+ * `agent`、`providerId` 字典序在后。回落规则：需要某个引擎的价格时按 `agent` 精确选条目，
+ * 不要盲取第一项；没有匹配引擎档时才回退基线档，两者都不存在时该模型在 unmatched 里。
  */
 
 export const MODEL_PRICES_SERVER = 'model-prices';
@@ -21,6 +26,8 @@ const MAX_MODEL_NAME_LENGTH = 128;
 export type PluginModelPriceQuote = {
   providerId: string;
   modelId: string;
+  /** 引擎档标识；null = 基线档（无引擎限定）。 */
+  agent: string | null;
   currency: string;
   source: ModelPriceQuote['source'];
   approximate: boolean;
@@ -64,8 +71,12 @@ export function resolvePluginModelPrices(
     }
     quotes[name] = hits
       .slice()
-      .sort((a, b) => a.providerId.localeCompare(b.providerId))
-      .map((hit) => projectQuote(hit.providerId, hit.quote));
+      // 基线档在前，引擎档随后；插件按 agent 精确选条目，不盲取第一项。
+      .sort((a, b) =>
+        (a.agent === null ? 0 : 1) - (b.agent === null ? 0 : 1) ||
+        (a.agent ?? '').localeCompare(b.agent ?? '') ||
+        a.providerId.localeCompare(b.providerId))
+      .map((hit) => projectQuote(hit.providerId, hit.agent, hit.quote));
   }
   return {
     isError: false,
@@ -99,9 +110,9 @@ function tailAfterLastSlash(name: string): string {
   return slash >= 0 ? name.slice(slash + 1) : '';
 }
 
-/** 目录键是 `modelId` 或 `modelId\u0000agent`；按裸模型名（去 agent 档）建索引。 */
-function buildBareModelNameIndex(catalog: ModelPricingCatalog): Map<string, Array<{ providerId: string; quote: ModelPriceQuote }>> {
-  const index = new Map<string, Array<{ providerId: string; quote: ModelPriceQuote }>>();
+/** 目录键是 `modelId` 或 `modelId\u0000agent`；按裸模型名建索引并保留引擎档。 */
+function buildBareModelNameIndex(catalog: ModelPricingCatalog): Map<string, Array<{ providerId: string; agent: string | null; quote: ModelPriceQuote }>> {
+  const index = new Map<string, Array<{ providerId: string; agent: string | null; quote: ModelPriceQuote }>>();
   for (const [providerId, bucket] of Object.entries(catalog)) {
     if (!bucket || typeof bucket !== 'object') continue;
     for (const [entryKey, quote] of Object.entries(bucket)) {
@@ -109,18 +120,20 @@ function buildBareModelNameIndex(catalog: ModelPricingCatalog): Map<string, Arra
       const nul = entryKey.indexOf(AGENT_KEY_SEPARATOR);
       const bare = (nul >= 0 ? entryKey.slice(0, nul) : entryKey).trim().toLowerCase();
       if (!bare) continue;
+      const agent = nul >= 0 ? entryKey.slice(nul + AGENT_KEY_SEPARATOR.length).trim().toLowerCase() || null : null;
       const hits = index.get(bare) ?? [];
-      hits.push({ providerId, quote });
+      hits.push({ providerId, agent, quote });
       index.set(bare, hits);
     }
   }
   return index;
 }
 
-function projectQuote(providerId: string, quote: ModelPriceQuote): PluginModelPriceQuote {
+function projectQuote(providerId: string, agent: string | null, quote: ModelPriceQuote): PluginModelPriceQuote {
   return {
     providerId,
     modelId: quote.modelId,
+    agent,
     currency: quote.currency,
     source: quote.source,
     approximate: quote.approximate === true,

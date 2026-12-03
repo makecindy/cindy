@@ -99,6 +99,27 @@ const page = await cindy.host.call('lifecycle', 'original', {
 （不是错误）。原文由宿主私有受控目录保存并按会话隔离，不暴露宿主机路径，退出最近一次模型请求、触及全宿主磁盘限额跳过、任务关闭、切号或宿主重启后失效。
 完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
 
+## 模型参考价查询
+
+模型参考价是公开目录数据（无用户内容、无凭证、无副作用），与 lifecycle 同级作为内建只读通道开放，
+不需要在 manifest 声明宿主工具组；调用仍要求插件已安装、已批准且启用：
+
+```js
+const page = await cindy.host.call('model-prices', 'quote', {
+  models: ['glm-5.3-flash', 'z-ai/glm-5.4']
+});
+// content[0].text 是 { ok, at, source, quotes, unmatched }。
+// quotes[模型名] 是报价数组（找不到时模型名进 unmatched）。
+```
+
+数据正本与设置页「估算价值」同一份：模型目录参考价、连接自带价、BYOK 价与用户覆盖价。
+匹配大小写不敏感、支持 `provider/model` 前缀写法（按尾段匹配）；单次最多 64 个名字，超长名字被跳过。
+
+同一模型可能有多个报价条目：`agent` 为 `null` 的条目是基线档，永远排在数组最前；其余条目是引擎
+覆盖价（如 `agent: "codex"`），价格可以不同。需要某个引擎的价格时按 `agent` 精确选条目，不要盲取
+第一项；没有匹配引擎档时才回退基线档。未定价字段（`cacheReadPerMtok`、`cacheCreatePerMtok` 等）
+返回显式 `null`，不会伪装成 `0`；`source` 标明每条报价的来源（`registry`/`connection`/`override` 等）。
+
 ## 项目、任务和应用默认模型
 
 - 已声明 `control` 的插件用 `list_projects`、`create_project`、`get_project_info`、`get_project_icon`、`update_project_info` 管理当前账号项目。需要时用 `device` 选择同账号已授权电脑，能力以目标宿主的版本为准。`rename_project` 和 `remove_project` 管理本机项目，使用 `list_projects` 返回的 `working_dir`。移除只改变项目的可见性。

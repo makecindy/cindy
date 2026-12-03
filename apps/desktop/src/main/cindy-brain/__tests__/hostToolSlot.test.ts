@@ -1166,6 +1166,9 @@ describe('plugin model price quotes', () => {
     // Baseline agent-only quotes first, provider-prefixed agents after; case-insensitive.
     expect(answer.quotes['glm-5.3-flash']).toHaveLength(2);
     expect(answer.quotes['glm-5.3-flash'][0].inputPerMtok).toBe(0.15);
+    // 引擎档必须保留 agent 标识：基线在前（agent null），引擎档随后且价格独立。
+    expect(answer.quotes['glm-5.3-flash'][0].agent).toBeNull();
+    expect(answer.quotes['glm-5.3-flash'][1]).toMatchObject({ agent: 'codex', inputPerMtok: 0.2 });
     expect(answer.quotes['z-ai/glm-5.3-flash']).toHaveLength(2);
     expect(answer.quotes['deepseek-v4.1-flash'][0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
     expect(answer.unmatched).toEqual(['step-5']);
