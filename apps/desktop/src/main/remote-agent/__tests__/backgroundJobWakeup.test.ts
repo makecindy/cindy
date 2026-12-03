@@ -26,7 +26,8 @@
  *   之后模型都自己调了 BashOutput，续跑本是多余的。
  * - 现有覆盖缺口：上面的通知器用例用「总是立刻入队」的 continuation，不区分会话忙闲。
  * - 最小失败输入：作业在会话忙时退出（canStartNow=false）——修复前防抖结束即入队；以及忙时模型已读到结果、用户停止、
- *   入队前一刻用户发来消息各一格；到点投递被拒一次（下次空闲重试）、连续被拒到上限（下一批带上这批命令）各一格。
+ *   入队前一刻用户发来消息各一格；到点投递被拒一次（下次空闲重试）、空闲时直接投递被拒、连续被拒到上限（下一批
+ *   带上这批命令）各一格。
  */
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -468,6 +469,18 @@ describe('BackgroundWakeDeferral', () => {
     await t.signal();
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]).toContain('bash_deploy');
+  });
+
+  // PR #14850 Codex P1：会话本就空闲、直接投递被拒时，原样回报失败会让通知器删掉这一批，命令同样不再提醒。
+  it('re-holds a wake whose immediate delivery is rejected', async () => {
+    const t = setup({ rejectSends: 1 });
+    t.state.ready = true;
+    await t.exit('bash_reconnect');
+    expect(t.sent).toEqual([]);
+
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_reconnect');
   });
 
   it('carries the jobs of a wake abandoned after repeated rejections into the next batch', async () => {
