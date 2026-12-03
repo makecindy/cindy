@@ -3312,6 +3312,7 @@ describe('applyPluginEngineDraftRoute', () => {
       pluginEngine: { providerId: 'acp-plugin:old:eng', modelId: 'default', permissionMode: 'acceptEdits' },
       pluginModel: { pluginId: 'g1', modelId: 'm1' },
       modelGroup: { type: 'route', id: 'grp-1' },
+      sourcePinned: false,
       agentDeviceId: 'desk-2',
       agentDeviceName: 'Office Mac',
     });
@@ -3335,6 +3336,9 @@ describe('applyPluginEngineDraftRoute', () => {
     });
     expect(draft.pluginModel).toBeNull();
     expect(draft.modelGroup).toBeNull();
+    expect(draftStore.isDraftSourcePinned(draft)).toBe(true);
+    expect(draft.pluginEngineSourcePinned).toBe(true);
+    expect(draft.sourcePinned).toBe(false);
     expect(draft.agentDeviceId).toBeNull();
     expect(draft.agentDeviceName).toBeNull();
     expect(draft.lastByVendor.cc).toMatchObject({

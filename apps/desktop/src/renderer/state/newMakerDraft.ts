@@ -255,7 +255,8 @@ export interface NewMakerDraft {
   /**
    * 本机内置模型的固定来源标记（「只用这一家」，2026-11-30 用户裁决）：它已经并进一条合并的供应商时，
    * 也不交给那条路由。缺省 false——升级前存下的草稿没有这个标记，照旧算作交给路由(implicitSourceRouteSelection)，
-   * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由、插件模型或插件引擎即清除。
+   * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由或插件模型即清除。
+   * 插件引擎与远程内置来源的固定标记分别保存在 `pluginEngineSourcePinned` / `remoteModelChoice.sourcePinned`。
    */
   sourcePinned: boolean;
   /**
@@ -1293,6 +1294,15 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
       next.sourcePinned = currentDraft.sourcePinned;
     }
   } else if (
+    next.pluginEngine &&
+    'sourcePinned' in normalizedPatch &&
+    !('pluginEngineSourcePinned' in normalizedPatch)
+  ) {
+    // 插件引擎生效时将 `sourcePinned` 路由到独立的 `pluginEngineSourcePinned`，
+    // 既支持具体插件引擎脱离/挂接合并路由，又不污染本机内置默认 `sourcePinned`。
+    next.pluginEngineSourcePinned = normalizedPatch.sourcePinned === true;
+    next.sourcePinned = currentDraft.sourcePinned;
+  } else if (
     'sourcePinned' in normalizedPatch &&
     normalizedPatch.sourcePinned === false &&
     next.remoteModelChoice &&
@@ -1743,7 +1753,7 @@ export function applyPluginEngineDraftRoute(route: {
     },
     pluginModel: null,
     modelGroup: null,
-    pluginEngineSourcePinned: false,
+    pluginEngineSourcePinned: true,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
     ...(leavesRemoteTask
       ? {
