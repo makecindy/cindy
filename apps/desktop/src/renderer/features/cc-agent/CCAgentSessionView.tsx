@@ -7592,11 +7592,7 @@ function CCAgentSessionContent({
                   getContentWidth={getMessageWidth}
                 />
               ) : (
-                <div
-                  className={voiceModeOpen && voiceSurfaceAvailable ? 'w-full opacity-60' : 'contents'}
-                  inert={voiceModeOpen && voiceSurfaceAvailable}
-                  aria-hidden={voiceModeOpen && voiceSurfaceAvailable ? true : undefined}
-                >
+                <>
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
@@ -7793,7 +7789,7 @@ function CCAgentSessionContent({
                   botMentions={composerBotMentions}
                   hideRuntimeControls={false}
                 />
-                </div>
+                </>
               )}
 
               {/* F-FP-5: workingDir — always rendered to prevent layout shift

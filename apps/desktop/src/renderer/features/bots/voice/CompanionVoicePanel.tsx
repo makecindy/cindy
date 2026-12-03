@@ -30,7 +30,6 @@ export type VoicePresentation = {
   blocked: boolean;
   configurationError: boolean;
   questionPending: boolean;
-  taskRunning?: boolean;
 };
 /** Operations other windows forward to the window that owns capture and playback. */
 export type VoiceCallControls = {
@@ -39,7 +38,6 @@ export type VoiceCallControls = {
   interrupt(): void;
   send(): void;
   cancelExit(): void;
-  stopTask?(): void;
 };
 
 type Props = {
@@ -51,11 +49,9 @@ type Props = {
   questionPending?: boolean;
   questionBridge?: VoiceQuestionBridge;
   taskBusy: boolean;
-  taskRunning?: boolean;
   taskFailure?: VoiceTaskFailure | null;
   onClose(): void;
   onConfigure(): void;
-  onStopTask?(): void;
   onCallIdChange?(callId: string | null): void;
   onOpenTask?(clientId: string): void;
   /** Toolbar settings shortcut. Unlike onConfigure, it leaves the call running. */
@@ -213,17 +209,9 @@ export function CompanionVoicePanel(props: Props) {
   // end() resets the live controller immediately. Keep its last visible frame
   // while fading out so idle/Resume does not flash during the exit animation.
   const questionPending = (props.questionPending ?? false) && ownsQuestion();
-  const taskRunning = Boolean(props.taskRunning);
   const liveFrame = useMemo<VoicePresentation>(
-    () => ({
-      state,
-      loading,
-      blocked: props.blocked,
-      configurationError,
-      questionPending,
-      taskRunning,
-    }),
-    [state, loading, props.blocked, configurationError, questionPending, taskRunning],
+    () => ({ state, loading, blocked: props.blocked, configurationError, questionPending }),
+    [state, loading, props.blocked, configurationError, questionPending],
   );
   const presentation = useRef(liveFrame);
   if (props.open) presentation.current = liveFrame;
@@ -239,7 +227,6 @@ export function CompanionVoicePanel(props: Props) {
       controller.cancelExit();
       titleRef.current?.focus();
     },
-    stopTask: () => latest.current.onStopTask?.(),
   };
   if (props.controlsRef) {
     props.controlsRef.current = {
@@ -267,7 +254,6 @@ export function CompanionVoicePanel(props: Props) {
         onCancelExit={actions.cancelExit}
         onClose={props.onClose}
         onConfigure={props.onOpenSettings ?? props.onConfigure}
-        onStopTask={props.onStopTask}
         onOpenTask={props.onOpenTask}
         onOpenConversation={props.onOpenConversation}
       />

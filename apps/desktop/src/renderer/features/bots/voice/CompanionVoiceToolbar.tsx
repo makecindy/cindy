@@ -10,7 +10,6 @@ import {
   PhoneOff,
   Send,
   Settings2,
-  Square,
   VolumeX,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +31,6 @@ type Props = {
   blocked: boolean;
   questionPending?: boolean;
   questionElsewhere?: boolean;
-  taskRunning?: boolean;
   configurationError: boolean;
   titleRef: RefObject<HTMLHeadingElement | null>;
   onResume(): void;
@@ -42,7 +40,6 @@ type Props = {
   onCancelExit(): void;
   onClose(): void;
   onConfigure(): void;
-  onStopTask?(): void;
   onOpenTask?(clientId: string): void;
   onOpenConversation?(): void;
 };
@@ -438,20 +435,6 @@ export function CompanionVoiceToolbar(props: Props) {
               </button>
             </PopoverTrigger>
             <div className="companion-voice-actions">
-              {props.taskRunning && props.onStopTask ? (
-                <Tip text={t('bots.voiceMode.stopTask')}>
-                  <Button
-                    variant="secondary"
-                    tone="quiet"
-                    size="md"
-                    className="w-8 px-0"
-                    aria-label={t('bots.voiceMode.stopTask')}
-                    onClick={props.onStopTask}
-                  >
-                    <Square size={12} className="fill-current" aria-hidden="true" />
-                  </Button>
-                </Tip>
-              ) : null}
               {state.exitCountdown ? (
                 <Button variant="secondary" size="md" compact onClick={props.onCancelExit}>
                   {t('bots.voiceMode.exit.cancel')}

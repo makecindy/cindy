@@ -14313,7 +14313,6 @@
       "retrySend": "重连而遣",
       "mute": "噤声",
       "interrupt": "止朗读",
-      "stopTask": "止当前任务",
       "send": "遣",
       "end": "罢",
       "unsent": "尚未遣 · 可选文录之",

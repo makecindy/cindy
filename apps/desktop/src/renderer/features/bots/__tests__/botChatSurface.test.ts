@@ -83,6 +83,8 @@ describe('伙伴输入框只保留对话动作', () => {
     expect(sessionView).toContain('readVoiceCallConfiguration(voice, bot?.id)');
     expect(sessionView).toContain('voiceConversationDisabled={voiceModeBlocked || voiceCall.open}');
     expect(sessionView).toContain('voiceConversationActive={voiceModeOpen}');
+    // 通话中仅锁定输入框正文与听写，不整块 inert ChatInput，保留停止任务与下一条任务的模型/思考强度/权限调节。
+    expect(sessionView).not.toContain('inert={voiceModeOpen && voiceSurfaceAvailable}');
     const voiceGate = sessionView.match(/const voiceModeBlocked = Boolean\([\s\S]*?\);/)?.[0];
     expect(voiceGate).toContain('pendingInputHandoff');
   });

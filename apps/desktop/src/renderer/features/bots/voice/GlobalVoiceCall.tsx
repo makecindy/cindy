@@ -129,15 +129,6 @@ function HostedVoiceCall({
     pageBlocked,
   );
   const questionAsked = light.pendingAskUser !== null;
-  const taskRunning = Boolean(
-    light.isStreaming ||
-    light.agentStatus?.isRunning ||
-    (light.steeringQueueClientIds?.length ?? 0) > 0 ||
-    ((light.pendingQueue?.length ?? 0) > 0 && !light.queuePaused),
-  );
-  const stopTask = useCallback(() => {
-    makerChatStore.stopSession?.(sessionId, { keepQueue: true, pauseQueue: true });
-  }, [sessionId]);
   // Only a card visible in this window can take a voice answer; a settings
   // drawer or another window covering it does not count.
   const questionVisible = !!slot?.questionBridge;
@@ -165,8 +156,6 @@ function HostedVoiceCall({
       questionBridge={slot?.questionBridge}
       // Calls hand work over through submitTurn, which tracks its own activity.
       taskBusy={false}
-      taskRunning={taskRunning}
-      onStopTask={stopTask}
       onSend={async () => false}
       onClose={onClose}
       onConfigure={() => {
@@ -226,7 +215,6 @@ export function GlobalVoiceCallHost() {
       else if (command.type === 'interrupt') controls?.interrupt();
       else if (command.type === 'send') controls?.send();
       else if (command.type === 'cancel-exit') controls?.cancelExit();
-      else if (command.type === 'stop-task') controls?.stopTask?.();
       else controls?.resume();
       return true;
     },
@@ -304,7 +292,6 @@ export function RemoteVoiceCallSurface() {
         blocked={status.blocked}
         questionPending={status.questionPending}
         questionElsewhere={status.questionElsewhere}
-        taskRunning={status.taskRunning}
         configurationError={status.configurationError}
         titleRef={titleRef}
         onResume={() => send('resume')}
@@ -313,7 +300,6 @@ export function RemoteVoiceCallSurface() {
         onSend={() => send('send')}
         onCancelExit={() => send('cancel-exit')}
         onClose={() => send('end')}
-        onStopTask={() => send('stop-task')}
         onConfigure={() => navigate(settingsPath(bot, sessionId))}
         onOpenConversation={slot ? undefined : openConversation}
         onOpenTask={(clientId) => {
