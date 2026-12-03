@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { spawnPiSubagentRunner } from '../piSubagentRunnerHost.js';
+import { exitWhenEventLoopIdle } from '../utilityProcessIdleExit.js';
 
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
@@ -174,5 +175,27 @@ describe('piSubagentRunnerHost', () => {
       env: {},
     }, fork as never)).toThrow(/paths are invalid/);
     expect(fork).not.toHaveBeenCalled();
+  });
+});
+
+// The runner entry runs in an Electron utilityProcess, which stays resident after its event loop
+// drains (2026-12 Mac mini: 631 NodeService processes, ~33 GB). The entry therefore exits the way
+// Node would: only after consecutive samples with no referenced handle, request or timer.
+describe('exitWhenEventLoopIdle', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('exits once, only after the loop stayed empty for consecutive samples', () => {
+    vi.useFakeTimers();
+    const samples = [['ProcessWrap'], [], ['Timeout'], [], []];
+    const exit = vi.fn();
+    exitWhenEventLoopIdle({ pollMs: 100, idleSamples: 2, activeResources: () => samples.shift() ?? [], exit });
+
+    vi.advanceTimersByTime(400);
+    // busy, idle, busy (resets the count), idle: never two empty samples in a row yet.
+    expect(exit).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(exit).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1_000);
+    expect(exit).toHaveBeenCalledTimes(1);
   });
 });

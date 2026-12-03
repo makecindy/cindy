@@ -120,6 +120,8 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
     },
 
     async cool(ownerDeviceId, input) {
+      // Only usage-limit needs the newer `cool-model` action (to guard long weekly resets against old owners).
+      // Overload already carries optional `model` on `cool` with a short cooldown, which both old and new owners accept.
       const scoped = input.cause === 'usage-limit' && !!input.model;
       const request = {
         action: scoped ? 'cool-model' : 'cool',

@@ -1227,6 +1227,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
       "open": "Buka desktop jarak jauh",
@@ -1250,6 +1251,7 @@
       "controlMode": "Kontrol",
       "settings": "Kontrol",
       "sound": "Suara",
+      "showConnectionInfo": "Tampilkan info koneksi di layar",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",
@@ -1718,7 +1720,10 @@
       "resetExpires": "Berlaku sampai {{date}}",
       "resetAtLimit": "Bisa dipakai saat mencapai batas penggunaan",
       "device": "Komputer",
-      "deviceSub": "Salah satu komputer lainmu"
+      "deviceSub": "Salah satu komputer lainmu",
+      "full": "Penuh",
+      "notStarted": "Mulai saat dipakai",
+      "fromDevice": "Dari {{name}}"
     },
     "action": {
       "newTask": "Jalankan tugas baru dengan {{name}}",
@@ -1851,6 +1856,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Gunakan pilihan terakhir",
       "title": "Izin bawaan untuk tugas baru"
     },
     "imConnection": {
@@ -2881,7 +2887,39 @@
         "errorFailed": "Unggah log gagal. Periksa jaringan lalu coba lagi",
         "unavailableNotConfigured": "Unggah log belum dikonfigurasi di versi ini.",
         "unavailableNoConsent": "Kamu harus menyetujui Kebijakan Privasi dulu.",
-        "consentPrompt": "Sebelum mengunggah, baca <policy>Kebijakan Privasi</policy> dan pilih <accept>Setuju</accept>."
+        "consentPrompt": "Sebelum mengunggah, baca <policy>Kebijakan Privasi</policy> dan pilih <accept>Setuju</accept>.",
+        "previewButton": "Pratinjau",
+        "previewTooltip": "Periksa catatan operasi yang disamarkan dan metadata perangkat sebelum mengunggah",
+        "errorPreviewExpired": "Pratinjau sudah kedaluwarsa atau akunmu berubah. Pratinjau telah disegarkan — periksa dulu sebelum mengunggah.",
+        "preview": {
+          "title": "Pratinjau data diagnostik",
+          "description": "Ini adalah catatan dalam daftar izin yang disamarkan serta metadata persis seperti yang akan diunggah. Pratinjau hanya berjalan lokal dan tidak mengirim apa pun.",
+          "loading": "Mengumpulkan dan menyamarkan catatan operasi…",
+          "loadFailed": "Gagal memuat pratinjau data diagnostik",
+          "refresh": "Segarkan",
+          "confirmUpload": "Unggah log ini",
+          "summaryKept": "{{count}} catatan",
+          "summaryLookback": "{{days}} hari terakhir",
+          "summaryFiltered": "{{count}} di luar daftar izin disaring",
+          "summaryTrimmed": "{{count}} dipangkas karena batas",
+          "metaAppVersion": "Versi aplikasi",
+          "metaPlatform": "Platform",
+          "metaOsVersion": "Versi OS",
+          "metaRegion": "Wilayah",
+          "metaLanguage": "Bahasa",
+          "metaDeviceId": "ID perangkat",
+          "metaUserId": "ID akun",
+          "metaSignedOut": "Belum masuk (kosong)",
+          "readOnlyNotice": "Hanya pratinjau lokal — unggah saat ini tidak tersedia.",
+          "empty": "Tidak ditemukan catatan operasi dalam daftar izin pada rentang waktu terbaru.",
+          "searchPlaceholder": "Saring berdasarkan cakupan, level, atau teks…",
+          "levelFilterAria": "Saring berdasarkan level log",
+          "filterAll": "Semua ({{count}})",
+          "filterWarn": "Peringatan ({{count}})",
+          "filterError": "Error ({{count}})",
+          "noMatches": "Tidak ada catatan yang cocok.",
+          "showMore": "Tampilkan lebih banyak ({{count}} tersisa)"
+        }
       },
       "openLogsDirError": "Gagal membuka direktori log",
       "autoUpdateLabel": "Instal pembaruan otomatis ketika idle",
@@ -3099,7 +3137,13 @@
         "installFailed": "Instalasi Pi gagal, versi asli tetap dipakai. Periksa jaringan dan ruang disk lalu coba lagi.",
         "openFailed": "Tidak dapat membuka catatan rilis.",
         "restartRequired": "Pi {{version}} sudah terpasang, tersedia setelah Cindy dimulai ulang."
-      }
+      },
+      "autoUpdateWindowLabel": "Jendela pembaruan otomatis",
+      "autoUpdateWindowDescription": "Hanya mulai ulang untuk menerapkan pembaruan selama rentang waktu ini saat komputer diam dan tidak ada tugas berjalan.",
+      "autoUpdateWindowDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pembaruan hanya diterapkan selama jendela ini saat diam tanpa tugas berjalan.",
+      "autoUpdateWindowAnytime": "Kapan saja saat diam",
+      "autoUpdateWindowDailyRange": "Harian {{range}}",
+      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan"
     },
     "apiKey": {
       "showKey": "Tampilkan kunci",
@@ -4014,6 +4058,12 @@
           "editTitle": "Ubah pengaturan koneksi",
           "desc": "Konfigurasikan penyedia yang kompatibel dengan OpenAI / Anthropic."
         },
+        "keySync": {
+          "title": "Perbarui juga mesin lain dalam koneksi ini",
+          "sameKey": "Sebelumnya memakai kunci yang sama",
+          "differentKey": "Saat ini memakai kunci berbeda",
+          "help": "Hanya kunci API yang diganti saat menyimpan. Alamat dan pengaturan model tetap sama."
+        },
         "imageGenerationReload": {
           "title": "Muat ulang Codex",
           "description": "Menerapkan perubahan ini perlu memuat ulang Codex dan akan menghentikan tugas Codex yang sedang berjalan.",
@@ -4436,7 +4486,8 @@
           },
           "codexContextUnknown": "Konfigurasi CLI tidak terbaca",
           "codexContextValues": "Total jendela {{total}} · bisa dipakai {{usable}} · pemadatan otomatis {{compact}} token",
-          "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model."
+          "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model.",
+          "contextLimitClaudeHint": "Model Claude 1M secara default memakai paling banyak 400K konteks untuk menghemat pemakaian; di sini bisa diatur hingga 1M. Berlaku untuk semua engine yang tersedia bagi model ini pada proses berikutnya. Kapasitas sebenarnya tetap bergantung pada layanan model."
         },
         "kindFilter": {
           "all": "Semua",
@@ -6514,7 +6565,7 @@
           "generating": "Membuat tautan…",
           "scanHint": "Jika dipindai di ponsel, pengguna akan diminta membukanya dulu di komputer; setelah komputernya bergabung, ponsel akan langsung melihat relay ini.",
           "scanHintOwn": "Ponselmu bisa bergabung dengan memindai kode lewat kamera.",
-          "ownAccountOnly": "Relay ini sekarang hanya bisa dipakai untuk perangkatmu sendiri. Untuk membagikannya ke akun lain, aktifkan dulu Agent-Net (Beta) di “Koneksi jarak jauh”; relay di server juga perlu diperbarui ke versi terbaru.",
+          "ownAccountOnly": "Relay ini sekarang hanya bisa dipakai untuk perangkatmu sendiri. Untuk membagikannya ke akun lain, aktifkan dulu Agent-Net di “Koneksi jarak jauh”; relay di server juga perlu diperbarui ke versi terbaru.",
           "qrAlt": "Kode QR untuk membagikan relay",
           "calloutIsolation": "Pihak lain hanya bisa terhubung ke perangkatnya sendiri dan tidak bisa melihat perangkatmu; untuk memakai Agent atau modelmu, tetap perlu berbagi terpisah.",
           "calloutPrivacy": "Koneksi terenkripsi ujung ke ujung, jadi isinya tidak bisa kamu lihat; sebagai pemilik relay, kamu bisa melihat kapan perangkat mereka berkomunikasi dan berapa banyak trafiknya.",
@@ -6630,7 +6681,7 @@
           "OWNER_UNAVAILABLE": "“{{device}}” tidak merespons. Pastikan Cindy terbuka dan online di sana, atau minta tautan berbagi.",
           "RELAY_UNAVAILABLE": "“{{device}}” tidak lagi memakai relay ini.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Layanan akun Cindy tidak dapat dijangkau saat ini, jadi relay di akunmu tidak dapat dimuat. Minta tautan berbagi saja.",
-          "SHARE_UNSUPPORTED": "Relay ini milik akun lain dan belum bisa dibagikan ke akun lain. Minta pemiliknya menyalakan Agent-Net (Beta) (relay di servernya juga perlu versi terbaru), lalu bagikan ulang."
+          "SHARE_UNSUPPORTED": "Relay ini milik akun lain dan belum bisa dibagikan ke akun lain. Minta pemiliknya menyalakan Agent-Net (relay di servernya juga perlu versi terbaru), lalu bagikan ulang."
         },
         "deploy": {
           "title": "Terapkan ke server milikmu",
@@ -7154,10 +7205,10 @@
         "confirm": "Cabut izin akses"
       },
       "v2": {
-        "sectionTitle": "Jaringan Agent eksperimental",
+        "sectionTitle": "Jaringan Agent",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Fitur eksperimental, untuk sementara belum disarankan dipakai. Menampilkan topologi koneksi dan aktivitas terbaru. Koneksi dienkripsi bila kedua perangkat mengaktifkan Agent-Net dan sudah dipasangkan lewat Agent-Net; perangkat lain memakai koneksi yang ada. Hanya memengaruhi komputer ini."
+          "title": "Protokol koneksi",
+          "hint": "Menggunakan Agent-Net secara default. Hanya berlaku untuk komputer ini; perangkat dengan protokol berbeda tetap kompatibel otomatis."
         },
         "empty": "Belum ada perangkat lain. Masuk dengan akun yang sama di komputer atau ponsel lain, dan perangkat itu akan muncul di sini.",
         "stats": {
@@ -7480,6 +7531,13 @@
             "busy": "Titik oranye: tugas berjalan / mesin sibuk",
             "error": "Garis putus-putus merah: tidak merespons atau dijeda"
           }
+        },
+        "protocolInfo": {
+          "title": "Perbedaan protokol jaringan",
+          "defaultTag": "Default",
+          "agentNet": "Menyediakan enkripsi ujung-ke-ujung (E2EE) dan koneksi langsung LAN/P2P dengan latensi lebih rendah, serta topologi langsung, latensi, dan aktivitas terbaru.",
+          "deviceLink": "Meneruskan seluruh lalu lintas melalui server relay tanpa enkripsi ujung-ke-ujung. Berguna untuk pemecahan masalah jaringan atau perangkat lama; tampilan topologi tidak tersedia.",
+          "interopNote": "Hanya berlaku untuk komputer ini. Jika dua perangkat memakai protokol berbeda, keduanya otomatis menggunakan protokol yang sama-sama didukung."
         }
       },
       "sshAccess": {
@@ -7702,6 +7760,47 @@
         "deniedHint": "Tanpa izin ini, komputer dan ponsel di jaringan yang sama tidak bisa terhubung langsung ke komputer ini; koneksi harus lewat relay dan jadi lebih lambat.",
         "promptedHint": "Klik Izinkan pada dialog macOS. Jika tidak ada dialog, buka Pengaturan Sistem untuk mengaktifkannya manual.",
         "settingsHint": "Aktifkan Cindy di “Pengaturan Sistem › Privasi & Keamanan › Jaringan lokal”. Setelah kembali ke sini, pengaturan berlaku otomatis."
+      },
+      "actions": {
+        "settings": "Pengaturan jarak jauh",
+        "settingsAria": "Buka pengaturan jarak jauh untuk {{name}}",
+        "update": "Pembaruan",
+        "updateAria": "Periksa dan kelola pembaruan untuk {{name}}",
+        "offlineReason": "Perangkat sedang offline",
+        "controlOffReason": "Kontrol jarak jauh untuk perangkat ini dimatikan",
+        "notReadyReason": "Tidak tersedia pada status saat ini"
+      },
+      "updateDialog": {
+        "title": "Pembaruan · {{name}}",
+        "currentVersionSubtitle": "Versi saat ini {{version}}",
+        "subtitleFallback": "Pembaruan perangkat jarak jauh",
+        "versionSectionTitle": "Versi & pembaruan",
+        "statusChecking": "Memeriksa",
+        "statusHostManaged": "Layanan latar belakang Cindy",
+        "statusAvailable": "Pembaruan {{version}}",
+        "statusDownloading": "Mengunduh",
+        "statusRelaunching": "Memulai ulang",
+        "statusUpToDate": "Sudah terbaru",
+        "statusUnsupported": "Tidak didukung",
+        "statusUnavailable": "Tidak tersedia",
+        "recheck": "Periksa lagi",
+        "hostNote": "Perbarui layanan latar belakang Cindy melalui pengelola paket atau baris perintah komputer. Untuk memperbarui kernel Pi, buka Pengaturan jarak jauh.",
+        "openRemoteSettings": "Buka pengaturan jarak jauh",
+        "availableNote": "Perbarui dari {{current}} ke {{target}}. Memperbarui sekarang akan mengunduh rilis di perangkat ini dan memulai ulang Cindy.",
+        "busyHint": "Perangkat ini sedang memiliki tugas berjalan atau pekerjaan latar belakang. Memperbarui sekarang akan menghentikannya sementara.",
+        "downloadingNote": "Mengunduh {{version}} di perangkat ini. Cindy akan memulai ulang otomatis setelah siap. Anda dapat menutup dialog ini.",
+        "relaunchingNote": "Memulai ulang untuk menerapkan {{version}}. Koneksi akan terputus sebentar.",
+        "upToDateNote": "Versi {{version}} sudah merupakan rilis terbaru di kanal perangkat ini.",
+        "unsupportedNote": "Perangkat ini menjalankan build pengembangan atau versi lama yang tidak mendukung pembaruan jarak jauh.",
+        "unavailableNote": "Tidak dapat memeriksa status pembaruan untuk perangkat ini. Pastikan perangkat online lalu coba lagi.",
+        "policySectionTitle": "Kebijakan pembaruan otomatis",
+        "loadingPolicy": "Memuat kebijakan pembaruan otomatis…",
+        "windowTimezoneHint": "Menggunakan waktu lokal perangkat ({{timeZone}}). Hanya berlaku saat diam tanpa tugas berjalan.",
+        "windowLocalHint": "Menggunakan waktu lokal perangkat. Hanya berlaku saat diam tanpa tugas berjalan.",
+        "legacyPolicyNote": "Perbarui Cindy di perangkat ini ke rilis lebih baru untuk mengelola pembaruan otomatis saat diam dan jendela pembaruan dari jarak jauh.",
+        "policySaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis untuk perangkat ini",
+        "installNow": "Perbarui sekarang ke {{version}}",
+        "done": "Selesai"
       }
     },
     "imBot": {
@@ -9437,6 +9536,8 @@
         "agentModelPreferencesDetail": "Membaca koleksi model dan model yang baru dipakai di komputer ini (termasuk tingkat penalaran dan pengaturan Fast), menambah, mengubah, atau menghapus koleksi; perubahan ikut tampil di pemilih model Cindy. Model yang dipilih di Plugin tidak tercatat sebagai baru dipakai. Tidak mencakup model di komputer lainmu atau model yang dibagikan orang lain, dan tidak menyediakan kredensial apa pun.",
         "harnesses": "Menyediakan mesin tugas: {{names}}",
         "harnessesDetail": "Di tugas kamu, ia dapat membaca dan menulis direktori kerja, menjalankan perintah, dan memakai alat Cindy yang sama dengan Pi bawaan.",
+        "runtimeDefaultOn": "Aktif secara default untuk semua tugas di komputer ini",
+        "runtimeDefaultOnDetail": "Di semua tugas di komputer ini, plugin dapat membaca dan menyesuaikan isi yang dikirim ke model, termasuk system prompt dan riwayat percakapan. Jika gagal atau melewati batas waktu, permintaan dikirim apa adanya. Pengaturan ini berhenti berlaku setelah plugin dinonaktifkan atau dihapus.",
         "agentErrand": "Bisa membuat tugas, menjalankan pekerjaan, dan membaca hasilnya",
         "agentErrandDetail": "Tugas yang dibuat akan muncul di daftar tugas Cindy, tempat kamu bisa melihat prosesnya dan melanjutkan obrolan.",
         "agentSchedule": "Bisa memintamu membuat otomatisasi",
@@ -10277,7 +10378,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "Paket tidak cocok dengan target pengajuan. Periksa ID dan versi Plugin.",
           "PUBLISH_STORAGE_UNAVAILABLE": "Layanan penyimpanan berkas sementara tidak tersedia. Coba lagi nanti.",
           "PUBLISH_INTERNAL_ERROR": "Server gagal memproses. Coba lagi nanti.",
-          "RELEASE_NOTES_REQUIRED": "Belum dikirim untuk ditinjau: lengkapi catatan rilis di ghost.json.releaseNotes pada sumber Plugin, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
+          "RELEASE_NOTES_REQUIRED": "Belum dikirim untuk ditinjau: tulis catatan rilis dalam satu bahasa di ghost.json.releaseNotes pada sumber Plugin, pasang pembaruannya, lalu kirim lagi untuk ditinjau. Masukkan terjemahan secara terpisah di platform marketplace.",
           "VERSION_ALREADY_SUBMITTED": "Versi ini sudah dikirim untuk ditinjau. Ubah nomor versi, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",
@@ -10728,7 +10829,88 @@
     "viewControllers": "Lihat",
     "collapseControlledNotice": "Ciutkan pemberitahuan kontrol jarak jauh",
     "expandControlledNotice": "Bentangkan pemberitahuan kontrol jarak jauh: {{label}}",
-    "versionMismatch": "Versi perangkat lain berbeda, sebagian fitur mungkin terbatas"
+    "versionMismatch": "Versi perangkat lain berbeda, sebagian fitur mungkin terbatas",
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "Perangkat ini",
+        "thisDeviceOn": "Aktif",
+        "thisDeviceOff": "Nonaktif"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "Perangkat ini",
+      "thisDeviceDisabledHint": "Aktifkan kontrol jarak jauh di atas untuk mengatur Desktop Jarak Jauh dan akses SSH.",
+      "selfStrip": {
+        "allowControlShort": "Izinkan kontrol",
+        "configure": "Pengaturan",
+        "openAria": "Buka pengaturan detail perangkat ini (Desktop Jarak Jauh, SSH, dan rute)",
+        "controlOff": "Kontrol nonaktif"
+      }
+    },
+    "schedules": {
+      "title": "Tugas terjadwal",
+      "description": "Lihat dan kelola tugas terjadwal di perangkat ini, jeda atau lanjutkan, atau jalankan sekali sekarang.",
+      "empty": "Belum ada tugas terjadwal di perangkat ini.",
+      "loadFailedTitle": "Tidak dapat memuat tugas terjadwal",
+      "loadFailed": "Pastikan perangkat ini online dan kontrol jarak jauh aktif, lalu coba lagi.",
+      "actionFailed": "Tindakan gagal. Coba lagi.",
+      "triggered": "Menjalankan “{{name}}” di perangkat ini",
+      "runNow": "Jalankan sekarang",
+      "runNowAria": "Jalankan “{{name}}” sekarang",
+      "toggleAria": "Aktifkan atau jeda “{{name}}”",
+      "everyMinutes": "Setiap {{minutes}} mnt",
+      "manualOnly": "Hanya manual",
+      "nextRun": "Berikutnya {{time}}",
+      "lastRun": "Terakhir {{time}}",
+      "expired": "Kedaluwarsa",
+      "resumed": "“{{name}}” dilanjutkan",
+      "paused": "“{{name}}” dijeda"
+    }
   },
   "accountDeletion": {
     "entryButton": "Hapus akun",
@@ -15299,6 +15481,7 @@
         "stepHint": "Hanya pembuat pertanyaan yang bisa menjawab. Klik opsi untuk menjawab, atau balas {{code}} diikuti jawaban teks.",
         "stepSubmitHint": "Hanya pembuat pertanyaan yang bisa menjawab. Pilih lalu klik \"{{action}}\"; atau balas {{code}} diikuti jawaban teks, lalu balas {{code}} OK.",
         "stepTextHint": "Hanya pembuat pertanyaan yang bisa menjawab. Balas {{code}} diikuti jawabanmu.",
+        "fallbackTitle": "Perlu jawabanmu",
         "unanswered": "⚠️ Pertanyaan nomor {{numbers}} belum dijawab; jawab semuanya sebelum mengirim.",
         "unansweredSingle": "⚠️ Belum ada jawaban; pilih atau isi jawaban dulu.",
         "numberSeparator": ", "
@@ -16018,7 +16201,11 @@
       "editSaveAria": "Simpan perubahan (Enter)",
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
-      "syntheticTriggerLabel": "Instruksi sistem"
+      "syntheticTriggerLabel": "Instruksi sistem",
+      "holdAction": "Jeda pengiriman",
+      "releaseHoldAction": "Lanjutkan pengiriman",
+      "heldRowLabel": "Dijeda mulai pesan ini",
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
     },
     "newChatView": {
       "missing": {
@@ -17678,6 +17865,7 @@
       "editStopTimeout": "Waktu habis menunggu tugas berhenti. Coba lagi.",
       "editQueueNotEmpty": "Sesi ini punya pesan dalam antrean — kirim atau hapus dulu sebelum mengubah",
       "editNotLast": "Sudah ada pesan yang lebih baru di sesi ini — pesan ini bukan yang terakhir sehingga tidak bisa diubah",
+      "editPendingPersist": "Pesan ini belum terkirim sehingga belum bisa diubah",
       "editFailed": "Gagal mengubah dan mengirim ulang. Coba lagi.",
       "editCancel": "Batal",
       "editSend": "Kirim",
@@ -18672,6 +18860,8 @@
         "title": "Hapus sesi",
         "description": "Hapus sesi ini? Tindakan ini tidak bisa dibatalkan.",
         "dirtyWorktreeWarning": "Worktree sesi ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
+        "gitOperationWorktreeWarning": "Worktree sesi ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
+        "unknownWorktreeWarning": "Status worktree sesi ini tidak dapat diverifikasi; perubahan yang belum di-commit akan dilindungi sebelum dihapus.",
         "confirm": "Hapus",
         "cancel": "Batal"
       },
@@ -18680,6 +18870,9 @@
         "description": "Arsipkan sesi ini? Setelah diarsipkan, sesi akan dihapus dari daftar.",
         "dirtyWorktreeWarning": "Worktree sesi ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan, lalu bisa dipulihkan dari sesi ini.",
         "unmergedWorktreeWarning": "Tugas ini punya konflik merge Git yang belum selesai. Mengarsipkan tetap menyimpan direktori worktree agar kamu bisa menyelesaikannya, atau centang di bawah untuk membuang perubahan yang belum di-commit.",
+        "gitOperationWorktreeWarning": "Tugas ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai. Mengarsipkan akan menyimpan status ini secara default agar kamu bisa memulihkannya nanti dari tugas.",
+        "timedOutWorktreeWarning": "Status worktree tugas ini tidak dapat diperiksa tepat waktu. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
+        "unknownWorktreeWarning": "Status worktree tugas ini tidak dapat diverifikasi. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
         "discardChanges": "Buang perubahan yang belum di-commit",
         "discardWarning": "Perubahan yang belum di-commit dan berkas baru tidak dapat dipulihkan.",
         "discardAndArchive": "Buang & arsipkan",
@@ -18775,6 +18968,8 @@
           "title": "Hapus sesi terpilih",
           "description": "Akan menghapus {{count}} sesi terpilih. Tindakan ini tidak bisa dibatalkan.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus.",
+          "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; perubahan yang ada akan dilindungi sebelum dihapus.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -18783,6 +18978,8 @@
           "description": "Akan mengarsipkan {{count}} sesi terpilih. Setelah diarsipkan, sesi akan dihapus dari daftar.",
           "descriptionWithSkip": "Akan mengarsipkan {{count}} sesi terpilih; {{skip}} akan dilewati. Setelah diarsipkan, sesi dihapus dari daftar.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; mengarsipkan tetap menjaga worktree tersebut dengan aman secara default.",
           "confirm": "Arsipkan",
           "cancel": "Batal"
         }
@@ -24764,7 +24961,7 @@
       "deviceTitle": "Grup model · {{device}}",
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
-      "selectedRouteUnavailable": "Rute yang dipilih saat ini tidak punya sumber yang tersedia. Pesan tidak terkirim.",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
@@ -24776,8 +24973,7 @@
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
       "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim."
+      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25193,6 +25389,114 @@
       "noAttentionTasks": "Saat ini tidak ada Tugas yang menunggu perhatian kamu",
       "notificationsMuted": "Notifikasi untuk Tugas ini dibisukan",
       "notificationsUnmuted": "Notifikasi untuk Tugas ini diaktifkan kembali"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Komputer cloud",
+    "defaultNameWithPlace": "Komputer cloud · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "RAM {{gb}} GB",
+      "disk": "Disk {{gb}} GB",
+      "bandwidth": "Bandwidth {{mbps}} Mbps",
+      "transfer": "Transfer {{gb}} GB/bln"
+    },
+    "status": {
+      "running": "Berjalan",
+      "stopped": "Dimatikan",
+      "starting": "Menyalakan…",
+      "stopping": "Mematikan…",
+      "rebooting": "Memulai ulang…",
+      "preparing": "Menyiapkan…",
+      "reinstalling": "Menginstal ulang…",
+      "deleting": "Menghapus…",
+      "blocked": "Perlu tindakan",
+      "reconnecting": "Menunggu koneksi ulang…",
+      "offline": "Offline",
+      "unknown": "Tidak diketahui"
+    },
+    "menu": {
+      "aria": "Tindakan komputer cloud",
+      "start": "Nyalakan",
+      "stop": "Matikan",
+      "reboot": "Mulai ulang",
+      "reconnect": "Hubungkan ulang",
+      "billing": "Tagihan & perpanjangan",
+      "resize": "Ubah spesifikasi",
+      "reinstall": "Instal ulang OS…",
+      "delete": "Hapus komputer cloud"
+    },
+    "banner": {
+      "stopped": "Komputer cloud ini dimatikan. Nyalakan untuk mengembalikan kontrol jarak jauh dan tugas terjadwal.",
+      "reconnecting": "Jendela koneksi ulang 15 menit terbuka. Menunggu komputer cloud melapor kembali (biasanya 1–5 menit)…",
+      "viewProgress": "Lihat progres",
+      "likelyLostAuth": "Komputer cloud ini menyala tetapi offline (login mungkin kedaluwarsa). Tugas dan berkas Anda tetap aman.",
+      "powerFailed": "Operasi daya terakhir belum selesai. Segarkan status lalu coba lagi."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/bln",
+      "companyFunded": "Dibiayai perusahaan",
+      "autoRenewWithDate": "Perpanjangan otomatis · diperpanjang {{date}}",
+      "autoRenewOn": "Perpanjangan otomatis aktif",
+      "manualRenewWithDate": "Perpanjangan otomatis mati · berakhir {{date}}",
+      "autoRenewOff": "Tidak diperpanjang otomatis",
+      "monthly": "Tagihan bulanan"
+    },
+    "details": {
+      "expand": "Detail",
+      "collapse": "Ciutkan",
+      "systemLabel": "Sistem",
+      "specsLabel": "Spesifikasi",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu (tanpa desktop)",
+      "sshReady": "Siap",
+      "sshPending": "Mengonfigurasi",
+      "sshUnavailable": "Tidak tersedia",
+      "sshNotConfigured": "Belum dikonfigurasi"
+    },
+    "power": {
+      "requested": {
+        "start": "Permintaan menyalakan dikirim; biasanya online dalam 1–2 menit",
+        "stop": "Permintaan mematikan dikirim",
+        "reboot": "Permintaan memulai ulang dikirim"
+      },
+      "stateChanged": "Status komputer cloud berubah. Status telah disegarkan — coba lagi.",
+      "permissionDenied": "Akun Anda tidak memiliki izin untuk mengelola komputer cloud ini.",
+      "failed": "Operasi daya gagal. Coba lagi."
+    },
+    "confirm": {
+      "stopTitle": "Matikan “{{name}}”?",
+      "stopDescription": "Desktop jarak jauh, kontrol jarak jauh, tugas terjadwal, dan bot IM akan dijeda saat dimatikan. Berkas disk tetap tersimpan.",
+      "rebootTitle": "Mulai ulang “{{name}}”?",
+      "rebootDescription": "Memulai ulang akan memutus sementara tugas berjalan dan koneksi jarak jauh. komputer cloud akan terhubung kembali secara otomatis.",
+      "reinstallTitle": "Instal ulang OS di “{{name}}”?",
+      "reinstallDescription": "Instal ulang akan menghapus disk sistem dan mengembalikan citra awal. Lanjutkan untuk membuka konsol web guna konfirmasi.",
+      "reinstallAction": "Buka konsol untuk instal ulang"
+    },
+    "reconnect": {
+      "title": "Hubungkan ulang · {{name}}",
+      "readyIntro": "Tidak perlu instal ulang—berkas, lingkungan, dan tugas terjadwal Anda tetap utuh. Memulai akan membuka jendela sekali pakai 15 menit agar komputer cloud dapat masuk kembali pada pemeriksaan berikutnya.",
+      "waitingIntro": "Jendela koneksi ulang terbuka. komputer cloud biasanya melapor kembali dan online dalam 1–5 menit. Anda dapat menjalankannya di latar belakang.",
+      "doneIntro": "Komputer cloud telah terhubung kembali dan online. Desktop jarak jauh, bot IM, dan tugas terjadwal siap digunakan.",
+      "startAction": "Mulai hubungkan ulang",
+      "runInBackground": "Jalankan di latar belakang",
+      "doneAction": "Selesai",
+      "errorUnavailable": "Komputer cloud ini tidak dapat dihubungkan ulang sekarang (mungkin dimatikan atau kedaluwarsa). Segarkan lalu coba lagi.",
+      "errorPermission": "Akun Anda tidak memiliki izin untuk menghubungkan ulang komputer cloud ini.",
+      "errorFailed": "Gagal memulai koneksi ulang. Coba lagi.",
+      "steps": {
+        "windowTitle": "Buka jendela koneksi ulang 15 menit",
+        "windowDetail": "Sekali pakai dan kedaluwarsa otomatis; hanya berlaku untuk komputer cloud ini.",
+        "checkinTitle": "Tunggu komputer cloud melapor kembali",
+        "checkinDetail": "Komputer cloud memeriksa setiap beberapa menit (biasanya 1–5 menit).",
+        "checkinRemaining": "Menunggu laporan (~{{minutes}} mnt tersisa di jendela)…",
+        "verifyTitle": "Verifikasi identitas instans & terbitkan kredensial baru",
+        "verifyDetail": "Memvalidasi kunci boot dan menyegarkan kredensial perangkat tanpa menyentuh berkas atau tugas Anda.",
+        "restoreTitle": "Pulihkan desktop jarak jauh, bot IM & tugas terjadwal",
+        "restoreDetail": "Layanan otomatis aktif kembali segera setelah perangkat online."
+      }
     }
   }
 }
