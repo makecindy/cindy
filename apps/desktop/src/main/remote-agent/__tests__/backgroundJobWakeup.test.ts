@@ -27,7 +27,8 @@
  * - 现有覆盖缺口：上面的通知器用例用「总是立刻入队」的 continuation，不区分会话忙闲。
  * - 最小失败输入：作业在会话忙时退出（canStartNow=false）——修复前防抖结束即入队；以及忙时模型已读到结果、用户停止、
  *   入队前一刻用户发来消息各一格；到点投递被拒一次（下次空闲重试）、空闲时直接投递被拒、连续被拒到上限（下一批
- *   带上这批命令）、会话排队快照尚未恢复（先恢复再判断）各一格。
+ *   带上这批命令）、会话排队快照尚未恢复（先恢复再判断）、投递途中抛错（暂存与直接两条路径）、投递途中模型已读到
+ *   结果（仍丢弃）各一格。
  */
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -386,6 +387,8 @@ describe('BackgroundWakeDeferral', () => {
   function setup(opts?: {
     beforeEnqueue?: (state: { ready: boolean }) => void;
     rejectSends?: number;
+    /** 前几次投递在途中抛错（会话或宿主暂时故障）。 */
+    throwSends?: number;
     /** 会话的排队快照尚未恢复：恢复前 canStartNow 为假，只有 prepare 能完成恢复。 */
     unrestored?: boolean;
   }) {
@@ -393,6 +396,7 @@ describe('BackgroundWakeDeferral', () => {
     const state = { ready: false };
     const sent: string[] = [];
     let rejectionsLeft = opts?.rejectSends ?? 0;
+    let throwsLeft = opts?.throwSends ?? 0;
     let restored = !opts?.unrestored;
     const deferral = new BackgroundWakeDeferral({
       port: {
@@ -404,6 +408,10 @@ describe('BackgroundWakeDeferral', () => {
           if (rejectionsLeft > 0) {
             rejectionsLeft -= 1;
             return { ok: false };
+          }
+          if (throwsLeft > 0) {
+            throwsLeft -= 1;
+            throw new Error('host temporarily unavailable');
           }
           opts?.beforeEnqueue?.(state);
           input.assertDispatchCurrent?.();
@@ -501,6 +509,32 @@ describe('BackgroundWakeDeferral', () => {
     await t.signal();
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]).toContain('bash_reconnect');
+  });
+
+  // PR #14850 Codex P2：投递途中抛错（非通知器栅栏）时只记日志就丢，通知器仍以为它在排队，这批命令不再提醒。
+  it.each([
+    { name: 'held until the turn ends', readyAtExit: false },
+    { name: 'delivered right away', readyAtExit: true },
+  ])('re-holds a wake whose delivery throws ($name)', async ({ readyAtExit }) => {
+    const t = setup({ throwSends: 1 });
+    t.state.ready = readyAtExit;
+    await t.exit('bash_flaky');
+    t.state.ready = true;
+    await t.signal();
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_flaky');
+  });
+
+  it('drops a wake whose job is read while its delivery is in flight', async () => {
+    let notifier: RemoteExecBackgroundNotifier | undefined;
+    const t = setup({ beforeEnqueue: () => notifier?.onJobObserved('bash_read') });
+    notifier = t.notifier;
+    await t.exit('bash_read');
+    t.state.ready = true;
+    await t.signal();
+    await t.signal();
+    expect(t.sent).toEqual([]);
   });
 
   it('carries the jobs of a wake abandoned after repeated rejections into the next batch', async () => {

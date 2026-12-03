@@ -356,7 +356,7 @@ interface HeldWake {
  * 排队区不出现这一行。在此之前模型已用 `BashOutput`／`KillShell` 读到结果，或用户点了停止、会话关闭，
  * 通知器会撤回（`cancelQueued`），暂存项直接丢弃，什么都不发。每个会话一次只投递一条，其余等下一次空闲。
  *
- * 通知器在暂存或投递时就把这一批记成「已入队」。投递被拒（例如远程会话正在重连）时放回暂存，下次空闲再试；
+ * 通知器在暂存或投递时就把这一批记成「已入队」。投递被拒或途中出错（例如远程会话正在重连）时放回暂存，下次空闲再试；
  * 连续被拒 `MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS` 次后放弃投递，但仍认这一批的撤回：之后再有命令跑完，
  * 通知器撤回它并把其中的命令并进新的一批，不会让这批完成通知无声消失。
  */
@@ -498,13 +498,19 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     const { input } = wake;
     const { sessionId } = input;
     let notReady = false;
+    let superseded = false;
     this.delivering.add(sessionId);
     try {
       return await this.opts.port.send({
         ...input,
         // 入队前最后一刻再确认一次：期间用户发了消息或新一轮已开始，就放回暂存，不进排队区。
         assertDispatchCurrent: () => {
-          input.assertDispatchCurrent?.();
+          try {
+            input.assertDispatchCurrent?.();
+          } catch (error) {
+            superseded = true;
+            throw error;
+          }
           if (!this.opts.port.canStartNow(sessionId)) {
             notReady = true;
             throw new BackgroundWakeNotReadyError();
@@ -512,8 +518,16 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
         },
       });
     } catch (error) {
-      if (!notReady) throw error;
-      return this.hold(wake);
+      if (notReady) return this.hold(wake);
+      // 通知器的栅栏：已被读取、用户停止或会话关闭，交给调用方丢弃。
+      if (superseded) throw error;
+      // 投递途中出错（会话或宿主暂时故障）：与被拒同样处理，调用方放回暂存或放弃，不让这批完成通知无声消失。
+      this.opts.log?.debug?.('remote-exec background wake delivery failed', {
+        sessionId,
+        clientId: input.clientId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ok: false };
     } finally {
       this.delivering.delete(sessionId);
     }
