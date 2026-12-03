@@ -34,6 +34,8 @@ import {
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  REMOTE_DESKTOP_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
@@ -82,6 +84,7 @@ vi.mock('../sharedTaskDispatch.js', async (original) => ({
 
 import {
   __testing,
+  dispatchDaemonBusinessInvoke,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -99,6 +102,8 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
+import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
 import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
@@ -296,6 +301,28 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe('daemon business dispatch', () => {
+  it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    const listing = { collectionId: 'teammates', revision: '1', items: [] };
+    const list = vi.spyOn(remoteResourceRegistry, 'list').mockResolvedValue(listing);
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    try {
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request])).resolves.toEqual(listing);
+      expect(list).toHaveBeenCalledWith({ controllerDeviceId: 'phone' }, request);
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      invokeRegistry.reset();
+    }
+  });
+
+  it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
+    await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+  });
 });
 
 describe('[1] link-accept 发送失败的有限重试', () => {

@@ -795,7 +795,6 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
 import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
-import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
 import {
   ensureAndAttachIndependentRemoteDaemon,
   isIndependentRemoteDaemonOptIn,
@@ -818,6 +817,7 @@ import { resolveSubscriptionPoolProvider } from './subscription-accounts/placeme
 import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegistration.js';
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
 import {
+  dispatchDaemonBusinessInvoke,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   setHistoryToolNameReader,
@@ -11752,12 +11752,7 @@ app.on('ready', async () => {
   });
   if (isIndependentRemoteDaemonOptIn()) {
     void ensureAndAttachIndependentRemoteDaemon({
-      onInvoke: async (_src, channel, args) => {
-        if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
-          throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
-        }
-        return dispatchLocalInvoke(channel, args);
-      },
+      onInvoke: dispatchDaemonBusinessInvoke,
       getSettings: () => {
         const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
         return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };

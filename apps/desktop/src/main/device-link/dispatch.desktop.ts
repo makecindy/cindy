@@ -54,6 +54,7 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
 }
 
 export const {
+  dispatchDaemonBusinessInvoke,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,
   setRemoteReviewInputGuard,

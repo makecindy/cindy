@@ -5559,6 +5559,25 @@ async function runInvoke(
   }
 }
 
+async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
+  if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
+    throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
+  }
+  const owner = broadcastTap.captureDataOwnerBroadcastScope();
+  const result = await runInvoke(src, { channel, args });
+  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) {
+    throw new Error('[NOT_FOUND] Session does not exist');
+  }
+  const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
+  const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
+  if (!reply.ok) {
+    const { code, message } = reply.error;
+    const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
+    throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
+  }
+  return reply.result;
+}
+
 const PROVIDER_SHARE_ACCESS_FAILURE: InvokeResultPayload = {
   ok: false,
   error: { code: 'ACCESS_REVOKED', message: 'provider share is not available' },
@@ -6989,6 +7008,7 @@ configureStandbyGuestCleanup?.((controller, reapproved) => {
   return revokeProviderShareControllers(peer => peer === controller, true, true, reapproved);
 });
 return {
+  dispatchDaemonBusinessInvoke,
   drainInboundExecutions,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,
