@@ -615,7 +615,7 @@ const ANTIGRAVITY_HELP = {
   Bash: 'Run a workspace command. Timeout in ms (max 600000).',
   BashOutput: 'Read new background output; filter is a regex.',
   KillShell: 'Stop a background command.',
-  Read: 'Read an absolute file path (text, images, PDFs, short videos). Offset/limit count lines; pages selects PDF pages.',
+  Read: 'Read absolute paths: text, images, PDFs, short videos. Lines or PDF pages.',
   Write: 'Write complete file contents. Read first if it exists.',
   Edit: 'Read first. Replace unique exact text; omit Read line numbers.',
   NotebookEdit: 'Read notebook for cell IDs. Insert needs cell_type.',
