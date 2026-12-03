@@ -1025,6 +1025,8 @@ async function collectTasks(
   const meta = new Map((usage?.tasks ?? []).filter((task) => task.deviceId === 'local').map((task) => [task.sessionId, task]));
   const rates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
   // 插件引擎(ACP)的参考估值按模型单独记,不与内置引擎的同名模型混算(#14802)。
+  // 账本的金额行按 (天,引擎,模型,币种) 汇总,同名连接各自的报价在账本层已经并成一行,
+  // 菜单栏拿到的只有这一行,只能按模型折算。
   const acpRates = new Map<string, { money: number; tokens: number }>();
   for (const row of usage?.modelDaily ?? []) {
     if (row.agentKind === 'auxiliary') continue;

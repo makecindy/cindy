@@ -382,17 +382,32 @@ describe('collectMenubarInputs', () => {
   // #14802, unit: a plugin engine (ACP) task records a reference-price estimate per
   // model. The task list must price the task's tokens at that rate instead of
   // showing no amount at all, and must not borrow a built-in engine's rate for a
-  // model of the same name.
+  // model of the same name. Both engines use the same model name here with
+  // different rates, so a rate table that mixed them would price both tasks at
+  // the same blended rate and this case would still pass.
   it('prices a plugin engine task at its own reference estimate rate', async () => {
-    const input = usage([task('acp-task')]);
-    const estimate = { ...input.modelDaily[0].money, amount: 2, kind: 'value-estimate' } as const;
-    input.modelDaily = [{ ...input.modelDaily[0], agentKind: 'acp', money: estimate, apiMoney: { ...estimate, amount: 0 } }];
+    const input = usage([task('builtin-task'), task('acp-task')]);
+    const base = input.modelDaily[0];
+    const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [
+      { ...base, agentKind: 'codex', money: base.money, apiMoney: base.money },
+      { ...base, agentKind: 'acp', money: estimate, apiMoney: { ...estimate, amount: 0 } },
+    ];
     const collected = await collectMenubarInputs(deps({
       readUsage: async () => input,
-      sessionRow: async () => ({ title: 'ACP task', model: 'gpt-5.5', agentKind: 'acp' }),
+      sessionRow: async (sessionId) => ({
+        title: sessionId,
+        model: 'gpt-5.5',
+        agentKind: sessionId === 'acp-task' ? 'acp' : 'codex',
+      }),
     }));
-    expect(collected.tasks[0].harness).toBe('acp');
-    expect(collected.tasks[0].valueToday).toBeCloseTo(0.2);
+    const bySession = new Map(collected.tasks.map((entry) => [entry.sessionId, entry]));
+    expect(bySession.get('builtin-task')?.harness).toBe('codex');
+    expect(bySession.get('acp-task')?.harness).toBe('acp');
+    // 100 tokens at 1/1000 for the built-in engine, 99 tokens at 2/1000 for the
+    // plugin engine — each task keeps its own engine's rate.
+    expect(bySession.get('builtin-task')?.valueToday).toBeCloseTo(0.1);
+    expect(bySession.get('acp-task')?.valueToday).toBeCloseTo(0.198);
   });
 
   it('keeps the other sources when one reader fails', async () => {
