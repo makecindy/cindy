@@ -87,8 +87,28 @@ export function isPureHostRoutedPluginEngine(engine: Pick<PluginEngineView, 'hos
 }
 
 /**
+ * Whether Cindy's host model proxy (`resolveHostModelProxyRoute`) currently supports routing
+ * this provider to a host-routed plugin harness:
+ * - xAI / SuperGrok subscription accounts (`xai`, `xai-*`, `xai~*`, or `auth.native === 'xai'`)
+ * - User-configured BYOM custom providers (`source === 'user'`)
+ * Built-in providers whose auth/endpoints are not wired into the proxy (`openai`, `xd`,
+ * `anthropic`, etc.) return false so the picker never offers a route that would fail at launch.
+ */
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.source === 'user') return true;
+    if (provider.auth?.native === 'xai') return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+/**
  * Returns host-routed plugin harnesses that can execute a Cindy model row (`entry`) on `deviceId`.
- * Matches by device scope, optional provider allowlist, and advertised wire protocol.
+ * Matches by host proxy support, device scope, optional provider allowlist, and advertised wire protocol.
  */
 export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
   engines: readonly T[],
@@ -97,7 +117,9 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
     capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
   },
   deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
 ): T[] {
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
   const entryProtocols = new Set<string>();
   const addProtocol = (api: string | null | undefined) => {
     if (!api) return;

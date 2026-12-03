@@ -3065,6 +3065,7 @@ function UnifiedModelPanelContent({
                   pluginEngines.engines,
                   target.entry,
                   deviceId,
+                  providers.find((item) => item.id === target.entry.providerId),
                 ).map((engine) => {
                   const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, target.entry.providerId);
                   return {
@@ -3072,12 +3073,17 @@ function UnifiedModelPanelContent({
                     active: pluginEngines.active?.providerId === routedProviderId
                       && (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null),
                     onSelect: () => {
-                      void pluginEngines.onSelect({
-                        providerId: routedProviderId,
-                        modelId: config.wireModelId ?? target.entry.modelId,
-                        permissionMode: engine.defaultPermissionMode,
-                        ...(config.effort && isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
-                        ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+                      void runExternal(async () => {
+                        const result = pluginEngines.onSelect({
+                          providerId: routedProviderId,
+                          modelId: config.wireModelId ?? target.entry.modelId,
+                          permissionMode: engine.defaultPermissionMode,
+                          ...(config.effort && isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
+                          ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+                        });
+                        const applied = typeof result === 'object' ? await result : result;
+                        if (applied !== false) onPluginEnginePicked?.();
+                        return applied;
                       });
                     },
                   };

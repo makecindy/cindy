@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CustomProviderConfig } from '@cindy/model-providers';
 
 import {
+  createPluginHarnessModelProxyOpener,
   openPluginHarnessModelProxy,
   resolveHostModelProxyRoute,
   type PluginHarnessModelProxyRoute,
@@ -148,7 +149,7 @@ describe('pluginHarnessModelProxy', () => {
         codex: {
           baseUrl: 'https://relay.example.com/v1',
           wireProtocol: 'openai-responses',
-          models: [{ id: 'gpt-5' }],
+          models: [{ id: 'gpt-5', name: 'GPT-5' }],
         },
       },
     };
@@ -192,5 +193,197 @@ describe('pluginHarnessModelProxy', () => {
       { hostProviderId: 'my-openai', modelId: 'gpt-5', supportedProtocols: ['anthropic-messages'] },
       deps,
     )).rejects.toThrow(/compatible/i);
+  });
+
+  it('preserves custom provider model namespaces and resolves per-model route / Pi api overrides', async () => {
+    const openRouter: CustomProviderConfig = {
+      id: 'openrouter',
+      name: 'OpenRouter',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: {
+          baseUrl: 'https://openrouter.ai/api/v1',
+          wireProtocol: 'openai-chat',
+          models: [
+            { id: 'x-ai/grok-4', name: 'Grok 4' },
+            {
+              id: 'x-ai/grok-responses',
+              name: 'Grok Responses',
+              route: {
+                baseUrl: 'https://responses.openrouter.example/v1',
+                wireProtocol: 'openai-responses',
+                requestPath: '/custom/responses',
+              },
+            },
+          ],
+        },
+        pi: {
+          baseUrl: 'https://pi.openrouter.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [
+            {
+              id: 'x-ai/grok-pi-responses',
+              name: 'Grok Pi Responses',
+              piApi: 'openai-responses',
+            },
+          ],
+        },
+      },
+    };
+    const deps = {
+      isXaiSubscriptionProviderId: () => false,
+      hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '',
+      getCustomProvider: async (id: string) => (id === 'openrouter' ? openRouter : null),
+      readCustomProviderKey: () => 'sk-or-1',
+    };
+
+    // Custom providers must keep `x-ai/` namespace intact (only xAI subscription strips it).
+    const chatRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: 'openrouter', modelId: 'x-ai/grok-4', supportedProtocols: ['openai-chat'] },
+      deps,
+    );
+    expect(chatRoute.upstreamModelId).toBe('x-ai/grok-4');
+    expect(chatRoute.protocol).toBe('openai-chat');
+
+    // Per-model route override (baseUrl, wireProtocol, requestPath) wins over runtime default.
+    const modelOverrideRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: 'openrouter', modelId: 'x-ai/grok-responses', supportedProtocols: ['openai-responses'] },
+      deps,
+    );
+    expect(modelOverrideRoute.protocol).toBe('openai-responses');
+    expect(modelOverrideRoute.upstreamBaseUrl).toBe('https://responses.openrouter.example/v1');
+    expect(modelOverrideRoute.requestPath).toBe('/custom/responses');
+    expect(modelOverrideRoute.upstreamModelId).toBe('x-ai/grok-responses');
+
+    // Pi per-model `piApi` override routes to Pi runtime even when codex runtime exists with openai-chat.
+    const piRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: 'openrouter', modelId: 'x-ai/grok-pi-responses', supportedProtocols: ['openai-responses'] },
+      deps,
+    );
+    expect(piRoute.protocol).toBe('openai-responses');
+    expect(piRoute.upstreamBaseUrl).toBe('https://pi.openrouter.example/v1');
+    expect(piRoute.upstreamModelId).toBe('x-ai/grok-pi-responses');
+
+    // Listed model whose effective protocol is incompatible fails closed instead of falling back to another runtime.
+    await expect(resolveHostModelProxyRoute(
+      { hostProviderId: 'openrouter', modelId: 'x-ai/grok-4', supportedProtocols: ['openai-responses'] },
+      deps,
+    )).rejects.toThrow(/compatible/i);
+  });
+
+  it('blocks outboundFetch if proxy.close() runs while awaiting credentials, and aborts upstream on client disconnect', async () => {
+    let releaseHeaders!: () => void;
+    let headersStarted!: () => void;
+    const headersStartedPromise = new Promise<void>((resolve) => { headersStarted = resolve; });
+    const headersReleasePromise = new Promise<void>((resolve) => { releaseHeaders = resolve; });
+    const outboundFetch = vi.fn();
+
+    const closeRaceProxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'xai',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://cli-chat-proxy.grok.com/v1',
+        upstreamModelId: 'grok-4.6',
+        resolveUpstreamHeaders: async () => {
+          headersStarted();
+          await headersReleasePromise;
+          return { authorization: 'Bearer real-tok' };
+        },
+      },
+      { outboundFetch },
+    );
+
+    const pendingReq = fetch(`${closeRaceProxy.url}/responses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${closeRaceProxy.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'grok-4.6', input: [] }),
+    });
+    await headersStartedPromise;
+    const closePromise = closeRaceProxy.close();
+    releaseHeaders();
+    const raceRes = await pendingReq;
+    await closePromise;
+    expect(raceRes.status).toBe(503);
+    expect(outboundFetch).not.toHaveBeenCalled();
+
+    // Downstream stream disconnect must abort the upstream fetch AbortSignal.
+    let upstreamSignal: AbortSignal | undefined;
+    let upstreamStarted!: () => void;
+    const upstreamStartedPromise = new Promise<void>((resolve) => { upstreamStarted = resolve; });
+    let upstreamAborted!: () => void;
+    const upstreamAbortedPromise = new Promise<void>((resolve) => { upstreamAborted = resolve; });
+
+    const cancelProxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'xai',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://cli-chat-proxy.grok.com/v1',
+        upstreamModelId: 'grok-4.6',
+        resolveUpstreamHeaders: async () => ({ authorization: 'Bearer real-tok' }),
+      },
+      {
+        outboundFetch: async (_input, init) => {
+          upstreamSignal = init?.signal ?? undefined;
+          upstreamSignal?.addEventListener('abort', () => upstreamAborted(), { once: true });
+          upstreamStarted();
+          return new Promise<Response>(() => {});
+        },
+      },
+    );
+
+    try {
+      const clientAbort = new AbortController();
+      const streamingReq = fetch(`${cancelProxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${cancelProxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4.6', input: [] }),
+        signal: clientAbort.signal,
+      }).catch(() => null);
+      await upstreamStartedPromise;
+      expect(upstreamSignal?.aborted).toBe(false);
+      clientAbort.abort();
+      await Promise.all([upstreamAbortedPromise, streamingReq]);
+      expect(upstreamSignal?.aborted).toBe(true);
+    } finally {
+      await cancelProxy.close();
+    }
+  });
+
+  it('createPluginHarnessModelProxyOpener enforces harness declaration, provider allowlist, and owner scope', async () => {
+    let ownerScope = 'owner-a';
+    let boundaryPending = false;
+    const open = createPluginHarnessModelProxyOpener({
+      getHarness: (key) => key === 'grok-acp:grok'
+        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] } }
+        : undefined,
+      getOwnerScope: () => ownerScope,
+      isBoundaryPending: () => boundaryPending,
+      routeDeps: {
+        isXaiSubscriptionProviderId: (id?: string | null) => id === 'xai',
+        hasGrokOAuthLogin: () => true,
+        getGrokAccessToken: async () => 'xai-tok',
+        getCustomProvider: async () => null,
+        readCustomProviderKey: () => undefined,
+      },
+      outboundFetch: async () => new Response('{}', { status: 200 }),
+    });
+
+    await expect(open('unknown:h', { providerId: 'xai', model: 'grok-4.6' })).rejects.toThrow(/hostModelRouting/);
+    await expect(open('grok-acp:grok', { providerId: 'my-openai', model: 'gpt-5' })).rejects.toThrow(/does not support host provider/);
+
+    const handle = await open('grok-acp:grok', { providerId: 'xai', model: 'grok-4.6' });
+    try {
+      ownerScope = 'owner-b';
+      const switched = await fetch(`${handle.url}/models`, {
+        headers: { authorization: `Bearer ${handle.token}` },
+      });
+      expect(switched.status).toBe(403);
+    } finally {
+      await handle.close();
+    }
+
+    boundaryPending = true;
+    await expect(open('grok-acp:grok', { providerId: 'xai', model: 'grok-4.6' })).rejects.toThrow(/boundary/);
   });
 });

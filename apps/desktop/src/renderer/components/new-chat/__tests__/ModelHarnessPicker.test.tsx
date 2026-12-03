@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import dictionary from '../../../i18n/locales/zh-CN/common.json';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { pluginEngineSessionCreateFields, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
+import {
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineSessionCreateFields,
+  resolveActivePluginEngine,
+} from '@/lib/pluginEngineSelection';
 import { ModelHarnessPicker } from '../ModelHarnessPicker';
 import { ModelConfigFlyout } from '../ModelConfigFlyout';
 
@@ -279,5 +283,41 @@ describe('model harness choices', () => {
       providerId: 'acp-plugin:_root__grok-acp:grok@xai',
       modelId: 'default',
     })).toBeNull();
+
+    // Only providers supported by the host model proxy (xAI subscriptions and user BYOM providers)
+    // match host-routed plugin harnesses; unsupported built-in providers (openai, xd, anthropic) do not.
+    const responsesCaps = { codex: { outboundApi: 'openai-responses', nativeApi: 'openai-responses' } };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'openai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'openai' } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xd', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xai~acc2', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'my-openrouter', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([grokEngine]);
   });
 });

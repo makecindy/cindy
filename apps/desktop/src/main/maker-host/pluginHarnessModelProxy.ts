@@ -18,7 +18,13 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 
-import type { CustomProviderConfig, CustomProviderRuntimeConfig } from '@cindy/model-providers';
+import {
+  resolvePiModelRoute,
+  storedCustomProviderId,
+  type CustomProviderConfig,
+  type CustomProviderRuntimeConfig,
+  type ProviderRuntimeModelConfig,
+} from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 
@@ -95,18 +101,39 @@ function apiKeyHeaderMatches(req: IncomingMessage, expectedToken: string): boole
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+class RequestBodyAbortedError extends Error {
+  constructor() {
+    super('Request body read aborted');
+    this.name = 'RequestBodyAbortedError';
+  }
+}
+
+async function readRequestBody(req: IncomingMessage, signal: AbortSignal): Promise<Buffer> {
+  if (signal.aborted) throw new RequestBodyAbortedError();
+  const onAbort = () => {
+    req.destroy(new RequestBodyAbortedError());
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
-    total += buf.length;
-    if (total > MAX_REQUEST_BODY_BYTES) {
-      throw new Error('Request body exceeds maximum allowed size');
+  try {
+    for await (const chunk of req) {
+      if (signal.aborted) throw new RequestBodyAbortedError();
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+      total += buf.length;
+      if (total > MAX_REQUEST_BODY_BYTES) {
+        throw new Error('Request body exceeds maximum allowed size');
+      }
+      chunks.push(buf);
     }
-    chunks.push(buf);
+    if (signal.aborted) throw new RequestBodyAbortedError();
+    return Buffer.concat(chunks);
+  } catch (error) {
+    if (signal.aborted) throw new RequestBodyAbortedError();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
   }
-  return Buffer.concat(chunks);
 }
 
 function allowedInferencePath(protocol: GhostHarnessModelProtocol): string {
@@ -137,12 +164,13 @@ function resolveUpstreamEndpointUrl(route: PluginHarnessModelProxyRoute, incomin
   return `${base}${suffix}`;
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(res: ServerResponse, status: number, body: unknown, closeConnection = false): void {
   if (res.headersSent) return;
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': String(Buffer.byteLength(payload)),
+    ...(closeConnection ? { connection: 'close' } : {}),
   });
   res.end(payload);
 }
@@ -161,7 +189,7 @@ export async function openPluginHarnessModelProxy(
 
   const server: Server = createServer(async (req, res) => {
     if (closed) {
-      sendJson(res, 503, { error: { message: 'Session model proxy is closed' } });
+      sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
       return;
     }
     if (!apiKeyHeaderMatches(req, token)) {
@@ -197,57 +225,92 @@ export async function openPluginHarnessModelProxy(
       return;
     }
 
-    let rawBody: Buffer;
-    try {
-      rawBody = await readRequestBody(req);
-    } catch (error) {
-      sendJson(res, 413, { error: { message: error instanceof Error ? error.message : 'Payload too large' } });
-      return;
-    }
-
-    let forwardedBody: string;
-    try {
-      const parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        sendJson(res, 400, { error: { message: 'Request body must be a JSON object' } });
-        return;
-      }
-      // Strictly pin the upstream model to the single authorized model of this session.
-      parsed.model = route.upstreamModelId;
-      forwardedBody = JSON.stringify(parsed);
-    } catch {
-      sendJson(res, 400, { error: { message: 'Request body must be valid JSON' } });
-      return;
-    }
-
-    let upstreamHeaders: Record<string, string>;
-    try {
-      upstreamHeaders = await route.resolveUpstreamHeaders();
-    } catch (error) {
-      sendJson(res, 502, { error: { message: error instanceof Error ? error.message : 'Failed to load upstream credentials' } });
-      return;
-    }
-
-    const forwardHeaders: Record<string, string> = {};
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (typeof value === 'string' && isForwardableHeader(key)) {
-        forwardHeaders[key.toLowerCase()] = value;
-      }
-    }
-    for (const [key, value] of Object.entries(upstreamHeaders)) {
-      forwardHeaders[key.toLowerCase()] = value;
-    }
-    if (!forwardHeaders['content-type']) {
-      forwardHeaders['content-type'] = 'application/json';
-    }
-
-    const upstreamUrl = resolveUpstreamEndpointUrl(route, expectedPath);
     const controller = new AbortController();
     activeControllers.add(controller);
-    const abortOnClose = () => controller.abort();
-    req.once('close', abortOnClose);
+    const abortOnResponseClose = () => {
+      if (!res.writableFinished) controller.abort();
+    };
+    res.once('close', abortOnResponseClose);
 
     try {
+      let rawBody: Buffer;
+      try {
+        rawBody = await readRequestBody(req, controller.signal);
+      } catch (error) {
+        if (closed || controller.signal.aborted || error instanceof RequestBodyAbortedError) {
+          if (!res.headersSent && !res.destroyed) {
+            sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
+          }
+          return;
+        }
+        sendJson(res, 413, { error: { message: error instanceof Error ? error.message : 'Payload too large' } });
+        return;
+      }
+
+      if (closed || controller.signal.aborted) {
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
+        }
+        return;
+      }
+
+      let forwardedBody: string;
+      try {
+        const parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendJson(res, 400, { error: { message: 'Request body must be a JSON object' } });
+          return;
+        }
+        // Strictly pin the upstream model to the single authorized model of this session.
+        parsed.model = route.upstreamModelId;
+        forwardedBody = JSON.stringify(parsed);
+      } catch {
+        sendJson(res, 400, { error: { message: 'Request body must be valid JSON' } });
+        return;
+      }
+
+      let upstreamHeaders: Record<string, string>;
+      try {
+        upstreamHeaders = await route.resolveUpstreamHeaders();
+      } catch (error) {
+        if (closed || controller.signal.aborted) {
+          if (!res.headersSent && !res.destroyed) {
+            sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
+          }
+          return;
+        }
+        sendJson(res, 502, { error: { message: error instanceof Error ? error.message : 'Failed to load upstream credentials' } });
+        return;
+      }
+
+      if (closed || controller.signal.aborted) {
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
+        }
+        return;
+      }
+
+      try {
+        route.assertAuthorized?.();
+      } catch (error) {
+        sendJson(res, 403, { error: { message: error instanceof Error ? error.message : 'Authorization boundary changed' } });
+        return;
+      }
+
+      const forwardHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string' && isForwardableHeader(key)) {
+          forwardHeaders[key.toLowerCase()] = value;
+        }
+      }
+      for (const [key, value] of Object.entries(upstreamHeaders)) {
+        forwardHeaders[key.toLowerCase()] = value;
+      }
+      if (!forwardHeaders['content-type']) {
+        forwardHeaders['content-type'] = 'application/json';
+      }
+
+      const upstreamUrl = resolveUpstreamEndpointUrl(route, expectedPath);
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,
@@ -303,7 +366,7 @@ export async function openPluginHarnessModelProxy(
         });
       }
     } finally {
-      req.off('close', abortOnClose);
+      res.off('close', abortOnResponseClose);
       activeControllers.delete(controller);
     }
   });
@@ -334,6 +397,7 @@ export async function openPluginHarnessModelProxy(
       activeControllers.clear();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
+        server.closeIdleConnections?.();
       });
     },
   };
@@ -355,19 +419,68 @@ export interface HostModelRouteResolverDeps {
 
 const RUNTIME_PREFERENCE: readonly AgentKind[] = ['codex', 'pi', 'claude-code'];
 
-function inferRuntimeProtocol(agent: AgentKind, runtime: CustomProviderRuntimeConfig): GhostHarnessModelProtocol | null {
-  const raw = runtime.wireProtocol;
-  if (raw === 'openai-responses' || raw === 'openai-chat' || raw === 'anthropic-messages') return raw;
-  if (agent === 'codex') return 'openai-responses';
-  if (agent === 'claude-code') return 'anthropic-messages';
-  return 'openai-chat';
+interface ResolvedCustomRuntimeTarget {
+  agent: AgentKind;
+  protocol: GhostHarnessModelProtocol;
+  baseUrl: string;
+  requestPath?: string;
 }
 
-function stripProviderPrefix(modelId: string, providerId: string): string {
+function resolveCustomRuntimeTarget(
+  agent: AgentKind,
+  runtime: CustomProviderRuntimeConfig,
+  model: ProviderRuntimeModelConfig | undefined,
+): ResolvedCustomRuntimeTarget | null {
+  const defaultBaseUrl = runtime.baseUrl?.trim() ?? '';
+  if (agent === 'pi') {
+    const piRoute = resolvePiModelRoute(model, {
+      baseUrl: defaultBaseUrl,
+      wireProtocol: runtime.wireProtocol,
+    });
+    if (!piRoute) return null;
+    const baseUrl = piRoute.baseUrl.trim();
+    if (!baseUrl) return null;
+    return {
+      agent,
+      protocol: piRoute.wireProtocol,
+      baseUrl,
+      ...(piRoute.requestPath ?? runtime.requestPath ? { requestPath: piRoute.requestPath ?? runtime.requestPath } : {}),
+    };
+  }
+  const modelRoute = model?.route;
+  const rawWire = modelRoute?.wireProtocol ?? runtime.wireProtocol;
+  const protocol: GhostHarnessModelProtocol | null =
+    rawWire === 'openai-responses' || rawWire === 'openai-chat' || rawWire === 'anthropic-messages'
+      ? rawWire
+      : rawWire === 'google-generative-ai'
+        ? null
+        : agent === 'codex'
+          ? 'openai-responses'
+          : 'anthropic-messages';
+  if (!protocol) return null;
+  const baseUrl = (modelRoute?.baseUrl ?? defaultBaseUrl).trim();
+  if (!baseUrl) return null;
+  const requestPath = modelRoute?.requestPath ?? runtime.requestPath;
+  return {
+    agent,
+    protocol,
+    baseUrl,
+    ...(requestPath ? { requestPath } : {}),
+  };
+}
+
+function stripXaiSubscriptionModelPrefix(modelId: string, providerId: string): string {
   const trimmed = modelId.trim();
   if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
   if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
   if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
+  return trimmed;
+}
+
+function stripCustomProviderModelPrefix(modelId: string, providerId: string, storedId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
+  if (storedId !== providerId && trimmed.startsWith(`${storedId}/`)) return trimmed.slice(storedId.length + 1);
   return trimmed;
 }
 
@@ -397,7 +510,7 @@ export async function resolveHostModelProxyRoute(
     if (!deps.hasGrokOAuthLogin(hostProviderId)) {
       throw new Error(`xAI provider ${hostProviderId} is not signed in. Please sign in under Settings → Model providers.`);
     }
-    const upstreamModelId = stripProviderPrefix(trimmedModel, hostProviderId);
+    const upstreamModelId = stripXaiSubscriptionModelPrefix(trimmedModel, hostProviderId);
     return {
       providerId: hostProviderId,
       protocol: 'openai-responses',
@@ -419,45 +532,65 @@ export async function resolveHostModelProxyRoute(
   }
 
   // 2. User-configured / BYOM providers (`custom_providers` — API key, generic OAuth, or keyless).
-  const custom = await deps.getCustomProvider(hostProviderId);
+  const storedId = storedCustomProviderId(hostProviderId);
+  const custom = await deps.getCustomProvider(storedId);
   if (!custom) {
     throw new Error(`Host model provider ${hostProviderId} is not available for plugin harness routing`);
   }
 
-  let matched: { agent: AgentKind; runtime: CustomProviderRuntimeConfig; protocol: GhostHarnessModelProtocol } | null = null;
+  const candidateModelId = stripCustomProviderModelPrefix(trimmedModel, hostProviderId, storedId);
+  let matched: (ResolvedCustomRuntimeTarget & { upstreamModelId: string }) | null = null;
+  let modelListedOnAnyRuntime = false;
+
+  // Prefer the runtime that explicitly configures the selected model and honors per-model route/api overrides.
   for (const agent of RUNTIME_PREFERENCE) {
     const runtime = custom.runtimes[agent];
-    if (!runtime?.baseUrl?.trim()) continue;
-    const protocol = inferRuntimeProtocol(agent, runtime);
-    if (!protocol || !supportedProtocols.includes(protocol)) continue;
-    matched = { agent, runtime, protocol };
+    if (!runtime) continue;
+    const modelEntry = runtime.models?.find((item) => item.id === candidateModelId || item.id === trimmedModel);
+    if (!modelEntry) continue;
+    modelListedOnAnyRuntime = true;
+    const target = resolveCustomRuntimeTarget(agent, runtime, modelEntry);
+    if (!target || !supportedProtocols.includes(target.protocol)) continue;
+    matched = { ...target, upstreamModelId: modelEntry.id };
     break;
   }
+
+  // Only fall back to runtime defaults when the model id is not explicitly listed on any runtime (freeform id).
+  if (!matched && !modelListedOnAnyRuntime) {
+    for (const agent of RUNTIME_PREFERENCE) {
+      const runtime = custom.runtimes[agent];
+      if (!runtime) continue;
+      const target = resolveCustomRuntimeTarget(agent, runtime, undefined);
+      if (!target || !supportedProtocols.includes(target.protocol)) continue;
+      matched = { ...target, upstreamModelId: candidateModelId };
+      break;
+    }
+  }
+
   if (!matched) {
     throw new Error(`Provider ${custom.name} has no endpoint compatible with this harness (${supportedProtocols.join(', ')})`);
   }
 
-  const { agent, runtime, protocol } = matched;
+  const { agent, protocol, baseUrl, requestPath, upstreamModelId } = matched;
   const authMethod = custom.auth?.method ?? 'apiKey';
-  const upstreamModelId = stripProviderPrefix(trimmedModel, hostProviderId);
 
   return {
     providerId: hostProviderId,
     protocol,
-    upstreamBaseUrl: runtime.baseUrl.trim(),
-    ...(runtime.requestPath ? { requestPath: runtime.requestPath } : {}),
+    upstreamBaseUrl: baseUrl,
+    ...(requestPath ? { requestPath } : {}),
     upstreamModelId,
     assertAuthorized: deps.assertOwnerBoundary,
     resolveUpstreamHeaders: async () => {
       deps.assertOwnerBoundary?.();
-      const customHeaders = deps.readCustomProviderHeaders?.(hostProviderId, agent) ?? {};
+      const customHeaders = deps.readCustomProviderHeaders?.(storedId, agent) ?? {};
       const headers: Record<string, string> = { ...customHeaders };
       if (authMethod === 'oauth') {
-        const token = await deps.readGenericOAuthToken?.(hostProviderId);
+        const token = await deps.readGenericOAuthToken?.(storedId);
         if (!token) throw new Error(`Provider ${custom.name} OAuth sign-in is unavailable`);
         headers.authorization = `Bearer ${token}`;
       } else if (authMethod === 'apiKey') {
-        const apiKey = deps.readCustomProviderKey(hostProviderId, agent)?.trim();
+        const apiKey = deps.readCustomProviderKey(storedId, agent)?.trim();
         if (!apiKey) throw new Error(`Provider ${custom.name} API key is not configured`);
         if (protocol === 'anthropic-messages') {
           headers['x-api-key'] = apiKey;
@@ -468,5 +601,67 @@ export async function resolveHostModelProxyRoute(
       }
       return headers;
     },
+  };
+}
+
+export interface PluginHarnessModelProxyOpenerPorts {
+  getHarness(harnessKey: string): {
+    name: string;
+    hostModelRouting?: {
+      protocols: readonly GhostHarnessModelProtocol[];
+      providers?: readonly string[];
+    };
+  } | undefined;
+  getOwnerScope(): string;
+  isBoundaryPending(): boolean;
+  routeDeps: Omit<HostModelRouteResolverDeps, 'assertOwnerBoundary'>;
+  outboundFetch: typeof fetch;
+  log?: { warn(message: string, meta?: Record<string, unknown>): void };
+}
+
+/**
+ * Shared opener factory used by both Desktop main and Node Host so harness validation,
+ * owner-boundary guards, route resolution, and loopback proxy creation stay identical.
+ */
+export function createPluginHarnessModelProxyOpener(
+  ports: PluginHarnessModelProxyOpenerPorts,
+): (harnessKey: string, route: { providerId: string; model?: string }) => Promise<PluginHarnessModelProxyHandle> {
+  return async (harnessKey, route) => {
+    const harness = ports.getHarness(harnessKey);
+    if (!harness?.hostModelRouting?.protocols.length) {
+      throw new Error(`Task engine ${harness?.name ?? harnessKey} does not declare hostModelRouting`);
+    }
+    if (
+      harness.hostModelRouting.providers?.length
+      && !harness.hostModelRouting.providers.some((slug) =>
+        route.providerId === slug || (slug === 'xai' && ports.routeDeps.isXaiSubscriptionProviderId(route.providerId)))
+    ) {
+      throw new Error(`Task engine ${harness.name} does not support host provider ${route.providerId}`);
+    }
+
+    const ownerScope = ports.getOwnerScope();
+    const assertOwnerBoundary = (): void => {
+      if (ports.isBoundaryPending() || ports.getOwnerScope() !== ownerScope) {
+        throw new Error('Cindy account boundary changed');
+      }
+    };
+    assertOwnerBoundary();
+
+    const resolved = await resolveHostModelProxyRoute(
+      {
+        hostProviderId: route.providerId,
+        modelId: route.model ?? '',
+        supportedProtocols: harness.hostModelRouting.protocols,
+      },
+      {
+        ...ports.routeDeps,
+        assertOwnerBoundary,
+      },
+    );
+
+    return openPluginHarnessModelProxy(resolved, {
+      outboundFetch: ports.outboundFetch,
+      log: ports.log,
+    });
   };
 }
