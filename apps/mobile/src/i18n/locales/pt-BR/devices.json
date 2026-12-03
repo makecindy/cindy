@@ -151,7 +151,20 @@
         "failed": "Não foi possível atualizar o Cindy em “{{name}}”."
       }
     },
-    "systemSection": "Sistema e versão"
+    "systemSection": "Sistema e versão",
+    "wol": {
+      "wakeButton": "Acordar",
+      "wakeA11y": "Acordar {{name}} pela LAN",
+      "wakingShort": "Acordando…",
+      "waitingShort": "Aguardando…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” já está online.",
+        "proxyUpdateRequired": "Atualize o Cindy em um computador online na mesma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Muitas solicitações de ativação. Aguarde um momento e tente novamente.",
+        "noLanProxy": "Nenhum computador Cindy online na mesma LAN pode acordar este dispositivo agora.",
+        "failed": "Não foi possível acordar “{{name}}”."
+      }
+    }
   },
   "common": {
     "cancel": "Cancelar",

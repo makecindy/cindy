@@ -151,7 +151,20 @@
         "failed": "未能更新「{{name}}」上的 Cindy。"
       }
     },
-    "systemSection": "系統與版本"
+    "systemSection": "系統與版本",
+    "wol": {
+      "wakeButton": "遠端喚醒",
+      "wakeA11y": "透過區域網路遠端喚醒 {{name}}",
+      "wakingShort": "喚醒中…",
+      "waitingShort": "等待上線…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "無法喚醒「{{name}}」。"
+      }
+    }
   },
   "common": {
     "cancel": "取消",

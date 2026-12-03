@@ -131,7 +131,7 @@ import {
   registerTeammateProjectTools,
   type TeammateProjectsCallback,
 } from './xdt-helper/teammate_projects.js';
-import { registerRemoteControlRequestTool, registerListMachinesTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
+import { registerRemoteControlRequestTool, registerListMachinesTool, registerWakeMachineTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
 import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
 import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
 import {
@@ -1015,6 +1015,12 @@ export function createXdtHelperMcpServer(
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
     });
     registerRemoteControlRequestTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
+    });
+    registerWakeMachineTool(machineTools, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
+    });
+    registerWakeMachineTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
     });
     for (const summary of machineTools.list('cindy')) {

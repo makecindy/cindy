@@ -151,7 +151,20 @@
         "failed": "未能更「{{name}}」上之 Cindy。"
       }
     },
-    "systemSection": "系统与版次"
+    "systemSection": "系统与版次",
+    "wol": {
+      "wakeButton": "远程唤醒",
+      "wakeA11y": "通过局域网远程唤醒 {{name}}",
+      "wakingShort": "唤醒中…",
+      "waitingShort": "候其上线…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。"
+      }
+    }
   },
   "common": {
     "cancel": "罢",

@@ -42,6 +42,7 @@ import { findReceivedShare, providerShareAccessEpoch } from '../device-link/prov
 import { createProviderGroupCommandDeps, executeProviderGroupCommand } from '../provider-group/ipc.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
 import { remoteInvoke } from '../device-link/index.js';
+import { desktopWolService } from '../device-link/wolService.desktop.js';
 import { classifyOrigin } from '../input-handoff/originPolicy.js';
 import { inspectAppDefaultModel, changeAppDefaultModel } from '../maker-ipc/appDefaultModelControl.js';
 import { hostname } from 'node:os';
@@ -1850,6 +1851,21 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const status = await requestRemoteControlConsent(deviceId, purpose);
           return { ok: true as const, status };
         },
+        wakeMachine: async ({ callerSessionId, deviceId }: { callerSessionId: string; deviceId: string }) => {
+          if (isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {
+            return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Not available in this task' };
+          }
+          const result = await desktopWolService.wakeTargetFromController(deviceId);
+          if (!result.ok) {
+            return { ok: false as const, errorCode: result.errorCode, message: result.message };
+          }
+          return {
+            ok: true as const,
+            status: result.reply.alreadyOnline ? ('already_online' as const) : ('sent' as const),
+            proxyDeviceId: result.reply.proxyDeviceId,
+            packetsSent: result.reply.packetsSent,
+          };
+        },
         list: async ({ callerSessionId }: { callerSessionId: string }) => {
           // 共享任务里的访客不是账号本人，不能经 Agent 看到账号下的机器。
           if (isSessionSharedTaskActive(callerSessionId)) {
@@ -1858,6 +1874,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           let sshConfigProblem: string | null = null;
           const machines = await listMachines({
             ...deps.machineDirectory!,
+            getWolStatus: (devices) => desktopWolService.getControllerStatusSnapshot(devices).catch(() => null),
             readLocal: readLocalMachineStatus,
             selfName: () => hostname(),
             listSsh: async () => {

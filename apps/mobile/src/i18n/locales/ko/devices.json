@@ -151,7 +151,20 @@
         "failed": "“{{name}}”의 Cindy를 업데이트하지 못했습니다."
       }
     },
-    "systemSection": "시스템 및 버전"
+    "systemSection": "시스템 및 버전",
+    "wol": {
+      "wakeButton": "원격 깨우기",
+      "wakeA11y": "LAN으로 {{name}} 깨우기",
+      "wakingShort": "깨우는 중…",
+      "waitingShort": "연결 대기 중…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다."
+      }
+    }
   },
   "common": {
     "cancel": "취소",

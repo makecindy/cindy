@@ -74,7 +74,16 @@ import {
   type DeviceLinkPeerPathPreference,
   type DeviceLinkState,
   type DeviceLinkPeerLinksSnapshot,
+  type DeviceLinkWolPowerAction,
+  type DeviceLinkWolPowerResult,
+  type DeviceLinkWolStatusSnapshot,
+  type DeviceLinkWolWakeResult,
 } from '../../shared/deviceLinkIpc';
+import {
+  configureDesktopWolTransport,
+  desktopWolService,
+  WOL_WAKE_CHANNEL,
+} from './wolService.desktop';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
@@ -93,6 +102,8 @@ import {
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
+  setRemotePowerControlEnabled,
+  getSelfDeviceId,
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
@@ -217,6 +228,9 @@ export interface DeviceLinkIpcDeps {
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
+  setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
+  onDevicesListed?(devices: readonly DeviceLinkDeviceView[]): void;
+  onDeviceDeleted?(deviceId: string): void;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
   /** `signal` 是调用方的期限信号:目录读用它把「fetch + 刷新等待 + 重试」一起框住。 */
@@ -280,6 +294,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       return {
         remoteControlEnabled: s.remoteControlEnabled,
         keepAwake: s.keepAwake,
+        ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
         linkStatus: getDeviceLinkStatus(),
         directDataDeviceIds: getDirectDataDeviceIds(),
         connectionIssue: getDeviceLinkConnectionIssue(),
@@ -298,6 +313,13 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     },
     setEnabled: setRemoteControlEnabled,
     setKeepAwake: setKeepAwakeEnabled,
+    setRemotePowerControlEnabled: (enabled: boolean) => setRemotePowerControlEnabled(enabled),
+    onDevicesListed: (devices) => {
+      void desktopWolService.syncOnlinePeers(devices).catch(() => undefined);
+    },
+    onDeviceDeleted: (deviceId) => {
+      desktopWolService.forgetDevice(deviceId);
+    },
     rejoin: rejoinThisDevice,
     // 官方中转或自建中转(凭证与 401 语义不同,见 deviceLinkApi.ts)。
     apiFetch: (path, opts) => deviceLinkApiFetch(path, opts),
@@ -427,6 +449,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
   return {
     remoteControlEnabled: false,
     keepAwake: state.keepAwake,
+    ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
     connectionIssue: null,
     // 无 device-link 能力(未登录 / 本地会话)不是“被本机另一实例占用”,按 false 上报。
@@ -458,6 +481,75 @@ export async function handleSetKeepAwake(
   }
   await deps.setKeepAwake(enabled);
   return { keepAwake: enabled };
+}
+
+export async function handleSetRemotePowerControlEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remotePowerControlEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemotePowerControlEnabled) {
+    throwIpcError('INTERNAL', 'remote power control setting unavailable');
+  }
+  await deps.setRemotePowerControlEnabled(enabled);
+  return { remotePowerControlEnabled: enabled };
+}
+
+export async function handleGetWolStatus(): Promise<DeviceLinkWolStatusSnapshot> {
+  return desktopWolService.getControllerStatusSnapshot();
+}
+
+export async function handleWakeDevice(
+  targetDeviceId: unknown,
+  preferredProxyDeviceId?: unknown,
+): Promise<DeviceLinkWolWakeResult> {
+  if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
+  }
+  const proxy =
+    typeof preferredProxyDeviceId === 'string' && preferredProxyDeviceId.trim()
+      ? preferredProxyDeviceId.trim()
+      : undefined;
+  const result = await desktopWolService.wakeTargetFromController(targetDeviceId.trim(), proxy);
+  if (result.ok) {
+    return {
+      ok: true,
+      alreadyOnline: result.reply.alreadyOnline,
+      proxyDeviceId: result.reply.proxyDeviceId,
+      packetsSent: result.reply.packetsSent,
+    };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode,
+    message: result.message,
+  };
+}
+
+export async function handleRemotePowerDevice(
+  targetDeviceId: unknown,
+  action: unknown,
+): Promise<DeviceLinkWolPowerResult> {
+  if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
+  }
+  if (action !== 'sleep' && action !== 'restart') {
+    throwIpcError('INVALID_PARAMS', 'action must be sleep or restart');
+  }
+  const result = await desktopWolService.requestRemotePowerFromController(
+    targetDeviceId.trim(),
+    action as DeviceLinkWolPowerAction,
+  );
+  if (result.ok) {
+    return { ok: true, action: result.reply.action };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode,
+    message: result.message,
+  };
 }
 
 /** 本机被移除后「重新加入」(deviceRejoin.ts):失败按界面要告诉用户的情况归类。 */
@@ -728,7 +820,7 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
-      return {
+      const projected = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -816,6 +908,10 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      if (!stale && !partial) {
+        deps.onDevicesListed?.(projected.devices);
+      }
+      return projected;
     },
     (err: unknown) => {
       if (activeOwnerScopeKey() !== owner) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device directory account changed');
@@ -949,7 +1045,11 @@ export async function handleDeleteDevice(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'DELETE' },
     );
-    if (deleted.deleted) { forgetPeerControlState(deviceId); handleCloseLink(deps, deviceId); }
+    if (deleted.deleted) {
+      forgetPeerControlState(deviceId);
+      deps.onDeviceDeleted?.(deviceId);
+      handleCloseLink(deps, deviceId);
+    }
     return deleted;
   } catch (err) {
     rethrowServerError(err);
@@ -2761,5 +2861,39 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const intents = await getOfflineInboxIntentStore().clearDevice(deviceId);
     deps.broadcast(DEVICE_LINK_PUSH.OFFLINE_INBOX_INTENTS_CHANGED, { intents });
     return intents;
+  });
+
+  configureDesktopWolTransport({
+    getSelfDeviceId: () => getSelfDeviceId(),
+    listAccountDevices: async () => (await handleListDevices(deps)).devices,
+    invokePeerWol: async (deviceId, request) => {
+      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
+      if (result.ok) return result.result;
+      throw Object.assign(new Error(result.error.message || result.error.code), {
+        code: result.error.code,
+      });
+    },
+  });
+
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_GET_STATUS, (e) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    return handleGetWolStatus();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_WAKE_DEVICE, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { targetDeviceId?: unknown; preferredProxyDeviceId?: unknown };
+    return handleWakeDevice(p.targetDeviceId, p.preferredProxyDeviceId);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_SET_REMOTE_POWER_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return handleSetRemotePowerControlEnabled(deps, enabled);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_REMOTE_POWER_DEVICE, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { targetDeviceId?: unknown; action?: unknown };
+    return handleRemotePowerDevice(p.targetDeviceId, p.action);
   });
 }

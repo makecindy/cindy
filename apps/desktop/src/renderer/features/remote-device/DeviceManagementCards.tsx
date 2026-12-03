@@ -29,7 +29,9 @@ import {
   Link2,
   Monitor,
   MonitorOff,
+  Moon,
   Pencil,
+  Power,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -43,8 +45,10 @@ import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 import { CindyMark } from '@/components/icons/CindyMark';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { useDeviceWol } from './useDeviceWol';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -266,6 +270,8 @@ export function DeviceManagementCards({
   const [editingName, setEditingName] = useState('');
   const [showAllOffline, setShowAllOffline] = useState(false);
   const [updateDialogTarget, setUpdateDialogTarget] = useState<DeviceUpdateDialogTarget | null>(null);
+  const [sleepConfirmTarget, setSleepConfirmTarget] = useState<{ deviceId: string; name: string } | null>(null);
+  const wol = useDeviceWol(s.devices);
 
   const handleRemove = useCallback(
     async (deviceId: string) => {
@@ -489,6 +495,9 @@ export function DeviceManagementCards({
     const updateEntry = peerUpdateSnapshot.entries.get(d.deviceId);
     const updateAvailable =
       updateEntry?.kind === 'available' && !(cloud?.hideUniversalActions?.(d.deviceId) ?? false);
+    const wolTarget = !isOnlineGroup && !isMobile && !isManagedCloud ? wol.offlineTargetOf(d.deviceId) : null;
+    const wakePhase = wol.wakePhaseById[d.deviceId] ?? 'idle';
+    const showOfflineWakeAction = Boolean(wolTarget?.canWake) || wakePhase !== 'idle';
     const effectiveOnline = isOnlineGroup;
 
     // 顶部协议 / 路由标识
@@ -760,7 +769,36 @@ export function DeviceManagementCards({
                   {cloudStatus?.label ?? relativeTime(d.lastSeenAt, t)}
                 </span>
               </span>
-              {d.appVersion?.trim() ? (
+              {showOfflineWakeAction ? (
+                <button
+                  type="button"
+                  data-testid={`device-card-wol-wake-${d.deviceId}`}
+                  disabled={wakePhase !== 'idle'}
+                  aria-label={t('settings.devices.wol.wakeAria', { name: title })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void wol.wake(d.deviceId, title);
+                  }}
+                  className={cn(
+                    'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-2 text-11 font-medium text-[var(--text-primary)] transition-colors',
+                    'hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    'disabled:cursor-default disabled:opacity-75',
+                  )}
+                >
+                  {wakePhase === 'idle' ? (
+                    <Power size={11} className="shrink-0" aria-hidden />
+                  ) : (
+                    <Spinner size={10} className="shrink-0" />
+                  )}
+                  <span>
+                    {wakePhase === 'waking'
+                      ? t('settings.devices.wol.waking')
+                      : wakePhase === 'waiting'
+                        ? t('settings.devices.wol.waitingOnline')
+                        : t('settings.devices.wol.wakeButton')}
+                  </span>
+                </button>
+              ) : d.appVersion?.trim() ? (
                 <span className="shrink-0 font-mono text-11 text-[var(--text-tertiary)]">
                   {d.appVersion.trim().startsWith('v') ? d.appVersion.trim() : `v${d.appVersion.trim()}`}
                 </span>
@@ -958,6 +996,15 @@ export function DeviceManagementCards({
             : null;
     const updateEntry = peerUpdateSnapshot.entries.get(d.deviceId);
     const updateAvailable = updateEntry?.kind === 'available';
+    const drawerWolTarget = !d.online && !isMobile && !isManagedCloud ? wol.offlineTargetOf(d.deviceId) : null;
+    const drawerWakePhase = wol.wakePhaseById[d.deviceId] ?? 'idle';
+    const canDrawerWake = Boolean(drawerWolTarget?.canWake) || drawerWakePhase !== 'idle';
+    const canDrawerRemoteSleep =
+      d.online
+      && showUniversalActions
+      && remoteActionsReady
+      && wol.remotePowerEnabledIds.has(d.deviceId);
+    const powerBusy = wol.powerBusyById[d.deviceId] === true;
 
     const showRouteChoice =
       Boolean(node) &&
@@ -1087,7 +1134,50 @@ export function DeviceManagementCards({
                 {t('settings.devices.actions.update')}
               </Button>
             </Tip>
+            {canDrawerWake && (
+              <Button
+                data-testid={`device-drawer-wol-wake-${d.deviceId}`}
+                variant="secondary"
+                size="sm"
+                compact
+                type="button"
+                disabled={drawerWakePhase !== 'idle'}
+                aria-label={t('settings.devices.wol.wakeAria', { name: title })}
+                onClick={() => void wol.wake(d.deviceId, title)}
+              >
+                {drawerWakePhase === 'idle' ? (
+                  <Power size={13} aria-hidden />
+                ) : (
+                  <Spinner size={11} className="shrink-0" />
+                )}
+                {drawerWakePhase === 'waking'
+                  ? t('settings.devices.wol.waking')
+                  : drawerWakePhase === 'waiting'
+                    ? t('settings.devices.wol.waitingOnline')
+                    : t('settings.devices.wol.wakeButton')}
+              </Button>
+            )}
+            {canDrawerRemoteSleep && (
+              <Button
+                data-testid={`device-drawer-wol-sleep-${d.deviceId}`}
+                variant="secondary"
+                size="sm"
+                compact
+                type="button"
+                disabled={powerBusy}
+                aria-label={t('settings.devices.wol.sleepAria', { name: title })}
+                onClick={() => setSleepConfirmTarget({ deviceId: d.deviceId, name: title })}
+              >
+                {powerBusy ? <Spinner size={11} className="shrink-0" /> : <Moon size={13} aria-hidden />}
+                {t('settings.devices.wol.sleepButton')}
+              </Button>
+            )}
           </div>
+        )}
+        {!canDrawerWake && drawerWolTarget?.proxyUpdateRequired && (
+          <p className="text-11 leading-[1.45] text-[var(--text-tertiary)]">
+            {t('settings.devices.wol.proxyUpdateRequired')}
+          </p>
         )}
 
         <div className="flex flex-col gap-2.5">
@@ -1398,6 +1488,25 @@ export function DeviceManagementCards({
     />
   );
 
+  const sleepConfirmDialog = (
+    <ConfirmDialog
+      open={Boolean(sleepConfirmTarget)}
+      onOpenChange={(open) => {
+        if (!open) setSleepConfirmTarget(null);
+      }}
+      title={t('settings.devices.wol.sleepConfirmTitle', { name: sleepConfirmTarget?.name ?? '' })}
+      description={t('settings.devices.wol.sleepConfirmDescription', { name: sleepConfirmTarget?.name ?? '' })}
+      confirmText={t('settings.devices.wol.sleepConfirmAction')}
+      confirmVariant="destructive"
+      onConfirm={() => {
+        if (!sleepConfirmTarget) return;
+        const target = sleepConfirmTarget;
+        setSleepConfirmTarget(null);
+        void wol.remoteSleep(target.deviceId, target.name);
+      }}
+    />
+  );
+
   if (presentation === 'modal') {
     return (
       <>
@@ -1407,6 +1516,7 @@ export function DeviceManagementCards({
         </div>
         {dialog}
         {updateDialog}
+        {sleepConfirmDialog}
       </>
     );
   }
@@ -1417,6 +1527,7 @@ export function DeviceManagementCards({
       {detailDrawer}
       {dialog}
       {updateDialog}
+      {sleepConfirmDialog}
     </div>
   );
 }

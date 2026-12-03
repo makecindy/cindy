@@ -7799,7 +7799,10 @@
         "deleteFailed": "Échec de la suppression",
         "disconnected": "Toutes les connexions à distance ont été coupées",
         "disconnectFailed": "Échec de la déconnexion à distance",
-        "remoteSessionEnded": "L'appareil distant a mis fin à cette session"
+        "remoteSessionEnded": "L'appareil distant a mis fin à cette session",
+        "remotePowerControlOn": "Mise en veille et redémarrage à distance activés pour cet ordinateur",
+        "remotePowerControlOff": "Mise en veille et redémarrage à distance désactivés",
+        "remotePowerControlToggleFailed": "Impossible de mettre à jour le réglage d’alimentation à distance"
       },
       "control": "Contrôler",
       "standbyHint": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
@@ -7870,6 +7873,28 @@
         "policySaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
         "installNow": "Mettre à jour vers {{version}}",
         "done": "Terminé"
+      },
+      "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
+      "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
+      "wol": {
+        "wakeButton": "Réveiller",
+        "wakeAria": "Réveiller {{name}} sur le réseau local",
+        "waking": "Réveil…",
+        "waitingOnline": "En attente…",
+        "sent": "Paquet Wake-on-LAN envoyé à « {{name}} ». En attente de sa mise en ligne…",
+        "alreadyOnline": "« {{name}} » est déjà en ligne.",
+        "proxyUpdateRequired": "Mettez à jour Cindy sur un ordinateur en ligne du même réseau local pour utiliser Wake-on-LAN.",
+        "rateLimited": "Trop de demandes de réveil. Veuillez patienter avant de réessayer.",
+        "noLanProxy": "Aucun ordinateur Cindy en ligne sur le même réseau local ne peut réveiller cet appareil.",
+        "failed": "Impossible de réveiller « {{name}} ».",
+        "sleepButton": "Veille",
+        "sleepAria": "Mettre {{name}} en veille",
+        "sleepConfirmTitle": "Mettre « {{name}} » en veille ?",
+        "sleepConfirmDescription": "« {{name}} » va se mettre en veille et suspendre les connexions à distance actives. Les tâches en cours peuvent être interrompues.",
+        "sleepConfirmAction": "Mettre en veille",
+        "sleepSent": "Commande de mise en veille envoyée à « {{name}} ».",
+        "sleepDisabled": "La mise en veille à distance est désactivée sur « {{name}} ».",
+        "sleepFailed": "Impossible de mettre « {{name}} » en veille."
       }
     },
     "imBot": {

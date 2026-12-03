@@ -1,0 +1,37 @@
+# 同局域网代理 WOL 远程唤醒与电源闭环（2026-12-03，提案，待维护者确认）
+
+> 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
+
+新增同账号 invoke channel `device-link:wol:wake:v1`（`packages/device-link/src/wol.ts`），登记在
+`REMOTE_INVOKE_ALLOWLIST` 与 `INVOKE_TIMEOUT_OVERRIDES_MS`（15 秒），不进入共享任务访客或供应商
+分享白名单；Desktop 与 Node Host 的 `dispatch.ts` 均以 `isSameAccountController(src)` 拒绝非同账号来源
+并返回 `CHANNEL_NOT_ALLOWED`。
+
+## 请求与响应形状
+
+- `{ op: "profile" }`：返回本机过滤后的物理私有 IPv4 局域网网卡列表（`mac`、`broadcastAddress`、
+  `subnetCidr`，已排除回环、链路本地、公网、隧道、VPN、容器与虚拟网卡）及 `remotePowerEnabled`。
+  仅用于同账号在线桌面端之间缓存离线唤醒档案，落盘于账号隔离的 `<userData>/device-link-wol-registry.json`
+  （POSIX 权限 `0600`）；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、渲染层或 Agent。
+- `{ op: "probe" }`：只返回代理端本机私有子网 `selfSubnets`、当前账号内已登记且处于同一私有子网的可唤醒
+  `wakeableTargets: [{ deviceId, subnetCidrs, updatedAt }]` 及 `remotePowerEnabled`，不含任何原始 MAC。
+- `{ op: "wake", targetDeviceId, port?: 7 | 9 }`：只接受已登记设备 ID，协议层显式拒绝携带任意 `mac`、
+  `broadcastAddress` 或 `subnetCidr` 字段的请求。代理端逐项核验：① `targetDeviceId` 属于当前账号已登记
+  非手机设备；② 账号隔离持久化库中存在该设备已验证的合法单播 MAC（排除全零、广播与多播 MAC）；③ 目标
+  至少一个网卡与代理端当前活跃物理网卡位于同一 RFC1918 私有 IPv4 子网；④ 通过防滥用频控（单目标 10 秒冷却
+  且 5 分钟最多 5 次；单控制端 5 分钟最多 10 次）。通过后构造标准 102 字节 UDP 魔术包（`6x 0xFF + 16x MAC`）
+  向匹配子网的定向广播地址发送（默认 UDP 9 端口）。目标已在线时幂等返回 `alreadyOnline: true`、`packetsSent: 0`。
+- `{ op: "power", action: "sleep" | "restart" }`：默认关闭。目标电脑须由本机用户在设置中显式开启
+  `remotePowerControlEnabled`（默认 `false`），否则返回 `[WOL_POWER_CONTROL_DISABLED]`；控制端发起前须做
+  二次确认，执行侧带 30 秒频控。
+
+## 旧端降级与自建中转
+
+- 旧代理端无此 channel，按既有 allowlist 返回 `CHANNEL_NOT_ALLOWED`（或旧端不支持后台链路返回
+  `UNSUPPORTED_CAPABILITY`）。Desktop、Mobile 与 Agent 工具均映射为 `WOL_PROXY_UPDATE_REQUIRED`，明确提示
+  升级同一局域网内在线代理电脑上的 Cindy，不静默失败。
+- 复用既有 `invoke` / `invoke-result` 帧，不新增 relay 帧 `kind`、顶层字段或能力协商变更。官方中转与已部署
+  自建中转（`packages/device-link-relay`）均按既有通用转发透传，无需升级中转程序或修改服务端。
+- 回归覆盖：`packages/device-link/src/__tests__/wol.test.ts`、`apps/desktop/src/main/device-link/__tests__/wolService.test.ts`、
+  `apps/mobile/src/__tests__/wolStore.test.ts`、`packages/lizi-mcps/src/__tests__/listMachinesTool.test.ts`，以及
+  `@cindy/device-link-relay` 单测与 `interop` 互通测试。真实局域网物理机休眠后的硬件 WOL 唤醒需另行实机验收。

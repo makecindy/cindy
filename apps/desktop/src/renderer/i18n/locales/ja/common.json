@@ -7689,7 +7689,10 @@
         "deleteFailed": "削除に失敗しました",
         "disconnected": "すべてのリモート接続を切断しました",
         "disconnectFailed": "リモート接続の切断に失敗しました",
-        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました"
+        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました",
+        "remotePowerControlOn": "このコンピューターのリモートスリープと再起動を許可しました",
+        "remotePowerControlOff": "リモートスリープと再起動をオフにしました",
+        "remotePowerControlToggleFailed": "リモート電源設定の更新に失敗しました"
       },
       "control": "操作",
       "standbyHint": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
@@ -7760,6 +7763,28 @@
         "policySaveFailed": "このデバイスの自動更新設定を保存できませんでした",
         "installNow": "今すぐ {{version}} に更新",
         "done": "完了"
+      },
+      "remotePowerControl": "リモートスリープと再起動を許可",
+      "remotePowerControlHint": "誤操作による電源断を防ぐためデフォルトではオフです。オンにすると、同じアカウントの他のデバイスが確認後にこのコンピューターのスリープや再起動を要求できます。Wake-on-LAN にはこの設定は不要です。",
+      "wol": {
+        "wakeButton": "リモート起動",
+        "wakeAria": "LAN 経由で {{name}} を起動",
+        "waking": "起動中…",
+        "waitingOnline": "接続待ち…",
+        "sent": "「{{name}}」に Wake-on-LAN パケットを送信しました。オンラインになるのを待っています…",
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。",
+        "sleepButton": "スリープ",
+        "sleepAria": "{{name}} をスリープ状態にする",
+        "sleepConfirmTitle": "「{{name}}」をスリープしますか？",
+        "sleepConfirmDescription": "「{{name}}」はスリープ状態になり、リモート接続が一時停止されます。実行中のタスクが中断される場合があります。",
+        "sleepConfirmAction": "スリープにする",
+        "sleepSent": "「{{name}}」にスリープ指示を送信しました。",
+        "sleepDisabled": "「{{name}}」ではリモートスリープが無効になっています。",
+        "sleepFailed": "「{{name}}」をスリープできませんでした。"
       }
     },
     "imBot": {

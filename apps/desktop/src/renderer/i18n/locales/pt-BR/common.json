@@ -7799,7 +7799,10 @@
         "deleteFailed": "Falha ao excluir",
         "disconnected": "Todas as conexões remotas foram desconectadas",
         "disconnectFailed": "Falha ao desconectar conexão remota",
-        "remoteSessionEnded": "O dispositivo remoto encerrou esta sessão"
+        "remoteSessionEnded": "O dispositivo remoto encerrou esta sessão",
+        "remotePowerControlOn": "Suspensão e reinicialização remotas ativadas neste computador",
+        "remotePowerControlOff": "Suspensão e reinicialização remotas desativadas",
+        "remotePowerControlToggleFailed": "Não foi possível atualizar a configuração de energia remota"
       },
       "control": "Controle",
       "standbyHint": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
@@ -7870,6 +7873,28 @@
         "policySaveFailed": "Não foi possível salvar as configurações de atualização automática",
         "installNow": "Atualizar agora para {{version}}",
         "done": "Concluído"
+      },
+      "remotePowerControl": "Permitir suspensão e reinicialização remotas",
+      "remotePowerControlHint": "Desativado por padrão para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem solicitar a suspensão ou reinicialização deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
+      "wol": {
+        "wakeButton": "Acordar",
+        "wakeAria": "Acordar {{name}} pela LAN",
+        "waking": "Acordando…",
+        "waitingOnline": "Aguardando…",
+        "sent": "Pacote Wake-on-LAN enviado para “{{name}}”. Aguardando ficar online…",
+        "alreadyOnline": "“{{name}}” já está online.",
+        "proxyUpdateRequired": "Atualize o Cindy em um computador online na mesma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Muitas solicitações de ativação. Aguarde um momento e tente novamente.",
+        "noLanProxy": "Nenhum computador Cindy online na mesma LAN pode acordar este dispositivo agora.",
+        "failed": "Não foi possível acordar “{{name}}”.",
+        "sleepButton": "Suspender",
+        "sleepAria": "Colocar {{name}} em suspensão",
+        "sleepConfirmTitle": "Colocar “{{name}}” em suspensão?",
+        "sleepConfirmDescription": "“{{name}}” entrará em suspensão e pausará as conexões remotas ativas. Tarefas em execução podem ser interrompidas.",
+        "sleepConfirmAction": "Suspender",
+        "sleepSent": "Comando de suspensão enviado para “{{name}}”.",
+        "sleepDisabled": "A suspensão remota está desativada em “{{name}}”.",
+        "sleepFailed": "Não foi possível colocar “{{name}}” em suspensão."
       }
     },
     "imBot": {

@@ -54,6 +54,11 @@ export interface DeviceLinkSettings {
    * 本机本地偏好,与被控授权无关。
    */
   keepAwake: boolean;
+  /**
+   * 「允许同账号设备远程休眠/重启本机」:默认关闭（省略或 false），防止意外断电或中断任务。
+   * 仅由本机用户在设置中显式开启；唤醒（WOL）始终无需此开关。
+   */
+  remotePowerControlEnabled?: boolean;
   /** 被撤销访问权限的控制端 deviceId 列表(逐设备黑名单)。 */
   revokedControllers: string[];
   /** 本机主动关闭控制的目标设备 deviceId 列表(控制端本地偏好)。 */
@@ -83,6 +88,7 @@ function inspectDeviceLinkSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      remotePowerControlEnabled: isSettingBoolean,
       sshAccessEnabled: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
@@ -118,6 +124,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     remoteDesktopEnabled: r.remoteDesktopEnabled === true,
     remoteControlEnabled: r.remoteControlEnabled === true,
     keepAwake: r.keepAwake === true,
+    ...(r.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     revokedControllers: Array.isArray(r.revokedControllers)
       ? r.revokedControllers.filter((x): x is string => typeof x === 'string')
       : [],

@@ -149,7 +149,9 @@ import {
   clearControllerDisplayNames,
   getControllerDisplayName,
   setDispatchPresenceOfflineCheck,
+  setWolRemoteHandler,
 } from './dispatch.desktop';
+import { desktopWolService } from './wolService.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { createDesktopSshAccessController } from '../ssh-access/sshAccessController.desktop.js';
 import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
@@ -715,6 +717,7 @@ let appliedSettingsSnapshot: {
  * 初始化时设为盘上初值,本实例自己改写时即时更新,轮询检测外部实例的改写。
  */
 let appliedKeepAwake: boolean | null = null;
+let appliedRemotePowerControlEnabled: boolean | null = null;
 /** 退出路径的持有权 DELETE 完成信号:sync 阶段发起,async 阶段 disposer await(见 onQuit 注释) */
 let pendingQuitOwnershipRelease: Promise<void> | null = null;
 const openLinkInFlight = new Map<string, Promise<LinkAcceptPayload>>();
@@ -1057,6 +1060,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   const initialKeepAwake = initialSettings.keepAwake;
   keepAwakeController.apply(initialKeepAwake);
   appliedKeepAwake = initialKeepAwake;
+  appliedRemotePowerControlEnabled = initialSettings.remotePowerControlEnabled === true;
+  setWolRemoteHandler({
+    handle: (raw, controllerDeviceId) => desktopWolService.handleRemoteRequest(raw, controllerDeviceId),
+  });
 
   if (client) {
     log.warn('initDeviceLinkService called twice, ignoring');
@@ -2618,6 +2625,17 @@ export async function setKeepAwakeEnabled(enabled: boolean): Promise<void> {
   log.info(`keep-awake ${enabled ? 'enabled' : 'disabled'}`);
 }
 
+/**
+ * 切换「允许同账号设备远程休眠/重启本机」（默认关闭，防误断电）。
+ * 仅由本机可信界面修改；唤醒（WOL）始终无需打开此开关。
+ */
+export async function setRemotePowerControlEnabled(enabled: boolean): Promise<void> {
+  await writeDeviceLinkSetting('remotePowerControlEnabled', enabled ? true : undefined);
+  appliedRemotePowerControlEnabled = enabled;
+  broadcast(DEVICE_LINK_PUSH.REMOTE_POWER_CONTROL_CHANGED, { remotePowerControlEnabled: enabled });
+  log.info(`remote-power-control ${enabled ? 'enabled' : 'disabled'}`);
+}
+
 /** 被控端:控制端展示名(链路/presence 优先,其次本机缓存);都没有时返回 undefined。 */
 export function getControllerName(deviceId: string): string | undefined {
   return getControllerDisplayName(deviceId) ?? readLastKnownDeviceNames()[deviceId];
@@ -2806,13 +2824,20 @@ function pollExternalSettingsChange(): void {
  * 基线相等时直接短路。本实例自己的修改在 setKeepAwakeEnabled 里已即时应用并同步基线。
  */
 function pollExternalKeepAwakeChange(): void {
-  const { keepAwake } = readDeviceLinkSettings();
-  if (keepAwake === appliedKeepAwake) return;
-  appliedKeepAwake = keepAwake;
-  keepAwakeController.apply(keepAwake);
-  log.info(`keep-awake ${keepAwake ? 'enabled' : 'disabled'} (external settings change)`);
-  // 推送给本进程 renderer，使设置页开关跟随显示（防止 UI 与实际状态脱节）。
-  broadcast(DEVICE_LINK_PUSH.KEEP_AWAKE_CHANGED, { keepAwake });
+  const settings = readDeviceLinkSettings();
+  const { keepAwake } = settings;
+  if (keepAwake !== appliedKeepAwake) {
+    appliedKeepAwake = keepAwake;
+    keepAwakeController.apply(keepAwake);
+    log.info(`keep-awake ${keepAwake ? 'enabled' : 'disabled'} (external settings change)`);
+    // 推送给本进程 renderer，使设置页开关跟随显示（防止 UI 与实际状态脱节）。
+    broadcast(DEVICE_LINK_PUSH.KEEP_AWAKE_CHANGED, { keepAwake });
+  }
+  const remotePowerControlEnabled = settings.remotePowerControlEnabled === true;
+  if (remotePowerControlEnabled !== appliedRemotePowerControlEnabled) {
+    appliedRemotePowerControlEnabled = remotePowerControlEnabled;
+    broadcast(DEVICE_LINK_PUSH.REMOTE_POWER_CONTROL_CHANGED, { remotePowerControlEnabled });
+  }
 }
 
 // ─── 控制端 API(供 device-link:invoke / remote-control IPC 调用)──────────────

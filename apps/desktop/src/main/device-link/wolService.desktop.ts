@@ -1,0 +1,49 @@
+/**
+ * Desktop Electron wiring for the shared WOL service core.
+ *
+ * Uses static top-level imports only (architecture-invariants.md §2) and binds
+ * device directory / remote invoke ports lazily at runtime to avoid startup cycles.
+ */
+import { app } from 'electron';
+import { WOL_WAKE_CHANNEL, type WolRequest } from '@cindy/device-link';
+import * as authManager from '../authManager.js';
+import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import { createWolService, type WolAccountDevice } from './wolServiceCore.js';
+
+export type * from './wolServiceCore.js';
+
+interface DesktopWolTransportPorts {
+  getSelfDeviceId: () => string | null;
+  listAccountDevices: () => Promise<readonly WolAccountDevice[]>;
+  invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
+}
+
+let transportPorts: DesktopWolTransportPorts | null = null;
+
+export function configureDesktopWolTransport(ports: DesktopWolTransportPorts): void {
+  transportPorts = ports;
+}
+
+export const desktopWolService = createWolService({
+  getUserDataDir: () => app.getPath('userData'),
+  getAccountScope: () => {
+    const userId = authManager.getCurrentUserId()?.trim();
+    if (!userId) return null;
+    const realm = authManager.getActiveAuthRealm();
+    return `${realm}:${userId}`;
+  },
+  getSelfDeviceId: () => transportPorts?.getSelfDeviceId() ?? authManager.getDeviceId() ?? null,
+  listAccountDevices: async () => {
+    if (!transportPorts) return [];
+    return transportPorts.listAccountDevices();
+  },
+  isRemotePowerControlEnabled: () => readDeviceLinkSettings().remotePowerControlEnabled === true,
+  invokePeerWol: async (deviceId, request) => {
+    if (!transportPorts) {
+      throw new Error('[WOL_UNAVAILABLE] Device Link transport is not ready');
+    }
+    return transportPorts.invokePeerWol(deviceId, request);
+  },
+});
+
+export { WOL_WAKE_CHANNEL };

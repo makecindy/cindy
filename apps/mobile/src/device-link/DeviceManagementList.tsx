@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Pencil,
+  Power,
   Trash2,
 } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
@@ -179,10 +180,13 @@ function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProp
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
-  const { busy, onOpen, onRename, onDelete, onRequestPeerUpdate } = props;
+  const { busy, onOpen, onRename, onDelete, onRequestPeerUpdate, wolTargets, onRequestWolWake } = props;
   const { device } = row;
   const info = deviceConnectionCardInfo(t, row, name, props);
   const { updateTarget, updating } = info;
+  const wolTarget = !device.online ? wolTargets?.get(device.deviceId) : undefined;
+  const wolPhase = wolTarget?.phase ?? 'idle';
+  const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
 
   return (
     <ClassicSwipeable
@@ -244,6 +248,34 @@ function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProp
               <Text numberOfLines={1} style={styles.updatingPillText}>{t('devices.management.peerUpdate.updatingShort')}</Text>
             </View>
           </View>
+        ) : showWolAction ? (
+          <Pressable
+            accessibilityLabel={t('devices.management.wol.wakeA11y', { name })}
+            accessibilityRole="button"
+            disabled={busy || wolPhase !== 'idle'}
+            onPress={() => {
+              if (wolTarget && wolPhase === 'idle') {
+                onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
+              }
+            }}
+            style={({ pressed }) => [styles.updateAction, pressed && mobileInteractionStyles.pressed]}
+            testID={`deviceManagement.wolWake.${device.deviceId}`}
+          >
+            <View style={styles.updatePill}>
+              {wolPhase === 'idle' ? (
+                <Power color={colors.statusReady} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+              ) : (
+                <ActivityIndicator color={colors.textSecondary} size="small" />
+              )}
+              <Text numberOfLines={1} style={wolPhase === 'idle' ? styles.updatePillText : styles.updatingPillText}>
+                {wolPhase === 'waking'
+                  ? t('devices.management.wol.wakingShort')
+                  : wolPhase === 'waiting'
+                    ? t('devices.management.wol.waitingShort')
+                    : t('devices.management.wol.wakeButton')}
+              </Text>
+            </View>
+          </Pressable>
         ) : null}
       </View>
     </ClassicSwipeable>

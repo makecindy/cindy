@@ -20,6 +20,7 @@ import {
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
+  WOL_WAKE_CHANNEL,
   readInputDeliveryClientIds,
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
@@ -47,6 +48,7 @@ import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeR
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
+import { createWolService } from '../../desktop/src/main/device-link/wolServiceCore.js';
 import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { createOrcaCatalogAuthority } from '../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
@@ -1460,6 +1462,41 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!stamp?.dataOwnerId) return null;
     return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
   };
+  const hostWolService = createWolService({
+    getUserDataDir: () => deps.profileDir,
+    getAccountScope: () => {
+      const owner = currentHostOwnerStamp();
+      return owner ? owner.dataOwnerId : null;
+    },
+    getSelfDeviceId: () => client.getSelfDeviceId() ?? null,
+    listAccountDevices: async () => {
+      if (!deps.canRegister() || !deps.listAccountDeviceViews) return [];
+      const result = await deps.listAccountDeviceViews();
+      if (!result || !Array.isArray(result.devices)) return [];
+      const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
+      const selfId = client.getSelfDeviceId();
+      return result.devices.map((device) => ({
+        deviceId: device.deviceId,
+        online: device.online === true,
+        platform: device.platform ?? null,
+        remoteControlEnabled: device.remoteControlEnabled === true,
+        controlEnabled: !disabled.has(device.deviceId),
+        isSelf: device.deviceId === selfId,
+      }));
+    },
+    isRemotePowerControlEnabled: () => settings.readDeviceLinkSettings().remotePowerControlEnabled === true,
+    invokePeerWol: async (peer, request) => {
+      const res = await invokeSameAccountDevice(peer, WOL_WAKE_CHANNEL, [request], true, undefined, true);
+      if (res.ok) return res.result;
+      throw Object.assign(new Error(res.error.message || res.error.code), { code: res.error.code });
+    },
+  });
+  dispatch.setWolRemoteHandler({
+    handle: (raw, controllerDeviceId) => {
+      assertCurrent();
+      return hostWolService.handleRemoteRequest(raw, controllerDeviceId);
+    },
+  });
   dispatch.setDeviceRemoteSettingsRemoteHandler({
     async handle(raw, _controllerDeviceId, assertAccessCurrent) {
       assertAccessCurrent();
@@ -2175,6 +2212,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
       dispatch.setRemoteAgentHandler(null);
       dispatch.setDeviceRemoteSettingsRemoteHandler(null);
+      dispatch.setWolRemoteHandler(null);
+      hostWolService.resetRuntimeState();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();

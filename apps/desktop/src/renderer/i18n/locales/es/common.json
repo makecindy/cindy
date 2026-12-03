@@ -7799,7 +7799,10 @@
         "deleteFailed": "Error al eliminar",
         "disconnected": "Se desconectaron todas las conexiones remotas",
         "disconnectFailed": "No se pudo desconectar la conexión remota",
-        "remoteSessionEnded": "El dispositivo remoto finalizó esta sesión"
+        "remoteSessionEnded": "El dispositivo remoto finalizó esta sesión",
+        "remotePowerControlOn": "Suspensión y reinicio remotos activados en este equipo",
+        "remotePowerControlOff": "Suspensión y reinicio remotos desactivados",
+        "remotePowerControlToggleFailed": "No se pudo actualizar el ajuste de energía remota"
       },
       "control": "Control",
       "standbyHint": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
@@ -7870,6 +7873,28 @@
         "policySaveFailed": "No se pudo guardar la configuración de actualización automática de este dispositivo",
         "installNow": "Actualizar ahora a {{version}}",
         "done": "Listo"
+      },
+      "remotePowerControl": "Permitir suspensión y reinicio remotos",
+      "remotePowerControlHint": "Desactivado de forma predeterminada para evitar cortes de energía accidentales. Si lo activas, otros dispositivos de tu cuenta podrán solicitar que este equipo entre en suspensión o se reinicie tras confirmar. Wake-on-LAN funciona sin activar esta opción.",
+      "wol": {
+        "wakeButton": "Activar",
+        "wakeAria": "Activar {{name}} por LAN",
+        "waking": "Activando…",
+        "waitingOnline": "Esperando…",
+        "sent": "Paquete Wake-on-LAN enviado a “{{name}}”. Esperando a que vuelva a estar en línea…",
+        "alreadyOnline": "“{{name}}” ya está en línea.",
+        "proxyUpdateRequired": "Actualiza Cindy en un equipo en línea de la misma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiadas solicitudes de activación. Espera un momento e inténtalo de nuevo.",
+        "noLanProxy": "No hay ningún equipo con Cindy en línea en la misma LAN capaz de activar este dispositivo.",
+        "failed": "No se pudo activar “{{name}}”.",
+        "sleepButton": "Suspender",
+        "sleepAria": "Suspender {{name}}",
+        "sleepConfirmTitle": "¿Suspender “{{name}}”?",
+        "sleepConfirmDescription": "“{{name}}” entrará en suspensión y se pausarán las conexiones remotas activas. Las tareas en ejecución podrían interrumpirse.",
+        "sleepConfirmAction": "Suspender",
+        "sleepSent": "Comando de suspensión enviado a “{{name}}”.",
+        "sleepDisabled": "La suspensión remota está desactivada en “{{name}}”.",
+        "sleepFailed": "No se pudo suspender “{{name}}”."
       }
     },
     "imBot": {
