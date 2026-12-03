@@ -1244,7 +1244,7 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
     expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(true);
 
     setMobileAppForegroundForPluginEngines(false);
-    setMobileAppForegroundForPluginEngines(true);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
 
     expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(false);
     expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(false);
@@ -1263,7 +1263,7 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
         isActive: () => true,
       });
       setMobileAppForegroundForPluginEngines(false);
-      setMobileAppForegroundForPluginEngines(true);
+      setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
       resolveSlow([]);
       await slowRead;
       await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
@@ -1279,6 +1279,57 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
     }, { isActive: () => true });
     expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
   } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+// #14511 review: iOS reports `inactive` for Control Center and system permission sheets. That
+// return never swallowed a push, so it must not invalidate every catalogue (and bust the
+// controlled cooldown) the way an actual background stay does.
+it('keeps catalogues settled when the app only went inactive', async () => {
+  setMobileAuthOwner('inactive-owner');
+  try {
+    setCachedPluginEngines('inactive-local', [], true);
+    expect(hasSettledPluginEngineCatalogue('inactive-local')).toBe(true);
+
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true);
+
+    expect(hasSettledPluginEngineCatalogue('inactive-local')).toBe(true);
+  } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+// #14511 review P2: the resume re-read can reject before Device Link finishes reconnecting
+// (1.5s budget), which left the catalogue stale with no further invalidation coming, so the
+// recovered draft stayed on 「读取中」 forever.
+it('retries a resume re-read that failed before the link was back', async () => {
+  setMobileAuthOwner('retry-owner');
+  vi.useFakeTimers();
+  try {
+    setCachedPluginEngines('retry-local', [], true);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(false);
+
+    const reader = {
+      listPluginEngines: vi.fn()
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_OFFLINE] link not ready'))
+        .mockResolvedValue([]),
+      refreshPluginEngines: async () => undefined,
+    };
+    await loadPluginEngines('retry-local', reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(1);
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(true);
+  } finally {
+    vi.useRealTimers();
     setMobileAppForegroundForPluginEngines(true);
     setMobileAuthOwner(null);
   }

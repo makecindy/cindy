@@ -1172,6 +1172,16 @@ const controlledSourceBackoffEpoch = new Map<string, number>();
 export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/**
+ * A read that answers an invalidation can still fail before Device Link finishes its 1.5s
+ * reconnect budget (`maker:list-plugin-engines` rejects while the link is offline). That
+ * failure leaves the catalogue stale with no further invalidation coming, so the
+ * recovered-engine verdict would stay on 「读取中」 forever. Retry a bounded number of times;
+ * a later push or a later foreground return settles it as well.
+ */
+const STALE_READ_RETRY_DELAYS_MS = [1_500, 4_000, 8_000] as const;
+const staleReadRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const staleReadRetryAttempts = new Map<string, number>();
 const deviceNotifyVersion = new Map<string, number>();
 const controlledNotifyVersion = new Map<string, number>();
 const activeDeviceReaders = new Map<string, number>();
@@ -1324,6 +1334,34 @@ function scheduleTrailingRead(key: string, work: () => void): void {
   }, MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
   (timer as unknown as { unref?: () => void })?.unref?.();
   trailingReadTimers.set(key, timer);
+}
+
+function scheduleStaleReadRetry(
+  deviceId: string,
+  reader: PluginEngineReader,
+  options?: { isActive?: () => boolean },
+): void {
+  if (staleReadRetryTimers.has(deviceId)) return;
+  const attempt = staleReadRetryAttempts.get(deviceId) ?? 0;
+  if (attempt >= STALE_READ_RETRY_DELAYS_MS.length) return;
+  staleReadRetryAttempts.set(deviceId, attempt + 1);
+  const timer = setTimeout(() => {
+    if (staleReadRetryTimers.get(deviceId) === timer) staleReadRetryTimers.delete(deviceId);
+    const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
+    if (!isPluginEngineCacheStale(deviceId) || !checkActive()) return;
+    void loadPluginEngines(deviceId, reader, options);
+  }, STALE_READ_RETRY_DELAYS_MS[attempt]);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  staleReadRetryTimers.set(deviceId, timer);
+}
+
+function clearStaleReadRetry(deviceId: string): void {
+  const timer = staleReadRetryTimers.get(deviceId);
+  if (timer) {
+    clearTimeout(timer);
+    staleReadRetryTimers.delete(deviceId);
+  }
+  staleReadRetryAttempts.delete(deviceId);
 }
 
 function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
@@ -1844,15 +1882,26 @@ const pendingAffectedHostsBySource = new Map<string, Set<string>>();
 let mobileAppForeground = true;
 const appForegroundListeners = new Set<() => void>();
 
-/** Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push refreshes in background. */
-export function setMobileAppForegroundForPluginEngines(active: boolean): void {
+/**
+ * Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push
+ * refreshes in background.
+ *
+ * `resumedFromBackground` marks the return that actually left the app (`background`), because
+ * only that gap can swallow a push. iOS reports `inactive` for Control Center, the app
+ * switcher and system permission sheets; those returns keep the last push and must not
+ * invalidate every catalogue behind the controlled cooldown.
+ */
+export function setMobileAppForegroundForPluginEngines(
+  active: boolean,
+  options?: { resumedFromBackground?: boolean },
+): void {
   if (mobileAppForeground === active) return;
   mobileAppForeground = active;
   // #14511: the push that says a catalogue changed cannot reach a backgrounded app, so the
   // entry left behind resumes "fresh" and a consumer that only reads a fresh cache (the
-  // recovered-engine verdict) would trust a list it may have missed. Coming back to the
-  // foreground therefore asks every known catalogue for one re-read.
-  if (active) invalidateKnownPluginEngineCataloguesForResume();
+  // recovered-engine verdict) would trust a list it may have missed. Coming back from a real
+  // background stay therefore asks every known catalogue for one re-read.
+  if (active && options?.resumedFromBackground === true) invalidateKnownPluginEngineCataloguesForResume();
   for (const listener of appForegroundListeners) listener();
 }
 
@@ -1897,6 +1946,7 @@ export function clearPluginEngineCache(): void {
   deviceInvalidationGen.clear();
   deviceLoadedGen.clear();
   rereadAfterInFlight.clear();
+  for (const deviceId of [...staleReadRetryTimers.keys()]) clearStaleReadRetry(deviceId);
   controlledInFlight.clear();
   controlledLastReadAt.clear();
   controlledSourceInvalidationGen.clear();
@@ -2055,6 +2105,7 @@ export function loadPluginEngines(
   const run = reader.listPluginEngines()
     .then((engines) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
+      clearStaleReadRetry(deviceId);
       deviceLoadedGen.set(deviceId, Math.max(deviceLoadedGen.get(deviceId) ?? 0, startGen));
       const published = setCachedPluginEngines(deviceId, engines, true);
       if (!published && answersInvalidation && (deviceInvalidationGen.get(deviceId) ?? 0) === startGen) publish();
@@ -2063,6 +2114,11 @@ export function loadPluginEngines(
       // 旧电脑没有这个 channel，或读失败：保留已读到的列表与失效标记以便下次重试。
       if (isMobileAuthOwnerCurrent(owner) && !cache.has(deviceId)) {
         setCachedPluginEngines(deviceId, [], false);
+      }
+      // 这条读本身就在回答失效代次（回前台补读）时，失败后没有新的失效来触发下一次，
+      // 目录会一直停在「已失效」：定次补读，链路接上后落定。
+      if (answersInvalidation && isMobileAuthOwnerCurrent(owner)) {
+        scheduleStaleReadRetry(deviceId, reader, options);
       }
     })
     .finally(() => {
