@@ -56,6 +56,7 @@ const h = vi.hoisted(() => ({
   inputFailure: null as null | (() => void),
   nativeStop: vi.fn(),
   nativeFrame: vi.fn(async () => 'frame' as string | null),
+  deferRestart: vi.fn(),
   setWindow: vi.fn(),
   setExcludedWindows: vi.fn(),
   preparePrivacy: vi.fn(async () => {}),
@@ -258,6 +259,7 @@ vi.mock('../nativeCapture', async (original) => ({
   NativeDesktopCapture: class {
     stop = h.nativeStop;
     frame = h.nativeFrame;
+    deferRestart = h.deferRestart;
     setWindow = h.setWindow;
     setExcludedWindows = h.setExcludedWindows;
     preparePrivacy = h.preparePrivacy;
@@ -390,6 +392,7 @@ beforeEach(() => {
   h.releaseControl.mockClear();
   h.nativeStop.mockClear();
   h.nativeFrame.mockReset().mockResolvedValue('frame');
+  h.deferRestart.mockClear();
   h.setWindow.mockClear();
   h.setExcludedWindows.mockClear();
   h.preparePrivacy.mockReset().mockResolvedValue(undefined);
@@ -844,11 +847,29 @@ it.each(['darwin', 'win32'])(
       expect(command.nativeCapture).toBe(true);
       h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
       await pending;
+      // The capture surface keeps its picture, so an unchanged one is not resent;
+      // it asks for the full picture again after clearing it.
       await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease);
       expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
+      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, false);
+      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+        unchanged: true,
+        keyframe: false,
+      });
+      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true);
+      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+        unchanged: true,
+        keyframe: true,
+      });
+      // Relay viewers always need pixels.
       await h.deps.frame('1', overlay);
       expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
     }
+    // Regression: restarting capture right at unlock raced macOS's login-state
+    // switch and the helper exited with code 5 twice. macOS defers the restart.
+    h.powerHandlers.get('unlock-screen')!();
+    if (platform === 'darwin') expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
+    else expect(h.deferRestart).not.toHaveBeenCalled();
   },
 );
 
@@ -894,8 +915,11 @@ it('holds native video across a display change and resumes it on the new display
   expect(h.owner).toBe(owner);
   expect(owner.dead).toBe(false);
   expect(h.nativeStop).toHaveBeenCalled();
-  await frame(event(), h.lease);
-  expect(h.nativeFrame).toHaveBeenLastCalledWith('5', false, undefined);
+  await frame(event(), h.lease, false);
+  expect(h.nativeFrame).toHaveBeenLastCalledWith('5', false, undefined, {
+    unchanged: true,
+    keyframe: false,
+  });
   // Browser capture (or an ended stream) cannot follow: not reported as kept.
   expect(h.deps.pauseVideo!()).toBe(true);
   await expect(swap({ id: '1', name: 'Main', width: 1920, height: 1080 }, false)).resolves.toBe(

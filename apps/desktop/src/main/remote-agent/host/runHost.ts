@@ -38,6 +38,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
+import { cleanupStaleTmpFiles, writeAtomicJsonFile } from './atomicJsonFile.js';
+
 import {
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
   REMOTE_AGENT_METHODS,
@@ -125,6 +127,12 @@ import {
   sanitizeGuestVendorOptions,
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
+import {
+  isRemoteExecMcpUnreadyError,
+  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  unreadyStartupMcpServers,
+} from '../execMcpHandshake';
+import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
@@ -353,6 +361,7 @@ export interface RemoteAgentHostDeps {
     ownerScope(): string;
     locate?(controller: string, request: Extract<RemoteAgentRequest, { op: 'direct-locate' }>): Promise<{ deviceId: string } | null>;
     /** O accepts fresh relay history; native history must stay on its recorded M. */
+    prepareDelegatedOpen?(controller: string, sessionId: string): Promise<void>;
     acceptDelegated?(controller: string, sessionId: string): Promise<void>;
     beginDelegatedTurn?(controller: string, sessionId: string, executionId: string,
       captureCompletion: (complete: () => Promise<void>, countsLocally?: true) => void): Promise<void>;
@@ -1228,25 +1237,98 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
+  interface PendingNonStrictGuestWrite {
+    map: Map<string, GuestSessionRecord>;
+    promise: Promise<void>;
+    resolve: () => void;
+  }
+  const activeGuestIndexTmpFiles = new Set<string>();
+  let guestIndexStaleTmpCleanup: Promise<number> | null = null;
+  let pendingNonStrictGuestWrite: PendingNonStrictGuestWrite | null = null;
+  let nonStrictGuestDrainScheduled = false;
+
+  function ensureGuestIndexStaleTmpCleaned(): Promise<number> {
+    guestIndexStaleTmpCleanup ??= cleanupStaleTmpFiles(guestIndexFile, {
+      activeTmpFiles: activeGuestIndexTmpFiles,
+    }).catch(() => 0);
+    return guestIndexStaleTmpCleanup;
+  }
+
+  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>): Promise<void> {
+    await writeAtomicJsonFile(guestIndexFile, JSON.stringify(Object.fromEntries(snapshot)), {
+      activeTmpFiles: activeGuestIndexTmpFiles,
+    });
+    void ensureGuestIndexStaleTmpCleaned();
+  }
+
+  function createDeferredNonStrictGuestWrite(map: Map<string, GuestSessionRecord>): PendingNonStrictGuestWrite {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => { resolve = res; });
+    return { map, promise, resolve };
+  }
+
+  function scheduleNonStrictGuestDrain(): void {
+    if (nonStrictGuestDrainScheduled) return;
+    nonStrictGuestDrainScheduled = true;
+    guestIndexWrite = guestIndexWrite
+      // Yield one microtask so same-tick non-strict bursts merge into one serialization + rename.
+      .then(() => Promise.resolve())
+      .then(async () => {
+        nonStrictGuestDrainScheduled = false;
+        const batch = pendingNonStrictGuestWrite;
+        if (!batch) return;
+        pendingNonStrictGuestWrite = null;
+        try {
+          await writeGuestIndexSnapshot(batch.map);
+        } catch (error) {
+          deps.log?.warn('remote agent guest session index write failed', { error: String(error) });
+        } finally {
+          batch.resolve();
+        }
+      });
+  }
+
+  function requeueNonStrictGuestWrite(batch: PendingNonStrictGuestWrite): void {
+    if (!pendingNonStrictGuestWrite) {
+      pendingNonStrictGuestWrite = batch;
+      scheduleNonStrictGuestDrain();
+      return;
+    }
+    // A newer non-strict batch arrived while the failed strict write was in flight;
+    // flushing `map` for that batch will persist these earlier mutations as well.
+    void pendingNonStrictGuestWrite.promise.then(() => batch.resolve());
+  }
+
   function persistGuestIndex(map: Map<string, GuestSessionRecord>, strict = false,
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
       | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>)): Promise<void> {
+    // Non-strict updates have already mutated `map` in memory; coalesce concurrent
+    // same-tick and in-flight updates into a single JSON.stringify + atomic rename.
+    if (!strict && updates === undefined) {
+      if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
+      const batch = createDeferredNonStrictGuestWrite(map);
+      pendingNonStrictGuestWrite = batch;
+      scheduleNonStrictGuestDrain();
+      return batch.promise;
+    }
+
     const commit = guestIndexWrite.then(async () => {
       const pending = typeof updates === 'function' ? updates(map) : updates;
       if (pending?.size === 0) return;
-      await fsp.mkdir(deps.runsRoot, { recursive: true });
-      const tmp = `${guestIndexFile}.${randomUUID()}.tmp`;
       // Merge into the latest shared index when this write reaches the queue.
       // A direct tombstone is not visible to idempotent ACKs until rename wins;
       // unrelated guests can keep updating their own entries in the meantime.
+      const absorbed = pendingNonStrictGuestWrite?.map === map ? pendingNonStrictGuestWrite : null;
+      if (absorbed) pendingNonStrictGuestWrite = null;
       const next = pending ? new Map(map) : map;
       if (pending) applyGuestIndexUpdates(next, pending);
       try {
-        await fsp.writeFile(tmp, JSON.stringify(Object.fromEntries(next)));
-        await fsp.rename(tmp, guestIndexFile);
+        await writeGuestIndexSnapshot(next);
         if (pending) applyGuestIndexUpdates(map, pending);
-      } finally {
-        await fsp.rm(tmp, { force: true }).catch(() => undefined);
+        absorbed?.resolve();
+      } catch (error) {
+        if (absorbed) requeueNonStrictGuestWrite(absorbed);
+        throw error;
       }
     });
     guestIndexWrite = commit.catch((error) => {
@@ -2037,6 +2119,35 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return deps.pluginEngines.start(input);
   }
 
+  /**
+   * 请任务所在电脑在它本机预备插件引擎要连的 MCP 握手。只一次往返、不受引擎 5 秒预加载的限制，
+   * 按拥塞的中继放宽等待；链路很快报错时再试一次，等满上限就不再等。旧版任务所在电脑不认识这条路径
+   * （404）或预备失败时返回 null，引擎的握手照旧逐条转发，由启动期门禁判定。
+   */
+  async function prewarmRunMcp(run: Run): Promise<ReturnType<typeof createMcpPrewarmReplay> | null> {
+    for (let attempt = 1; attempt <= 2 && !run.closing; attempt += 1) {
+      const deadline = AbortSignal.timeout(MCP_PREWARM_TIMEOUT_MS);
+      try {
+        const response = await reverseHttp(run, {
+          method: 'POST', path: MCP_PREWARM_PATH, headers: [['content-type', 'application/json']], body: Buffer.from('{}'),
+        }, deadline);
+        if (response.status === 404) return null;
+        if (response.status === 200) {
+          const prewarm = decodeMcpPrewarm(response.body);
+          deps.log?.info('remote agent: plugin engine MCP handshakes prepared by the task computer', {
+            runId: run.id, servers: Object.keys(prewarm).length, attempt,
+          });
+          return Object.keys(prewarm).length ? createMcpPrewarmReplay(prewarm) : null;
+        }
+      } catch {
+        /* 链路中断：再试一次，仍不行就照常转发。 */
+      }
+      if (deadline.aborted) break;
+    }
+    deps.log?.warn('remote agent: plugin engine MCP handshakes could not be prepared; forwarding them', { runId: run.id });
+    return null;
+  }
+
   async function startRun(run: Run, payload: RemoteAgentOpenPayload): Promise<void> {
     run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
     const timing = remoteAgentStartupTiming(deps.log, {
@@ -2110,8 +2221,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
+      // 插件引擎启动期的 MCP 握手由本机按任务所在电脑预备的结果答复（见 mcpStartupPrewarm.ts）。
+      let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
+          trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
           http: async (request, signal) => {
             // Pi API-key providers keep their native transports. Their adapter
             // checks this authenticated, run-local endpoint before opening a stream.
@@ -2143,6 +2257,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const localToolResult = await toolResultsInterceptor(request);
               if (localToolResult) return localToolResult;
             }
+            const replayed = mcpReplay?.(request, !startupComplete);
+            if (replayed) return replayed;
             return reverseHttp(run, request, signal);
           },
           wsOpen: (connId, wsPath) => {
@@ -2267,6 +2383,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!provider || provider !== run.providerId || run.closing ||
           !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)) failProviderNotAllowed();
       }
+      if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+        mcpReplay = await timing.measure('mcp-prewarm', () => prewarmRunMcp(run));
+        if (run.closing) return;
+      }
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
@@ -2314,6 +2434,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+        // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
+        const handshakes = tunnel.mcpHandshakes();
+        const unready = unreadyStartupMcpServers(handshakes);
+        if (unready.length) {
+          // 只记个数：自定义 MCP 的名字由用户起，不进日志。
+          deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
+            runId: run.id,
+            execReady: !unready.includes('cindy_exec'),
+            unreadyServers: unready.length,
+            attemptedServers: Object.keys(handshakes).length,
+          });
+          await handle.close({ reason: 'navigation' }).catch(() => undefined);
+          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
@@ -2363,9 +2497,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       void pumpEvents(run, handle);
       status = 'ok';
     } catch (error) {
-      if (await relayAfterLocalStartFailure(run, payload, error)) return;
-      if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
-        await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+      if (!isRemoteExecMcpUnreadyError(error)) {
+        if (await relayAfterLocalStartFailure(run, payload, error)) return;
+        if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
+          await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+        }
       }
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
@@ -4591,6 +4727,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         let payload = decodeOpenPayload(await resolvePayload(controller, request.payload));
         // 供应商组的组所在电脑替受邀者中转过来的任务：不论那台是不是同账号，都按受邀者隔离运行。
         const relayKey = payload.relay;
+        if (controllerTrust === 'guest' && !relayKey && deps.directGuestExecution?.prepareDelegatedOpen) {
+          try { await deps.directGuestExecution.prepareDelegatedOpen(controller, payload.sessionId); }
+          catch { /* Normal O-issued grants do not require this endpoint. */ }
+          if (!deps.isOwnerCurrent(openOwner)) fail('REMOTE_AGENT_UNAVAILABLE', 'direct guest account changed');
+        }
         const trust: RemoteAgentControllerTrust = relayKey ? 'guest' : controllerTrust;
         if (controllerTrust === 'guest' && !relayKey && deps.directGuestExecution
           && (pluginEngine
@@ -5095,7 +5236,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         finishForHostStop(run, 'app-quit').then(() => disposeRun(run)),
       );
       // A sweep removes its run from the map before its filesystem cleanup ends.
-      disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(results => {
+      disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
+        await guestIndexWrite;
+        if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;
         for (const result of results) {
           if (result.status === 'rejected') deps.log?.warn('remote agent disposal failed', { error: String(result.reason) });
         }

@@ -52,7 +52,8 @@ export interface ModelGroupsPickerProps {
    */
   managedMeta?: ModelGroupSessionBindingView | null;
   /** 显式解除当前任务的智能路由持续托管，保留当前具体模型。 */
-  onDetach?(): void;
+  onDetach?(): void | boolean;
+  detachDisabled?: boolean;
   /**
    * 当前记着的选择是用户在某个供应商自己那一格里选的(「只用这一家」)：它已并进一条合并的供应商时，面板也不把它
    * 显示成那条路由下的一行。不带 = 升级前存下的选择，照旧算作交给路由。
@@ -62,7 +63,7 @@ export interface ModelGroupsPickerProps {
    * 新任务草稿才传：选了供应商路由下的一个模型后，只记下「这次由这条路由决定用哪个成员」，不动刚选好的模型、
    * 思考深度与 Fast。传了它，面板就把供应商路由当成普通供应商列出来(sourceRouteProviders.ts)。
    */
-  onAttach?(selection: ModelGroupSelection): void;
+  onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
   /**
    * 进行中的任务才传(与 onAttach 二选一)：面板同样把供应商路由当成普通供应商列出来，但选中其中一个模型时不先换到某个成员，
    * 而是交给这里——按路由在任务所在的位置挑成员再换，带上用户在那一行选的思考深度与 Fast。
@@ -70,7 +71,7 @@ export interface ModelGroupsPickerProps {
    */
   onPickMerged?(
     selection: ModelGroupSelection,
-    context: { effort?: string; fastMode?: true | 'ultrafast' },
+    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
   /**
    * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，
@@ -237,7 +238,7 @@ export function ModelGroupsPickerSection({
     onPicked();
   };
   const detach = () => {
-    picker.onDetach?.();
+    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
     onPicked();
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
@@ -262,8 +263,9 @@ export function ModelGroupsPickerSection({
           <button
             type="button"
             data-model-group-detach
+            disabled={picker.detachDisabled}
             onClick={detach}
-            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:text-[var(--text-tertiary)]"
           >
             {t('modelGroups.picker.detach')}
           </button>
