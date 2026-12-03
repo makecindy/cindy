@@ -102,6 +102,7 @@ interface Session {
   unqueriedFailures: Map<string, number>;
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
+  prunedRemovedRelays: Map<string, Set<RouteVersion>>;
   originSync?: Promise<void>;
   originDigest?: string;
   originSyncedAt?: number;
@@ -159,13 +160,22 @@ function publicReceipt(route: AgentNetSharingRoute, invitation: string): AgentNe
   return { v: route.v, kind: route.kind, resourceId: route.resourceId, networkId: route.networkId,
     rootPublicKey: route.rootPublicKey, hostDeviceId: route.hostDeviceId, region: route.region, invitation };
 }
-function routeValid(route: AgentNetSharingRoute, outgoing = false): boolean {
+function routeValid(
+  route: AgentNetSharingRoute,
+  outgoing = false,
+  allowRemovedPrivateHost = false,
+  forgettingRelayId?: string,
+): boolean {
   try {
     const { server, memberId, seed, aliases } = route;
     encodeAgentNetSharingInvitation(publicReceipt(route, 'A'.repeat(43)));
     const url = new URL(server);
+    const removablePrivateHost = allowRemovedPrivateHost && !route.memberId && !route.guest
+      && (isRemovedPrivateHostRoute(route, outgoing)
+        || forgettingRelayId !== undefined && route.networkId === 'private:' + forgettingRelayId);
     const secure = url.protocol === 'https:' || url.protocol === 'http:' &&
-      (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || !memberId && !!hostClient(route, outgoing));
+      (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+        || !memberId && (!!hostClient(route, outgoing) || removablePrivateHost));
     return secure && !url.username && !url.password && !url.hash && !url.search
       && server === server.replace(/\/+$/, '') && (memberId === undefined || /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(memberId))
       && (seed === undefined || seedValid(seed)) && (memberId === undefined) === (seed === undefined)
@@ -185,7 +195,7 @@ function providerAuthorityOwnerKey(): string {
   return JSON.stringify([getDataOwnerLifetime(), getCurrentUserId(), getActiveAuthRealm(),
     getClientEndpoint('authApiBaseUrl'), getDeviceId()]);
 }
-function owner(): Session {
+function owner(forgettingRelayId?: string): Session {
   const account = getCurrentUserId(), key = activeOwnerScopeKey(), auth = getClientEndpoint('authApiBaseUrl');
   if (!account || !getAuthState().isAuthenticated || isAppSessionBoundaryPending()) throw new Error('AGENT_NET_OWNER_CHANGED');
   if (session?.key === key) { session.guard(); return session; }
@@ -198,15 +208,21 @@ function owner(): Session {
   if (providerAuthority?.key !== authorityKey) providerAuthority = {
     key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map(),
   };
-  session = { key, ...readVault(), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
+  session = { key, ...readVault(false, forgettingRelayId), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
     lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
     unqueriedFailures: providerAuthority.unqueriedFailures,
     unavailableProviderOrigins: new Set(), providerListReads: new Set() };
   return session;
 }
 /** Reads the current owner's sharing vault; never writes or publishes a session.
- * `outgoing` validates LAN host routes with the handover-close authority. */
-function readVault(outgoing = false): Pick<Session, 'files' | 'vault'> {
+ * `outgoing` validates LAN host routes with the handover-close authority.
+ * Structurally valid hosted routes belonging to an already-removed private relay
+ * are pruned in memory so stale LAN HTTP URLs cannot poison healthy shares in
+ * the same vault while guest/member and still-configured relays stay strict. */
+function readVault(
+  outgoing = false,
+  forgettingRelayId?: string,
+): Pick<Session, 'files' | 'vault' | 'prunedRemovedRelays'> {
   const files = { 2: relayDataPath('agent-net', 'sharing-v2.enc'), 3: relayDataPath('agent-net', 'sharing-v3.enc') };
   const read = (version: RouteVersion): VaultFile => {
     const file = files[version];
@@ -216,16 +232,27 @@ function readVault(outgoing = false): Pick<Session, 'files' | 'vault'> {
     try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
     catch { throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE'); }
     const validRoutes = (routes: AgentNetSharingRoute[]) =>
-      Array.isArray(routes) && routes.length <= 1024 && routes.every(route => route?.v === version && routeValid(route, outgoing));
+      Array.isArray(routes) && routes.length <= 1024
+      && routes.every(route => route?.v === version && routeValid(route, outgoing, true, forgettingRelayId));
     if (saved?.version !== version || !seedValid(saved.seed) || !validRoutes(saved.routes)
       || saved.services !== undefined && !validRoutes(saved.services)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
     return saved;
   };
   const legacy = read(2), local = read(3);
-  const routes = [...legacy.routes, ...local.routes];
-  if (new Set(routes.map(r => keyOf(r.kind, r.resourceId))).size !== routes.length) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
-  return { files, vault: { seeds: { 2: legacy.seed, 3: local.seed }, routes,
-    services: [...(legacy.services ?? []), ...(local.services ?? [])] } };
+  const rawRoutes = [...legacy.routes, ...local.routes];
+  if (new Set(rawRoutes.map(r => keyOf(r.kind, r.resourceId))).size !== rawRoutes.length) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  const prunedRemovedRelays = new Map<string, Set<RouteVersion>>();
+  const keepIfNotRemoved = (route: AgentNetSharingRoute): boolean => {
+    if (!isRemovedPrivateHostRoute(route, outgoing)) return true;
+    const relayId = route.networkId.slice('private:'.length);
+    let versions = prunedRemovedRelays.get(relayId);
+    if (!versions) { versions = new Set(); prunedRemovedRelays.set(relayId, versions); }
+    versions.add(route.v);
+    return false;
+  };
+  const routes = rawRoutes.filter(keepIfNotRemoved);
+  const services = [...(legacy.services ?? []), ...(local.services ?? [])].filter(keepIfNotRemoved);
+  return { files, vault: { seeds: { 2: legacy.seed, 3: local.seed }, routes, services }, prunedRemovedRelays };
 }
 function save(state: Session, vault: Vault, version: RouteVersion): void {
   state.guard();
@@ -302,9 +329,9 @@ function hostClient(route: AgentNetSharingRoute, outgoing = false): AgentNetClie
  * explicitly removed from this device (absent from active/host/deployments AND
  * its secrets file no longer exists). Configured relays whose secrets are
  * temporarily locked/unreadable keep their file/config entry and stay fail-closed. */
-function isRemovedPrivateHostRoute(route: AgentNetSharingRoute): boolean {
+function isRemovedPrivateHostRoute(route: AgentNetSharingRoute, outgoing = false): boolean {
   if (route.memberId || route.guest || !route.networkId.startsWith('private:')) return false;
-  if (hostClient(route)) return false;
+  if (hostClient(route, outgoing)) return false;
   const config = readRelayConfig();
   if (!config) return false;
   const relayId = route.networkId.slice('private:'.length);
@@ -322,12 +349,13 @@ function isRemovedPrivateHostRoute(route: AgentNetSharingRoute): boolean {
  * routes hosted by other accounts stay pinned. */
 export function forgetAgentNetSharingRelay(relayId: string): void {
   if (!relayId || isAppSessionBoundaryPending() || !getCurrentUserId() || !getAuthState().isAuthenticated) return;
-  const state = owner();
+  const state = owner(relayId);
   const networkId = 'private:' + relayId;
   const isRemovedHost = (route: AgentNetSharingRoute) => !route.memberId && !route.guest && route.networkId === networkId;
   const removedRoutes = state.vault.routes.filter(isRemovedHost);
   const removedServices = (state.vault.services ?? []).filter(isRemovedHost);
-  if (removedRoutes.length === 0 && removedServices.length === 0) return;
+  const prunedVersions = state.prunedRemovedRelays.get(relayId);
+  if (removedRoutes.length === 0 && removedServices.length === 0 && !prunedVersions?.size) return;
 
   const removedConnKeys = new Set<string>();
   const removedListKeys = new Set<string>();
@@ -361,7 +389,11 @@ export function forgetAgentNetSharingRelay(relayId: string): void {
   const nextServices = state.vault.services?.filter(route => !isRemovedHost(route));
   const nextVault: Vault = { ...state.vault, routes: nextRoutes, services: nextServices };
   for (const version of [2, 3] as const) {
-    if (removedRoutes.some(r => r.v === version) || removedServices.some(r => r.v === version)) {
+    if (
+      removedRoutes.some(r => r.v === version)
+      || removedServices.some(r => r.v === version)
+      || prunedVersions?.has(version)
+    ) {
       if (fs.existsSync(state.files[version])) {
         save(state, nextVault, version);
       } else {
@@ -369,6 +401,7 @@ export function forgetAgentNetSharingRelay(relayId: string): void {
       }
     }
   }
+  state.prunedRemovedRelays.delete(relayId);
 }
 function privateSubject(state: Session, route: AgentNetSharingRoute): string {
   return hostClient(route)?.certificate.subject ?? 'guest:' + business(state, route).options.signer.identity.signingKey;

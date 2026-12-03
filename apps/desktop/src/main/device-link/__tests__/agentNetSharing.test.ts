@@ -2412,3 +2412,124 @@ it.each(['during-source-fetch', 'after-source-complete'] as const)(
     }
   },
 );
+
+// PR #15077 independent deep review (P1): a removed self-hosted LAN HTTP relay
+// (e.g. http://192.168.1.8:47820) left in sharing-v2/v3.enc previously failed
+// routeValid inside readVault() (hostClient === null) and threw
+// AGENT_NET_SHARING_VAULT_UNREADABLE on cold start, poisoning every healthy
+// share in the same vault and blocking forgetAgentNetSharingRelay(). Guest and
+// still-configured non-loopback HTTP routes must remain strictly rejected.
+it('prunes structurally valid removed private LAN HTTP host routes on cold vault load while keeping strict validation for guest and configured HTTP routes', async () => {
+  const removedRelayId = '44444444-4444-4444-8444-444444444444';
+  const configuredRelayId = '55555555-5555-4555-8555-555555555555';
+  const friendRelayId = '66666666-6666-4666-8666-666666666666';
+  const removedOwner = generateIdentity('self-device'), removedNet = createPrivateNetwork('Removed LAN', removedOwner).bootstrap;
+  const configuredOwner = generateIdentity('self-device'), configuredNet = createPrivateNetwork('Configured LAN', configuredOwner).bootstrap;
+  const friendOwner = generateIdentity('friend-host'), friendNet = createPrivateNetwork('Friend HTTPS', friendOwner).bootstrap;
+
+  const removedLanRoute = {
+    v: 3 as const, kind: 'provider-share' as const, resourceId: 'removed-lan-share',
+    server: 'http://192.168.1.8:47820', networkId: 'private:' + removedRelayId,
+    rootPublicKey: removedNet.rootPublicKey, hostDeviceId: 'self-device', region: 'global' as const,
+  };
+  const removedLanService = {
+    v: 3 as const, kind: 'provider-share' as const, resourceId: 'pending-resource',
+    server: 'http://192.168.1.8:47820', networkId: 'private:' + removedRelayId,
+    rootPublicKey: removedNet.rootPublicKey, hostDeviceId: 'self-device', region: 'global' as const,
+  };
+  const healthyGuestRoute = {
+    v: 3 as const, kind: 'provider-share' as const, resourceId: 'healthy-friend-share',
+    server: 'https://friend-relay.example.test', networkId: 'private:' + friendRelayId,
+    rootPublicKey: friendNet.rootPublicKey, hostDeviceId: 'friend-host', region: 'global' as const,
+    guest: true as const, memberId: 'guest-member-2', seed: randomBytes(32).toString('base64url'),
+  };
+  const writeV3 = (routes: unknown[], services: unknown[] = []) => {
+    state.files.set('/unit-only-vault/owner-a/sharing-v3.enc', Buffer.from('unit-vault:' + JSON.stringify({
+      version: 3, seed: randomBytes(32).toString('base64url'), routes, services,
+    })).toString('base64'));
+  };
+
+  state.config = {
+    version: 2, active: null,
+    host: { enabled: false, port: 47820, listenAll: false, externalUrl: null, relayId: null },
+    deployments: [],
+  };
+  state.allowLegacy = true;
+  state.api = null;
+  const legacyShare: ProviderShareOwned = {
+    shareId: 'legacy-healthy-share', providerId: 'p1', providerLabel: 'OpenAI',
+    hostDeviceId: 'self-device', createdAt: '2026-12-03T00:00:00Z',
+    requests: [], members: [],
+  };
+  state.card.mockImplementation(async (url: string) => {
+    if (url.endsWith('/provider-shares')) return { shares: [legacyShare] };
+    if (url.endsWith('/provider-shares/received')) return { shares: [] };
+    return unitIdentityCard();
+  });
+  const requestedUrls: string[] = [];
+  state.http.mockImplementation(async (url: string) => {
+    requestedUrls.push(String(url));
+    if (String(url).startsWith('https://friend-relay.example.test')) return Response.json({ shares: [] });
+    throw new Error('Unexpected request to ' + String(url));
+  });
+
+  // 1) Cold start with leftover removed LAN HTTP route + service must not throw VAULT_UNREADABLE
+  //    or poison healthy shares in the same vault.
+  writeV3([removedLanRoute, healthyGuestRoute], [removedLanService]);
+  const owned = await providerShareApi.listOwned();
+  expect(owned.authorityIncomplete).toBeUndefined();
+  expect(owned.map(row => row.shareId)).toEqual(['legacy-healthy-share']);
+  expect(agentNetSharingRoute('provider-share', 'healthy-friend-share')).not.toBeNull();
+  expect(agentNetSharingRoute('provider-share', 'removed-lan-share')).toBeNull();
+  startProviderShareHost({ changed: vi.fn(), requested: vi.fn(), watchedRequested: vi.fn(), revoked: vi.fn(), reconcile: vi.fn() });
+  await refreshProviderShareHost('cold-start-after-lan-relay-removed');
+  expect(getProviderShareHostCompleteSnapshot()?.map(row => row.shareId)).toEqual(['legacy-healthy-share']);
+
+  const received = await providerShareApi.listReceived();
+  expect(received.authorityIncomplete).toBeUndefined();
+  expect(requestedUrls.some(url => url.startsWith('http://192.168.1.8:47820'))).toBe(false);
+  expect(requestedUrls.some(url => url.startsWith('https://friend-relay.example.test'))).toBe(true);
+
+  // 2) Explicitly forgetting the removed relay persists the pruned vault to disk.
+  forgetAgentNetSharingRelay(removedRelayId);
+  const persistedAfterForget = JSON.parse(
+    Buffer.from(state.files.get('/unit-only-vault/owner-a/sharing-v3.enc')!, 'base64').toString().slice('unit-vault:'.length),
+  );
+  expect(persistedAfterForget.routes.map((r: { resourceId: string }) => r.resourceId)).toEqual(['healthy-friend-share']);
+  expect(persistedAfterForget.services).toEqual([]);
+
+  // 3) Cold-start forgetAgentNetSharingRelay right after deleteRelaySecrets (while config still lists relayId).
+  stopAgentNetSharing();
+  writeV3([removedLanRoute, healthyGuestRoute], [removedLanService]);
+  state.config = {
+    version: 2, active: null,
+    host: { enabled: false, port: 47820, listenAll: false, externalUrl: null, relayId: removedRelayId },
+    deployments: [],
+  };
+  forgetAgentNetSharingRelay(removedRelayId);
+  const persistedOnRemove = JSON.parse(
+    Buffer.from(state.files.get('/unit-only-vault/owner-a/sharing-v3.enc')!, 'base64').toString().slice('unit-vault:'.length),
+  );
+  expect(persistedOnRemove.routes.map((r: { resourceId: string }) => r.resourceId)).toEqual(['healthy-friend-share']);
+  expect(persistedOnRemove.services).toEqual([]);
+
+  // 4) Security controls: non-loopback HTTP guest route or still-configured private host route MUST still fail closed.
+  stopAgentNetSharing();
+  state.config = {
+    version: 2, active: null,
+    host: { enabled: false, port: 47820, listenAll: false, externalUrl: null, relayId: null },
+    deployments: [],
+  };
+  writeV3([{ ...healthyGuestRoute, server: 'http://192.168.1.8:47820' }]);
+  expect(() => agentNetSharingRoute('provider-share', 'healthy-friend-share')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+
+  stopAgentNetSharing();
+  const configuredLanRoute = {
+    v: 3 as const, kind: 'provider-share' as const, resourceId: 'configured-lan-share',
+    server: 'http://192.168.1.9:47820', networkId: 'private:' + configuredRelayId,
+    rootPublicKey: configuredNet.rootPublicKey, hostDeviceId: 'self-device', region: 'global' as const,
+  };
+  state.files.set('/unit-only-vault/owner-a/secrets/' + configuredRelayId + '.enc', 'encrypted-secret');
+  writeV3([configuredLanRoute, healthyGuestRoute]);
+  expect(() => agentNetSharingRoute('provider-share', 'healthy-friend-share')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+});
