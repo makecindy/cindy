@@ -9874,7 +9874,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       displayReasoning: o.displayReasoning,
     };
     // 托管云实例用实例自己保存的个性化正文，不用控制端传来的副本。
-    if (getInstanceConfig()) await captureHostPersonalization(o);
+    let hostedPromptBase: string | undefined;
+    if (getInstanceConfig()) {
+      await captureHostPersonalization(o);
+      // 注入前基线：applyProjectContextInjection 等后续注入都挂在它上面，
+      // admit 终读据此切出尾段，只替换个性化正文、保留项目知识入口。
+      hostedPromptBase = o.userPrompt;
+    }
     // 本地任务：请求快照可能已旧。先做一次预检前现读（早读）并同边界捕获
     // 启动代数；基线在早读之后固定（后续 append 都挂在早读结果上）。预检
     // 完成后、建会话前还有终读+代数同边界捕获（见下方 admit 前），终读覆盖
@@ -10001,9 +10007,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 同样会被预检横跨 —— 同一最终边界重读并绑定启动代数，发布点栅栏
     // 对托管启动同样成立；读取失败保留快照，由保存即退役在下次发送收敛。
     if (getInstanceConfig()) {
-      // 早读正文基线：applyProjectContextInjection 等后续注入都挂在它上面；
-      // 终读只替换个性化正文、保留注入尾段（项目知识入口等），同本地终读分支口径。
-      const hostedPromptBase = o.userPrompt;
+      // 基线与尾段见上方早读处的 hostedPromptBase；终读只替换个性化正文、
+      // 保留注入尾段（项目知识入口等），同本地终读分支口径。
       const injectedSuffix = hostedPromptBase !== undefined && o.userPrompt?.startsWith(hostedPromptBase)
         ? o.userPrompt.slice(hostedPromptBase.length)
         : '';
@@ -10028,12 +10033,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
       try {
         const rowMarker = await readCodexHistoryHasProductPrompt(o.id);
-        // 两种读值都把启动选项压成 false：true 是清扫漏网的行值，先清再传
-        // false；false 说明清扫已写入、快照里的 true 已过期。resume 都走
-        // 「重投最新 developerInstructions」分支（投递回调随后把标记写回
-        // true，后续未改提示词的恢复仍跳过）。读取失败维持请求快照语义。
-        if (rowMarker === true) await writeCodexHistoryHasProductPrompt(o.id, false);
-        if (typeof rowMarker === 'boolean') {
+        // 行值 false：保存时清扫已把「线程历史含旧提示词」的标记清掉，快照
+        // 里的 true 已过期，显式传 false 让 resume 重投最新 developerInstructions
+        // （投递回调随后把标记写回 true）。行值 true：清扫未触及本行，线程
+        // 历史与当前提示词一致，保留标记（resume 跳过重投，不重复）。读取
+        // 失败维持请求快照语义。
+        if (rowMarker === false) {
           (o as { codexHistoryHasProductPrompt?: boolean }).codexHistoryHasProductPrompt = false;
         }
       } catch { /* 行读取失败则维持请求快照语义 */ }
