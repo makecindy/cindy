@@ -190,6 +190,55 @@ describe('native message image lookup', () => {
     ]);
   });
 
+  it('stops expanding un-inlined nested merge_forward envelopes once 4 matching images are collected', async () => {
+    larkMocks.request.mockResolvedValueOnce({
+      code: 0,
+      data: {
+        items: [
+          {
+            message_id: 'om_bundle',
+            chat_id: 'oc_chat',
+            thread_id: 'omt_topic',
+            msg_type: 'merge_forward',
+            body: { content: 'Merged and Forwarded Message' },
+          },
+          {
+            message_id: 'om_pdf',
+            upper_message_id: 'om_bundle',
+            chat_id: 'oc_other',
+            msg_type: 'file',
+            body: { content: JSON.stringify({ file_key: 'file_pdf', file_name: 'doc.pdf' }) },
+          },
+          ...Array.from({ length: 4 }, (_, i) => ({
+            message_id: `om_img_${i + 1}`,
+            upper_message_id: 'om_bundle',
+            chat_id: 'oc_other',
+            msg_type: 'image',
+            body: { content: JSON.stringify({ image_key: `img_${i + 1}` }) },
+          })),
+          {
+            message_id: 'om_trailing_nested',
+            upper_message_id: 'om_bundle',
+            chat_id: 'oc_other',
+            msg_type: 'merge_forward',
+            body: { content: 'Merged and Forwarded Message' },
+          },
+        ],
+      },
+    });
+
+    expect(await read('om_bundle')).toEqual([{ url: 'cindy-media://image' }]);
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    expect(downloadMock).toHaveBeenCalledWith(
+      'om_bundle',
+      Array.from({ length: 4 }, (_, i) => ({
+        kind: 'image',
+        imageKey: `img_${i + 1}`,
+        messageId: 'om_bundle',
+      })),
+    );
+  });
+
   it.each([
     { chat_id: 'other', thread_id: 'omt_topic' },
     { chat_id: 'oc_chat', thread_id: '' },

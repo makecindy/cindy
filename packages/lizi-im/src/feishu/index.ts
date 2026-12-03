@@ -936,15 +936,13 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   /** Read only the requested chat/topic, using this connection's resource downloader. */
   async readHistoryImages(messageId: string, chatId: string, threadId: string) {
     const epoch = outbound.getAccountEpoch();
-    const rawRefs = await outbound.resolveHistoryMessageAttachments(messageId, chatId, threadId);
+    const refs = await outbound.resolveHistoryMessageAttachments(messageId, chatId, threadId, {
+      filter: (ref) =>
+        ref.kind === 'image' ||
+        (ref.kind === 'file' && !ref.video && /\.(png|jpe?g|gif|webp)$/i.test(ref.fileName)),
+      maxCount: 4,
+    });
     if (epoch !== outbound.getAccountEpoch()) throw new Error('HISTORY_CONNECTION_CHANGED');
-    const refs = rawRefs
-      .filter(
-        (ref) =>
-          ref.kind === 'image' ||
-          (ref.kind === 'file' && !ref.video && /\.(png|jpe?g|gif|webp)$/i.test(ref.fileName)),
-      )
-      .slice(0, 4);
     if (refs.length === 0) return [];
     const result = await this.downloadMessageAttachments(messageId, refs);
     if (epoch !== outbound.getAccountEpoch()) throw new Error('HISTORY_CONNECTION_CHANGED');
