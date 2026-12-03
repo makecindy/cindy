@@ -403,7 +403,7 @@ it('saves a refreshed page once after it is drawn, and at once when the outbox d
     // Memory answers immediately; the disk waits for the burst to end.
     expect(peekChatMessages(id)?.page.messages[0].content[0].text).toBe('second-draft');
     await vi.advanceTimersByTimeAsync(399);
-    expect(h.history.size).toBe(0);
+    expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(saved('second-draft')).toBe(true);
@@ -2555,10 +2555,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       expect(failLogs).not.toContain(roomC);
       expect(failLogs).not.toContain(roomD);
 
-      // Release Room A so the initial batch finishes, then verify per-room backoff schedules:
-      releaseA();
-      await batch;
-
+      // Keep Room A blocked across both deadlines: a due room must not wait for its batch.
       // Room C (503) retries at 500ms (fast backoff, not 5s), while Room D (429 Retry-After 4s) stays parked.
       await vi.advanceTimersByTimeAsync(499);
       expect(roomCAttempts).toBe(1);
@@ -2572,10 +2569,110 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       expect(roomDAttempts).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(roomDAttempts).toBe(2);
+      releaseA();
+      await batch;
     } finally {
+      releaseA?.();
       if (scheduledTimer) clearTimeout(scheduledTimer);
       setMobileDebugSink(undefined);
     }
+  });
+
+  // Integration: enqueue a new group while one group is cooling down. Bound scheduler
+  // probes so a microtask spin on the old runner fails the test without hanging Vitest.
+  it.each([false, true])('parks a cooling room without spinning (account cooldown: %s)', async accountCooling => {
+    vi.useFakeTimers();
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const second = '00000000-0000-4000-8000-000000000507';
+    let retryAt = 0;
+    let probes = 0;
+    let release = () => {};
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const client = createChatServerClient(async <T,>(path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+      if (method === 'GET') return [] as T;
+      if (path.includes(second)) {
+        await slow;
+        return { id: self } as T;
+      }
+      if (!retryAt) {
+        retryAt = Date.now() + 4_000;
+        throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt });
+      }
+      return { id: self } as T;
+    });
+    const post = vi.spyOn(client, 'send');
+    const runner = createChatOutboxDelivery({ store, client, current: () => true,
+      canRun: () => ++probes < 100, respectBackoff: true,
+      rateLimitRemainingMs: () => accountCooling ? Math.max(0, retryAt - Date.now()) : 0, accessLost: async () => {} });
+    const input = { clientId: 'first', text: 'message', mentions: { all: false, botIds: [] } };
+    try {
+      await enqueueChatMessage(store, account, id, input, 0);
+      await runner.send(false);
+      await enqueueChatMessage(store, account, second, { ...input, clientId: 'second' }, 0);
+      const next = runner.send(true);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(probes).toBeLessThan(100);
+      expect(post.mock.calls.map(([roomId]) => roomId)).toEqual(accountCooling ? [id] : [id, second]);
+      await vi.advanceTimersByTimeAsync(1);
+      const resumed = runner.send(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(post.mock.calls.map(([roomId]) => roomId)).toEqual(accountCooling ? [id, id, second] : [id, second, id]);
+      release();
+      await Promise.all([next, resumed]);
+    } finally { release(); }
+  });
+
+  // Integration: the receipt can finish after either an authorized newer cache write
+  // or revocation. Drive the actual runner, outbox and cache through that disk boundary.
+  it.each(['newer page', 'revocation'] as const)('does not overwrite %s when receipt persistence finishes late', async duringWrite => {
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const first = { id: self, seq: '1', revision: 1, authorId: self, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'First' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    const sentId = '00000000-0000-4000-8000-000000000508';
+    const pushed = { ...first, id: '00000000-0000-4000-8000-000000000509', seq: '3' };
+    const cache = { version: 1 as const, self, actors: [], page: {
+      snapshot: { room: { ...room, response_mode: 'all' as const, speaking_mode: 'auto' as const }, members: [], messages: [first], cursor: '1' }, messages: [first], before: null,
+    } };
+    await cacheChatMessages(id, cache);
+    let release = () => {};
+    let entered = () => {};
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const update = store.update.bind(store);
+    const spy = vi.spyOn(store, 'update').mockImplementation(async (row, patch) => {
+      const saved = await update(row, patch);
+      if (patch.state === 'confirming') { entered(); await waiting; }
+      return saved;
+    });
+    const client = createChatServerClient(async <T,>(path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+      if (method === 'POST') return { id: sentId, seq: '2', revision: 1 } as T;
+      throw new Error('Unexpected history request');
+    });
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+    await enqueueChatMessage(store, account, id, { clientId: 'held-receipt', text: 'Sent', mentions: { all: false, botIds: [] } }, 0);
+    const sending = runner.send(false);
+    try {
+      await writing;
+      if (duringWrite === 'revocation') await forgetChatMessages(id);
+      else await cacheChatMessages(id, { ...cache, page: {
+        ...cache.page, snapshot: { ...cache.page.snapshot, cursor: '3' }, messages: [pushed, first],
+      } });
+      release();
+      await sending;
+      const value = await readChatMessages(id);
+      if (duringWrite === 'revocation') {
+        expect(value).toBeNull();
+        expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
+      } else {
+        expect(value?.page.messages.map(message => message.id)).toEqual([pushed.id, sentId, self]);
+        expect(value?.page.snapshot.cursor).toBe('3');
+        expect(store.getSnapshot()).toEqual([]);
+      }
+    } finally { release(); spy.mockRestore(); }
   });
 
   it('recovers cleanly after an empty send pass without wedging subsequent sends', async () => {

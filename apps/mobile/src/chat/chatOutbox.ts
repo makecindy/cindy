@@ -3,10 +3,11 @@ import type { DurableOutboxRecord, DurableOutboxStore } from '@/session/durableO
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { chatAccessLost, chatRateLimitDeadline, chatRejection, chatThreadMetadata, isCompleteChatMessage, type ChatMember, type ChatMessage, type ChatSendInput, type createChatServerClient } from './chatServerClient';
-import { cacheChatMessages, peekChatMessages, type CachedChatPage } from './chatMessageCache';
+import { cacheChatMessages, chatMessageCacheAuthority, peekChatMessages, type CachedChatPage } from './chatMessageCache';
 
 const MAX_CONCURRENT_SEND_ROOMS = 4;
 const RETRY_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
+const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 
 export async function enqueueChatMessage(store: DurableOutboxStore, accountId: string, roomId: string,
   input: ChatSendInput, after: number, quote?: BotGroupQuoteView, afterServerSequence?: string): Promise<void> {
@@ -83,7 +84,7 @@ function mergePostedMessage(
   const byId = new Map<string, ChatMessage>();
   for (const message of existing) byId.set(message.id, message);
   const prev = byId.get(incoming.id);
-  if (!prev || (incoming.revision ?? 0) >= (prev.revision ?? 0)) {
+  if (!prev || (incoming.revision ?? 0) > (prev.revision ?? 0)) {
     byId.set(incoming.id, prev ? { ...prev, ...incoming } : incoming);
   }
   return [...byId.values()].sort((a, b) => {
@@ -182,14 +183,14 @@ export function createChatOutboxDelivery(deps: {
       || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
     let retryWaitMs: number | undefined;
     const attempt = (roomRetry.get(room)?.attempts ?? 0) + 1;
-    if (refused) {
+    if (refused && stage !== 'confirm') {
       roomRetry.delete(room);
-    } else {
+    } else if (!refused && stage !== 'confirm') {
       const now = Date.now();
       const rateLimitDeadline = chatRateLimitDeadline(error);
-      const accountWait = deps.rateLimitRemainingMs?.() ?? 0;
+      const accountWait = accountWaitMs();
       retryWaitMs = (rateLimitDeadline !== undefined || accountWait > 0)
-        ? Math.max(rateLimitDeadline !== undefined ? Math.max(0, rateLimitDeadline - now) : 5_000, accountWait)
+        ? Math.max(rateLimitDeadline !== undefined ? rateLimitDeadline - now : 5_000, accountWait, RETRY_BACKOFF_MS[0]!)
         : RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]!;
       roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs });
       deps.onRetryScheduled?.(retryWaitMs);
@@ -221,52 +222,49 @@ export function createChatOutboxDelivery(deps: {
     return { refused };
   };
 
+  const accountWaitMs = () => deps.rateLimitRemainingMs?.() ?? 0;
+  const roomWaitMs = (room: string) => Math.max(accountWaitMs(),
+    deps.respectBackoff ? (roomRetry.get(room)?.nextRetryAt ?? 0) - Date.now() : 0);
+  const beforeRequest = () => {
+    const wait = accountWaitMs();
+    if (wait > 0) {
+      deps.onRetryScheduled?.(wait);
+      throw ACCOUNT_COOLDOWN;
+    }
+  };
+  const sendCandidate = (row: DurableOutboxRecord, progressed: Set<object>) =>
+    !!row.chat && row.accountId === store.getAccountId() && !isConfirmingRow(row)
+    && !progressed.has(row.item)
+    && !(row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state)));
+
   /** Drain one room's sendable queue in strict FIFO order without blocking other rooms. */
-  const drainSendRoom = async (room: string, retryableFailures: Set<string>, progressedItems: Set<object>): Promise<void> => {
+  const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
     for (;;) {
       if (!deps.canRun() || !deps.current()) return;
-      if (retryableFailures.has(room)) return;
-      if (deps.respectBackoff) {
-        const retry = roomRetry.get(room);
-        const now = Date.now();
-        if (retry && retry.nextRetryAt > now) {
-          deps.onRetryScheduled?.(retry.nextRetryAt - now);
-          return;
-        }
-      }
-      let nextRow: DurableOutboxRecord | undefined;
-      let blocked = false;
-      for (const candidate of store.getSnapshot()) {
-        if (!candidate.chat || store.getAccountId() !== candidate.accountId || candidate.chat.roomId !== room) continue;
-        if (isConfirmingRow(candidate)) continue;
-        if (progressedItems.has(candidate.item)) continue;
-        // A second-stage failure must not block unrelated replies in this room.
-        if (candidate.chat.messageId && candidate.chat.shareToMain && (candidate.suspended || ['failed', 'unavailable'].includes(candidate.chat.shareToMain.state))) continue;
-        if (candidate.suspended || candidate.state === 'failed') { blocked = true; break; }
-        nextRow = candidate;
-        break;
-      }
-      if (blocked || !nextRow) return;
+      if (roomWaitMs(room) > 0) return; // The pump schedules the next eligible deadline.
+      const nextRow = store.getSnapshot().find(row => row.chat?.roomId === room && sendCandidate(row, progressedItems));
+      if (!nextRow || nextRow.suspended || nextRow.state === 'failed' || !current(nextRow)) return;
       let row = nextRow;
-      if (!current(row)) continue;
+      const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
       // A later rejection cannot disprove a previous POST whose outcome was lost.
       const previouslyStarted = row.enqueueStarted === true;
       const guard = () => {
-        if (!current(row) || !deps.canRun()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
       };
+      const beforePost = () => { guard(); beforeRequest(); };
       const startedAt = Date.now();
       const queueWaitMs = Math.max(0, startedAt - row.createdAt);
       const attempt = (roomRetry.get(room)?.attempts ?? 0) + 1;
       let stage = 'syncList';
       try {
-        await client.syncListState(false, { allowStaleIdentity: true, signal: deps.signal }); guard();
+        await client.syncListState(false, { allowStaleIdentity: true, signal: deps.signal }); beforePost();
         const syncListMs = Date.now() - startedAt;
         if (row.chat!.messageId && row.chat!.shareToMain?.state === 'pending') {
           stage = 'shareToMain';
           try {
             const result = await client.shareToMain(room, row.chat!.messageId!, row.chat!.input.threadRootId!, {
-              signal: deps.signal, body: row.chat!.shareToMain.body,
+              signal: deps.signal, body: row.chat!.shareToMain.body, beforePost,
               save: async body => {
                 guard(); row = await store.update(row, { chat: { ...row.chat!, shareToMain: { state: 'pending', body } } }); guard();
               },
@@ -276,8 +274,8 @@ export function createChatOutboxDelivery(deps: {
             if (result.messageId === null) newlyShared.add(row);
             void confirm(true).catch(() => undefined);
           } catch (error) {
+            if (error === ACCOUNT_COOLDOWN || !authority.current() || chatAccessLost(error)) throw error;
             if (!current(row)) continue;
-            if (chatAccessLost(error)) throw error;
             const unavailable = error instanceof Error && error.message === 'SHARE_UNAVAILABLE';
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
               state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
@@ -306,10 +304,12 @@ export function createChatOutboxDelivery(deps: {
           ...(row.chat!.body ? { enqueueStarted: true } : {}) }); guard();
         const prepMs = Date.now() - prepStart;
         stage = 'post';
+        beforePost();
         const postStart = Date.now();
         const receipt = await client.send(room, input, {
           signal: deps.signal,
           members: fetchedMembers,
+          beforePost,
           body: row.chat!.body,
           save: async body => {
             guard(); row = await store.update(row, { chat: { ...row.chat!, body }, enqueueStarted: true }); guard();
@@ -319,12 +319,10 @@ export function createChatOutboxDelivery(deps: {
         const postMs = Date.now() - postStart;
         if (!receipt || typeof receipt.id !== 'string' || !receipt.id) throw new Error('INVALID_CHAT_RECEIPT');
         roomRetry.delete(room);
-        const previous = peekChatMessages(room, row.chat!.input.threadRootId);
+        const threadRootId = row.chat!.input.threadRootId;
+        const previous = peekChatMessages(room, threadRootId);
         const posted = postedMessageFromReceipt(receipt, row, previous);
-        const merged = previous && posted && !row.chat!.shareToMain
-          ? mergePostedMessage(previous.page.messages, posted, row.chat!.input.threadRootId)
-          : null;
-        const canDirectConfirm = !!(previous && merged);
+        const canDirectConfirm = !!(previous && posted && !row.chat!.shareToMain);
         if (canDirectConfirm) settlingReceipts.add(receipt.id);
         let directConfirm = false;
         try {
@@ -333,19 +331,27 @@ export function createChatOutboxDelivery(deps: {
           if (posted && deps.current()) deps.onPosted?.(room, posted);
           row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
           if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
-          if (canDirectConfirm && deps.current()) {
-            const nextPage = { ...previous!.page, messages: merged! };
-            try {
-              if (await cacheChatMessages(room, { ...previous!, page: nextPage }, false) && deps.current()) {
-                await settleChatOutbox(store, room, new Set([receipt.id]));
-                directConfirm = true;
-              }
-            } catch { /* Fall back to confirm lane history load. */ }
+          guard();
+          if (canDirectConfirm && posted) {
+            // Another history read or WebSocket delivery can advance the page while
+            // the receipt is being saved. Merge into that page, never the old snapshot.
+            const latest = peekChatMessages(room, threadRootId);
+            const merged = latest ? mergePostedMessage(latest.page.messages, posted, threadRootId) : null;
+            if (latest && merged) {
+              const nextPage = { ...latest.page, messages: merged };
+              try {
+                if (await cacheChatMessages(room, { ...latest, page: nextPage }, false)
+                  && authority.current() && current(row) && !client.personalList.hidden(room)) {
+                  await settleChatOutbox(store, room, new Set([receipt.id]));
+                  directConfirm = true;
+                }
+              } catch { /* Fall back to confirm lane history load. */ }
+            }
           }
         } finally {
           if (canDirectConfirm) {
             settlingReceipts.delete(receipt.id);
-            if (!directConfirm && deps.current() && deps.canRun()) void confirm(true).catch(() => undefined);
+            if (!directConfirm && authority.current() && deps.current() && deps.canRun()) void confirm(true).catch(() => undefined);
           }
         }
         mobileDebugLog('info', 'performance', 'chat-outbox-send', {
@@ -361,9 +367,11 @@ export function createChatOutboxDelivery(deps: {
           directConfirm,
         });
       } catch (error) {
+        if (!authority.current()) { failures.add(room); return; }
+        if (error === ACCOUNT_COOLDOWN) return;
         const outcome = await handleRoomError(row, room, previouslyStarted, stage, startedAt, error);
         if (outcome.stale) continue;
-        if (!outcome.refused) retryableFailures.add(room);
+        if (outcome.refused ? current(row) : !deps.respectBackoff) failures.add(room);
         return;
       }
     }
@@ -373,7 +381,7 @@ export function createChatOutboxDelivery(deps: {
   const passConfirm = async (retryableFailures: Set<string>) => {
     const blocked = new Set<string>();
     for (let row of store.getSnapshot()) {
-      if (!deps.canRun() || !deps.current()) return;
+      if (!deps.canRun() || !deps.current() || accountWaitMs() > 0) return;
       if (!row.chat || store.getAccountId() !== row.accountId) continue;
       if (!isConfirmingRow(row)) continue;
       if (row.chat.messageId && settlingReceipts.has(row.chat.messageId)) continue;
@@ -386,8 +394,9 @@ export function createChatOutboxDelivery(deps: {
       if (blocked.has(room)) continue;
       if (row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state))) continue;
       if (row.suspended || row.state === 'failed') { blocked.add(room); continue; }
+      const authority = chatMessageCacheAuthority(room, row.chat.input.threadRootId);
       const guard = () => {
-        if (!current(row) || !deps.canRun()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
       };
       const startedAt = Date.now();
@@ -416,11 +425,14 @@ export function createChatOutboxDelivery(deps: {
             guard();
           }
         }
+        // A newer writer owns the page; let the next confirmation pass read from it.
+        if (peekChatMessages(room, row.chat!.input.threadRootId) !== previous) continue;
         if (await cacheChatMessages(room, { version: 1, page, self, actors })) {
           guard(); await settleChatOutbox(store, room, new Set(page.messages.map(message => message.id)),
             new Set(Object.entries(chatThreadMetadata(page, self).shares).filter(([, share]) => share.bySelf).map(([replyId]) => replyId)));
         }
       } catch (error) {
+        if (!authority.current()) continue;
         const outcome = await handleRoomError(row, room, previouslyStarted, 'confirm', startedAt, error);
         if (outcome.stale) return deps.current() && deps.canRun();
         blocked.add(room);
@@ -429,92 +441,49 @@ export function createChatOutboxDelivery(deps: {
     }
   };
 
-  // Per-room concurrent send coordinator: a slow or rate-limited room never stalls
-  // another room, while messages inside one room stay strictly FIFO.
-  const activeSendRooms = new Map<string, Promise<void>>();
-  const sendRoomAgain = new Set<string>();
-  let sendBatch: Promise<void> | undefined;
-  let batchFailures = new Set<string>();
-  let sendRescan = false;
-
-  const sendableRooms = (progressedItems: Set<object>): string[] => {
-    const rooms: string[] = [];
-    const seen = new Set<string>();
-    const blocked = new Set<string>();
-    for (const row of store.getSnapshot()) {
-      if (!row.chat || store.getAccountId() !== row.accountId) continue;
-      if (isConfirmingRow(row)) continue;
-      if (progressedItems.has(row.item)) continue;
-      const room = row.chat.roomId;
-      if (row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state))) continue;
-      if (row.suspended || row.state === 'failed') { blocked.add(room); continue; }
-      if (blocked.has(room) || seen.has(room)) continue;
-      seen.add(room);
-      rooms.push(room);
-    }
-    return rooms;
-  };
-
-  let batchProgressed = new Set<object>();
-  const launchRooms = (failures: Set<string>, progressedItems: Set<object>) => {
-    if (!deps.current() || !deps.canRun()) return;
-    for (const room of sendableRooms(progressedItems)) {
-      if (failures.has(room)) continue;
-      if (activeSendRooms.has(room)) {
-        if (sendRescan) sendRoomAgain.add(room);
-        continue;
+  // A batch promise joins active workers for callers; it never gates new work.
+  // Reconsider readiness on external wakes or when a worker releases its slot,
+  // not by racing immediately resolved promises for rooms still in cooldown.
+  const activeRooms = new Set<string>();
+  let batch: { done: Promise<void>; finish(): void; failures: Set<string>; progressed: Set<object> } | undefined;
+  const pump = () => {
+    const work = batch;
+    if (!work) return;
+    if (deps.current() && deps.canRun()) {
+      const seen = new Set<string>();
+      for (const row of store.getSnapshot()) {
+        if (!sendCandidate(row, work.progressed)) continue;
+        const room = row.chat!.roomId;
+        if (seen.has(room)) continue;
+        seen.add(room);
+        if (activeRooms.has(room) || work.failures.has(room) || row.suspended || row.state === 'failed') continue;
+        if (activeRooms.size >= MAX_CONCURRENT_SEND_ROOMS) break;
+        const wait = roomWaitMs(room);
+        if (wait > 0) { deps.onRetryScheduled?.(wait); continue; }
+        activeRooms.add(room);
+        const done = () => { activeRooms.delete(room); pump(); };
+        void drainSendRoom(room, work.failures, work.progressed).then(done, () => {
+          work.failures.add(room);
+          done();
+        });
       }
-      if (activeSendRooms.size >= MAX_CONCURRENT_SEND_ROOMS) break;
-      const work = (async () => {
-        try {
-          do {
-            sendRoomAgain.delete(room);
-            await drainSendRoom(room, failures, progressedItems);
-          } while (sendRoomAgain.has(room) && !failures.has(room) && deps.current() && deps.canRun());
-        } finally {
-          activeSendRooms.delete(room);
-        }
-      })();
-      activeSendRooms.set(room, work);
+    }
+    if (activeRooms.size === 0) {
+      batch = undefined;
+      work.finish();
     }
   };
 
   const send = (wake: boolean): Promise<void> => {
-    if (sendBatch) {
-      if (wake) {
-        // Explicit wake (e.g. subscribe event for newly recorded messageId) allows
-        // the second stage (shareToMain) to proceed on the follow-up scan.
-        batchProgressed.clear();
-        sendRescan = true;
-        launchRooms(batchFailures, batchProgressed);
-      }
-      return sendBatch;
+    if (!batch) {
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      batch = { done, finish, failures: new Set(), progressed: new Set() };
     }
-    const failures = new Set<string>();
-    const progressedItems = new Set<object>();
-    batchFailures = failures;
-    batchProgressed = progressedItems;
-    let settled = false;
-    const batch = (async () => {
-      try {
-        do {
-          sendRescan = false;
-          launchRooms(failures, progressedItems);
-          if (activeSendRooms.size === 0) break;
-          await Promise.race(activeSendRooms.values());
-        } while ((activeSendRooms.size > 0 || sendRescan || sendableRooms(progressedItems).some(room => !failures.has(room) && !(deps.respectBackoff && (roomRetry.get(room)?.nextRetryAt ?? 0) > Date.now())))
-          && deps.current() && deps.canRun());
-        if (activeSendRooms.size > 0) await Promise.allSettled(activeSendRooms.values());
-      } finally {
-        settled = true;
-        sendBatch = undefined;
-        batchFailures = new Set();
-        batchProgressed = new Set();
-        sendRescan = false;
-      }
-    })();
-    if (!settled) sendBatch = batch;
-    return batch;
+    const work = batch;
+    if (wake) work.progressed.clear();
+    pump();
+    return work.done;
   };
 
   let historyWork: Promise<void> | undefined;

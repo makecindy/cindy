@@ -1873,7 +1873,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         operationId, threadRootId: chatId(rootId), readSeq, following,
       });
     },
-    async shareToMain(roomId: string, messageId: string, threadRootId: string, durable?: { body?: ChatSendBody; signal?: AbortSignal; save(body: ChatSendBody): Promise<void> }) {
+    async shareToMain(roomId: string, messageId: string, threadRootId: string, durable?: { body?: ChatSendBody; signal?: AbortSignal; beforePost?(): void; save(body: ChatSendBody): Promise<void> }) {
       const room = chatId(roomId);
       let body = durable?.body;
       if (body) {
@@ -1901,6 +1901,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         await durable?.save(body);
       }
       try {
+        durable?.beforePost?.();
         const result = await postMessage(room, body, durable?.signal);
         return { messageId: chatId(result.id), alreadyShared: false };
       } catch (error) {
@@ -1962,9 +1963,13 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       body?: ChatSendBody;
       signal?: AbortSignal;
       members?: readonly ChatMember[];
+      beforePost?(): void;
       save(body: ChatSendBody): Promise<void>;
     }) {
-      if (durable?.body) return postMessage(roomId, durable.body, durable.signal);
+      if (durable?.body) {
+        durable.beforePost?.();
+        return postMessage(roomId, durable.body, durable.signal);
+      }
       const self = input.mentions.all || input.mentions.allBots ? await identity({ allowStale: true, signal: durable?.signal }) : undefined;
       if (input.mentions.allBots && (!supportsMentionAudiences || input.conversationKind === 'direct')) throw new Error('ALL_BOTS_MENTION_DISABLED');
       const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments]);
@@ -2011,6 +2016,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         // The exact body is durable before POST. A lost response/restart must not
         // rebuild its quote or recipients under the same operationId.
         await durable?.save(body);
+        durable?.beforePost?.();
         const result = await postMessage(roomId, body, durable?.signal);
         postedQuotes.delete(key);
         return result;
