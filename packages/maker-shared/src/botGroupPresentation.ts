@@ -448,9 +448,9 @@ export function findFirstUnreadBotGroupMessageId(
   messages: readonly (BotGroupMessageView & { pending?: boolean })[],
   boundary: BotGroupUnreadBoundary | null | undefined,
   threadRootId?: string,
+  hasEarlierMessage = false,
 ): string | null {
   if (!boundary) return null;
-  let hasEarlierMessage = false;
   for (const message of messages) {
     if (!isBotGroupVisibleTimelineMessage(message, threadRootId)) continue;
     if (isBotGroupIncomingMessage(message, threadRootId) && isAfterBotGroupUnreadBoundary(message, boundary)) {

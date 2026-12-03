@@ -18779,6 +18779,8 @@
         "title": "删除差事",
         "description": "确欲删此差事乎？删之则不可复原。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改动；删除前将自存为 git 快照（分支留存，可以 git 寻回）。",
+        "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之冲突；删除前将自存为 git 快照（分支留存，可以 git 寻回）。",
+        "unknownWorktreeWarning": "未能核定此差事之 worktree 状态；删除前将自护其中或有之未提交改动。",
         "confirm": "善",
         "cancel": "罢"
       },
@@ -18787,6 +18789,9 @@
         "description": "确欲封存此差事乎？封存后将自录中除去。",
         "dirtyWorktreeWarning": "此差事有文件改动尚未提交。封存时照例存之，日后可于差事中复原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合并冲突。封存时将留存该 worktree 目录以待处治，亦可勾选下项弃去未提交之改动。",
+        "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之冲突。封存时照例存其状态，日后可于差事中复原。",
+        "timedOutWorktreeWarning": "未能及时核定此差事之 worktree 状态。封存时照例保全其内容，日后可于差事中复原。",
+        "unknownWorktreeWarning": "无由核定此差事之 worktree 状态。封存时照例保全其内容，日后可于差事中复原。",
         "discardChanges": "弃未提交之改动",
         "discardWarning": "未提交之改动及新档，将不可复原。",
         "discardAndArchive": "弃而归档",
@@ -18882,6 +18887,8 @@
           "title": "删除所择差事",
           "description": "将删所择 {{count}} 个差事。删之则不可复原。",
           "dirtyWorktreeWarning": "其中 {{count}} 个差事之 worktree 有未提交之改动，删除前将自存为 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个差事之 worktree 有行中之 Git 事或未解之冲突，删除前将自存为 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 个差事未能核定 worktree 状态，删除前将自护其中之内容。",
           "confirm": "删之",
           "cancel": "罢"
         },
@@ -18890,6 +18897,8 @@
           "description": "将封存所择 {{count}} 个差事。封存后将自录中除去。",
           "descriptionWithSkip": "将封存所择 {{count}} 个差事，{{skip}}之差事将略过。封存后将自录中除去。",
           "dirtyWorktreeWarning": "其中 {{count}} 个差事之 worktree 有未提交之改动，封存前将自存为 git 快照，日后可于差事内一键复原。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个差事之 worktree 有行中之 Git 事或未解之冲突，封存前将自存为 git 快照，日后可于差事内一键复原。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 个差事未能核定 worktree 状态，封存时照例保全其内容。",
           "confirm": "封存",
           "cancel": "罢"
         }
