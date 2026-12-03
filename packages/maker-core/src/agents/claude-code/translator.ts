@@ -69,6 +69,7 @@ export interface TurnState {
   /** Agent tool calls issued in this turn, paired with their async launch receipt. */
   subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
   messageIdBySegment?: Map<string, string>;
+  assistantOnlyUsage?: Set<string>;
   text: string;
   toolUses: number;
   /** 本 turn 内真实 Claude API call 次数；message_start 触发时递增。 */
@@ -197,6 +198,10 @@ export interface RuntimeState {
    * translator 在 handleResult 里按上一条 result 做 delta, 再把 per-turn usage 交给 UsageTracker。
    */
   lastResultUsageAggregate: ResultUsageAggregate | null;
+  settledProxyUsage?: {
+    sessionId: string;
+    requests: Map<string, { model: string; baseline?: number[] }>;
+  };
   /**
    * 按 parent + content-block index 隔离的停止符清洗缓冲。text_delta 可能把
    * `<|eos|>` 拆开，必须先拼回该块的快照再清洗。`emitted` 只表示本块是否已
@@ -391,10 +396,79 @@ function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): bool
   });
 }
 
+const MAX_SETTLED_PROXY_REQUESTS = 256;
+const modelCounters = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'] as const;
+
+function modelSnapshot(raw: Record<string, unknown> | undefined): number[] | undefined {
+  const values = modelCounters.map(key => raw?.[key]);
+  return values.every((n): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
+    ? values : undefined;
+}
+
+function requestFingerprint(parent: string, messageId: string, s: UsageSegment): string {
+  return JSON.stringify([parent, messageId, s.model, s.inputTokens, s.outputTokens, s.cacheReadTokens ?? 0,
+    s.cacheCreateTokens ?? 0, s.cacheCreate1hTokens ?? 0, s.priceVariant]);
+}
+
+// A late assistant envelope may repeat a request already settled exclusively
+// from the proxy. The same fingerprint can also describe a genuinely new call.
+function reconcileSettledProxyUsage(
+  ctx: TranslateContext, segments: UsageSegment[], complete: boolean,
+  origins: Map<string, { parent: string; messageId: string }>,
+  modelUsage: Record<string, Record<string, unknown>> | undefined,
+): { usageSegments: UsageSegment[]; usageSegmentsComplete: boolean } {
+  const sessionId = ctx.getSdkSessionId();
+  if (ctx.rt.settledProxyUsage?.sessionId !== sessionId) ctx.rt.settledProxyUsage = undefined;
+  if (!sessionId || (!origins.size && !ctx.rt.settledProxyUsage)) {
+    return { usageSegments: segments, usageSegmentsComplete: complete };
+  }
+  const ledger = ctx.rt.settledProxyUsage ??= { sessionId, requests: new Map() };
+  const uncertain = new Set<UsageSegment>();
+  const retained = segments.filter(segment => {
+    if (!segment.id || !segment.model || !ctx.turn.assistantOnlyUsage?.has(segment.id)) return true;
+    const parent = segment.id.slice(segment.id.indexOf(':', 'claude:'.length) + 1);
+    const messageId = ctx.turn.messageIdBySegment?.get(segment.id);
+    if (!messageId || ctx.turn.subagentTasks?.has(parent)) return true;
+    const record = ledger.requests.get(requestFingerprint(parent, messageId, segment));
+    if (!record) return true;
+    const current = modelSnapshot(modelUsage?.[segment.model]);
+    if (current && record.baseline) {
+      const previous = record.baseline;
+      const delta = current.map((value, index) => value - previous[index]!);
+      if (segment.complete && delta.every(value => value === 0)) return false;
+      // Require the model delta to cover all its visible requests; one
+      // unrelated increment cannot establish a second copy of this request.
+      const sameModel = segments.filter(s => s.model === segment.model);
+      const fields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
+      if (fields.every((key, index) => delta[index]! >= sameModel.reduce((n, s) => n + (s[key] ?? 0), 0))) return true;
+    }
+    uncertain.add(segment);
+    return true;
+  });
+  for (const record of ledger.requests.values()) record.baseline = modelSnapshot(modelUsage?.[record.model]);
+  for (const segment of segments) {
+    const origin = segment.id && origins.get(segment.id);
+    if (!origin || !segment.model || (!complete && !segment.complete)) continue;
+    const key = requestFingerprint(origin.parent, origin.messageId, segment);
+    ledger.requests.delete(key);
+    ledger.requests.set(key, { model: segment.model, baseline: modelSnapshot(modelUsage?.[segment.model]) });
+    if (ledger.requests.size > MAX_SETTLED_PROXY_REQUESTS) ledger.requests.delete(ledger.requests.keys().next().value!);
+  }
+  // Keep unproven tokens visible without a supplier quote. Preserve the
+  // independent coverage proof for every unaffected segment.
+  return uncertain.size ? {
+    usageSegments: retained.map(s => uncertain.has(s) ? { ...s, complete: false, requestBoundaryUnknown: true }
+      : complete ? { ...s, complete: true } : s),
+    usageSegmentsComplete: false,
+  } : { usageSegments: retained, usageSegmentsComplete: complete };
+}
+
 /** A completed proxy response supplies a request boundary for background agents
  * whose SDK events never reached the parent. Keep SDK identities and scope for
  * any request already present, including a parent request matching a child prompt. */
-function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegment[] {
+function mergeProxyUsage(
+  ctx: TranslateContext, sdk: UsageSegment[], origins: Map<string, { parent: string; messageId: string }>,
+): UsageSegment[] {
   if (!ctx.turn.subagentTasks?.size) return sdk;
   const merged = [...sdk];
   // A provider can reuse an ID after a tool result or retry. Keep every SDK
@@ -455,6 +529,7 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         if (!sdkId || latest?.taskId !== taskId || latest.startedAt <= invocation.startedAt) continue;
       }
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
+      if (!sdkId) origins.set(id, { parent, messageId: request.id });
       const group = candidates.get(id);
       if (group) group.push(request);
       else candidates.set(id, [request]);
@@ -510,6 +585,7 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
 function resetTurnState(turn: TurnState): void {
   turn.subagentTasks?.clear();
   turn.messageIdBySegment?.clear();
+  turn.assistantOnlyUsage?.clear();
   turn.text = '';
   turn.toolUses = 0;
   turn.apiCalls = 0;
@@ -1745,6 +1821,9 @@ function handleAssistant(
         });
       }
       if (assistantRequestId) {
+        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+          (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
+        }
         (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
       }
       const streamModel = ctx.rt.streamModelByParentToolUseId.get(parentStreamKey);
@@ -2206,6 +2285,7 @@ function handleStreamEvent(
         generation: ctx.turn.generation,
       });
     }
+    ctx.turn.assistantOnlyUsage?.delete(segmentId);
     if (typeof eventRequestId === 'string' && eventRequestId) {
       (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, eventRequestId);
     }
@@ -2492,7 +2572,8 @@ function handleResult(
   // turn 桶快照 — endTurn 会清掉 turn 桶, 必须在调用之前先取出来给后面日志用
   const preTurnEndCacheStats = ctx.tracker.getCacheStats();
   const sdkSegments = ctx.tracker.getTurnUsageSegments();
-  const proposedSegments = mergeProxyUsage(ctx, sdkSegments);
+  const origins = new Map<string, { parent: string; messageId: string }>();
+  const proposedSegments = mergeProxyUsage(ctx, sdkSegments, origins);
   const counters = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
   const sumCounter = (segments: UsageSegment[], key: typeof counters[number]) =>
     segments.reduce((sum, segment) => sum + (segment[key] ?? 0), 0);
@@ -2887,8 +2968,7 @@ function handleResult(
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    usageSegments: turnUsageSegments,
-    usageSegmentsComplete,
+    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };

@@ -4,6 +4,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { translateSdkMessage, newRuntimeState, type TurnState } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
 import { type AgentEvent } from '../../../../../../packages/maker-core/src/types/events.js';
+import { computeModelUsageDeltas, type ModelUsageCumulative } from '../../usage/modelUsageDelta.js';
 import { normalizeTurnUsageSegments, resolveClaudeTurnCostSinks } from '../../usage/turnCostCalculator.js';
 
 
@@ -550,6 +551,57 @@ it.each([
     expect(perModel.map(row => [row.model, row.money?.amount ?? null])).toEqual([
       ['main-model', mode === 'sdk-only-total-mismatch' ? null : 0.001], [model, expected], ...(mode === 'ambiguous-resume' ? [[model, null]] : []),
     ]);
+  },
+);
+
+// #12626: a proxy-only request can be reported again by the SDK in a later turn.
+it.each(['late', 'new request', 'missing delta', 'other session'])(
+  'reconciles previously priced proxy requests with later SDK usage (%s)', async mode => {
+    const { bridge, queue, ctx, sdkSessionId } = billingFixture();
+    const model = 'child-model';
+    const prompt = 'Count flowers';
+    const usage = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    let session = sdkSessionId;
+    const emit = (msg: Parameters<typeof translateSdkMessage>[0]) =>
+      translateSdkMessage(msg, queue, { ...ctx, getSdkSessionId: () => session });
+    const result = (count: number, reportModel: boolean) => emit({
+      type: 'result', result: 'done', usage: { ...usage, input_tokens: count * 100, output_tokens: count * 10 },
+      ...(reportModel ? { modelUsage: { [model]: { inputTokens: count * 100, outputTokens: count * 10,
+        cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 } } } : {}),
+    });
+    emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool', input: { prompt } }] } });
+    emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'launched' }] },
+      tool_use_result: { isAsync: true, agentId: 'agent', resolvedModel: model, prompt } });
+    createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), { reqId: 1, method: 'POST',
+      url: '/v1/messages', headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'agent' } });
+    const sink = openObservation(bridge, 1, model, prompt);
+    const message = { id: 'shared-id', model, usage, content: [] };
+    const frames = [{ type: 'message_start', message }, { type: 'message_delta', usage }, { type: 'message_stop' }];
+    sink?.onData?.(Buffer.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+    sink?.onEnd?.();
+    result(1, true);
+    ctx.turn.generation++;
+    ctx.tracker.beginTurn();
+    if (mode === 'other session') session = 'different-session';
+    emit({ type: 'assistant', parent_tool_use_id: 'tool', message });
+    result(mode === 'new request' ? 2 : 1, mode !== 'missing delta');
+    queue.end();
+
+    let previous: Map<string, ModelUsageCumulative> | undefined;
+    const charges: Array<Array<number | null>> = [];
+    for await (const event of queue) {
+      if (event.type !== 'done') continue;
+      const done = event.data as { modelUsage?: Record<string, unknown>; usageSegments: unknown; usageSegmentsComplete: boolean };
+      const { next, deltas } = computeModelUsageDeltas(previous, done.modelUsage ?? {}, undefined, { cumulativeStartsAtZero: true });
+      previous = next;
+      const { perModel } = resolveClaudeTurnCostSinks(deltas, { supplier: { [model]: {
+        modelId: model, providerId: 'supplier', source: 'user-override', currency: 'USD',
+        approximate: true, inputPerMtok: 20, outputPerMtok: 0,
+      } } }, { providerId: 'supplier', billingRoute: 'provider-api', region: 'global' },
+      normalizeTurnUsageSegments(done.usageSegments), done.usageSegmentsComplete);
+      charges.push(perModel.map(row => row.money?.amount ?? null));
+    }
+    expect(charges).toEqual([[0.002], mode === 'late' ? [] : mode === 'missing delta' ? [null] : [0.002]]);
   },
 );
 
