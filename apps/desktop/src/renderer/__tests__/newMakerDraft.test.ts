@@ -856,6 +856,16 @@ describe('newMakerDraft store', () => {
       agentDeviceId: 'model-pc',
       remoteModelChoice: { deviceId: 'model-pc', vendor: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false },
     });
+    // 本机草稿的 Lead 在远端、Worker 选了不支持独立 Agent 位置的云端/独立运行设备（省略 agentDeviceId）时，须保留 ACP 协同。
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'developer', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-pro', executionDeviceId: 'cloud-cindy-1' },
+    });
+    expect(store.getDraft().collab).toMatchObject({
+      enabled: true, worker: 'acp',
+      workerConfig: { providerId: 'acp-plugin:dsh:dsh', executionDeviceId: 'cloud-cindy-1' },
+    });
+    expect(store.getDraft().collab.workerConfig).not.toHaveProperty('agentDeviceId');
     store.patchCollab({
       enabled: true, worker: 'acp',
       workerConfig: { role: 'developer', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: null },

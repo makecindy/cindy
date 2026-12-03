@@ -1246,7 +1246,10 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
       || isSharedTaskPeer(next.deviceLinkDeviceId ?? '')
       || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId
       // 旧宿主确认的宿主 ACP 省略了 agentDeviceId，主进程会继承 Lead 位置；Lead 切到他机/分享后须清掉。
-      || (next.collab.workerConfig?.agentDeviceId === undefined && next.agentDeviceId != null))
+      // 带 executionDeviceId 的 Worker 由运行设备使用自身本机 Agent，不继承 Lead 位置，须排除。
+      || (!next.collab.workerConfig?.executionDeviceId
+        && next.collab.workerConfig?.agentDeviceId === undefined
+        && next.agentDeviceId != null))
   ) {
     next.collab = defaultCollab();
   } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {

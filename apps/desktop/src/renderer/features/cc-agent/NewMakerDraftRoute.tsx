@@ -6195,10 +6195,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           }
           const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
-          // 省略 agentDeviceId 的旧宿主 ACP 依赖主进程继承宿主位置；若最终 Lead 路由到他机/分享，不再携带该协同配置。
+          // 省略 agentDeviceId 的旧宿主 ACP 依赖主进程继承宿主位置；若最终 Lead 路由到他机/分享，不再携带该协同配置（独立运行设备不继承 Lead 位置）。
           const enableCollabForRoute =
             shouldEnableCollab
             && !(effectiveCollab.worker === 'acp'
+              && !effectiveCollab.workerConfig?.executionDeviceId
               && effectiveCollab.workerConfig?.agentDeviceId === undefined
               && routeAgentDeviceId != null);
           const persistedAgentKind = routedTo?.agentKind ?? sendBaseRoute.persistedAgentKind;
@@ -7609,10 +7610,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!keptHasSource) throw new Error(t('newChat.noProvider.description'));
         }
         const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
-        // 同 handleSend：省略 agentDeviceId 的旧宿主 ACP 仅在 Lead 位于宿主时成立。
+        // 同 handleSend：省略 agentDeviceId 的旧宿主 ACP 仅在 Lead 位于宿主时成立（独立运行设备除外）。
         const enableCollabForRoute =
           shouldEnableCollab
           && !(effectiveCollab.worker === 'acp'
+            && !effectiveCollab.workerConfig?.executionDeviceId
             && effectiveCollab.workerConfig?.agentDeviceId === undefined
             && routeAgentDeviceId != null);
         const persistedAgentKind = routedTo?.agentKind ?? goalBaseRoute.persistedAgentKind;
