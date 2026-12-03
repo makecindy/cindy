@@ -686,23 +686,27 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     this.seenPaths.set(id, next);
     if (seen && next && seen !== next) this.unloggedMoves.set(id, (this.unloggedMoves.get(id) ?? 0) + 1);
     const previous = this.loggedPaths.get(id) ?? null;
-    if (this.loggedPaths.has(id) && previous === next) return;
-    // A peer that was never connected has nothing to report when it is not connected.
-    if (!this.loggedPaths.has(id) && next === null) return;
-    let count = '';
+    const moves = this.unloggedMoves.get(id) ?? 0;
+    let message: string;
     if (moved) {
       // Opening and closing are the worker's `path` messages; a snapshot only adds the move between two routes.
-      if (!previous || !next) return;
+      if (!previous || !next || (previous === next && moves === 0)) return;
       const now = performance.now(), last = this.pathMovedAt.get(id);
       if (last !== undefined && now - last < (this.options.pathMoveLogIntervalMs ?? PATH_MOVE_LOG_INTERVAL_MS)) return;
-      const moves = this.unloggedMoves.get(id) ?? 0;
-      if (moves > 1 && last !== undefined) count = ` (${moves} moves seen in the last ${Math.round((now - last) / 1000)}s)`;
       this.pathMovedAt.set(id, now);
+      message = previous === next ? `back on ${next}` : `moved from ${previous} to ${next}`;
+      if (moves > 1 && last !== undefined) message += ` (${moves} moves seen in the last ${Math.round((now - last) / 1000)}s)`;
+    } else {
+      if (previous === next) return;
+      message = next ? `connected via ${next}` : 'disconnected';
+      if (!next) {
+        this.pathMovedAt.delete(id);
+        if (moves > 0) message += ` (${moves} ${moves === 1 ? 'move' : 'moves'} seen since the last path log)`;
+      }
     }
-    if (!next) this.pathMovedAt.delete(id);
     this.unloggedMoves.delete(id);
     this.loggedPaths.set(id, next);
-    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${!next ? 'disconnected' : moved ? `moved from ${previous} to ${next}${count}` : `connected via ${next}`}`);
+    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${message}`);
   }
   private async controlRequest(message: any): Promise<void> {
     const controller = new AbortController();

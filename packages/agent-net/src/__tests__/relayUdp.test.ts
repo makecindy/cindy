@@ -812,6 +812,7 @@ it('backs off relay reprobe with bounded jitter and triggers throttled direct re
  *   日志里「整整 30 秒」是路径日志的限频间隔。见 docs/dev-rules/remote-and-mobile-adaptation.md「核心退到中转后快速回探直连」。
  * - 现有覆盖缺口：上一条只测常规重探的退避和中转降级，退回中转后的回探时机没有用例。
  * - 最小失败输入：自动模式走着局域网直连，核心退到中转并报一次路径变化；修复前 1 秒内没有任何测速，要等 10 秒的常规重探。
+ *   PR #15013 审查：五个候选，快速回探在常规计时器前 100ms 发出，旧调度立即再发一批测速，抢占核心的四个验证位置。
  * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
  */
 it('re-validates the direct path about a second after the core falls back to the relay, backing off when it keeps falling back', () => {
@@ -833,11 +834,10 @@ it('re-validates the direct path about a second after the core falls back to the
   };
   const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
   router.start();
-  router.setCandidates([{ address: '203.0.113.7', port: 41000 }, lan]);
+  router.setCandidates([7, 8, 9, 10].map((host) => ({ address: `203.0.113.${host}`, port: 41000 })).concat(lan));
   router.observePath();
   router.pathMetrics();
-  // Leave the start-up measurements behind (the first relay measurement at 2 s, a tick at 10 s); direct has been in use since.
-  vi.advanceTimersByTime(12_000);
+  vi.advanceTimersByTime(8_900);
   router.onProbeRtt('relay-link', true, 360_000);
   measures.length = 0; probes.length = 0;
 
@@ -858,7 +858,11 @@ it('re-validates the direct path about a second after the core falls back to the
   // relay's moves data back (probe), as on a regular reprobe round.
   const first = fallBack();
   expect(first.elapsed).toBe(1_000);
+  expect(first.targets).toHaveLength(4);
   expect(first.targets[0]).toEqual(lan);
+  const sent = measures.length;
+  vi.advanceTimersByTime(100);
+  expect(measures).toHaveLength(sent);
   router.onProbeRtt(lan, false, 5_000);
   expect(probes).toEqual([lan]);
   backToDirect();

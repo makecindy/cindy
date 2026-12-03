@@ -239,6 +239,7 @@ export class PathRouter<R> {
         if (measureFirst) this.port.measure(target);
         else this.port.probe(target);
       }
+      this.scheduleReprobe();
     }, delay);
     (this.fallbackReprobe as { unref?: () => void }).unref?.();
   }

@@ -547,8 +547,16 @@ parentPort.on('message', (m) => {
   await post(status('relay'));
   // The line after the interval says how many moves it stands for (2026-12-03: read as 30 s on the relay, each time).
   expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay (3 moves seen in the last 0s)']);
+  now += 39;
+  await post(status('direct'), status('relay'));
+  expect(lines()).toHaveLength(3);
+  now += 1;
+  await post(status('relay'), status('relay'));
+  expect(lines().slice(3)).toEqual(['agent-net peer peer-a back on relay (2 moves seen in the last 0s)']);
+  now += 1;
+  await post(status('direct'));
   await post({ type: 'path', id: 'peer-a', path: null }, status(null));
-  expect(lines().slice(3)).toEqual(['agent-net peer peer-a disconnected']);
+  expect(lines().slice(4)).toEqual(['agent-net peer peer-a disconnected (1 move seen since the last path log)']);
   await post({ type: 'udp-rebound', reason: 'udp-blackhole' }, { type: 'udp-rebound', reason: 'bogus' });
   expect(infos).toContain('agent-net rebound UDP socket (reason=udp-blackhole)');
   expect(infos).toContain('agent-net rebound UDP socket (reason=unknown)');
