@@ -48,7 +48,10 @@ interface SessionRetryState {
   deadlineAt: number;
   timer: ReturnType<typeof setTimeout> | null;
   offRecovered: (() => void) | null;
-  activeToken: number | null;
+  /** Pending token awaiting timer/recovery wakeup (`null` once fired or cancelled). */
+  pendingToken: number | null;
+  /** Latest monotonically unique token issued for this state instance. */
+  latestToken: number;
 }
 
 export interface RemoteStartupRestartRecovery {
@@ -88,7 +91,7 @@ export function createRemoteStartupRestartRecovery(
       state.offRecovered();
       state.offRecovered = null;
     }
-    state.activeToken = null;
+    state.pendingToken = null;
   };
 
   return {
@@ -105,7 +108,8 @@ export function createRemoteStartupRestartRecovery(
           deadlineAt: current + REMOTE_STARTUP_WINDOW_MS,
           timer: null,
           offRecovered: null,
-          activeToken: null,
+          pendingToken: null,
+          latestToken: 0,
         };
         states.set(sessionId, state);
       } else {
@@ -131,40 +135,46 @@ export function createRemoteStartupRestartRecovery(
       const attempt = state.used + 1;
       state.used = attempt;
       const token = nextToken++;
-      state.activeToken = token;
+      state.pendingToken = token;
+      state.latestToken = token;
+      const ownedState = state;
+      const isCurrentAttempt = (): boolean => {
+        const live = states.get(sessionId);
+        return live === ownedState && live.latestToken === token;
+      };
 
       const fire = () => {
         const live = states.get(sessionId);
-        if (!live || live.activeToken !== token) return;
+        if (live !== ownedState || live.pendingToken !== token) return;
         clearPendingWait(live);
         void Promise.resolve()
           .then(() => deps.isEligible(sessionId))
           .then(async (eligible) => {
+            if (!isCurrentAttempt()) return;
             if (!eligible) {
               states.delete(sessionId);
               deps.abandon(sessionId, message, token);
               return;
             }
-            const stillCurrent = states.get(sessionId);
-            // If reset() ran while awaiting eligibility, do not dispatch a stale retry.
-            if (!stillCurrent || stillCurrent.used !== attempt) return;
             const outcome = await deps.retry(sessionId, token);
+            if (!isCurrentAttempt()) return;
             if (outcome === 'no-progress') {
               // e.g., user reordered the failed item away from queue head while waiting:
               // clear the pending auto-resume strip so the queue never stalls indefinitely.
-              if (states.get(sessionId)?.used === attempt) states.delete(sessionId);
+              states.delete(sessionId);
               deps.abandon(sessionId, message, token);
             } else if (outcome === 'superseded') {
-              if (states.get(sessionId)?.used === attempt) states.delete(sessionId);
+              states.delete(sessionId);
             }
           })
           .catch((error: unknown) => {
+            if (!isCurrentAttempt()) return;
             deps.log?.warn('remote startup restart recovery retry failed', {
               sessionId,
               attempt,
               error: error instanceof Error ? error.message : String(error),
             });
-            if (states.get(sessionId)?.used === attempt) states.delete(sessionId);
+            states.delete(sessionId);
             deps.abandon(sessionId, message, token);
           });
       };

@@ -211,4 +211,121 @@ describe('remoteStartupRestartRecovery', () => {
     recovery.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // Regression (P1 #7): when an older generation's async `isEligible()` (or `retry()`) settles
+  // AFTER `reset()` + a fresh `schedule()` (new token, attempt also starts at 1), the stale
+  // callback must NOT delete the newer generation's state, leak its `onPeerRecovered` listener,
+  // or dispatch/abandon with the old token.
+  it.each([false, true] as const)('isolates newer generation state and listeners when stale isEligible settles (%s) across reset + reschedule', async (staleEligible) => {
+    vi.useFakeTimers();
+    let activeRecoveredListeners = 0;
+    const eligibleGates: Array<(ok: boolean) => void> = [];
+    const retry = vi.fn(async () => 'resumed');
+    const abandon = vi.fn();
+    const recovery = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => {
+        activeRecoveredListeners += 1;
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          activeRecoveredListeners -= 1;
+        };
+      },
+      isEligible: () => new Promise<boolean>((resolve) => {
+        eligibleGates.push(resolve);
+      }),
+      retry,
+      abandon,
+      delayMs: () => 500,
+    });
+
+    // Generation 1 (token 1, attempt 1) fires and blocks inside async `isEligible`.
+    const gen1 = recovery.schedule('sess-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(gen1).toMatchObject({ attempt: 1 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(eligibleGates).toHaveLength(1);
+
+    // User resets (Stop / new enqueue) and a new queue head enters Generation 2 (token 2, attempt 1).
+    recovery.reset('sess-race');
+    const gen2 = recovery.schedule('sess-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(gen2).toMatchObject({ attempt: 1 });
+    expect(gen2!.sessionTotal).not.toBe(gen1!.sessionTotal);
+    expect(activeRecoveredListeners).toBe(1);
+
+    // Stale Generation 1 `isEligible` resolves (false or true): must be completely ignored.
+    eligibleGates[0]!(staleEligible);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry).not.toHaveBeenCalled();
+    expect(abandon).not.toHaveBeenCalled();
+
+    // Generation 2's timer must still fire, run `isEligible`, and call `retry` with token 2.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(eligibleGates).toHaveLength(2);
+    eligibleGates[1]!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry).toHaveBeenCalledExactlyOnceWith('sess-race', gen2!.sessionTotal);
+    expect(abandon).not.toHaveBeenCalled();
+
+    recovery.dispose();
+    expect(activeRecoveredListeners).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Regression (P1 #7): stale retry settlement (`no-progress`, `superseded`, or thrown error)
+  // after `reset()` + new `schedule()` must also leave the newer generation state and listeners intact.
+  it.each(['no-progress', 'superseded', 'throw'] as const)('ignores stale retry settlement (%s) after reset + reschedule', async (staleResult) => {
+    vi.useFakeTimers();
+    let activeRecoveredListeners = 0;
+    const retryGates: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+    const retry = vi.fn(() => new Promise((resolve, reject) => {
+      retryGates.push({ resolve, reject });
+    }));
+    const abandon = vi.fn();
+    const recovery = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => {
+        activeRecoveredListeners += 1;
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          activeRecoveredListeners -= 1;
+        };
+      },
+      isEligible: async () => true,
+      retry,
+      abandon,
+      delayMs: () => 500,
+    });
+
+    const gen1 = recovery.schedule('sess-retry-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(gen1).toMatchObject({ attempt: 1 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retryGates).toHaveLength(1);
+
+    recovery.reset('sess-retry-race');
+    const gen2 = recovery.schedule('sess-retry-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(gen2).toMatchObject({ attempt: 1 });
+    expect(activeRecoveredListeners).toBe(1);
+
+    if (staleResult === 'throw') retryGates[0]!.reject(new Error('stale retry boom'));
+    else retryGates[0]!.resolve(staleResult);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(abandon).not.toHaveBeenCalled();
+
+    // Generation 2 still fires cleanly and dispatches retry with token 2.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(retry).toHaveBeenLastCalledWith('sess-retry-race', gen2!.sessionTotal);
+    retryGates[1]!.resolve('resumed');
+    await vi.advanceTimersByTimeAsync(0);
+
+    recovery.dispose();
+    expect(activeRecoveredListeners).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
