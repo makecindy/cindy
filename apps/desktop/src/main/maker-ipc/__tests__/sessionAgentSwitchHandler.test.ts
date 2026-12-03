@@ -293,20 +293,24 @@ it('rebuilds a same-engine route when Smart Routing moves the task to another lo
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
-// PR #11873 review, unit: Smart Routing already chose the local account and location for a
-// cross-engine candidate. A same-device source change must not run a second provider-group pick
-// that could move the pinned local account to another group computer.
-it('keeps a Smart Routing local-account candidate on its chosen computer', async () => {
+// PR #11873 review, unit: a same-device source change is re-selected by the provider group only when
+// the user chose that source. Internal callers (Smart Routing with a pinned local account, a scheduled
+// model override, staged config alignment) already decided the route and keep applying it afterwards;
+// a group pick that moves the task to another computer would leave their follow-up writes on the wrong route.
+it.each([
+  ['Smart Routing local account', { configStaged: true, preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit: async () => {} } }],
+  ['scheduled model override', { configStaged: true, scheduledModelSwitch: true }],
+  ['staged config alignment', { configStaged: true }],
+] as const)('keeps an internally decided route on its chosen computer: %s', async (_name, internal) => {
   let row = makeRow({ agentKind: 'claude-code', model: 'opus', providerId: 'anthropic', agentDeviceId: null });
-  const resolveProviderGroupTarget = vi.fn(async () => ({ agentDeviceId: 'mini', providerId: 'openai' }));
+  const resolveProviderGroupTarget = vi.fn(async () => ({ agentDeviceId: 'mini', providerId: 'openai-remote' }));
   const { deps } = makeDeps({
     getSessionRow: vi.fn(async () => ({ ...row })),
     resolveProviderGroupTarget,
     applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
   });
   const result = await performSessionAgentSwitch(deps, {
-    ...validParams, providerId: 'openai', applyNow: true, configStaged: true, preserveModelGroupBinding: true,
-    localSubscriptionAccount: { changes: true, commit: vi.fn(async () => {}) },
+    ...validParams, providerId: 'openai', applyNow: true, ...internal,
   });
   expect(result).toMatchObject({ switched: true });
   expect(resolveProviderGroupTarget).not.toHaveBeenCalled();
