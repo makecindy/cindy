@@ -1435,7 +1435,8 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
       if (!item) break;
       // Only an ordered item numbered 1 can interrupt a paragraph. Other
       // numbers can still start a list after a block or continue an old list.
-      if (!listIndents.length && previous?.content.trim() && !heading.test(previous.content) &&
+      if (!startsList && previous?.content.trim() && previous.quoteDepth === quoteDepth &&
+        !startsBlock(previous.content) && (listIndents.at(-1) ?? 0) <= containerIndent &&
         /^ {0,3}\d/.test(item[0]) && !/^ {0,3}1[.)]/.test(item[0])) break;
       containerIndent += item[0].length;
       while (listIndents.length && listIndents[listIndents.length - 1] >= containerIndent) listIndents.pop();
@@ -1478,8 +1479,10 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
         else high = middle;
       }
       const base = Math.max(quote.length, listIndents[low - 1] ?? 0);
-      // Inside a fence, list-looking code cannot introduce a new container.
-      const containers = markdownContainerPrefix(lineText.slice(base), !fence);
+      // Share the interruption decision with inline boundaries. An active
+      // fence keeps its old containers; list-looking code adds none.
+      const containers = markdownContainerPrefix(lineText.slice(base),
+        !fence && (line.index === 0 || blockBoundaries.has(line.index - 1)));
       return {
         content: lineText.slice(base + containers.length).replace(/\r?\n$/, ""),
         quoteDepth: quote.replace(/[^>]/g, "").length + containers.quoteDepth,

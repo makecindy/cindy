@@ -280,7 +280,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t"])("escapes an outside image after code block %s", async (prefix) => {
+  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t", "paragraph\n2. ~~~\n   ", "- paragraph\n  2. ~~~\n     "])("escapes an outside image after code block %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -434,11 +434,11 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["> ", "- ", "> - ", "- - ", "> - - ", "- - > "])("preserves image examples in a %s container fence", async (prefix) => {
+  it.each(["> ", "- ", "> - ", "- - ", "> - - ", "- - > ", "2. ", "> 2. ", "- 2. "])("preserves image examples in a %s container fence", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    const continuation = prefix.replace(/- /g, "  ");
+    const continuation = prefix.replace(/- |\d+[.)] /g, (marker) => " ".repeat(marker.length));
     const text = `# Result\n${prefix}~~~\n${continuation}![alt](url)\n${continuation}~~~`;
     try {
       await im.init();
