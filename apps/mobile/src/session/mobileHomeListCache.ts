@@ -1,3 +1,5 @@
+import { utf8ByteLength } from './utf8ByteLength';
+export { utf8ByteLength } from './utf8ByteLength';
 import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
@@ -267,7 +269,7 @@ function normalizeSnapshotDevices(
 // 累计 Token / 费用保留:显示菜单「任务信息」会在行内展示,冷启动丢掉会让这两项等同步回来才出现。
 // 草稿类标记(hasDraft / hasPausedQueue / composerDraft)保留——它们在被控端持久化,冷启动展示不失真。
 function coerceCachedSession(item: unknown): RemoteSession | null {
-  if (!isRecord(item)) return null;
+  if (!isRecord(item) || item.creationPreviewOnly === true) return null;
   const id = typeof item.id === 'string' ? item.id : '';
   const createdAt = typeof item.createdAt === 'string' ? item.createdAt : '';
   if (!id || !createdAt) return null;
@@ -358,19 +360,3 @@ export const __testing = {
   coerceCachedSession,
   groupSessionsByDevice,
 };
-
-/**
- * UTF-8 字节数(体积上限的真实口径)。`string.length` 是 UTF-16 code unit 数,
- * 中文在 AsyncStorage 实际落盘的 UTF-8 里占 3 字节,直接比 length 会低估至 3 倍。
- * 不用 Blob/TextEncoder:两者在 RN/Hermes 与 node 测试环境的可用性不一致,
- * 手算编码宽度零依赖且可单测。
- */
-export function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.codePointAt(i)!;
-    if (code > 0xffff) i += 1; // surrogate pair 占两个 code unit
-    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-  }
-  return bytes;
-}

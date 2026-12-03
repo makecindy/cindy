@@ -1,5 +1,6 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
+import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -135,6 +136,30 @@ describe('splitChatMessageText', () => {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
     expect(pieces.some(piece => loneSurrogate.test(piece))).toBe(false);
     expect(pieces.join('')).toBe(`${'a'.repeat(7999)}😀${'b'.repeat(10)}`);
+  });
+});
+
+// #14349 / unit: the shared execution reader is the last boundary before both HTTP
+// request ports. Existing source/quote tests only supplied valid rooms. A malformed
+// room with a valid message must reject locally, including work-queue reads.
+describe('execution message room boundary', () => {
+  const roomId = '10000000-0000-4000-8000-000000000001';
+  const messageId = '50000000-0000-4000-8000-000000000001';
+  it.each([false, true])('validates the room before requesting a message (work=%s)', async work => {
+    const message = { id: messageId, content: [] };
+    const request = vi.fn(async () => message);
+    const workRequest = vi.fn(async () => message);
+    const core = createChatExecutionCore({ request, workRequest, runtime: {}, projection: {} } as unknown as ChatExecutionCorePorts);
+    try {
+      for (const invalid of [undefined, null, '', 'undefined', 'not-a-room-id', `${roomId}/messages`]) {
+        await expect(core.readMessage(invalid as string, messageId, work)).rejects.toMatchObject({ name: 'ZodError' });
+      }
+      expect(request).not.toHaveBeenCalled();
+      expect(workRequest).not.toHaveBeenCalled();
+      await expect(core.readMessage(roomId, messageId, work)).resolves.toBe(message);
+      expect(work ? workRequest : request).toHaveBeenCalledExactlyOnceWith(`/conversations/${roomId}/messages/${messageId}`);
+      expect(work ? request : workRequest).not.toHaveBeenCalled();
+    } finally { core.dispose(); }
   });
 });
 
@@ -3524,6 +3549,7 @@ describe('Chat Server result delivery and refresh', () => {
       // No binding and no reason means the requester's own computer wait, not a room-wide outage.
       expect(result.group.messages.map(m => m.id)).toEqual([source.id]);
       expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: expect.any(String) }]);
+      expect(result.group.assistantSelfDeviceId).toBe('studio-device');
       expect(result.group.assistantDeviceWaits).toEqual([{ executionId: request(70).id, sourceMessageId: source.id, requestText: expect.any(String) }]);
       // The topic path hides the same notice instead of reporting an outage there.
       const thread = await service.chatServer!.thread({ groupId: roomId, rootId: source.id });
@@ -3531,6 +3557,33 @@ describe('Chat Server result delivery and refresh', () => {
       expect(thread.replies).toEqual([]);
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'assistantDevice', deviceId: 'studio-device' } })).toMatchObject({ ok: true });
       expect(fixture.handle.mock.calls.some(([route, method]) => route === `/conversations/${roomId}/assistant-device` && method === 'POST')).toBe(true);
+    });
+
+    // Unit: Chat Server availability probes and self fallback must report Cindy's display name
+    // (from deps.deviceName) instead of raw OS hostname() when available, without extra requests.
+    it.each([false, true])('reports the configured name and only reads it when the group needs a fallback (named=%s)', async named => {
+      const readDeviceName = vi.fn(() => 'Dash Studio');
+      deps.deviceName = readDeviceName;
+      const previous = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'studio-device',
+          capabilities: { groupAssistant: 1, groupAssistantDevice: 1, workAvailabilityVersion: 1 }, groupAssistantActorId: cindyId } };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1',
+          ...(named ? { assistantComputers: [{ id: 'studio-device', name: 'Server Studio' }] } : {}) } };
+        if (route === `/conversations/${roomId}/messages?limit=100`) return { body: [] };
+        if (route === `/conversations/${roomId}/executions`) return { body: [] };
+        if (route === '/executions/availability') return { body: { items: body.botIds.map((id: string) => ({ botId: id, pending: false, enabled: true })) } };
+        return previous(route, method, body);
+      });
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error(result.errorCode);
+      expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: named ? 'Server Studio' : 'Dash Studio' }]);
+      expect(result.group.assistantSelfDeviceId).toBe('studio-device');
+      expect(readDeviceName).toHaveBeenCalledTimes(named ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', expect.objectContaining({
+        deviceName: 'Dash Studio',
+      }));
     });
 
     // MagicLizi P1 (2026-11-29): the fallback that keeps this account's own no-reason notice visible
@@ -4717,6 +4770,22 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.ok && result.group.round.canContinue).toBe(false);
     expect((await service.continueRound(roomId)).ok).toBe(false);
     expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/continue'))).toBe(false);
+  });
+
+  // #14349 / unit: a synthetic malformed claim reaches the real lane/source callers.
+  // Prior tests exercised HTTP refusals only, not an invalid conversation field.
+  it.each(['undefined', 'not-a-room-id'])('does not request a source from a malformed claimed room: %s', async invalidRoom => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', status: 'active' }];
+    fixture.handle.mockImplementation(route => {
+      const result = response(route);
+      if (route === '/executions/claim' && 'execution' in result.body && result.body.execution) {
+        return { body: { execution: { ...execution, conversation_id: invalidRoom } } };
+      }
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.handle.mock.calls.some(([route]) => /\/messages\/[^/?]+$/.test(route))).toBe(false);
+    expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
   it('does not run a system source returned without the typed event context', async () => {

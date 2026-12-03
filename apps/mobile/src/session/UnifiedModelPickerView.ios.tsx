@@ -38,6 +38,8 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   SlidersHorizontal,
   Star,
   Zap,
@@ -159,7 +161,9 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const otherGroups = p.groups.filter((group) => group.key !== "favorites");
   const level = (id: string) =>
     t(`models.options.effortLevels.${id}`, { defaultValue: id });
+  const quick = p.quick;
   const listHeader = (
+    <VStack spacing={0}>
     <HStack spacing={12} modifiers={[padding({ horizontal: 20, bottom: 4 })]}>
       {mark(Search)}
       <TextField
@@ -214,7 +218,44 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           </Text>
         </HStack>
       </Button>
+      {quick && (
+        <Button onPress={quick.onToggle} modifiers={[buttonStyle("borderless"), disabled(p.busy), frame({ minWidth: 44, minHeight: 44 })]}
+          testID={`${p.testID}.quick.toggle`}>
+          <Text>{t(quick.active ? "devices.common.cancel" : "models.picker.adjust")}</Text>
+        </Button>
+      )}
     </HStack>
+    {quick?.active && (
+      <VStack alignment="leading" spacing={4} modifiers={[padding({ horizontal: 20, bottom: 8 })]}>
+        <HStack>
+          <Text modifiers={[font({ textStyle: "subheadline", weight: "semibold" }), lineLimit(1)]}>
+            {quick.row?.entry.displayName ?? t("models.picker.chooseToAdjust")}
+          </Text>
+          <Spacer />
+          {quick.row && <Button onPress={quick.onApply} label={t("models.picker.useModel")}
+            modifiers={[buttonStyle("borderless"), disabled(p.busy || quick.row.disabled), frame({ minHeight: 44 })]}
+            testID={`${p.testID}.quick.apply`} />}
+        </HStack>
+        {quick.row && quick.efforts.length > 1 && (
+          <Picker label={t("models.options.reasoningEffort")} selection={quick.row.config.effort}
+            onSelectionChange={quick.onEffort} testID={`${p.testID}.quick.effort`}
+            modifiers={[pickerStyle(quick.efforts.length > 4 ? "menu" : "segmented"), disabled(p.busy)]}>
+            {quick.efforts.map(effort => <Text key={effort} modifiers={[tag(effort)]}>{level(effort)}</Text>)}
+          </Picker>
+        )}
+        {quick.row && (quick.ultrafastCapable ? (
+          <Picker label={t("models.options.speed.label")} selection={quick.row.config.fast === "ultrafast" ? "ultrafast" : quick.row.config.fast ? "fast" : "standard"}
+            onSelectionChange={(value: string) => quick.onFast(value === "ultrafast" ? "ultrafast" : value === "fast")}
+            modifiers={[pickerStyle("segmented"), disabled(p.busy)]} testID={`${p.testID}.quick.speed`}>
+            {(["standard", "fast", "ultrafast"] as const).map(speed => <Text key={speed} modifiers={[tag(speed)]}>{t(`models.options.speed.${speed}`)}</Text>)}
+          </Picker>
+        ) : quick.fastCapable ? (
+          <Toggle label={t("models.options.fastMode")} isOn={!!quick.row.config.fast} onIsOnChange={quick.onFast}
+            modifiers={[disabled(p.busy), tint(colors.inputCaret)]} testID={`${p.testID}.quick.fast`} />
+        ) : null)}
+      </VStack>
+    )}
+    </VStack>
   );
   const renderPluginEngineRow = (groupKey: string, row: UnifiedMobilePluginEngineRow) => {
     const onPluginOptions = !row.disabled ? p.pluginEngines?.onOptions : undefined;
@@ -311,7 +352,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     );
   };
   const renderModelRow = (groupKey: string, row: UnifiedMobileRow) => {
-    const quick = p.quick?.optionsOf(row) ?? null;
+    const quick = p.rowQuick?.optionsOf(row) ?? null;
     const rowSubtitle = quick ? subtitleWithoutEffort(row.subtitle, row.effortLabel) : row.subtitle;
     return (
     <ComposerNativeRow
@@ -465,7 +506,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               label={t("models.options.reasoningEffort")}
               selection={row.config.effort}
               onSelectionChange={(effort: string) => {
-                if (quick.efforts.includes(effort)) p.quick?.onChange(row, { ...row.config, effort });
+                if (quick.efforts.includes(effort)) p.rowQuick?.onChange(row, { ...row.config, effort });
               }}
               modifiers={[pickerStyle("inline")]}
               testID={`${p.testID}.model.${row.key}.quick.effort`}
@@ -485,7 +526,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               selection={quickSpeedOf(row.config.fast)}
               onSelectionChange={(speed: string) => {
                 const next = quick.speeds.find((item) => item === speed);
-                if (next) p.quick?.onChange(row, { ...row.config, fast: quickSpeedFast(next) });
+                if (next) p.rowQuick?.onChange(row, { ...row.config, fast: quickSpeedFast(next) });
               }}
               modifiers={[pickerStyle("inline")]}
               testID={`${p.testID}.model.${row.key}.quick.speed`}
@@ -499,7 +540,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           ) : null}
         </Menu>
       ) : undefined}
-      selected={row.selected}
+      selected={p.quick?.active ? p.quick.row?.key === row.key : row.selected}
       disabled={p.busy || row.disabled}
       onPress={() => p.onSelect(row)}
       onOptions={() => p.onOptions(row)}
@@ -802,7 +843,15 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
         </Section>
       ))}
       {otherGroups.map(renderModelGroup)}
-      {!p.groups.length && !p.pluginEngines?.groups.length && !p.modelGroups?.rows.length ? (
+      {p.otherModels && (
+        <Section>
+          <ComposerNativeRow title={t("models.picker.otherModels", { count: p.otherModels.count })}
+            accessory={mark(p.otherModels.expanded ? ChevronDown : ChevronRight)}
+            onPress={p.otherModels.onToggle} testID={`${p.testID}.otherModels`} />
+        </Section>
+      )}
+      {p.otherModels?.groups.map(renderModelGroup)}
+      {!p.otherModels && !p.groups.length && !p.pluginEngines?.groups.length && !p.modelGroups?.rows.length ? (
         <Section>
           <Text modifiers={[foregroundStyle(colors.textSecondary)]}>
             {p.loading ? t("models.picker.loadingDefault") : p.emptyHint}

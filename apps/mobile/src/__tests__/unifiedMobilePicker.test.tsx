@@ -79,6 +79,35 @@ async function mount(onSelect=vi.fn(async()=>true),extra: Record<string, unknown
   }
   return {onSelect,onClose};
 }
+// Unit: a folded provider must be usable without enabling it. The quick controls stage a
+// single complete selection; a failed write leaves the editable choice on the same sheet.
+it('searches and previews a folded source then applies its complete configuration', async () => {
+  const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
+  test.entries.push(hidden);
+  const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const { onClose } = await mount(onSelect, { providers: [
+    { id: 'account', name: 'Provider', connected: true, models: {} },
+    { id: 'studio', name: 'Studio', connected: true, hidden: true, models: {} },
+  ] });
+  expect(test.view.otherModels).toMatchObject({ count: 1, expanded: false, groups: [] });
+  expect(test.view.filters.map((f: any) => f.id)).not.toContain('studio');
+  await act(async () => test.view.onQuery('Studio'));
+  expect(test.view.otherModels.expanded).toBe(true);
+  await act(async () => test.view.onQuery(''));
+  await act(async () => test.view.otherModels.onToggle());
+  await act(async () => test.view.quick.onToggle());
+  const folded = test.view.otherModels.groups[0].rows[0];
+  await act(async () => test.view.onSelect(folded));
+  await act(async () => test.view.quick.onEffort('high'));
+  await act(async () => test.view.quick.onFast(true));
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onSelect).toHaveBeenLastCalledWith({ ...folded.config, effort: 'high', fast: true }, { deviceId: null });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.save).not.toHaveBeenCalled();
+});
 it('keeps the sheet and preferences unchanged after cancelled selection',async()=>{
   const {onClose}=await mount(vi.fn(async()=>false));
   await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
@@ -281,16 +310,16 @@ it('adjusts effort and speed from the row end without selecting the row or closi
   const {onSelect,onClose}=await mount(undefined,{modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort,setFast}});
   const rows=test.view.groups.flatMap((group:any)=>group.rows);
   const row=(modelId:string,favorite=false)=>rows.find((item:any)=>item.entry.modelId===modelId&&!!item.favorite===favorite);
-  expect(test.view.quick.optionsOf(row('model'))).toEqual({efforts:['medium','high'],recommendedEffort:'medium',speeds:['standard','fast']});
-  expect(test.view.quick.optionsOf(row('other')).speeds).toEqual(['standard','fast','ultrafast']);
-  expect(test.view.quick.optionsOf(row('fixed'))).toBeNull();
-  expect(test.view.quick.optionsOf(row('model',true))).toBeNull();
+  expect(test.view.rowQuick.optionsOf(row('model'))).toEqual({efforts:['medium','high'],recommendedEffort:'medium',speeds:['standard','fast']});
+  expect(test.view.rowQuick.optionsOf(row('other')).speeds).toEqual(['standard','fast','ultrafast']);
+  expect(test.view.rowQuick.optionsOf(row('fixed'))).toBeNull();
+  expect(test.view.rowQuick.optionsOf(row('model',true))).toBeNull();
   // 别的行：只改那一行的预设，不向任务提交。
-  await act(async()=>test.view.quick.onChange(row('other'),{...row('other').config,effort:'high'}));
+  await act(async()=>test.view.rowQuick.onChange(row('other'),{...row('other').config,effort:'high'}));
   expect(onSelect).not.toHaveBeenCalled();
   expect(setEffort).toHaveBeenCalledWith('codex','account','codex/other','high');
   // 正在用的那一行：直接生效，面板留着。
-  await act(async()=>test.view.quick.onChange(row('model'),{...row('model').config,fast:true}));
+  await act(async()=>test.view.rowQuick.onChange(row('model'),{...row('model').config,fast:true}));
   expect(onSelect).toHaveBeenCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:true});
   expect(setFast).toHaveBeenCalledWith('codex','account','codex/model',true);
   expect(onClose).not.toHaveBeenCalled();
@@ -1778,4 +1807,137 @@ it('clears plugin engine row highlight when a saved model group is selected', as
   const agyGroup = test.view.pluginEngines.groups[0];
   const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
   expect(geminiRow?.selected).toBe(false);
+});
+
+// 回归：统一选择器接入合并插件引擎路由（sroute:）、收藏不泄漏 sroute:，且智能路由激活时不误报隐藏模型。tier: unit。
+it('routes merged plugin engine picks, stores concrete favorite identities for sroute entries, and suppresses hidden-model error under smart routing', async () => {
+  const onSelect = vi.fn(async () => true);
+  const onPluginSelect = vi.fn(async () => true);
+  const onAttach = vi.fn();
+  const agyLocal = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const agyShared = { ...agyLocal, deviceId: 'share:s1', deviceName: 'Alice' };
+  const payload = {
+    groups: [],
+    sourceRoutes: [
+      { id: 'auto:account', name: 'Account', sources: [{ providerId: 'account' }] },
+      {
+        id: 'auto:agy',
+        name: 'Antigravity',
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy' },
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+    expandedRoutes: [
+      {
+        id: 'auto:account:codex/model',
+        name: 'Model',
+        parent: { id: 'auto:account', name: 'Account' },
+        candidates: [{ agentKind: 'codex' as const, providerId: 'account', model: 'codex/model' }],
+      },
+      {
+        id: 'auto:agy:gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+  };
+
+  const entry = (providerId: string) => ({
+    providerId,
+    modelId: 'codex/model',
+    displayName: 'Model',
+    candidates: ['codex'],
+    recommended: 'codex',
+    nativeAgent: 'codex',
+    capabilities: {
+      codex: { wireModelId: 'codex/model', efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: true, contextWindow: 200000 },
+    },
+  });
+  test.entriesFor = (providers) => providers.map((provider: any) => entry(provider.id));
+
+  await mount(undefined, {
+    existingSessionRoute: false,
+    providersReady: true,
+    providers: [{
+      id: 'account',
+      name: 'Provider',
+      agents: ['codex'],
+      routing: { codex: {} },
+      connected: true,
+      models: { codex: [{ id: 'codex/model', name: 'Model', efforts: ['medium', 'high'] }] },
+    }],
+    modelVisibilityOverrides: { 'codex:account:codex/model': false },
+    activeModelId: 'codex/model',
+    selectedProviderId: 'account',
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [],
+        sourceRoutesPayload: payload,
+        activeRouteId: 'auto:account:codex/model',
+        onSelect: vi.fn(async () => true),
+        onAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyShared],
+        active: null,
+        onSelect: onPluginSelect,
+      },
+    },
+  });
+
+  // 合并供应商路由已激活时，不因底层具体模型被隐藏而误报 modelHiddenReselect。
+  expect(test.view.error).toBeNull();
+
+  // 合并插件引擎条目收在智能路由区块（routeBlock: true）。
+  const mergedPluginFilter = test.view.filters.find((item: any) => item.routeBlock && String(item.id).includes('sroute:auto:agy'));
+  expect(mergedPluginFilter).toBeTruthy();
+
+  // 收藏合并内置供应商行时，写入具体成员 providerId，绝不写入 sroute:。
+  const mergedGroup = test.view.groups.find((group: any) => group.key === 'sroute:auto:account');
+  expect(mergedGroup?.rows.length).toBeGreaterThan(0);
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onFavorite());
+  expect(test.save).toHaveBeenCalled();
+  const savedBuiltInFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedBuiltInFavs.some((fav: any) => fav.providerId === 'account' && fav.modelId === 'codex/model')).toBe(true);
+  expect(savedBuiltInFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  // 点击合并插件引擎行：派发真实插件引擎成员并附加展开路由 id；收藏该行同样不泄漏 sroute:。
+  const mergedPluginGroup = test.view.pluginEngines.groups.find((group: any) => group.providerId === 'sroute:auto:agy');
+  expect(mergedPluginGroup?.rows[0]).toBeTruthy();
+  await act(async () => test.view.pluginEngines.onOptions(mergedPluginGroup.rows[0]));
+  await act(async () => test.view.pluginEngineOptions.onFavorite());
+  const savedPluginFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedPluginFavs.some((fav: any) => fav.providerId === 'acp-plugin:antigravity:agy' && fav.modelId === 'gemini-4-neon')).toBe(true);
+  expect(savedPluginFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  await act(async () => test.view.pluginEngines.onSelect(mergedPluginGroup.rows[0]));
+  expect(onPluginSelect).toHaveBeenCalledWith(expect.objectContaining({
+    providerId: 'acp-plugin:antigravity:agy',
+    modelId: 'gemini-4-neon',
+  }));
+  expect(onAttach).toHaveBeenCalledWith('auto:agy:gemini-4-neon');
+
+  // 合并内置供应商行显式保存与推荐值相同的引擎偏好时，恢复推荐按钮仍可见（按真实成员键检查而非 sroute:）。
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config }));
+  expect(test.view.options.canReset).toBe(true);
 });

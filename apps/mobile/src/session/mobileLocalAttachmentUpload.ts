@@ -152,6 +152,8 @@ export interface PreparedOutboxAttachment {
 }
 export interface MobileAttachmentHandoff {
   prepare(): Promise<PreparedOutboxAttachment[]>;
+  /** Legacy Plan enqueues online. Keep its original PUTs and report exactly the captured slots. */
+  finishPickerUploads(onSettled: (localId: string, outcome: TaskOutcome) => void): Promise<void>;
   /** Commit cancels the old PUT; its late result is discarded by this controller. */
   release(commit: boolean): void;
 }
@@ -214,7 +216,7 @@ export interface MobileLocalAttachmentUploadController {
    * 要带走哪些在途上传」。failed = 已失败结算的卡(claim 后随消息进失败态);
    * kind / previewUri 供乐观消息气泡直接渲染本地缩略图(图片 = candidate.uri)。
    */
-  claimableTasks(): Array<{ localId: string; failed: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string }>;
+  claimableTasks(): Array<{ localId: string; failed: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string; incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'] }>;
   /** 退屏兜底:全部标记丢弃(不再回调 onUploaded/onFailed,完成后回收 OSS)。 */
   dispose(): void;
 }
@@ -547,26 +549,32 @@ export function createMobileLocalAttachmentUploadController(
         task.handoff = { promise, resolve };
       }
       let released = false;
-      return {
-        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
-        release(commit) {
-          if (released) return;
-          released = true;
-          for (const task of captured) {
-            const handoff = task.handoff;
-            if (commit) {
-              task.discarded = true;
-              task.abort.abort();
-              if (task.state !== 'running') {
-                tasks.delete(task.localId);
-                task.resolveOutcome('discarded');
-              }
+      const release = (commit: boolean) => {
+        if (released) return;
+        released = true;
+        for (const task of captured) {
+          const handoff = task.handoff;
+          if (commit) {
+            task.discarded = true;
+            task.abort.abort();
+            if (task.state !== 'running') {
+              tasks.delete(task.localId);
+              task.resolveOutcome('discarded');
             }
-            task.handoff = undefined;
-            handoff?.resolve();
-            if (commit) cleanupTaskLocalUris(task, false);
           }
-          notifyPending();
+          task.handoff = undefined;
+          handoff?.resolve();
+          if (commit) cleanupTaskLocalUris(task, false);
+        }
+        notifyPending();
+      };
+      return {
+        release,
+        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
+        async finishPickerUploads(onSettled) {
+          // Keep the original onUploaded and its editable local preview on an online-only host.
+          release(false);
+          await Promise.all(captured.map(async (task) => onSettled(task.localId, await task.outcome)));
         },
       };
     },
@@ -724,6 +732,7 @@ export function createMobileLocalAttachmentUploadController(
         kind: MobileLocalAttachmentKind;
         previewUri: string;
         name: string;
+        incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'];
       }> = [];
       for (const task of tasks.values()) {
         if (task.discarded || task.claimed) continue;
@@ -733,6 +742,7 @@ export function createMobileLocalAttachmentUploadController(
           kind: task.candidate.kind,
           previewUri: task.candidate.uri,
           name: task.candidate.name,
+          ...(task.candidate.incomingShareOrder ? { incomingShareOrder: task.candidate.incomingShareOrder } : {}),
         });
       }
       return out;

@@ -5,10 +5,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
   DeviceLinkError,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SHARED_TASK_CAPABILITY,
@@ -26,6 +29,7 @@ import { createPluginManagementClient, type PluginManagementInvoke } from '../pl
 import { createPluginManagementController } from '../plugins/pluginManagementController';
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import * as relayRouting from '../device-link/selfHostedRelayRouting';
 // Platform process lifecycle is covered in fileWebViewTermination.test.tsx.
 const directTransport = vi.hoisted(() => ({ enabled: false, owner: '' }));
 vi.mock('../device-link/DirectLinkTransport', () => ({ DirectLinkTransport: (props: typeof directTransport) => {
@@ -37,10 +41,13 @@ const peerSession = vi.hoisted(() => ({ current: null as null | {
 // A native Agent-Net socket for the Provider's main connection (the network-change case below); null keeps the real runtime.
 const agentNetPrimary = vi.hoisted(() => ({ socket: null as null | object }));
 const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
+// What this phone's Agent-Net directory says about a computer (mobileAgentNetPeerState); unset keeps the real runtime.
+const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
 vi.mock('../device-link/agentNetRuntime', async original => {
   const actual = await original<typeof import('../device-link/agentNetRuntime')>();
   return {
     ...actual,
+    mobileAgentNetPeerState: (peer: string) => agentNetPeerStates.get(peer) ?? actual.mobileAgentNetPeerState(peer),
     mobileAgentNetSession: (peer: string) => peer === 'host' ? peerSession.current : null,
     notifyMobileAgentNetNetworkChanged: agentNetNetworkChanged,
     isMobileAgentNetActive: () => agentNetPrimary.socket !== null || actual.isMobileAgentNetActive(),
@@ -61,7 +68,8 @@ import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessi
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
-import { getDeviceFetchEpoch, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { cachedHostModelGroups, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { subscribeCredentialSwitchOutcome, subscribeSessionCredentialSwitchNotices } from '../session/credentialSwitchOutcome';
 import { resolveSessionLinkDeviceId } from '../session/sessionLinks';
@@ -72,7 +80,7 @@ const auth = vi.hoisted(() => ({
   accountGeneration: 1,
   user: { id: 'test-account' },
   getAccessToken: vi.fn(async () => 'test-token'),
-  apiFetch: vi.fn(async (..._args: unknown[]): Promise<{ devices: DeviceView[] }> => ({ devices: [] })),
+  apiFetch: vi.fn(async (..._args: unknown[]): Promise<{ devices: DeviceView[]; partial?: boolean }> => ({ devices: [] })),
 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('react-i18next', async (importOriginal) => {
@@ -209,8 +217,8 @@ function CatalogProbe() {
   catalogRows = useRemoteAgentCatalogs({ enabled: catalogEnabled, controlledDeviceId: 'controlled', keepDeviceIds: ['old'], keepOnly: true });
   return null;
 }
-function render() {
-  root.render(createElement(DeviceLinkProvider, null, createElement(Probe), catalogEnabled ? createElement(CatalogProbe) : null));
+function render(extra?: ReturnType<typeof createElement>) {
+  root.render(createElement(DeviceLinkProvider, null, createElement(Probe), catalogEnabled ? createElement(CatalogProbe) : null, extra));
 }
 function deferredAccept() {
   let resolve!: (value: LinkAcceptPayload) => void;
@@ -785,32 +793,132 @@ describe('Provider device roster reads', () => {
     mutating.mockRestore();
   });
 
-  /** 测试价值：真实 DeviceLinkProvider.routeFrame 收到 maker:model-catalog:changed 后，
-   * 推进对应 host 的 share-catalog 版本；生产入口为 routeFrame + context，tier unit/jsdom。 */
-  it('forwards a controlled-host model-catalog change to the mounted share catalog consumer', async () => {
+  // P0-3 / unit-jsdom: the old share-version check could pass even if the phone never
+  // negotiated group pushes, missed a mounted picker, or fetched every mirror after the batch timer.
+  it('negotiates group changes and refreshes only the observed catalogs on the sending computer', async () => {
+    vi.useFakeTimers();
     catalogEnabled = true;
+    const names: (string | undefined)[] = [];
+    function Picker({ index }: { index: number }) {
+      const transport = useMobileMakerTransport('controlled');
+      const groups = useHostModelGroupsState('controlled', transport, true);
+      names[index] = groups.unsupported ? 'unsupported' : groups.payload?.groups[0]?.name;
+      return null;
+    }
+    let unsubscribe: (() => void) | undefined;
     try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
       await act(async () => { render(); });
-      for (let i = 0; i < 3; i += 1) await act(async () => { await Promise.resolve(); });
       const before = catalogShareVersion;
-      const client = transport.clients[0];
-      const reads = client.invoke.mock.calls.length;
-      // A Mobile controller has no group invalidation capability. Even a
-      // delivered unknown channel must not refresh its task/agent mirrors.
-      await act(async () => {
-        client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
-          payload: { channel: 'provider-group:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted());
+      await act(async () => { await context.openLink('controlled'); });
+      expect(client.openLink).toHaveBeenCalledWith('controlled', expect.objectContaining({
+        capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
+      }));
+      const scoped = sharedTaskHostPeer('catalog', 'controlled');
+      await act(async () => { await context.openLink(scoped); });
+      expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
+        capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
+      }));
+      let name = 'First';
+      let groupRead = Promise.resolve();
+      client.invoke.mockImplementation(async (_id, { channel }) => {
+        if (channel !== 'model-groups:get') return { ok: true, result: { providers: [{ id: name }] } };
+        await groupRead;
+        return { ok: true, result: { routes: [{ id: 'group', name }] } };
       });
+      const push = (channel: string, src = 'controlled') => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
+        payload: { channel, payload: {} } } as Parameters<typeof client.frame>[0]);
+      await act(async () => { render(createElement('div', null, createElement(Picker, { index: 0 }), createElement(Picker, { index: 1 }))); });
+      expect(names).toEqual(['First', 'First']);
+      const summary = vi.fn();
+      unsubscribe = subscribeDeviceProviders('controlled', summary);
+      client.invoke.mockClear();
+      name = 'Updated';
+      let finishRead!: () => void;
+      groupRead = new Promise(resolve => { finishRead = resolve; });
+      const scopedGeneration = getDeviceProvidersGen(scoped);
+      await act(async () => {
+        push(PROVIDER_GROUP_CHANGED_CHANNEL, scoped);
+        push(PROVIDER_GROUP_CHANGED_CHANNEL, 'other-host');
+        for (let index = 0; index < 8; index++) push(PROVIDER_GROUP_CHANGED_CHANNEL);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(getDeviceProvidersGen(scoped)).toBe(scopedGeneration);
+      expect(names).toEqual(['First', 'First']);
+      await act(async () => { finishRead(); });
+      expect(names).toEqual(['Updated', 'Updated']);
+      expect(summary).toHaveBeenCalledExactlyOnceWith({ providers: [{ id: 'Updated' }] });
+      expect(client.invoke.mock.calls.map(([id, { channel }]) => [id, channel]).sort()).toEqual([
+        ['controlled', 'maker:provider:list'], ['controlled', 'model-groups:get'],
+      ]);
       expect(catalogShareVersion).toBe(before);
-      expect(client.invoke.mock.calls.length).toBe(reads);
+      client.invoke.mockClear();
+      await act(async () => { push('maker:provider:changed'); await vi.advanceTimersByTimeAsync(50); });
+      expect(client.invoke.mock.calls.map(([, { channel }]) => channel)).toEqual(['maker:provider:list']);
+      unsubscribe();
+      await act(async () => { render(); });
+      client.invoke.mockClear();
       await act(async () => {
-        client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
-          payload: { channel: 'maker:model-catalog:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        push(PROVIDER_GROUP_CHANGED_CHANNEL);
+        push('maker:provider:changed');
+        await vi.advanceTimersByTimeAsync(500);
       });
+      expect(cachedHostModelGroups('controlled')?.[0]?.name).toBe('Updated');
+      expect(client.invoke).not.toHaveBeenCalled();
+      expect(catalogShareVersion).toBe(before);
+      client.invoke.mockResolvedValueOnce({ ok: true, result: null });
+      await act(async () => { render(createElement(Picker, { index: 0 })); });
+      expect(names[0]).toBe('unsupported');
+      expect(client.invoke.mock.calls.map(([, { channel }]) => channel)).toEqual(['model-groups:get']);
+      await act(async () => { push('maker:model-catalog:changed'); });
       expect(catalogShareVersion).toBe(before + 1);
+      await act(async () => { push(PROVIDER_GROUP_CHANGED_CHANNEL); });
+      expect(names[0]).toBe('unsupported');
+      await act(async () => client.presenceChanged({ deviceId: 'controlled', deviceName: 'Host', platform: 'darwin',
+        appVersion: 'test', online: true, remoteControlEnabled: false, busy: false, lastSeenAt: 1 }));
+      expect(names[0]).toBeUndefined();
+      expect(cachedHostModelGroups('controlled')).toBeNull();
     } finally {
+      unsubscribe?.();
       catalogEnabled = false;
       await act(async () => { render(); });
+      vi.useRealTimers();
+    }
+  });
+
+  // PR #15182, unit: Home can filter groups only after a complete account roster read.
+  it.each([
+    [{ partial: true }, undefined],
+    [{ encryptedOnly: true }, undefined],
+    [{}, true],
+  ] as const)('forwards roster coverage for %j to Home', async (source, accountDirectory) => {
+    const device: DeviceView = { deviceId: 'visible', name: 'Studio', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false };
+    const response = { devices: [device], ...source };
+    auth.apiFetch.mockResolvedValue(response);
+    await act(async () => { render(); });
+    await act(async () => {
+      const roster = await context.readDeviceList({ fresh: true });
+      expect(roster.devices).toEqual([device]);
+      expect(roster.partial).toBe('partial' in source ? true : undefined);
+      expect(roster.accountDirectory).toBe(accountDirectory);
+    });
+  });
+
+  it('keeps a complete private relay snapshot outside the account roster', async () => {
+    await act(async () => { render(); });
+    const relay = vi.spyOn(relayRouting, 'getActiveSelfHostedRelay').mockReturnValue({
+      relayId: 'private', name: 'Private', baseUrl: 'https://relay.example.invalid', credential: 'test', signing: null,
+    });
+    try {
+      await expect(context.readDeviceList({ fresh: true })).resolves.toEqual({
+        devices: [], displayBudget: { remainingMs: expect.any(Number) },
+      });
+    } finally {
+      relay.mockRestore();
     }
   });
 
@@ -973,8 +1081,8 @@ describe('Provider device roster reads', () => {
       current.resolve({ devices: [desktop] });
     });
 
-    expect(await joined).toEqual({ devices: [], displayBudget: { remainingMs: expect.any(Number) } });
-    expect(await fresh).toEqual({ devices: [desktop], displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await joined).toEqual({ devices: [], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await fresh).toEqual({ devices: [desktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
   });
 
   it('fences stale rosters without disturbing another device or a second controller sharing the host', async () => {
@@ -1021,13 +1129,13 @@ describe('Provider device roster reads', () => {
       });
       const staleRows = [row('desktop', false), row('other-host', false)];
       await act(async () => stale.resolve({ devices: staleRows }));
-      expect(await oldRead).toEqual({ devices: staleRows, displayBudget: { remainingMs: expect.any(Number) } });
+      expect(await oldRead).toEqual({ devices: staleRows, accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
       expect(context.getPresenceAvailability('desktop')).toBeNull();
       expect(context.getPresenceAvailability('other-host')).toBe(true);
       expect(secondContext.getPresenceAvailability('desktop')).toBe(true);
       const currentRows = [row('desktop', true), row('other-host', true)];
       await act(async () => current.resolve({ devices: currentRows }));
-      expect(await freshRead).toEqual({ devices: currentRows, displayBudget: { remainingMs: expect.any(Number) } });
+      expect(await freshRead).toEqual({ devices: currentRows, accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
       expect(context.getPresenceAvailability('desktop')).toBe(true);
       expect(context.getPresenceAvailability('other-host')).toBe(true);
       expect(secondContext.getPresenceAvailability('desktop')).toBe(true);
@@ -1079,8 +1187,8 @@ describe('Provider device roster reads', () => {
       current.resolve({ devices: [onlineDesktop] });
     });
 
-    expect(await joined).toEqual({ devices: [offlineDesktop], displayBudget: { remainingMs: expect.any(Number) } });
-    expect(await fresh).toEqual({ devices: [onlineDesktop], displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await joined).toEqual({ devices: [offlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await fresh).toEqual({ devices: [onlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
     expect(context.getPresenceAvailability('desktop')).toBe(true);
   });
 });
@@ -1590,7 +1698,8 @@ describe('Provider pre-send link recovery', () => {
     const subscriptions = sentOn(client, 'device-link:subscribe')
       .map(([, payload]) => payload.args[0] as { topics: string[]; capabilities: string[] });
     expect(subscriptions).toContainEqual(expect.objectContaining({
-      topics: ['sessions'], capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2]),
+      topics: ['sessions'], capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+        DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
     }));
     expect(subscriptions.flatMap(s => s.topics)).not.toContain('session:abc');
   });
@@ -1714,32 +1823,104 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
+  // P0-3 / unit-jsdom: a stable, mounted picker must recover from a lost route or a
+  // peer timeout without dropping its snapshot or accepting a pre-disconnect result.
+  it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
+    vi.useFakeTimers();
+    const deviceId = 'model-groups-' + recovery.replace(' ', '-');
+    const names: (string | undefined)[] = [];
+    function Picker({ index }: { index: number }) {
+      const transport = useMobileMakerTransport(deviceId);
+      names[index] = useHostModelGroupsState(deviceId, transport, true).payload?.groups[0]?.name;
+      return null;
+    }
+    try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
+      await act(async () => { render(); });
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted(supported));
+      const groups = (name: string) => ({ ok: true as const, result: { routes: [{ id: 'group', name }] } });
+      let finishOldRead!: (value: ReturnType<typeof groups>) => void;
+      const oldRead = new Promise<ReturnType<typeof groups>>(resolve => { finishOldRead = resolve; });
+      client.invoke.mockResolvedValue(groups('Before'));
+      await act(async () => { render(createElement('div', null, createElement(Picker, { index: 0 }), createElement(Picker, { index: 1 }))); });
+      expect(names).toEqual(['Before', 'Before']);
+
+      client.invoke.mockClear();
+      const modelReads = () => client.invoke.mock.calls.filter(([, { channel }]) => channel === 'model-groups:get');
+      if (recovery === 'peer timeout') {
+        client.invoke.mockImplementation(async (_peer, { channel }) => channel === 'model-groups:get' ? oldRead : { ok: true, result: null });
+        await act(async () => {
+          client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
+            payload: { channel: PROVIDER_GROUP_CHANGED_CHANNEL, payload: {} } } as Parameters<typeof client.frame>[0]);
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(modelReads()).toHaveLength(1);
+      }
+      const relayStatus = (status: DeviceLinkStatus) => {
+        client.status = status;
+        client.statusChanged(status);
+      };
+      await act(async () => {
+        if (recovery === 'relay reconnect') relayStatus('connecting');
+        else client.frame({ v: 1, kind: 'link-close', src: deviceId, dst: 'mobile',
+          payload: { reason: 'transport-timeout' } } as Parameters<typeof client.frame>[0]);
+      });
+      expect(names).toEqual(['Before', 'Before']);
+      expect(modelReads()).toHaveLength(recovery === 'peer timeout' ? 1 : 0);
+
+      let finishNewRead!: (value: ReturnType<typeof groups>) => void;
+      const newRead = new Promise<ReturnType<typeof groups>>(resolve => { finishNewRead = resolve; });
+      client.invoke.mockImplementation(async (_peer, { channel }) => channel === 'model-groups:get' ? newRead : { ok: true, result: null });
+      if (recovery === 'peer timeout') await act(async () => { finishOldRead(groups('Obsolete')); });
+      else await act(async () => relayStatus('online'));
+      expect(names).toEqual(['Before', 'Before']);
+      expect(modelReads()).toHaveLength(recovery === 'peer timeout' ? 2 : 1);
+      expect(client.invoke.mock.calls.some(([, { channel }]) => channel === 'maker:provider:list' || channel === 'maker:get-capabilities')).toBe(false);
+      await act(async () => { finishNewRead(groups('After')); });
+      expect(names).toEqual(['After', 'After']);
+
+      await act(async () => { relayStatus('connecting'); render(); });
+      client.invoke.mockClear();
+      await act(async () => relayStatus('online'));
+      expect(modelReads()).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['foreground', 'peer response'] as const)('wakes a blocked invalidation on %s before its long retry timer expires', async (recovery) => {
     vi.useFakeTimers();
     try {
       const client = transport.clients[0];
+      const deviceId = recovery === 'foreground' ? 'background-catalog' : 'unresponsive-catalog';
       client.openLink.mockResolvedValue(accepted(supported));
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
       await act(async () => {
         if (recovery === 'foreground') {
           networkEvents.state = 'background'; networkEvents.app('background');
-        } else unresponsiveDevicesStore.markUnresponsive('host');
-        client.frame({ v: 1, kind: 'push', src: 'host', dst: 'mobile',
+        } else unresponsiveDevicesStore.markUnresponsive(deviceId);
+        client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
           payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
         await vi.advanceTimersByTimeAsync(60000);
       });
       expect(client.invoke).not.toHaveBeenCalled();
+      expect(getDeviceFetchEpoch(deviceId)).toBeUndefined();
       await act(async () => {
         if (recovery === 'foreground') {
           networkEvents.state = 'active'; networkEvents.app('active');
-        } else unresponsiveDevicesStore.clearUnresponsive('host');
+        } else unresponsiveDevicesStore.clearUnresponsive(deviceId);
         await vi.advanceTimersByTimeAsync(50);
       });
       // A refresh must request the same filtered catalog and full provider logos as the picker.
-      expect(client.invoke).toHaveBeenCalledWith('host', expect.objectContaining({
+      expect(client.invoke).toHaveBeenCalledWith(deviceId, expect.objectContaining({
         channel: 'maker:provider:list',
         args: [{ capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1]) }],
       }), undefined, expect.objectContaining({ preSend: expect.any(Function) }));
-      expect(client.invoke).toHaveBeenCalledWith('host', expect.objectContaining({ channel: 'maker:get-capabilities' }), undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(client.invoke).toHaveBeenCalledWith(deviceId, expect.objectContaining({ channel: 'maker:get-capabilities' }), undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(getDeviceFetchEpoch(deviceId)).toBe(context.connectionEpoch);
     } finally { unresponsiveDevicesStore.clearAll(); vi.useRealTimers(); }
   });
 });
@@ -2446,5 +2627,140 @@ describe('Provider history handshake lifetime', () => {
     await act(async () => { open.resolve(accepted(supported)); await Promise.all(pending); });
     expect(client.invoke).toHaveBeenCalledTimes(4);
     expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Basis: Nara #100 / #88 (2026-12-02 iOS resume logs): an Agent-Net connection to a computer drops while the computer stays
+// online in the directory; the socket reports it offline (`presence(false)` before its path ends) and dials it again. The
+// phone failed every request in that second at once with DEVICE_OFFLINE (SYNC_DEVICE_OFFLINE / the retry loop), although the
+// computer was back right after.
+// Coverage gap: existing Provider tests only use relay presence (no Agent-Net directory), where offline fails fast.
+// Minimal failing input: host online, then offline presence while Agent-Net still has it online, then invoke; presence
+// online 300 ms later. Before the fix the invoke rejects DEVICE_OFFLINE at once and is never sent.
+// Contrast rows keep fast failure: directory offline, control turned off, wait bound, account switch and revocation.
+// Tier: unit/jsdom, real Provider and invoke path, fake transport boundary.
+describe('Provider Agent-Net peer redial window', () => {
+  const hostOnline = {
+    deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+    online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+  } as const;
+  // Production order of a dropped connection: the socket reports offline (remote control masked), then dials again.
+  const dropped = { ...hostOnline, online: false, remoteControlEnabled: false } as const;
+  async function startDropped(request: () => Promise<unknown> = () => context.invoke('host', 'maker:send', [])) {
+    vi.useFakeTimers();
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); });
+    agentNetPeerStates.set('host', 'online');
+    await act(async () => { client.presenceChanged(dropped); });
+    let settled: unknown;
+    let done = false;
+    await act(async () => {
+      void request().then(
+        value => { settled = value; done = true; }, error => { settled = error; done = true; });
+    });
+    return { client, result: () => ({ done, settled }) };
+  }
+  const sends = (client: (typeof transport.clients)[number]) =>
+    client.invoke.mock.calls.filter(([deviceId, payload]) => deviceId === 'host' && payload.channel === 'maker:send');
+  afterEach(() => {
+    agentNetPeerStates.clear();
+    revokedDevicesStore.clearAll();
+    vi.useRealTimers();
+  });
+
+  it('waits for the redial and sends the request once the computer is back', async () => {
+    const { client, result } = await startDropped();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result().done).toBe(false);
+    expect(sends(client)).toHaveLength(0);
+    await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toEqual({ done: true, settled: 'history page' });
+    expect(sends(client)).toHaveLength(1);
+  });
+
+  it.each([
+    ['openLink', () => context.openLink('host')],
+    ['reopenLink', () => context.reopenLink('host')],
+    ['invoke', () => context.invoke('host', 'maker:send', [])],
+  ] as const)('cancels a waiting %s when the user closes the link', async (_name, request) => {
+    const { client, result } = await startDropped(request);
+    expect(result().done).toBe(false);
+    client.openLink.mockClear();
+
+    await act(async () => { context.closeLink('host'); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('does not send a link-open if the user closes during connection readiness after redial', async () => {
+    const { client, result } = await startDropped(() => context.openLink('host'));
+    client.openLink.mockClear();
+    let online!: () => void;
+    client.waitUntilOnline.mockImplementation(() => new Promise<never>(resolve => {
+      online = () => resolve(undefined as never);
+    }));
+    client.status = 'connecting';
+
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(client.waitUntilOnline).toHaveBeenCalled();
+    expect(result().done).toBe(false);
+    await act(async () => {
+      context.closeLink('host');
+      client.status = 'online';
+      online();
+    });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
+    expect(client.openLink).not.toHaveBeenCalled();
+
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the directory reports it offline', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
+      agentNetPeerStates.set('host', 'offline');
+      client.presenceChanged(dropped);
+    }],
+    ['its owner turns remote control off', 'REMOTE_DISABLED', (client: (typeof transport.clients)[number]) => {
+      client.presenceChanged({ ...hostOnline, remoteControlEnabled: false });
+    }],
+    ['its access is revoked', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
+      // The production revocation notice reaches the Provider as an ACCESS_REVOKED link-close frame.
+      client.frame({ v: 1, kind: 'link-close', src: 'host', payload: { reason: 'revoked' } } as never);
+    }],
+  ] as const)('stops waiting at once when %s', async (_name, code, change) => {
+    const { client, result } = await startDropped();
+    await act(async () => { change(client); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toMatchObject({ done: true, settled: { code } });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('fails as before after the bounded wait', async () => {
+    const { client, result } = await startDropped();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+    expect(result().done).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('never moves a waiting request to the next account', async () => {
+    setMobileAuthOwner('owner-a');
+    const { client, result } = await startDropped();
+    await act(async () => { setMobileAuthOwner('owner-b'); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'NOT_CONNECTED' } });
+    await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('does not wait when Agent-Net never had the computer online', async () => {
+    vi.useFakeTimers();
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); client.presenceChanged(dropped); });
+    let error: unknown;
+    await act(async () => { error = await context.invoke('host', 'maker:send', []).catch(e => e); });
+    expect(error).toMatchObject({ code: 'DEVICE_OFFLINE' });
   });
 });

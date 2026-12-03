@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Ajuster",
+    "chooseToAdjust": "Choisissez un modèle à régler",
+    "useModel": "Utiliser ce modèle",
+    "otherModels": "Autres modèles ({{count}})",
     "title": "Modèle",
     "permissionTitle": "Autorisations",
     "searchAccessibility": "Rechercher des modèles",
@@ -147,6 +151,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Désactivée dans cette route",
+      "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
+      "limited": "Quota épuisé",
+      "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
+      "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
       "expiring": "Première selon le quota",
       "order": "La première source disponible",
@@ -170,11 +179,14 @@
       "autoBalance": "Prend le relais pendant que les autres sources sont tendues ou occupées",
       "autoBalanceQuota": "Équilibrée selon la marge de quota et la charge ({{left}} % de quota restant)",
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
-      "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage"
+      "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
+      "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
+      "tierFallback": "Sources principales et de secours indisponibles : bascule sur une source de repli"
     },
     "picker": {
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : il n’a pas été choisi.",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",

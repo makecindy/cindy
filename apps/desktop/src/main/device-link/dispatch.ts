@@ -1,4 +1,5 @@
 import {
+  orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
   TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
 } from '@cindy/device-link';
@@ -23,6 +24,7 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   FILE_PEER_CHANNEL,
   isFilePeerStreamTransfer,
@@ -332,6 +334,18 @@ export interface AgentNetSwitchRemoteHandler {
  */
 export interface PeerAppUpdateRemoteHandler {
   handle(raw: unknown, controllerDeviceId: string, controllerName: string): Promise<unknown>;
+}
+
+/**
+ * 远程设备设置（全设备通用）：同账号电脑读写本机的 Cindy 设置（域名/修订号/操作日志及
+ * management 票据模型）。Main 或 Host 在启动时注入，未就绪时明确拒绝。
+ */
+export interface DeviceRemoteSettingsRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    assertAccessCurrent: () => void,
+  ): Promise<unknown>;
 }
 
 // Local renderer IPC keeps its sender guard; remote mutations enter the shared action here.
@@ -964,6 +978,11 @@ let peerAppUpdateRemoteHandler: PeerAppUpdateRemoteHandler | null = null;
 function setPeerAppUpdateRemoteHandler(handler: PeerAppUpdateRemoteHandler | null): void {
   peerAppUpdateRemoteHandler = handler;
 }
+let deviceRemoteSettingsRemoteHandler: DeviceRemoteSettingsRemoteHandler | null = null;
+
+function setDeviceRemoteSettingsRemoteHandler(handler: DeviceRemoteSettingsRemoteHandler | null): void {
+  deviceRemoteSettingsRemoteHandler = handler;
+}
 
 const cloudPrivateInvokeHandlers = new Map<string, CloudPrivateInvokeHandler>();
 /** Registers one channel; null removes them all (runtime teardown). */
@@ -1231,14 +1250,20 @@ function projectInvokeResultForTunnel(
     ))) {
     const complete = !Array.isArray(result);
     const rows = Array.isArray(result) ? result : (result as { sessions: unknown[] }).sessions;
+    const workerModelIds = new Set(sameAccountController ? orcaWorkerModelSessionIds(options) : []);
     const projected = rows.map((item: unknown) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
       const row = item as Record<string, unknown>;
+      const workerModelIdentity = typeof row.sessionId === 'string' && workerModelIds.has(row.sessionId)
+        ? readOrcaWorkerModelIdentity(row.workerModelIdentity) : undefined;
       return {
         sessionId: row.sessionId,
         isTurnRunning: row.isTurnRunning,
+        ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
+        ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
         ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
           ? {
               worktreeProvisioningStatus: row.worktreeProvisioningStatus,
@@ -1393,17 +1418,22 @@ function projectInvokeResultForTunnel(
     }
     // A display-only capability survives route redaction. Never forward a stored hint.
     delete rest.zhipuCodingPlanUsage;
+    delete rest.zhipuCodingPlanUsageAgents;
+    const runtimeAgents = ['claude-code', 'codex', 'pi'] as const;
     const view = p as unknown as import('@cindy/model-providers').ProviderView;
     if (sameAccountController && readZhipuCodingPlanAccountUsage && view.remoteInvocationEnabled === true
-      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey'
-      && Object.values(view.routing ?? {}).some(isZhipuCodingPlanRoute)) rest.zhipuCodingPlanUsage = true;
+      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey') {
+      const zhipuAgents = runtimeAgents.filter(agent => isZhipuCodingPlanRoute(view.routing?.[agent]));
+      if (zhipuAgents.length > 0) {
+        rest.zhipuCodingPlanUsage = true;
+        rest.zhipuCodingPlanUsageAgents = zhipuAgents;
+      }
+    }
     delete rest.kimiCodingUsageAgents;
-    const kimiAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isKimiCodingProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const kimiAgents = runtimeAgents.filter(agent => isKimiCodingProvider(view, agent));
     if (kimiAgents.length) rest.kimiCodingUsageAgents = kimiAgents;
     delete rest.opencodeGoUsageAgents;
-    const opencodeGoAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isOpenCodeGoProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const opencodeGoAgents = runtimeAgents.filter(agent => isOpenCodeGoProvider(view, agent));
     if (opencodeGoAgents.length) rest.opencodeGoUsageAgents = opencodeGoAgents;
     rest.routing = projectRoutingForDisplay(p.routing);
     return rest;
@@ -1617,6 +1647,8 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   githubPluginOrigin: boolean;
+  /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
+  openKey?: string;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
@@ -1720,7 +1752,13 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
   return candidate.getConnectionEpoch?.();
 }
 
-function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilities: readonly string[] = []): void {
+/**
+ * `sameLink`：client 只原样重发了这条入站链路的 accept（重复的同一 link-open），且连接与连接代次都没变。入站链路没换，只把
+ * 记录的链路代次原位更新（互控时出站 accept 也推进它），不换记录，保留待发的目录状态，已捕获的守卫照常有效。
+ */
+function markControllerLinkActive(
+  client: PeerLinks, deviceId: string, capabilities: readonly string[] = [], sameLink = false,
+): void {
   const connection = connectionOf(client, deviceId);
   const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
@@ -1737,6 +1775,10 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilit
   // Learn authority from link-open only. A generic subscribe cannot attest a Host-origin write.
   const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
+  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
+    previous.generation = generation;
+    return;
+  }
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
       previous.generation !== generation || previous.background !== background ||
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
@@ -3929,10 +3971,16 @@ function handleLinkOpen(
     topicSubscriptionControllers.has(src)
     || rememberedModernTopics
     || capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+  // 控制端在连接被换掉后会以原 id 重发 link-open，原件也可能已送到：该控制端仍是这条请求建起的活动链路、client 也只是
+  // 原样重发了这条入站链路的应答时，这里不清历史视图、不重装订阅。不比链路代次：互控时本机出站方向的 accept 也会推进它。
+  // 链路已失活（如 presence 下线）或 client 已重建入站链路则照常重新激活。
+  const openKey = `${requestId}\u0000${JSON.stringify(payload ?? null)}`;
+  const repeated = acceptedLinkControllers.get(src)?.openKey === openKey;
+  let replayedAccept: boolean;
   // 先确认 link-accept 已经进入 socket/可靠层，再提交本地订阅状态。弱网背压下
   // accept 发送失败时不能留下“控制端未连上、被控端却显示已受控”的幽灵订阅。
   try {
-    client.sendLinkAccept(src, requestId, {
+    replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
       capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
@@ -3946,7 +3994,18 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
+  if (repeated && replayedAccept) {
+    const accepted = acceptedLinkControllers.get(src);
+    const connection = connectionOf(client, src);
+    if (accepted?.connection === connection && accepted.epoch === (readConnectionEpoch(connection) ?? 0)) {
+      markControllerLinkActive(client, src, capabilities, true);
+      log.info(`control link re-accepted for a repeated link-open from ${shortId(src)}`);
+      return;
+    }
+  }
   markControllerLinkActive(client, src, capabilities);
+  const link = acceptedLinkControllers.get(src);
+  if (link) link.openKey = openKey;
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -6238,6 +6297,35 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] peer app update failed` } };
     }
   }
+  if (payload.channel === DEVICE_REMOTE_SETTINGS_CHANNEL) {
+    // 只给同账号电脑：共享任务访客与供应商分享受邀者无权读写这台电脑的设置。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    const handler = deviceRemoteSettingsRemoteHandler;
+    if (!handler) return { ok: false, error: { code: 'IPC_ERROR', message: '[CLOUD_SETTINGS_UNSUPPORTED] remote settings not ready yet' } };
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] remote control access revoked');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(payload.args?.[0], src, assertAccessCurrent)),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: /^\[[A-Z_]+\]/.test(message) ? message : '[CLOUD_SETTINGS_UNAVAILABLE] remote settings request failed',
+        },
+      };
+    }
+  }
   if (payload.channel === PLUGIN_OAUTH_CHANNEL) {
     if (payload.args?.length !== 1) return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid OAuth transaction' } };
     try { return { ok: true, result: await requestPluginOauth(src, payload.args[0]) }; }
@@ -6262,31 +6350,44 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
         : null;
       const failure = providerShareDelegationErrorKind(error);
-      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+      const rawRequest = payload.args?.[0];
+      const delegateRequest = rawRequest && typeof rawRequest === 'object'
+        && (rawRequest as { op?: unknown }).op === 'delegate'
+        ? rawRequest as { action?: unknown }
+        : null;
+      const wireMessage = bracketed
+        ? message
+        : failure === 'denied'
+          ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+          : failure === 'invalid'
+            ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+            : failure === 'rate'
+              ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+              : message === 'REMOTE_AGENT_INVALID'
+                ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed';
+      if ((!bracketed && message !== 'REMOTE_AGENT_INVALID') || delegateRequest) {
+        const delegateAction = delegateRequest
+          ? (delegateRequest.action === 'grant' || delegateRequest.action === 'revoke'
+            || delegateRequest.action === 'disarm-standby' ? delegateRequest.action : 'other')
+          : undefined;
+        const wireCode = /^\[([A-Z_]+)\]/.exec(wireMessage)?.[1];
         log.warn('remote agent handler failed', {
-          op: diagnosticOperation(payload),
+          op: delegateRequest ? 'delegate' : diagnosticOperation(payload),
+          ...(delegateAction ? { action: delegateAction } : {}),
           from: shortId(src),
           errorName: typeof record?.name === 'string' ? record.name : typeof error,
           ...(typeof record?.code === 'string' ? { code: record.code } : {}),
           ...(typeof record?.status === 'number' ? { status: record.status } : {}),
           ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+          ...(delegateRequest ? { failure, ...(wireCode ? { wireCode } : {}) } : {}),
         });
       }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: failure === 'denied'
-            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
-            : failure === 'invalid'
-              ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : failure === 'rate'
-                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
-                : bracketed
-                  ? message
-                  : message === 'REMOTE_AGENT_INVALID'
-                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+          message: wireMessage,
         },
       };
     }
@@ -6791,6 +6892,7 @@ const __testing = {
     completedRemoteInvokeResults.clear();
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
+    deviceRemoteSettingsRemoteHandler = null;
     cloudPrivateInvokeHandlers.clear();
     completedRemoteInvokeResultBytes = 0;
     inFlightRemoteInvokeResults.clear();
@@ -6881,6 +6983,7 @@ const __testing = {
   sessionActivityStageMaxKeys: SESSION_ACTIVITY_STAGE_MAX_KEYS,
   sessionActivityDrainRetryMs: SESSION_ACTIVITY_DRAIN_RETRY_MS,
   handleLinkOpen,
+  captureInboundController,
   handleInvoke,
   handleSubscriptionFrame,
   purgeRevokedController,
@@ -6922,6 +7025,7 @@ return {
   setSetupTransferRemoteHandler,
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
+  setDeviceRemoteSettingsRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,

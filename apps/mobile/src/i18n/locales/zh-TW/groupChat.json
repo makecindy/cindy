@@ -63,6 +63,7 @@
     "label": "點名夥伴",
     "avatarHint": "在草稿末尾點名這位夥伴。",
     "allBots": "所有夥伴",
+    "groupBuddyTag": "群夥伴",
     "allBotsHint": "僅夥伴"
   },
   "composer": {
@@ -88,6 +89,8 @@
   "timeline": {
     "newMessages_one": "{{count}} 則新訊息",
     "newMessages_other": "{{count}} 則新訊息",
+    "today": "今天",
+    "yesterday": "昨天",
     "emptyTitle": "群聊裡還沒有訊息",
     "emptyDescription": "說一句話開始，夥伴們會接著聊。@ 某位夥伴就只讓它回答。",
     "roundEnded": "夥伴們說完了",
@@ -573,6 +576,7 @@
   "groupSettings": {
     "assistantComputer": "執行電腦",
     "chooseComputer": "選擇電腦",
+    "thisComputer": "本機",
     "tabSettings": "群組設定",
     "youAreOwner": "你是群主",
     "youAreAdmin": "你是管理員",

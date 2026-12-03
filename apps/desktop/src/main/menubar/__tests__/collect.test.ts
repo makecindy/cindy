@@ -1184,7 +1184,7 @@ describe('plugin engine quota collection', () => {
       family: 'plugin',
       brand: 'DeepSeek Harness',
       consuming: true,
-      windows: [{ kind: 'custom', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
+      windows: [{ kind: 'week', label: 'Weekly', usedPercent: 28, resetsAtMs: NOW + 86_400_000 }],
       balances: [{ currency: 'CNY', amount: 18.5 }],
     });
     expect(gemSource).toMatchObject({
@@ -1197,6 +1197,151 @@ describe('plugin engine quota collection', () => {
     expect(collected.sources.map((s) => s.id)).toEqual([dsh.providerId, gemini.providerId]);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：collectMenubarInputs → buildMenubarView → buildUsageWidgetSnapshot；
+  //   菜单栏/托盘液柱与手机小组件的数字和倒计时。
+  // - 依据：群友反馈 Antigravity 只在用 Gemini（5h 96%／周 91%），液柱却显示 Claude and GPT 组的周 21%；
+  //   docs/design-rules/macos-menu-bar-quota.md「Every subscription tube shows its weekly window」多组插件条。
+  // - 覆盖缺口：既有 #14509 用例只覆盖单组或无用量信号，液柱一律取几组里最紧的周窗。
+  // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
+  //   #14837 回归：任务已切到 Claude 但历史仍是 Gemini → 读 21；两个独立供应商共用模型且
+  //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
+  //   本机账本也含借用电脑执行的 ACP 用量 → 只认执行端账号证据，控制端的远端任务
+  //   及任务结束后其账本记录均不能把本机 Claude 21% 误报为 Gemini 91%。
+  //   同一账号同时报告 Gemini 与无法匹配的模型 → 不能只按已知模型选组。
+  // - tier：unit，纯函数投影，无 I/O。
+  describe('multi-group plugin account reads the group in use', () => {
+    const DAY_MS = 86_400_000;
+    const agy = engine({
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' },
+      ],
+    });
+    const windows = [
+      { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * 3_600_000, windowMinutes: 300 },
+      { label: 'Gemini Models · weekly', remainingPercent: 91, resetsAt: NOW + 5 * DAY_MS, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · 5h', remainingPercent: 66, resetsAt: NOW + 2 * 3_600_000, windowMinutes: 300 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 21, resetsAt: NOW + 6 * DAY_MS + 3 * 3_600_000, windowMinutes: 10_080 },
+    ];
+    const money = { amount: 0, currency: 'USD', approximate: false, kind: 'value-estimate' } as const;
+    const acpRow = (day: string, model: string, tokens: number) =>
+      ({ day, agentKind: 'acp' as const, model, tokens, money, apiMoney: money, subscriptionEstimateMoney: money });
+    const history = (modelDaily: ReturnType<typeof acpRow>[]) =>
+      ({ todayKey: '2026-10-11', generatedAt: NOW, estimatesPending: false, days: [], models: [], modelDaily }) as unknown as UsageHistoryPayload;
+
+    const pooledAgy = {
+      ...agy, accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const detached = {
+      ...pooledAgy, key: agy.key + '~second', providerId: agy.providerId + '~second', accountProviderOf: agy.key,
+    };
+    const account = (id: string, running = 0): SubscriptionPoolView['accounts'][number] => ({
+      id, running, paused: false, status: 'ready', limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows } },
+    });
+
+    async function view(options: {
+      usage?: UsageHistoryPayload;
+      allUsage?: UsageHistoryPayload;
+      runningModel?: string;
+      accountModels?: Record<string, string[]>;
+      pools?: Record<string, SubscriptionPoolView['accounts']>;
+    }) {
+      const raw = (key: string) => rawMainString(key, 'en');
+      const collected = await collectMenubarInputs({
+        nowMs: NOW,
+        listProviders: async () => [],
+        listPluginEngines: () => !options.pools ? [agy]
+          : options.pools[detached.providerId] ? [pooledAgy, detached] : [pooledAgy],
+        readPluginEnginePool: async (providerId) => ({
+          providerId, configured: true, strategy: 'rotate', accounts: options.pools?.[providerId] ?? [],
+        }),
+        readLocalPluginAccountQuotaModels: (_key, accountId) => options.accountModels?.[accountId] ?? [],
+        readPluginEngineUsage: async () => ({ updatedAt: NOW, windows }),
+        readCodex: async () => null,
+        readClaude: async () => null,
+        readXai: async () => null,
+        readBalance: async () => null,
+        readUsage: async (scope) => scope === 'all' && options.allUsage ? options.allUsage : options.usage ?? null,
+        activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
+        sessionRow: async (sessionId) => sessionId === 'agy-run' && options.runningModel
+          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId }
+          : null,
+        selfDeviceName: 'Mac',
+      });
+      const built = buildMenubarView({
+        ...collected,
+        nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+        harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+        t: createMenubarTranslate('en', raw),
+      });
+      return { built, widget: buildUsageWidgetSnapshot(built, NOW, () => null)! };
+    }
+
+    it.each([
+      ['an executor receipt from the local Gemini account', {
+        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 9_000)]),
+        accountModels: { default: ['gemini-4-neon'] },
+        pools: { [agy.providerId]: [account('default')] },
+      }, '91', NOW + 5 * DAY_MS],
+      ['a legacy engine without an account pool keeps its tightest weekly limit', {
+        runningModel: 'gemini-4-neon',
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a running pooled Claude task despite Gemini appearing in usage charts', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        accountModels: { default: ['claude-sonnet-5-5'] },
+        pools: { [agy.providerId]: [account('default', 1)] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a matched model cannot hide the limits of an unmatched model', {
+        accountModels: { default: ['gemini-4-neon', 'unmapped-model'] },
+        pools: { [agy.providerId]: [account('default', 2)] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a finished remote task in the controller ledger is not account evidence', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
+        pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['peer usage is not account evidence', {
+        allUsage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
+        pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+    ])('%s', async (_name, options, value, resetsAtMs) => {
+      const { built, widget } = await view(options);
+      expect(built.sources[0]).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
+      expect(widget.sources[0]).toMatchObject({ id: agy.providerId, value, unit: '%' });
+      // Both groups remain available in the detail tabs, independent of the compact bar.
+      expect(built.details[agy.providerId].groups?.map(({ label, legend }) =>
+        [label, legend.map(item => item.label)],
+      )).toEqual([
+        ['Gemini', ['Weekly 91%', '5-hour 96%']],
+        ['Claude & GPT', ['Weekly 21%', '5-hour 66%']],
+      ]);
+    });
+
+    it('keeps the tightest weekly limit on both providers when historical usage has no owner', async () => {
+      const { widget } = await view({
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        pools: { [agy.providerId]: [account('default')], [detached.providerId]: [account('second')] },
+      });
+      expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({
+        [agy.providerId]: '21',
+        [agy.providerId + ':account:second']: '21',
+      });
+    });
+
+    it('follows the current model only on the running account when a provider has two slots', async () => {
+      const { widget } = await view({
+        accountModels: { second: ['gemini-4-neon'] },
+        pools: { [agy.providerId]: [account('default'), account('second', 1)] },
+      });
+      expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({
+        [agy.providerId]: '21',
+        [agy.providerId + ':account:second']: '91',
+      });
+    });
+  });
+
   // Unit: quota cards must keep the Antigravity silhouette across installed,
   // scoped and older catalog identities, and preserve other engines' monograms.
   it.each([
@@ -1207,6 +1352,62 @@ describe('plugin engine quota collection', () => {
     ['other', 'acp-plugin:other:cli', 'Another engine', monogramLogo('Another engine')],
   ])('uses the correct quota card logo for %s / %s', (ghostId, providerId, name, logoSvg) => {
     expect(pluginEngineSource({ key: providerId, providerId, ghostId, name }, null, NOW).logoSvg).toBe(logoSvg);
+  });
+
+  // #14509:插件窗口必须按周期分类(周/会话),主数字才能读周窗口;时长要保留供节奏计算。
+  it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 7 * 24 * 3_600_000, windowMinutes: 10080 },
+        { label: 'weekly', remainingPercent: 90, resetsAt: NOW + 7 * 24 * 3_600_000 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => [w.kind, w.windowMinutes])).toEqual([
+      ['session', 300], ['week', 10080], ['week', 0],
+    ]);
+  });
+
+  it('#14509: windows without duration or period label stay custom for the tightest-window fallback', () => {
+    const source = pluginEngineSource(
+      { key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', name: 'DeepSeek Harness' },
+      { updatedAt: NOW, windows: [
+        { label: 'Pro quota', remainingPercent: 75, resetsAt: NOW + 2 * 24 * 3_600_000 },
+        { label: 'Daily lane', remainingPercent: 40, resetsAt: NOW + 24 * 3_600_000, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
+  });
+
+  // review:周判定必须有界(6–8 天),30 天窗口不是周窗口,不得挤掉更紧的日窗口。
+  it('#14509: monthly windows are not weekly and keep the tightest-window fallback', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * 24 * 3_600_000, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + 24 * 3_600_000, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => w.kind)).toEqual(['custom', 'custom']);
+  });
+
+  // review:分类后详情仍须显示插件原始标签(模型组名),不能只剩重复的 Weekly/5-hour。
+  it('#14509: classified plugin windows keep the original label for display', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3_600_000 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 7 * 24 * 3_600_000 },
+      ] },
+      NOW,
+    );
+    expect(source.windows.map((w) => [w.kind, w.displayLabel])).toEqual([
+      ['session', 'Gemini Models · 5h'], ['week', 'Gemini Models · weekly'],
+    ]);
   });
 
   it('keeps distinct plugin engines separate even with identical window percentages and collects remote offered engines', async () => {

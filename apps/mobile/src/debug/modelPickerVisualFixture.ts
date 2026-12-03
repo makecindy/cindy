@@ -105,6 +105,14 @@ export function visualPickerProviders(): ProviderView[] {
         model('grok-build-0.1', 'Grok Build 0.1', plain),
       ] },
     },
+    {
+      id: 'visual-studio', name: 'Studio', source: 'user', connected: true, logoKind: 'openai', hidden: true,
+      auth: { method: 'apiKey' }, agents: ['codex'], routing: { codex: {} },
+      models: { codex: [
+        model('studio-reasoning', 'Studio Reasoning', { efforts: ['low', 'medium', 'high', 'max'] }),
+        model('studio-code', 'Studio Code', { supportsFastMode: false }),
+      ] },
+    },
   ] as unknown as ProviderView[];
 }
 
@@ -182,8 +190,12 @@ export function visualPickerModelGroups(): unknown {
  * 被控电脑选路时各来源的读数(`model-groups:resolve` 的试算)：手机读不到账号的成员(那个插件引擎)靠它写余额；
  * 自带 Key 的来源没有额度可读，不在里面。
  */
-export function visualPickerRouteResolve(now = Date.now()): unknown {
-  return { trace: [{ providerId: ANTIGRAVITY_ID, quota: { usedPercent: 74, resetAtMs: now + 4 * 24 * 3_600_000 } }] };
+export function visualPickerRouteResolve(request?: unknown, now = Date.now()): unknown {
+  const existingSession = Boolean(request && typeof request === 'object' && (request as { existingSession?: unknown }).existingSession === true);
+  return {
+    trace: [{ providerId: ANTIGRAVITY_ID, quota: { usedPercent: 74, resetAtMs: now + 4 * 24 * 3_600_000 } }],
+    ...(existingSession ? { supportsDeferredSessionSelection: true as const } : {}),
+  };
 }
 
 const HOUR = 3_600_000;

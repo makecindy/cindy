@@ -98,7 +98,8 @@ export interface WorktreeDefaultSource {
 export interface CheckoutBranchView {
   cwd: string | null;
   deviceId: string | null;
-  displayedBranch: string;
+  /** The displayed branch when a Git repo is confirmed, or `null` when probe settled without a branch chip. */
+  displayedBranch: string | null;
   refresh: () => void;
 }
 
@@ -162,6 +163,8 @@ export interface WorktreeChipsRowProps {
   onConfirmedIneligibleChange?: (confirmed: boolean | null) => void;
   onSuggestedNameChange?: (name: string) => void;
   worktreeDisabled?: boolean;
+  sshHostId?: string | null;
+  sshOwnerGeneration?: number;
   /** Shared creation/environment gate for both halves of the joined control. */
   disabled?: boolean;
   /** Branch preference read/write gate; must not disable the checkbox half. */
@@ -216,6 +219,8 @@ export function WorktreeChipsRow({
   onConfirmedIneligibleChange,
   onSuggestedNameChange,
   worktreeDisabled,
+  sshHostId,
+  sshOwnerGeneration,
   disabled,
   branchDisabled,
   checkboxDisabled,
@@ -230,6 +235,49 @@ export function WorktreeChipsRow({
   // 统一创建页的 project-picker 模式下, cwd 为空表示即将创建纯对话。
   // worktree/branch 依赖真实项目目录,这里隐藏 Advanced 并清掉残留状态。
   const advancedHidden = folderPickerMode === 'project' && !cwd;
+  // Identity changes synchronously so an outgoing result cannot appear on the
+  // next render, even if the user switches back to a previously visited target.
+  const sshTarget = useMemo(
+    () => worktreeDisabled && sshHostId && cwd && !deviceLinkDeviceId
+      ? { remoteHostId: sshHostId, workingDir: cwd, ownerGeneration: sshOwnerGeneration }
+      : null,
+    [worktreeDisabled, sshHostId, cwd, deviceLinkDeviceId, sshOwnerGeneration],
+  );
+  const [sshBranch, setSshBranch] = useState<{ target: typeof sshTarget; label: string | null }>();
+  useEffect(() => {
+    if (!sshTarget) return;
+    let revision = 0;
+    let hostReady: boolean | undefined;
+    const readHead = async () => {
+      const request = ++revision;
+      const head = await window.electronAPI.gitContext?.getForSshDraft?.({
+        remoteHostId: sshTarget.remoteHostId,
+        workingDir: sshTarget.workingDir,
+      }).catch(() => null);
+      if (request !== revision) return;
+      const label = head?.kind === 'detached' ? head.shortSha : head?.branch ?? null;
+      setSshBranch({ target: sshTarget, label });
+    };
+    const unsubscribe = window.electronAPI.remoteSsh?.onStatusChanged?.((host) => {
+      if (host.config.id !== sshTarget.remoteHostId) return;
+      const ready = host.status === 'ready';
+      if (hostReady === ready) return;
+      hostReady = ready;
+      if (ready) {
+        void readHead();
+      } else {
+        revision++;
+        setSshBranch({ target: sshTarget, label: null });
+      }
+    });
+    void readHead();
+    return () => {
+      revision++;
+      unsubscribe?.();
+    };
+  }, [sshTarget]);
+  const sshBranchLabel = sshTarget && sshBranch?.target === sshTarget ? sshBranch.label : null;
+
   const [branchCheckEpoch, setBranchCheckEpoch] = useState(0);
   const detect = useDetectCwd(
     worktreeDisabled ? null : (cwd ?? null),
@@ -357,14 +405,27 @@ export function WorktreeChipsRow({
     }
   }, [detect.data?.supportsCheckout, checkout.refresh, branchListWanted, branches.refetch]);
   useLayoutEffect(() => {
+    if (!cwd || worktreeDisabled || detect.loading) {
+      onCheckoutBranchViewChange?.(null);
+      return;
+    }
     onCheckoutBranchViewChange?.({
       cwd,
       deviceId: deviceLinkDeviceId ?? null,
-      displayedBranch: actualBranch,
+      displayedBranch: gitEligible === true ? actualBranch : null,
       refresh: refreshDisplayedBranch,
     });
     return () => onCheckoutBranchViewChange?.(null);
-  }, [cwd, deviceLinkDeviceId, actualBranch, refreshDisplayedBranch, onCheckoutBranchViewChange]);
+  }, [
+    cwd,
+    worktreeDisabled,
+    detect.loading,
+    gitEligible,
+    deviceLinkDeviceId,
+    actualBranch,
+    refreshDisplayedBranch,
+    onCheckoutBranchViewChange,
+  ]);
 
   const defaultSourceBranch = branches.loading
     ? ''
@@ -483,7 +544,7 @@ export function WorktreeChipsRow({
       checkout.pick,
     ],
   );
-  const branchWorktree = showBranchChip ? (
+  const branchWorktree = showBranchChip || sshBranchLabel ? (
     <>
       <div className="min-w-0">
         <BranchWorktreeChip
@@ -491,11 +552,14 @@ export function WorktreeChipsRow({
           deviceId={deviceLinkDeviceId}
           remoteDefaultBranch={branches.remoteDefaultBranch}
           branchLabel={branchLabel}
+          branchDisplayLabel={sshTarget ? sshBranchLabel : undefined}
+          readOnlyHead={!!sshTarget}
           branches={branches.branches}
           branchesLoading={branches.loading}
           branchesFailed={branches.failed}
           onRetryBranches={branches.refetch}
           checked={enabled}
+          branchOnly={!!sshTarget && !enabled}
           branchSourceSelected={effectiveWorktreeEnabled && !!sourceBranch}
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
@@ -723,6 +787,7 @@ export function BranchWorktreeChip({
   branchLabel,
   branchDisplayLabel = branchLabel.replace(/^refs\/remotes\//, ''),
   branchOnly = false,
+  readOnlyHead = false,
   branches,
   branchesLoading,
   branchesFailed,
@@ -755,8 +820,9 @@ export function BranchWorktreeChip({
   remoteDefaultBranch?: string;
   branchLabel: string;
   /** Display text only; branchLabel remains the selection value. */
-  branchDisplayLabel?: string;
+  branchDisplayLabel?: string | null;
   branchOnly?: boolean;
+  readOnlyHead?: boolean;
   branches: string[];
   branchesLoading: boolean;
   /** 上次分支列表请求失败(区分于"仓库没分支"),菜单给重试入口。 */
@@ -981,6 +1047,8 @@ export function BranchWorktreeChip({
     if (showBehindBadge) {
       return t('newChat.workspaceCapsule.tooltipBehind', { count: sync.status?.behind ?? 0 });
     }
+    if (branchDisplayLabel === null) return t('newChat.workspaceCapsule.popoverTitle');
+    if (readOnlyHead) return t('newChat.branchChip.currentTooltip');
     return checked || branchSourceSelected
       ? t('newChat.branchChip.sourceTooltip')
       : t('newChat.branchChip.currentTooltip');
@@ -1011,21 +1079,25 @@ export function BranchWorktreeChip({
             ? 'border-[var(--text-tertiary)] bg-[var(--create-agent-control-bg-hover)]'
             : 'border-[var(--text-tertiary)] bg-[var(--surface-hover)]'),
       )}
-      aria-label={t('newChat.branchChip.label')}
+      aria-label={t(branchDisplayLabel === null ? 'newChat.workspaceCapsule.popoverTitle' : 'newChat.branchChip.label')}
     >
-      <GitBranch
-        size={compact ? 12 : 14}
-        strokeWidth={1.85}
-        aria-hidden
-        className="shrink-0 text-[var(--create-agent-control-icon)]"
-      />
-      <span
-        data-testid="create-agent-branch-name"
-        className="min-w-0 truncate"
-        title={branchDisplayLabel}
-      >
-        {branchDisplayLabel}
-      </span>
+      {branchDisplayLabel !== null && (
+        <>
+          <GitBranch
+            size={compact ? 12 : 14}
+            strokeWidth={1.85}
+            aria-hidden
+            className="shrink-0 text-[var(--create-agent-control-icon)]"
+          />
+          <span
+            data-testid="create-agent-branch-name"
+            className="min-w-0 truncate"
+            title={branchDisplayLabel}
+          >
+            {branchDisplayLabel}
+          </span>
+        </>
+      )}
 
       {sync.visible && sync.busy ? (
         <Spinner size={11} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
@@ -1226,7 +1298,7 @@ export function BranchWorktreeChip({
             </div>
 
             {/* Branch Search & List */}
-            {!branchInteractive ? (
+            {!branchInteractive ? branchDisplayLabel !== null && (
               <div className="px-3 py-2.5 text-12 text-[var(--text-secondary)]">
                 {t('newChat.workspaceCapsule.branchSwitchReadOnly', { branch: branchDisplayLabel })}
               </div>

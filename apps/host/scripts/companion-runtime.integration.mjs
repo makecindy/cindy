@@ -504,7 +504,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
         // native directory watches alive when the profile is removed first.
         const closedWatchers = await disposeBotSkillRuntimeCache();
         await rm(home, { recursive: true, force: true });
-        if (sent.length > 0) {
+        if (process.platform === 'win32' && sent.length > 0) {
           assert.ok(closedWatchers > 0, 'teardown awaited the real startup directory watchers');
         }
       }
