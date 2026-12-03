@@ -171,6 +171,7 @@ function providerRecoveryHarness() {
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
     peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
     flushMakerEventBatchesOnReconnect: () => {}, snapshotSubscriptions: () => [], flushRemoteInvokeResultOutboxOnReconnect: () => {},
   });
   routeOfflineRegistration.runInContext(context);
@@ -534,6 +535,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       presenceOnlineByDevice: new Map(),
       presenceAvailableByDevice: new Map(),
       peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
       broadcast, DEVICE_LINK_PUSH,
     });
     expect(callbacks).toHaveLength(1);

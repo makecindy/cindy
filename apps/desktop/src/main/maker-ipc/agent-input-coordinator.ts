@@ -7038,9 +7038,13 @@ export class AgentInputCoordinator {
           attachedStartupRemainingMs = true;
         }
       }
-      let result: AgentInputSendResult;
-      try {
-        result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+      const clearAttachedStartupRemainingMs = (): void => {
+        if (attachedStartupRemainingMs && head.createOpts) {
+          clearStartupRecoveryRemainingMs(head.createOpts);
+          attachedStartupRemainingMs = false;
+        }
+      };
+      const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
         ...(appMessageGuard || taskActionGuard || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
@@ -7200,11 +7204,7 @@ export class AgentInputCoordinator {
           },
         },
       });
-      } finally {
-        if (attachedStartupRemainingMs && head.createOpts) {
-          clearStartupRecoveryRemainingMs(head.createOpts);
-        }
-      }
+      clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
       active.persisting = false;
       if (!isSendDispatched(result)) {
@@ -7269,6 +7269,9 @@ export class AgentInputCoordinator {
       }
       this.emit(sessionId);
     } catch (err) {
+      if (head.createOpts && typeof head.createOpts === 'object') {
+        clearStartupRecoveryRemainingMs(head.createOpts);
+      }
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
       if (appMessageGuardRejected) {
         this.discardRevokedAppInput(sessionId, active, head);
