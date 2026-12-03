@@ -39,6 +39,7 @@ import {
 } from '../../../shared/realtimeVoice';
 import {
   DEFAULT_VOICE_CALL_MODE,
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   normalizeVoiceConversationSelection,
   voiceModelKey,
   type GlobalVoiceConversationPreference,
@@ -98,6 +99,8 @@ export function VoiceConversationGlobalSettingsCard() {
     speechSelection: null,
     sentencePlayback: true,
     sentencePlaybackCustomized: false,
+    openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+    openingGreetingCustomized: false,
     customized: false,
   });
   const [realtimeModels, setRealtimeModels] = useState<RealtimeVoiceModel[]>([]);
@@ -156,6 +159,8 @@ export function VoiceConversationGlobalSettingsCard() {
               speechSelection: null,
               sentencePlayback: true,
               sentencePlaybackCustomized: false,
+              openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+              openingGreetingCustomized: false,
               customized: false,
             }),
         ]);
@@ -392,6 +397,14 @@ export function VoiceConversationGlobalSettingsCard() {
     [api, preview, runWrite],
   );
 
+  const handleOpeningGreetingSave = useCallback(
+    (enabled: boolean | null) => {
+      if (!api?.setGlobalOpeningGreeting) return;
+      void runWrite(() => api.setGlobalOpeningGreeting!(enabled));
+    },
+    [api, runWrite],
+  );
+
   const selectSpeechRoute = (model: VoiceConversationModel, protocol: SpeechProtocol | undefined) => {
     const detectedProtocol = model.protocol ?? ((model.providerId ?? 'xd') === 'xd' ? 'openai' : undefined);
     const effectiveProtocol = protocol ?? detectedProtocol;
@@ -419,7 +432,11 @@ export function VoiceConversationGlobalSettingsCard() {
     void runWrite(async () => {
       await api.setGlobalMode!(null);
       await api.setGlobalRealtimePreference!(null);
-      return api.setGlobalSpeechPreference!(null, null);
+      const updated = await api.setGlobalSpeechPreference!(null, null);
+      if (api.setGlobalOpeningGreeting) {
+        return api.setGlobalOpeningGreeting(null);
+      }
+      return updated;
     }, { clearSpeechDraft: true, showResetToast: true });
   }, [api, preview, runWrite]);
 
@@ -867,6 +884,29 @@ export function VoiceConversationGlobalSettingsCard() {
           <div id={secondaryPanelId}>
             {pref.mode === 'realtime' ? renderSpeechConfig() : renderRealtimeConfig()}
           </div>
+        ) : null}
+
+        {api.setGlobalOpeningGreeting ? (
+          <SettingsRow
+            id={voiceInputSettings.conversationOpeningGreeting.targetId}
+            title={t(voiceInputSettings.conversationOpeningGreeting.titleKey)}
+            hint={t(voiceInputSettings.conversationOpeningGreeting.descriptionKey)}
+            trailing={
+              <div className="flex shrink-0 items-center gap-2">
+                <DefaultOverrideControls
+                  isCustomized={pref.openingGreetingCustomized}
+                  onReset={() => handleOpeningGreetingSave(null)}
+                />
+                <Switch
+                  data-setting-id={voiceInputSettings.conversationOpeningGreeting.id}
+                  checked={pref.openingGreeting}
+                  disabled={loading || saving}
+                  onCheckedChange={(checked) => handleOpeningGreetingSave(checked)}
+                  aria-label={t(voiceInputSettings.conversationOpeningGreeting.titleKey)}
+                />
+              </div>
+            }
+          />
         ) : null}
 
         <SettingsRow

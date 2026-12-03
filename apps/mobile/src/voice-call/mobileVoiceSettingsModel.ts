@@ -403,6 +403,15 @@ export function parseRemoteVoiceSettingsResult(
   if (typeof record.sentencePlaybackCustomized === 'boolean') {
     parsed.sentencePlaybackCustomized = record.sentencePlaybackCustomized;
   }
+  if (typeof record.openingGreeting === 'boolean') {
+    parsed.openingGreeting = record.openingGreeting;
+  }
+  if (typeof record.openingGreetingCustomized === 'boolean') {
+    parsed.openingGreetingCustomized = record.openingGreetingCustomized;
+  }
+  if (typeof record.playInteractionSound === 'boolean') {
+    parsed.playInteractionSound = record.playInteractionSound;
+  }
   if (record.companionOverride !== undefined) {
     parsed.companionOverride = record.companionOverride ?? null;
   }

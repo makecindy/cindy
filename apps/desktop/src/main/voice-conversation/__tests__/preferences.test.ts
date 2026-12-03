@@ -7,6 +7,7 @@ import {
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
+  updateGlobalOpeningGreeting,
   updateGlobalVoiceMode,
   updateRealtimeVoicePreference,
   updateSentencePlaybackPreference,
@@ -361,5 +362,54 @@ it('keeps a companion speech voice on its saved protocol and falls back when onl
   });
   expect(resolve('elevenlabs')).toMatchObject({
     speechSelection: { voice: 'global-voice' }, voiceOverrideFallback: true,
+  });
+});
+
+it('defaults openingGreeting on, stores explicit overrides only, and restores default on null', () => {
+  const base = normalizeVoiceInputSettings({});
+  expect(globalVoicePreference(base)).toMatchObject({
+    openingGreeting: true,
+    openingGreetingCustomized: false,
+    customized: false,
+  });
+
+  const disabled = normalizeVoiceInputSettings({
+    ...base,
+    ...updateGlobalOpeningGreeting(false),
+  });
+  expect(disabled.defaultOpeningGreetingOverride).toBe(false);
+  expect(globalVoicePreference(disabled)).toMatchObject({
+    openingGreeting: false,
+    openingGreetingCustomized: true,
+    customized: true,
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings: disabled,
+      realtimeModels: [],
+      speechModels: [],
+    }).openingGreeting,
+  ).toBe(false);
+
+  const explicitTrue = normalizeVoiceInputSettings({
+    ...disabled,
+    ...updateGlobalOpeningGreeting(true),
+  });
+  expect(explicitTrue.defaultOpeningGreetingOverride).toBe(true);
+  expect(globalVoicePreference(explicitTrue)).toMatchObject({
+    openingGreeting: true,
+    openingGreetingCustomized: true,
+    customized: true,
+  });
+
+  const restored = normalizeVoiceInputSettings({
+    ...explicitTrue,
+    ...updateGlobalOpeningGreeting(null),
+  });
+  expect('defaultOpeningGreetingOverride' in restored).toBe(false);
+  expect(globalVoicePreference(restored)).toMatchObject({
+    openingGreeting: true,
+    openingGreetingCustomized: false,
+    customized: false,
   });
 });

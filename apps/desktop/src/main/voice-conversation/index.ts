@@ -41,6 +41,7 @@ import {
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
+  updateGlobalOpeningGreeting,
   updateGlobalRealtimePreference,
   updateGlobalSpeechPreference,
   updateGlobalVoiceMode,
@@ -283,6 +284,12 @@ export function registerVoiceConversationIpc(deps: {
           updateGlobalSpeechPreference(undefined, patch.sentencePlayback),
         );
       }
+      if ('openingGreeting' in patch && patch.openingGreeting !== undefined) {
+        Object.assign(mergedPatch, updateGlobalOpeningGreeting(patch.openingGreeting));
+      }
+      if ('playInteractionSound' in patch && patch.playInteractionSound !== undefined) {
+        mergedPatch.playInteractionSound = patch.playInteractionSound;
+      }
       next = deps.updateSettings(mergedPatch);
       return globalVoicePreference(next);
     },
@@ -483,6 +490,16 @@ export function registerVoiceConversationIpc(deps: {
       ),
     );
   });
+  handle('set-global-opening-greeting', (_event, enabled) => {
+    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
+    if (enabled !== null && typeof enabled !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid opening greeting preference');
+    }
+    return globalVoicePreference(deps.updateSettings(updateGlobalOpeningGreeting(enabled)));
+  });
+  handle('play-opening-greeting', (event, id) =>
+    service.playOpeningGreeting(event.sender.id, boundedString(id, 'callId', 64)),
+  );
   handle('set-companion-override', (_event, rawBotId, rawOverride) =>
     preferenceBot(rawBotId, (botId) => {
       const override =

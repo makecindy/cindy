@@ -1997,7 +1997,7 @@ it.each(['speech', 'realtime'] as const)('edits voices against the global route 
   const globalConfig: EffectiveVoiceCallConfig = {
     mode: 'speech', modeExplicit: true, modeAutoFallback: false,
     selection: speechSelection, speechSelection, realtimeSelection: null,
-    voiceOverrideFallback: false, sentencePlayback: true,
+    voiceOverrideFallback: false, sentencePlayback: true, openingGreeting: true,
   };
   let botConfig: EffectiveVoiceCallConfig = {
     ...globalConfig, mode: legacyMode,
@@ -2007,7 +2007,8 @@ it.each(['speech', 'realtime'] as const)('edits voices against the global route 
   const api = window.electronAPI.voiceConversation;
   api.globalPreference = async () => ({
     mode: 'speech', modeCustomized: true, realtimeSelection: null, speechSelection,
-    sentencePlayback: true, sentencePlaybackCustomized: false, customized: true,
+    sentencePlayback: true, sentencePlaybackCustomized: false,
+    openingGreeting: true, openingGreetingCustomized: false, customized: true,
   });
   api.preference = vi.fn(async () => ({ selection: legacySelection, customized: true }));
   api.effectiveConfig = async (botId) => botId ? botConfig : globalConfig;
@@ -2075,6 +2076,8 @@ it('shows per-minute cost hints for Cindy Realtime and Realtime Pro in global vo
     speechSelection: null,
     sentencePlayback: true,
     sentencePlaybackCustomized: false,
+    openingGreeting: true,
+    openingGreetingCustomized: false,
     customized: false,
   };
   const api = window.electronAPI.voiceConversation;
@@ -2128,11 +2131,13 @@ it('edits a manual realtime voice directly from the inherited companion choice',
   api.realtimeModels = vi.fn(async () => [model]);
   api.globalPreference = vi.fn(async () => ({
     mode: 'realtime' as const, modeCustomized: true, realtimeSelection, speechSelection: null,
-    sentencePlayback: true, sentencePlaybackCustomized: false, customized: true,
+    sentencePlayback: true, sentencePlaybackCustomized: false,
+    openingGreeting: true, openingGreetingCustomized: false, customized: true,
   }));
   api.effectiveConfig = vi.fn(async () => ({
     mode: 'realtime' as const, modeExplicit: true, modeAutoFallback: false, selection: realtimeSelection,
     realtimeSelection, speechSelection: null, voiceOverrideFallback: false, sentencePlayback: true,
+    openingGreeting: true,
   }));
   api.setCompanionOverride = vi.fn(async (_botId, override) => ({
     selection: null, customized: true, companionOverride: override ?? undefined,
@@ -2193,6 +2198,8 @@ it('prefers live server-computed per-minute estimates over static fallback in gl
     speechSelection: null,
     sentencePlayback: true,
     sentencePlaybackCustomized: false,
+    openingGreeting: true,
+    openingGreetingCustomized: false,
     customized: false,
   };
   const api = window.electronAPI.voiceConversation;
@@ -2214,4 +2221,47 @@ it('prefers live server-computed per-minute estimates over static fallback in gl
     screen.getByRole('option', { name: 'bots.voiceMode.realtime.proTitle · Cindy AI' }).getAttribute('data-description'),
   ).toBe('bots.voiceMode.realtime.proOptionHint: ¥0.45–¥1.1');
   expect(screen.getByText('bots.voiceMode.realtime.standardCostHint: ¥0.13–¥0.31')).toBeTruthy();
+});
+
+it('toggles and resets global openingGreeting override in VoiceConversationGlobalSettingsCard', async () => {
+  let pref = {
+    mode: 'realtime' as const,
+    modeCustomized: false,
+    realtimeSelection: null,
+    speechSelection: null,
+    sentencePlayback: true,
+    sentencePlaybackCustomized: false,
+    openingGreeting: true,
+    openingGreetingCustomized: false,
+    customized: false,
+  };
+  const setGlobalOpeningGreeting = vi.fn(async (enabled: boolean | null) => {
+    pref = {
+      ...pref,
+      openingGreeting: enabled ?? true,
+      openingGreetingCustomized: enabled !== null,
+      customized: enabled !== null,
+    };
+    return pref;
+  });
+  const api = window.electronAPI.voiceConversation;
+  Object.assign(api, {
+    realtimeModels: vi.fn(async () => []),
+    globalPreference: vi.fn(async () => pref),
+    setGlobalMode: vi.fn(async () => pref),
+    setGlobalRealtimePreference: vi.fn(async () => pref),
+    setGlobalSpeechPreference: vi.fn(async () => pref),
+    setGlobalOpeningGreeting,
+  });
+
+  render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  const toggle = await screen.findByRole('switch', {
+    name: 'settings.voiceInput.conversation.openingGreeting.label',
+  });
+  await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(setGlobalOpeningGreeting).toHaveBeenCalledWith(false));
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
 });

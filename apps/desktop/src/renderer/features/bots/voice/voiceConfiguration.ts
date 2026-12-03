@@ -1,4 +1,5 @@
 import {
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   normalizeVoiceConversationSelection,
   resolveSpeechSpeed,
   speechSpeedRange,
@@ -69,20 +70,33 @@ export async function readVoiceCallConfiguration(api: VoiceConversationApi, botI
       speechSelection: resolved.speechSelection,
       realtimeSelection: resolved.realtimeSelection,
       sentencePlayback: resolved.sentencePlayback,
+      openingGreeting: resolved.openingGreeting,
     };
   }
   if (!botId) {
     const { selection, protocol } = resolveVoiceConfiguration(await api.models(), null);
-    return { selection: protocol ? selection : null, sentencePlayback: true };
+    return {
+      selection: protocol ? selection : null,
+      sentencePlayback: true,
+      openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+    };
   }
   const { realtimeSelection, selection: speechSelection, sentencePlayback = true } = await api.preference(botId);
   if (realtimeSelection) {
     const models = await api.realtimeModels?.();
     const available = models?.some(model => voiceModelKey(model) === voiceModelKey(realtimeSelection));
-    return { selection: available ? realtimeSelection : null, sentencePlayback };
+    return {
+      selection: available ? realtimeSelection : null,
+      sentencePlayback,
+      openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+    };
   }
   const { selection, protocol } = resolveVoiceConfiguration(await api.models(), speechSelection);
-  return { selection: protocol ? selection : null, sentencePlayback };
+  return {
+    selection: protocol ? selection : null,
+    sentencePlayback,
+    openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+  };
 }
 
 /** Resolves the effective TTS selection for explicit message read-aloud (companions & ordinary tasks). */

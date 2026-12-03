@@ -1,5 +1,6 @@
 import {
   DEFAULT_VOICE_CALL_MODE,
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   normalizeCompanionVoiceOverride,
   normalizeCompanionVoiceOverrides,
   normalizeSentencePlaybackOverrides,
@@ -46,6 +47,10 @@ export function globalVoicePreference(
   const sentencePlayback = sentencePlaybackCustomized
     ? (settings.defaultSentencePlaybackOverride as boolean)
     : true;
+  const openingGreetingCustomized = typeof settings.defaultOpeningGreetingOverride === 'boolean';
+  const openingGreeting = openingGreetingCustomized
+    ? (settings.defaultOpeningGreetingOverride as boolean)
+    : DEFAULT_VOICE_CALL_OPENING_GREETING;
   return {
     mode,
     modeCustomized: modeOverride !== undefined,
@@ -54,11 +59,14 @@ export function globalVoicePreference(
     speechSelection,
     sentencePlayback,
     sentencePlaybackCustomized,
+    openingGreeting,
+    openingGreetingCustomized,
     customized: Boolean(
       modeOverride !== undefined ||
         realtimeSelection ||
         speechSelection ||
-        sentencePlaybackCustomized,
+        sentencePlaybackCustomized ||
+        openingGreetingCustomized,
     ),
   };
 }
@@ -98,6 +106,12 @@ export function updateGlobalSpeechPreference(
     patch.defaultSentencePlaybackOverride = sentencePlayback;
   }
   return patch;
+}
+
+export function updateGlobalOpeningGreeting(
+  enabled: boolean | null,
+): Partial<VoiceInputSettings> {
+  return { defaultOpeningGreetingOverride: enabled };
 }
 
 export function companionVoiceOverride(
@@ -477,5 +491,6 @@ export function resolveEffectiveVoiceCallConfig(input: {
     voiceOverrideFallback,
     ...(activeModelName ? { modelName: activeModelName } : {}),
     sentencePlayback,
+    openingGreeting: globalPref.openingGreeting,
   };
 }

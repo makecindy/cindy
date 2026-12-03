@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { native as carPlayNative } from '@/carplay/native';
+import { useScreenReaderEnabled } from '@/hooks/useScreenReaderEnabled';
 import {
   subscribeRemoteVoiceCallEvent,
   subscribeRemoteVoiceCallHostDisconnected,
@@ -159,6 +160,9 @@ export function MobileVoiceCallHost() {
   holdBackgroundRef.current = deviceLink.holdBackgroundConnection;
   const localeRef = useRef(i18n.language);
   localeRef.current = i18n.language;
+  const screenReaderEnabled = useScreenReaderEnabled();
+  const screenReaderEnabledRef = useRef(screenReaderEnabled);
+  screenReaderEnabledRef.current = screenReaderEnabled;
 
   const takeBackgroundHold = useCallback(() => {
     const release = backgroundHoldRef.current;
@@ -275,6 +279,9 @@ export function MobileVoiceCallHost() {
           });
         },
         createSpeakerGate: (onFiltered) => createMobileSpeakerGate(onFiltered),
+        // Suppress automatic spoken greeting on Phone when VoiceOver/TalkBack is
+        // active so it does not collide with live-region "Listening" announcements.
+        shouldPlayOpeningGreeting: () => isCarPlay || isWatch || !screenReaderEnabledRef.current,
         shouldEmitLevel: () => isWatchAudio || AppState.currentState === 'active',
         isQuestionPending: () =>
           mobileVoiceCallStore.isQuestionPending(target.deviceId, target.sessionId),

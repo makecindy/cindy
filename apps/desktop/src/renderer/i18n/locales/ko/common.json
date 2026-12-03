@@ -3254,7 +3254,7 @@
       },
       "interactionSound": {
         "label": "알림음",
-        "hint": "음성 입력 시작과 종료 시 짧은 소리를 재생합니다.",
+        "hint": "음성 입력 시작·종료와 음성 통화 시작·끊김·재연결 시 짧은 소리를 재생합니다.",
         "ariaLabel": "알림음 전환"
       },
       "fastActivation": {
@@ -3539,6 +3539,10 @@
         },
         "sentencePlayback": {
           "label": "문장 단위 재생"
+        },
+        "openingGreeting": {
+          "label": "시작 인사",
+          "hint": "입장 알림음이 끝난 뒤 AI가 짧은 인사로 말할 준비가 되었음을 알립니다."
         },
         "byok": {
           "label": "모델 제공자 관리(BYOK)"

@@ -7,6 +7,7 @@ import {
   type RemoteVoiceCallCompanionOverride,
   type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
+  type RemoteVoiceCallOpeningGreetingResult,
   type RemoteVoiceCallProbeResult,
   type RemoteVoiceCallPushPayload,
   type RemoteVoiceCallSelection,
@@ -27,6 +28,7 @@ import {
   type RealtimeVoiceSelection,
 } from '../../shared/realtimeVoice.js';
 import {
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   normalizeCompanionVoiceOverride,
   normalizeVoiceConversationSelection,
   speechSpeedRange,
@@ -75,6 +77,7 @@ type SpeechQueueItem = {
   streaming: boolean;
   turnId: string;
   offset: number;
+  bestEffort?: boolean;
 };
 
 type ActiveSpeechState = {
@@ -110,6 +113,8 @@ export type RemoteVoiceCallGlobalSettingsPatch = {
   realtimeSelection?: RealtimeVoiceSelection | null;
   speechSelection?: VoiceConversationSelection | null;
   sentencePlayback?: boolean | null;
+  openingGreeting?: boolean | null;
+  playInteractionSound?: boolean;
 };
 
 export type RemoteVoiceCallBridgeDeps = {
@@ -426,6 +431,7 @@ export class RemoteVoiceCallBridge {
       voiceOverrideFallback: false,
       ...(resolved?.modelName ? { modelName: resolved.modelName } : {}),
       sentencePlayback: pref.sentencePlayback ?? true,
+      openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
     };
   }
 
@@ -494,6 +500,9 @@ export class RemoteVoiceCallBridge {
       resolvedSpeechDefault: toRemoteSpeechSelection(defaultConfig.speechSelection),
       sentencePlayback: globalPref.sentencePlayback,
       sentencePlaybackCustomized: globalPref.sentencePlaybackCustomized,
+      openingGreeting: globalPref.openingGreeting,
+      openingGreetingCustomized: globalPref.openingGreetingCustomized,
+      playInteractionSound: settings.playInteractionSound !== false,
       ...(botId ? { companionOverride: toRemoteCompanionOverride(override) } : {}),
       effectiveMode: effective.mode,
       voiceOverrideFallback: effective.voiceOverrideFallback,
@@ -685,6 +694,7 @@ export class RemoteVoiceCallBridge {
               callId: call.callId,
               format: started.format,
             });
+            if (item.bestEffort) continue;
             this.pushWireEvent(call, { type: 'error', text: 'speech_format_unsupported' });
             speech.queue.length = 0;
             break;
@@ -701,6 +711,7 @@ export class RemoteVoiceCallBridge {
             callId: call.callId,
             reason: error instanceof Error ? error.message : 'speech_error',
           });
+          if (item.bestEffort) continue;
           this.pushWireEvent(call, { type: 'error', text: 'speech' });
           speech.queue.length = 0;
           break;
@@ -862,6 +873,12 @@ export class RemoteVoiceCallBridge {
           if ('sentencePlayback' in req && req.sentencePlayback !== undefined) {
             patch.sentencePlayback = req.sentencePlayback;
           }
+          if ('openingGreeting' in req && req.openingGreeting !== undefined) {
+            patch.openingGreeting = req.openingGreeting;
+          }
+          if ('playInteractionSound' in req && req.playInteractionSound !== undefined) {
+            patch.playInteractionSound = req.playInteractionSound;
+          }
           await this.deps.writeGlobalSettings(patch);
           return this.buildSettingsResult(undefined);
         }
@@ -986,6 +1003,9 @@ export class RemoteVoiceCallBridge {
             mode,
             protocol,
           });
+          const playInteractionSound = this.deps.readSettings
+            ? this.deps.readSettings().playInteractionSound !== false
+            : true;
           return {
             callId: req.callId,
             inputGeneration: 0,
@@ -993,6 +1013,8 @@ export class RemoteVoiceCallBridge {
             protocol,
             modelName: resolved.modelName ?? resolved.selection.modelId,
             voice: resolved.selection.voice,
+            playInteractionSound,
+            openingGreeting: resolved.openingGreeting,
           } satisfies RemoteVoiceCallStartResult;
         } catch (error) {
           this.clearActive(call);
@@ -1021,6 +1043,29 @@ export class RemoteVoiceCallBridge {
         this.armWatchdog(call);
         this.deps.service.finishUtterance(sender, req.callId);
         return { ok: true };
+      }
+
+      case 'play-opening-greeting': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        this.armWatchdog(call);
+        if (call.speech?.questionPending) {
+          return { played: false } satisfies RemoteVoiceCallOpeningGreetingResult;
+        }
+        const result = this.deps.service.playOpeningGreeting(sender, req.callId);
+        if (call.mode === 'speech' && call.speech && result.played && result.text) {
+          const turnId = `opening-greeting:${call.callId}`;
+          call.speech.completedTurns.add(turnId);
+          call.speech.queue.push({
+            requestId: `sp-${++call.speech.requestSeq}`,
+            text: result.text,
+            streaming: false,
+            turnId,
+            offset: 0,
+            bestEffort: true,
+          });
+          void this.drainSpeechQueue(call);
+        }
+        return result satisfies RemoteVoiceCallOpeningGreetingResult;
       }
 
       case 'set-muted': {

@@ -3284,7 +3284,7 @@
       },
       "interactionSound": {
         "label": "Bunyi isyarat",
-        "hint": "Memutar bunyi isyarat singkat ketika input suara mulai dan selesai.",
+        "hint": "Memutar bunyi isyarat singkat saat input suara mulai dan selesai, serta saat panggilan suara dimulai, terputus, dan tersambung kembali.",
         "ariaLabel": "Alihkan bunyi isyarat"
       },
       "fastActivation": {
@@ -3569,6 +3569,10 @@
         },
         "sentencePlayback": {
           "label": "Bacakan per kalimat"
+        },
+        "openingGreeting": {
+          "label": "Sapaan pembuka",
+          "hint": "Setelah bunyi isyarat masuk selesai, putar sapaan singkat agar Anda tahu perekaman sudah siap."
         },
         "byok": {
           "label": "Kelola penyedia model (BYOK)"

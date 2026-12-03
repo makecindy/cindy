@@ -3284,7 +3284,7 @@
       },
       "interactionSound": {
         "label": "Signaltöne",
-        "hint": "Kurze Signaltöne beim Start und Ende der Spracheingabe abspielen.",
+        "hint": "Kurze Signaltöne bei Start und Ende der Spracheingabe sowie bei Beginn, Unterbrechung und Wiederverbindung von Sprachanrufen abspielen.",
         "ariaLabel": "Signaltöne umschalten"
       },
       "fastActivation": {
@@ -3569,6 +3569,10 @@
         },
         "sentencePlayback": {
           "label": "Satzweise Wiedergabe"
+        },
+        "openingGreeting": {
+          "label": "Begrüßung zum Start",
+          "hint": "Spielt nach dem Startton eine kurze gesprochene Begrüßung ab, damit klar ist, dass die Aufnahme bereit ist."
         },
         "byok": {
           "label": "Modellanbieter verwalten (BYOK)"

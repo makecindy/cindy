@@ -371,5 +371,54 @@ describe('remote voice call device-link contract', () => {
       botId: 'bot-1',
       override: null,
     });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        openingGreeting: false,
+        playInteractionSound: false,
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      scope: 'global',
+      openingGreeting: false,
+      playInteractionSound: false,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        openingGreeting: null,
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      scope: 'global',
+      openingGreeting: null,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        playInteractionSound: null,
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'play-opening-greeting',
+        callId: 'call-1',
+      }),
+    ).toEqual({
+      op: 'play-opening-greeting',
+      callId: 'call-1',
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'play-opening-greeting',
+        callId: '',
+      }),
+    ).toBeNull();
+    expect(
+      isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'play-opening-greeting', callId: 'call-1' }]),
+    ).toBe(true);
   });
 });

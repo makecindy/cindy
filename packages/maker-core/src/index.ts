@@ -140,6 +140,7 @@ export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from
 export {
   VoiceCallContext,
   nativeVoiceCallInstructions,
+  buildVoiceOpeningGreeting,
   formatVoiceCallHandoffMessage,
   buildRealtimeTranscriptionPrompt,
   sanitizeVoiceCallResultForSpeech,

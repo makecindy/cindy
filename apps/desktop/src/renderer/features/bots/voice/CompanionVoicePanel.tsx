@@ -118,9 +118,12 @@ export function CompanionVoicePanel(props: Props) {
           }),
         player: (onLevel) => new PcmSpeechPlayer(onLevel),
         playCue: (cue) => {
-          if (getVoiceInputSettings().playInteractionSound === false) return;
-          if (cue === 'disconnect') playVoiceDisconnectCue();
-          else void playVoiceInputStartCue();
+          if (getVoiceInputSettings().playInteractionSound === false) return false;
+          if (cue === 'disconnect') {
+            playVoiceDisconnectCue();
+            return true;
+          }
+          return playVoiceInputStartCue().then(() => true);
         },
       }),
     [effectiveBotId, props.sessionId],
@@ -133,7 +136,7 @@ export function CompanionVoicePanel(props: Props) {
     setLoading(true);
     setConfigurationError(false);
     try {
-      const { selection, sentencePlayback } = await readVoiceCallConfiguration(
+      const { selection, sentencePlayback, openingGreeting } = await readVoiceCallConfiguration(
         window.electronAPI.voiceConversation,
         effectiveBotId,
       );
@@ -144,7 +147,7 @@ export function CompanionVoicePanel(props: Props) {
         return;
       }
       controller.setBlocked(false);
-      await controller.start(selection, sentencePlayback);
+      await controller.start(selection, sentencePlayback, openingGreeting);
       if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
         controller.retryUnsent();
     } catch {

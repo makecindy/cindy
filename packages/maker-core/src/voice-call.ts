@@ -107,6 +107,78 @@ function isChineseVoiceLocale(locale: string | undefined, fallbackText: string):
   return /[\u4e00-\u9fff]/.test(fallbackText);
 }
 
+/**
+ * Sanitize a stored display name before embedding it into a spoken opening
+ * greeting. Drops URLs, emails, control characters, and overly long strings
+ * so TTS and realtime models read it naturally.
+ */
+function sanitizeVoiceGreetingUserName(raw: string | undefined): string {
+  const cleaned = (raw ?? '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\S+@\S+\.\S+/g, ' ')
+    .replace(/[\r\n\t|[\](){}"'`<>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length > 24) return '';
+  // Skip bare numeric/hex identifiers that read awkwardly aloud.
+  if (/^[0-9a-f_-]{8,}$/i.test(cleaned)) return '';
+  return cleaned;
+}
+
+/**
+ * Build a short, warm, localized spoken opening greeting played right after the
+ * entry sound cue so the user clearly knows recording is ready and they can speak.
+ */
+export function buildVoiceOpeningGreeting(
+  reference?: Partial<
+    Pick<
+      NativeVoiceCallReference,
+      'locale' | 'userName' | 'companionName' | 'identity' | 'taskTitle'
+    >
+  >,
+): string {
+  const locale = (reference?.locale ?? '').trim().toLowerCase().replace(/_/g, '-');
+  const name = sanitizeVoiceGreetingUserName(reference?.userName);
+  const fallbackText = `${reference?.companionName ?? ''}\n${reference?.taskTitle ?? ''}\n${reference?.identity ?? ''}\n${name}`;
+
+  if (locale.startsWith('zh')) {
+    const isTraditional =
+      locale.includes('hant') ||
+      locale.startsWith('zh-tw') ||
+      locale.startsWith('zh-hk') ||
+      locale.startsWith('zh-mo');
+    if (isTraditional) {
+      return name ? `${name}，我在，可以開始了。` : '我在，可以開始了。';
+    }
+    return name ? `${name}，我在，可以开始了。` : '我在，可以开始了。';
+  }
+  if (locale.startsWith('ja')) {
+    return name ? `${name}さん、準備できました。どうぞ。` : '準備できました。どうぞ。';
+  }
+  if (locale.startsWith('ko')) {
+    return name ? `${name}님, 준비됐어요. 말씀하세요.` : '준비됐어요. 말씀하세요.';
+  }
+  if (locale.startsWith('es')) {
+    return name ? `${name}, aquí estoy. Puedes empezar.` : 'Aquí estoy. Puedes empezar.';
+  }
+  if (locale.startsWith('fr')) {
+    return name ? `${name}, je suis là, allez-y.` : 'Je suis là, allez-y.';
+  }
+  if (locale.startsWith('de')) {
+    return name ? `${name}, ich bin bereit, leg los.` : 'Ich bin bereit, leg los.';
+  }
+  if (locale.startsWith('pt')) {
+    return name ? `${name}, estou aqui, pode falar.` : 'Estou aqui, pode falar.';
+  }
+  if (locale.startsWith('id')) {
+    return name ? `${name}, saya siap, silakan mulai.` : 'Saya siap, silakan mulai.';
+  }
+  if (!locale && isChineseVoiceLocale(undefined, fallbackText)) {
+    return name ? `${name}，我在，可以开始了。` : '我在，可以开始了。';
+  }
+  return name ? `${name}, I'm here—go ahead.` : "I'm here—go ahead.";
+}
+
 function formatActiveTasksBlock(
   tasks: readonly VoiceCallActiveTaskSummary[] | undefined,
   zh: boolean,

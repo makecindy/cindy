@@ -114,6 +114,8 @@ export interface VoiceInputSettings {
   previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
   /** App-wide global sentence playback override for speech mode; absent follows enabled default (true). */
   defaultSentencePlaybackOverride?: boolean | null;
+  /** App-wide global AI opening greeting override for voice calls; absent follows enabled default (true). */
+  defaultOpeningGreetingOverride?: boolean | null;
   /** Lightweight per-companion overrides (mode + voice) layered on top of global settings. */
   companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
   /** Explicit global speech (TTS) selection; absent means follow the available catalog. */
@@ -603,6 +605,10 @@ export function normalizeVoiceInputSettings(
     typeof candidate.defaultSentencePlaybackOverride === 'boolean'
       ? candidate.defaultSentencePlaybackOverride
       : undefined;
+  const defaultOpeningGreetingOverride =
+    typeof candidate.defaultOpeningGreetingOverride === 'boolean'
+      ? candidate.defaultOpeningGreetingOverride
+      : undefined;
   const companionVoiceOverrides = normalizeCompanionVoiceOverrides(candidate.companionVoiceOverrides);
   const conversationSelection = normalizeVoiceConversationSelection(candidate.conversationSelection);
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
@@ -619,6 +625,7 @@ export function normalizeVoiceInputSettings(
     ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
     ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
     ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),
+    ...(defaultOpeningGreetingOverride !== undefined ? { defaultOpeningGreetingOverride } : {}),
     ...(Object.keys(companionVoiceOverrides).length ? { companionVoiceOverrides } : {}),
     ...(conversationSelection ? { conversationSelection } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),

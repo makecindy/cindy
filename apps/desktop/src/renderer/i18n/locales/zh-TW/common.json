@@ -3254,7 +3254,7 @@
       },
       "interactionSound": {
         "label": "互動提示音",
-        "hint": "語音輸入開始和結束時播放短提示音。",
+        "hint": "在語音輸入起訖，以及語音通話開始、斷線與重新連線時播放短提示音。",
         "ariaLabel": "切換互動提示音"
       },
       "fastActivation": {
@@ -3539,6 +3539,10 @@
         },
         "sentencePlayback": {
           "label": "語音合成逐句朗讀"
+        },
+        "openingGreeting": {
+          "label": "開場白問候",
+          "hint": "入場提示音結束後，由 AI 說一句簡短開場白，提示已就緒可以開始說話。"
         },
         "byok": {
           "label": "管理模型供應商（BYOK）"

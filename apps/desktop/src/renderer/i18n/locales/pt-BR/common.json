@@ -3322,7 +3322,7 @@
       },
       "interactionSound": {
         "label": "Sinais sonoros",
-        "hint": "Reproduzir sinais curtos ao iniciar e encerrar a entrada por voz.",
+        "hint": "Reproduzir sinais curtos ao iniciar e encerrar a entrada por voz e ao iniciar, desconectar ou reconectar uma chamada de voz.",
         "ariaLabel": "Alternar sinais sonoros"
       },
       "fastActivation": {
@@ -3607,6 +3607,10 @@
         },
         "sentencePlayback": {
           "label": "Reprodução frase a frase"
+        },
+        "openingGreeting": {
+          "label": "Saudação inicial",
+          "hint": "Após o sinal de entrada, reproduz uma breve saudação falada para indicar que a gravação está pronta."
         },
         "byok": {
           "label": "Gerenciar provedores de modelos (BYOK)"

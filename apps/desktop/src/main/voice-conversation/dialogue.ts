@@ -1,6 +1,7 @@
 import path from 'node:path';
 import {
   VoiceCallContext,
+  buildVoiceOpeningGreeting,
   formatVoiceCallHandoffMessage,
   summarizeVoiceCallTaskProgress,
   type NativeVoiceCallReference,
@@ -704,6 +705,18 @@ export class CompanionCallDialogue {
   nativeContext(): NativeVoiceCallReference {
     this.assertActive();
     return this.nativeReference;
+  }
+  /** Build the concise localized opening greeting for this live call. */
+  openingGreetingText(): string {
+    this.assertActive();
+    return buildVoiceOpeningGreeting(this.nativeReference);
+  }
+  /** Record the speech-mode opening greeting in the call transcript without touching main chat. */
+  recordOpeningGreeting(text: string): boolean {
+    this.assertActive();
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    return this.context?.recordNativeTurn(`opening-greeting:${this.input.callId}`, 'assistant', trimmed, true) ?? false;
   }
   /** Context snapshot enriched with recent turns & live state for seamless auto-reconnect. */
   nativeReconnectContext(): NativeVoiceCallReference {

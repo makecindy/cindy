@@ -3322,7 +3322,7 @@
       },
       "interactionSound": {
         "label": "Signaux sonores",
-        "hint": "Émet de brefs signaux au début et à la fin de la saisie vocale.",
+        "hint": "Émet de brefs signaux au début et à la fin de la saisie vocale ainsi qu’au démarrage, à la coupure et à la reconnexion d’un appel vocal.",
         "ariaLabel": "Activer ou désactiver les signaux sonores"
       },
       "fastActivation": {
@@ -3607,6 +3607,10 @@
         },
         "sentencePlayback": {
           "label": "Lecture phrase par phrase"
+        },
+        "openingGreeting": {
+          "label": "Salutation d’ouverture",
+          "hint": "Après le signal d’entrée, diffuse une brève salutation vocale pour indiquer que l’enregistrement est prêt."
         },
         "byok": {
           "label": "Gérer les fournisseurs de modèles (BYOK)"

@@ -168,6 +168,9 @@ export type RemoteVoiceCallSettingsResult = {
   resolvedSpeechDefault?: RemoteVoiceCallSpeechSelection | null;
   sentencePlayback?: boolean;
   sentencePlaybackCustomized?: boolean;
+  openingGreeting?: boolean;
+  openingGreetingCustomized?: boolean;
+  playInteractionSound?: boolean;
   companionOverride?: RemoteVoiceCallCompanionOverride | null;
   effectiveMode?: RemoteVoiceCallMode;
   voiceOverrideFallback?: boolean;
@@ -219,6 +222,8 @@ export type RemoteVoiceCallRequest =
       realtimeSelection?: RemoteVoiceCallSelection | null;
       speechSelection?: RemoteVoiceCallSpeechSelection | null;
       sentencePlayback?: boolean | null;
+      openingGreeting?: boolean | null;
+      playInteractionSound?: boolean;
     }
   | {
       op: 'start';
@@ -226,6 +231,10 @@ export type RemoteVoiceCallRequest =
       botId?: string;
       sessionId: string;
       locale?: string;
+    }
+  | {
+      op: 'play-opening-greeting';
+      callId: string;
     }
   | {
       op: 'audio';
@@ -285,6 +294,14 @@ export type RemoteVoiceCallStartResult = {
   protocol: string;
   modelName: string;
   voice: string;
+  /** Append-only host preferences for entry sound cues & spoken opening greeting. */
+  playInteractionSound?: boolean;
+  openingGreeting?: boolean;
+};
+
+export type RemoteVoiceCallOpeningGreetingResult = {
+  played: boolean;
+  text?: string;
 };
 
 export type RemoteVoiceCallSetMutedResult = {
@@ -605,6 +622,20 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
           result.sentencePlayback = raw.sentencePlayback;
           hasField = true;
         }
+        if ('openingGreeting' in raw && raw.openingGreeting !== undefined) {
+          if (raw.openingGreeting !== null && typeof raw.openingGreeting !== 'boolean') {
+            return null;
+          }
+          result.openingGreeting = raw.openingGreeting;
+          hasField = true;
+        }
+        if ('playInteractionSound' in raw && raw.playInteractionSound !== undefined) {
+          if (typeof raw.playInteractionSound !== 'boolean') {
+            return null;
+          }
+          result.playInteractionSound = raw.playInteractionSound;
+          hasField = true;
+        }
         return hasField ? result : null;
       }
       const botId = boundedNonEmptyString(raw.botId, 256);
@@ -648,6 +679,11 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
       const callId = boundedNonEmptyString(raw.callId, 64);
       if (!callId) return null;
       return { op: 'finish-utterance', callId };
+    }
+    case 'play-opening-greeting': {
+      const callId = boundedNonEmptyString(raw.callId, 64);
+      if (!callId) return null;
+      return { op: 'play-opening-greeting', callId };
     }
     case 'audio': {
       const callId = boundedNonEmptyString(raw.callId, 64);

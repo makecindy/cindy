@@ -2102,3 +2102,130 @@ it('drives production Gemini Live (BidiGenerateContent) audio uplink, barge-in, 
   expect((previewReceived[0].setup as { generationConfig: Record<string, unknown> }).generationConfig).not.toHaveProperty('thinkingConfig');
   preview.cancel();
 });
+
+it('speaks opening greeting once without tools across OpenAI Realtime and Gemini Live, and skips when user already spoke or muted', async () => {
+  // 1. OpenAI Realtime: sends system openingGreeting item + response.create with tool_choice='none' and blocks tool calls.
+  const openAi = await fixture('openai-realtime');
+  expect(openAi.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  await vi.waitFor(() =>
+    expect(openAi.received.some((e) => e.type === 'response.create')).toBe(true),
+  );
+  const greetingItem = openAi.received.find(
+    (e) =>
+      e.type === 'conversation.item.create' &&
+      e.item?.role === 'system' &&
+      String(e.item?.content?.[0]?.text ?? '').includes('openingGreeting'),
+  );
+  expect(greetingItem).toBeDefined();
+  expect(JSON.parse(greetingItem.item.content[0].text)).toMatchObject({
+    openingGreeting: { text: 'Dash，我在，可以开始了。' },
+  });
+  expect(openAi.received.find((e) => e.type === 'response.create')).toEqual({
+    type: 'response.create',
+    response: { tool_choice: 'none' },
+  });
+
+  // Model attempts a tool call during the greeting turn -> must be blocked as non-user narration.
+  openAi.send({ type: 'response.created', response: { id: 'resp_greet' } });
+  openAi.send({
+    type: 'response.function_call_arguments.done',
+    response_id: 'resp_greet',
+    call_id: 'call_greet_tool',
+    name: 'handoff_task',
+    arguments: JSON.stringify({ request: 'do something' }),
+  });
+  await vi.waitFor(() =>
+    expect(
+      openAi.received.some(
+        (e) => e.type === 'conversation.item.create' && e.item?.call_id === 'call_greet_tool',
+      ),
+    ).toBe(true),
+  );
+  expect(openAi.handoff).not.toHaveBeenCalled();
+
+  // Complete greeting response, then simulate user speaking -> subsequent greeting is rejected.
+  openAi.send({ type: 'response.done', response: { id: 'resp_greet', status: 'completed' } });
+  openAi.send({ type: 'input_audio_buffer.speech_started', item_id: 'usr_1' });
+  await vi.waitFor(() =>
+    expect(openAi.events.some((e) => e.type === 'realtime-input-start')).toBe(true),
+  );
+  expect(openAi.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(false);
+  openAi.session.stop();
+
+  // 2. Muted session declines opening greeting.
+  const muted = await fixture('openai-realtime');
+  muted.session.setMuted(true);
+  expect(muted.session.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(false);
+  muted.session.stop();
+
+  // 3. Gemini Live: triggers clientContent with turnComplete=true and does not create a fake user turn.
+  const geminiServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const geminiReceived: Record<string, unknown>[] = [];
+  let geminiPeer!: WebSocket;
+  geminiServer.on('connection', (socket) => {
+    geminiPeer = socket;
+    socket.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      geminiReceived.push(msg);
+      if (msg.setup) socket.send(JSON.stringify({ setupComplete: {} }));
+    });
+  });
+  await once(geminiServer, 'listening');
+  const port = (geminiServer.address() as { port: number }).port;
+  cleanups.push(async () => {
+    for (const s of geminiServer.clients) s.terminate();
+    await new Promise<void>((resolve) => geminiServer.close(() => resolve()));
+  });
+  const geminiTurns: Array<[string, string, string, boolean | undefined]> = [];
+  const geminiSession = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'gemini-live',
+      providerId: 'google',
+      agent: 'codex',
+      modelId: 'gemini-2.5-flash-native-audio-preview-12-2025',
+      voice: 'Puck',
+    },
+    connection: () => ({
+      url: `ws://127.0.0.1:${port}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`,
+      headers: { 'x-goog-api-key': 'test-google-key' },
+      protocol: 'gemini-live',
+    }),
+    assertCurrent: () => {},
+    reference: { companionName: 'Cindy', identity: 'Test', locale: 'zh-CN', userName: 'Dash' },
+    emit: () => {},
+    beginTurn: () => {},
+    turn: (id, role, text, complete) => {
+      geminiTurns.push([id, role, text, complete]);
+      return true;
+    },
+    interrupted: () => {},
+    handoff: async () => true,
+  });
+  cleanups.push(async () => geminiSession.stop());
+  await geminiSession.start();
+  expect(geminiSession.speakOpeningGreeting('Dash，我在，可以开始了。')).toBe(true);
+  await vi.waitFor(() =>
+    expect(geminiReceived.some((m) => Boolean(m.clientContent))).toBe(true),
+  );
+  const cc = geminiReceived.find((m) => Boolean(m.clientContent)) as {
+    clientContent: { turns: Array<{ parts: Array<{ text: string }> }>; turnComplete: boolean };
+  };
+  expect(cc.clientContent.turnComplete).toBe(true);
+  expect(JSON.parse(cc.clientContent.turns[0].parts[0].text)).toMatchObject({
+    openingGreeting: { text: 'Dash，我在，可以开始了。' },
+  });
+  geminiPeer.send(
+    JSON.stringify({
+      serverContent: {
+        outputTranscription: { text: 'Dash，我在，可以开始了。' },
+        turnComplete: true,
+      },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(geminiTurns.some(([, role, text]) => role === 'assistant' && text.includes('可以开始了'))).toBe(true),
+  );
+  expect(geminiTurns.filter(([, role]) => role === 'user')).toHaveLength(0);
+  geminiSession.stop();
+});

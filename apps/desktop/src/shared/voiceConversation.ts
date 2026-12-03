@@ -16,6 +16,8 @@ export const VOICE_CALL_MODES = ['realtime', 'speech'] as const;
 export type VoiceCallMode = (typeof VOICE_CALL_MODES)[number];
 /** App-wide default voice conversation mode: Realtime voice first. */
 export const DEFAULT_VOICE_CALL_MODE: VoiceCallMode = 'realtime';
+/** App-wide default for speaking a brief AI opening greeting after the entry cue. */
+export const DEFAULT_VOICE_CALL_OPENING_GREETING = true;
 
 /** Sparse per-companion override layered on top of the global voice configuration. */
 export type CompanionVoiceOverride = {
@@ -44,6 +46,8 @@ export type GlobalVoiceConversationPreference = {
   speechSelection: VoiceConversationSelection | null;
   sentencePlayback: boolean;
   sentencePlaybackCustomized: boolean;
+  openingGreeting: boolean;
+  openingGreetingCustomized: boolean;
   customized: boolean;
 };
 
@@ -64,6 +68,7 @@ export type EffectiveVoiceCallConfig = {
   voiceOverrideFallback: boolean;
   modelName?: string;
   sentencePlayback: boolean;
+  openingGreeting: boolean;
 };
 
 /** Display-only recognition of the existing host-generated dispatch id and
@@ -252,6 +257,10 @@ export type VoiceConversationEvent = {
     /** Local dictation temporarily suspended/resumed this desktop call's mic and playback. */
     | { type: 'dictation-suspended'; suspended: boolean };
 };
+export type VoiceOpeningGreetingResult = {
+  played: boolean;
+  text?: string;
+};
 export type VoiceCallSelection = VoiceConversationSelection | RealtimeVoiceSelection;
 export type VoiceConversationStart = VoiceCallSelection & {
   callId: string;
@@ -270,6 +279,8 @@ export interface VoiceConversationApi {
     selection: VoiceConversationSelection | null | undefined,
     sentencePlayback?: boolean | null,
   ): Promise<GlobalVoiceConversationPreference>;
+  setGlobalOpeningGreeting?(enabled: boolean | null): Promise<GlobalVoiceConversationPreference>;
+  playOpeningGreeting?(callId: string): Promise<VoiceOpeningGreetingResult>;
   setCompanionOverride?(
     botId: string,
     override: CompanionVoiceOverride | null,

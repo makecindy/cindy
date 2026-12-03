@@ -280,6 +280,8 @@ export default function VoiceSettingsScreen() {
       realtimeSelection?: RemoteVoiceCallSelection | null;
       speechSelection?: RemoteVoiceCallSpeechSelection | null;
       sentencePlayback?: boolean | null;
+      openingGreeting?: boolean | null;
+      playInteractionSound?: boolean;
     }) => {
       if (!activeDevice?.online || savingRef.current) return;
       savingRef.current = true;
@@ -452,7 +454,8 @@ export default function VoiceSettingsScreen() {
       (data.globalModeCustomized ||
         data.globalRealtimeSelection !== null ||
         data.globalSpeechSelection !== null ||
-        data.sentencePlaybackCustomized),
+        data.sentencePlaybackCustomized ||
+        data.openingGreetingCustomized),
   );
 
   const selectRealtimeVoice = useCallback(
@@ -1218,6 +1221,40 @@ export default function VoiceSettingsScreen() {
                   : renderRealtimeConfig()
                 : null}
 
+              {typeof data.playInteractionSound === 'boolean' ||
+              typeof data.openingGreeting === 'boolean' ? (
+                <SettingsGroup
+                  title={t('settings.voice.callPromptsTitle')}
+                  footer={t('settings.voice.callPromptsHint')}
+                  testID="settings.voice.callPromptsGroup"
+                >
+                  {typeof data.playInteractionSound === 'boolean' ? (
+                    <SettingsSwitchRow
+                      key="call-interaction-sound"
+                      accessibilityLabel={t('settings.voice.interactionSound')}
+                      disabled={controlsDisabled}
+                      label={t('settings.voice.interactionSound')}
+                      onValueChange={(next) => void persistGlobal({ playInteractionSound: next })}
+                      switchTestID="settings.voice.interactionSoundSwitch"
+                      testID="settings.voice.interactionSoundRow"
+                      value={data.playInteractionSound}
+                    />
+                  ) : null}
+                  {typeof data.openingGreeting === 'boolean' ? (
+                    <SettingsSwitchRow
+                      key="call-opening-greeting"
+                      accessibilityLabel={t('settings.voice.openingGreeting')}
+                      disabled={controlsDisabled}
+                      label={t('settings.voice.openingGreeting')}
+                      onValueChange={(next) => void persistGlobal({ openingGreeting: next })}
+                      switchTestID="settings.voice.openingGreetingSwitch"
+                      testID="settings.voice.openingGreetingRow"
+                      value={data.openingGreeting}
+                    />
+                  ) : null}
+                </SettingsGroup>
+              ) : null}
+
               {hasAnyGlobalOverride ? (
                 <SettingsGroup>
                   <Pressable
@@ -1230,6 +1267,9 @@ export default function VoiceSettingsScreen() {
                         realtimeSelection: null,
                         speechSelection: null,
                         sentencePlayback: null,
+                        ...(typeof data.openingGreeting === 'boolean'
+                          ? { openingGreeting: null }
+                          : {}),
                       })
                     }
                     style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}

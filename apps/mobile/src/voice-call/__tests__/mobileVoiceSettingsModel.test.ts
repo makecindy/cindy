@@ -297,3 +297,30 @@ it('preserves valid live per-minute estimates and drops malformed ones in settin
   expect(parsed?.models[0]?.estimatedPerMinute).toEqual(validEstimate);
   expect(parsed?.models[1]?.estimatedPerMinute).toBeUndefined();
 });
+
+it('parses append-only openingGreeting and playInteractionSound flags cleanly and tolerates older hosts', () => {
+  const withPrompts = parseRemoteVoiceSettingsResult({
+    models: [cindyStandard],
+    selection: null,
+    previousSelection: null,
+    resolvedDefault: null,
+    openingGreeting: false,
+    openingGreetingCustomized: true,
+    playInteractionSound: false,
+  });
+  expect(withPrompts).toMatchObject({
+    openingGreeting: false,
+    openingGreetingCustomized: true,
+    playInteractionSound: false,
+  });
+
+  const olderHost = parseRemoteVoiceSettingsResult({
+    models: [cindyStandard],
+    selection: null,
+    previousSelection: null,
+    resolvedDefault: null,
+  });
+  expect(olderHost?.openingGreeting).toBeUndefined();
+  expect(olderHost?.openingGreetingCustomized).toBeUndefined();
+  expect(olderHost?.playInteractionSound).toBeUndefined();
+});

@@ -7,6 +7,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   DEFAULT_VOICE_CALL_MODE,
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   voiceModelKey,
   type CompanionVoiceOverride,
   type EffectiveVoiceCallConfig,
@@ -63,6 +64,8 @@ export function CompanionVoiceOverrideSettings({
     speechSelection: null,
     sentencePlayback: true,
     sentencePlaybackCustomized: false,
+    openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+    openingGreetingCustomized: false,
     customized: false,
   });
   const [botPref, setBotPref] = useState<VoiceConversationPreference | null>(null);

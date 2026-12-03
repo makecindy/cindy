@@ -11,7 +11,7 @@ import {
   type RealtimeVoiceSelection,
 } from '../../../shared/realtimeVoice.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
-import type { VoiceConversationEvent } from '../../../shared/voiceConversation.js';
+import type { VoiceConversationEvent, VoiceConversationModel } from '../../../shared/voiceConversation.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
 import { VoiceConversationService } from '../service.js';
@@ -514,6 +514,12 @@ describe('RemoteVoiceCallBridge', () => {
           ...(patch.speechSelection !== undefined
             ? { conversationSelection: patch.speechSelection ?? undefined }
             : {}),
+          ...(patch.openingGreeting !== undefined
+            ? { defaultOpeningGreetingOverride: patch.openingGreeting ?? undefined }
+            : {}),
+          ...(patch.playInteractionSound !== undefined
+            ? { playInteractionSound: patch.playInteractionSound }
+            : {}),
         });
         return {
           mode: settings.voiceCallMode ?? 'realtime',
@@ -522,6 +528,8 @@ describe('RemoteVoiceCallBridge', () => {
           speechSelection: settings.conversationSelection ?? null,
           sentencePlayback: settings.defaultSentencePlaybackOverride ?? true,
           sentencePlaybackCustomized: settings.defaultSentencePlaybackOverride !== undefined,
+          openingGreeting: settings.defaultOpeningGreetingOverride ?? true,
+          openingGreetingCustomized: settings.defaultOpeningGreetingOverride !== undefined,
           customized: true,
         };
       },
@@ -771,5 +779,161 @@ describe('RemoteVoiceCallBridge', () => {
       sender, partial.callId, expect.any(String), '新的回复。', false,
     ));
     expect(speak.mock.calls.slice(5).map((args) => args[3])).toEqual(['新的回复。']);
+  });
+
+  it('exposes openingGreeting/playInteractionSound in global settings and start, and streams speech-mode opening greeting best-effort', async () => {
+    let settings = normalizeVoiceInputSettings({
+      voiceCallMode: 'speech',
+      playInteractionSound: true,
+    });
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    const speak = vi.fn(async () => ({ sampleRate: 24_000 }));
+    const readSpeech = vi
+      .fn<() => Promise<{ pcm: ArrayBuffer; done: boolean }>>()
+      .mockResolvedValueOnce({ pcm: new Uint8Array([1, 2, 3, 4]).buffer, done: true });
+    const playOpeningGreeting = vi.fn(() => ({ played: true, text: 'Dash，我在，可以开始了。' }));
+
+    const speechModel: VoiceConversationModel = {
+      id: 'gpt-4o-mini-tts',
+      name: 'GPT-4o Mini TTS',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai',
+      protocolLocked: true,
+      defaultVoice: 'alloy',
+    };
+    const service = {
+      isBusy: () => false,
+      start: vi.fn(async () => ({ callId: 'call-open-1' })),
+      end: vi.fn(async () => {}),
+      audio: vi.fn(),
+      finishUtterance: vi.fn(),
+      setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
+      setRealtimeQuestion: vi.fn(),
+      interrupt: vi.fn(),
+      submitTurn: vi.fn(async () => true),
+      speak,
+      readSpeech,
+      playOpeningGreeting,
+      models: () => [speechModel],
+      voices: vi.fn(async () => ({ source: 'reference' as const, voices: [{ id: 'alloy', name: 'Alloy' }] })),
+    } as unknown as VoiceConversationService;
+
+    const bridge = new RemoteVoiceCallBridge({
+      service,
+      assertCompanion: async () => {},
+      assertSession: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => settings,
+      writeGlobalSettings: async (patch) => {
+        settings = normalizeVoiceInputSettings({
+          ...settings,
+          ...(patch.openingGreeting !== undefined
+            ? { defaultOpeningGreetingOverride: patch.openingGreeting ?? undefined }
+            : {}),
+          ...(patch.playInteractionSound !== undefined
+            ? { playInteractionSound: patch.playInteractionSound }
+            : {}),
+        });
+        return {
+          mode: settings.voiceCallMode ?? 'realtime',
+          modeCustomized: Boolean(settings.voiceCallMode),
+          realtimeSelection: null,
+          speechSelection: null,
+          sentencePlayback: true,
+          sentencePlaybackCustomized: false,
+          openingGreeting: settings.defaultOpeningGreetingOverride ?? true,
+          openingGreetingCustomized: settings.defaultOpeningGreetingOverride !== undefined,
+          customized: settings.defaultOpeningGreetingOverride !== undefined,
+        };
+      },
+      realtimeModels: () => [],
+      speechModels: () => [speechModel],
+      idleTimeoutMs: 60_000,
+    });
+    bridges.push(bridge);
+
+    const sendPush = (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: RemoteVoiceCallPushPayload) => {
+      pushed.push({ channel, payload });
+    };
+
+    // Global settings default on for both playInteractionSound and openingGreeting.
+    await expect(bridge.handleInvoke('mobile-1', { op: 'get-settings' }, sendPush)).resolves.toMatchObject({
+      openingGreeting: true,
+      openingGreetingCustomized: false,
+      playInteractionSound: true,
+    });
+
+    // Global set-settings updates both toggles and reflects in start response.
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'set-settings', scope: 'global', openingGreeting: false, playInteractionSound: false },
+        sendPush,
+      ),
+    ).resolves.toMatchObject({
+      openingGreeting: false,
+      openingGreetingCustomized: true,
+      playInteractionSound: false,
+    });
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'start', callId: 'call-open-0', sessionId: 'sess-1' },
+        sendPush,
+      ),
+    ).resolves.toMatchObject({
+      callId: 'call-open-0',
+      playInteractionSound: false,
+      openingGreeting: false,
+    });
+    await bridge.handleInvoke('mobile-1', { op: 'end', callId: 'call-open-0' }, sendPush);
+
+    // Re-enable openingGreeting & start speech call -> play-opening-greeting streams audio chunk.
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', scope: 'global', openingGreeting: null, playInteractionSound: true },
+      sendPush,
+    );
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'start', callId: 'call-open-1', sessionId: 'sess-1' },
+        sendPush,
+      ),
+    ).resolves.toMatchObject({
+      callId: 'call-open-1',
+      mode: 'speech',
+      playInteractionSound: true,
+      openingGreeting: true,
+    });
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'play-opening-greeting', callId: 'call-open-1' },
+        sendPush,
+      ),
+    ).resolves.toEqual({ played: true, text: 'Dash，我在，可以开始了。' });
+    await vi.waitFor(() =>
+      expect(pushed.some((p) => p.payload.event.type === 'realtime-audio-chunk')).toBe(true),
+    );
+    expect(speak).toHaveBeenCalledWith(
+      'remote:mobile-1',
+      'call-open-1',
+      expect.any(String),
+      'Dash，我在，可以开始了。',
+      false,
+    );
+
+    // Best-effort synthesis error during opening greeting must NOT emit fatal speech error.
+    speak.mockRejectedValueOnce(new Error('transient_tts_error'));
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'play-opening-greeting', callId: 'call-open-1' },
+      sendPush,
+    );
+    await Promise.resolve();
+    expect(pushed.some((p) => p.payload.event.type === 'error')).toBe(false);
   });
 });

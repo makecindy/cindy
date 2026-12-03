@@ -3322,7 +3322,7 @@
       },
       "interactionSound": {
         "label": "Señales de sonido",
-        "hint": "Reproduce sonidos breves al iniciar y finalizar la entrada de voz.",
+        "hint": "Reproduce sonidos breves al iniciar o finalizar la entrada de voz y al comenzar, cortarse o reconectar una llamada de voz.",
         "ariaLabel": "Alternar señales de sonido"
       },
       "fastActivation": {
@@ -3607,6 +3607,10 @@
         },
         "sentencePlayback": {
           "label": "Reproducción frase por frase"
+        },
+        "openingGreeting": {
+          "label": "Saludo inicial",
+          "hint": "Tras el sonido de entrada, reproduce un breve saludo hablado para indicar que la grabación está lista."
         },
         "byok": {
           "label": "Gestionar proveedores de modelos (BYOK)"

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   VoiceCallContext,
+  buildVoiceOpeningGreeting,
   buildRealtimeTranscriptionPrompt,
   formatVoiceCallHandoffMessage,
   nativeVoiceCallInstructions,
@@ -755,5 +756,36 @@ describe("realtime voice AI harness helpers", () => {
     ctx.deliverResult("voice-task:c-live:u2", "合并结果", false);
     expect(results).toEqual([{ id: "voice-task:c-live:u2", text: "合并结果" }]);
     expect(ctx.record.handoffs.every((h) => h.state === "completed")).toBe(true);
+  });
+
+  it("builds concise localized opening greetings with sanitized user names and safe fallbacks", () => {
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN", userName: "Dash" })).toBe(
+      "Dash，我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-TW", userName: "Dash" })).toBe(
+      "Dash，我在，可以開始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "en", userName: "Dash" })).toBe(
+      "Dash, I'm here—go ahead.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "ja", userName: "Dash" })).toBe(
+      "Dashさん、準備できました。どうぞ。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "ko", userName: "Dash" })).toBe(
+      "Dash님, 준비됐어요. 말씀하세요.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN" })).toBe("我在，可以开始了。");
+    expect(buildVoiceOpeningGreeting({ locale: "en", userName: "user@example.com" })).toBe(
+      "I'm here—go ahead.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN", userName: "a1b2c3d4e5f6" })).toBe(
+      "我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ companionName: "小助手", identity: "" })).toBe(
+      "我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ companionName: "Cindy", identity: "" })).toBe(
+      "I'm here—go ahead.",
+    );
   });
 });

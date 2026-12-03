@@ -180,11 +180,11 @@ export class RealtimeVoiceSession {
   private response: string | null = null;
   private responseSequence = 0;
   private readonly responseSequences = new Map<string, number>();
-  private readonly responseKinds = new Map<string, 'progress' | 'result' | 'tool' | 'tool-read' | 'user'>();
+  private readonly responseKinds = new Map<string, 'greeting' | 'progress' | 'result' | 'tool' | 'tool-read' | 'user'>();
   private explicitResponse = false;
   private awaitingResponse = false;
-  private awaitingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | 'user' | null = null;
-  private pendingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | null = null;
+  private awaitingExplicitKind: 'greeting' | 'progress' | 'result' | 'tool' | 'tool-read' | 'user' | null = null;
+  private pendingExplicitKind: 'greeting' | 'progress' | 'result' | 'tool' | 'tool-read' | null = null;
   private pendingLockTools = false;
   private pendingToolChainInputId: string | null = null;
   private awaitingToolChainInputId: string | null = null;
@@ -207,6 +207,7 @@ export class RealtimeVoiceSession {
   private readonly cancelledGeminiToolCallIds = new Set<string>();
   private pendingGeminiUserText: string | null = null;
   private pendingGeminiProgressText: string | null = null;
+  private pendingGeminiGreetingText: string | null = null;
   private supersedePendingProgress = false;
   private playbackBusyUntilMs = 0;
   private activePlaybackKind: 'progress' | 'other' | null = null;
@@ -1051,7 +1052,8 @@ export class RealtimeVoiceSession {
     tool.handled = true;
     this.runningTools.add(tool);
     const responseKind = this.responseKinds.get(tool.responseId);
-    const isBackgroundNarration = responseKind === 'result' || responseKind === 'progress';
+    const isBackgroundNarration =
+      responseKind === 'greeting' || responseKind === 'result' || responseKind === 'progress';
     const alreadySpoke = this.spokenResponses.has(tool.responseId);
     try {
       this.deps.assertCurrent();
@@ -1627,6 +1629,66 @@ export class RealtimeVoiceSession {
     return this.pendingResults.splice(0);
   }
   /**
+   * Speak a brief opening greeting right after the entry sound cue finishes so
+   * the user clearly knows listening is active and they can start talking.
+   * Strictly non-disruptive: never fires if the user already spoke, is muted,
+   * has a pending question, or another response/tool is already active, and
+   * always disables tool invocation for the greeting turn.
+   */
+  speakOpeningGreeting(greetingText: string): boolean {
+    if (
+      this.stopped ||
+      !this.ready ||
+      this.muted ||
+      this.socket?.readyState !== WebSocket.OPEN ||
+      this.inputs.size > 0 ||
+      this.speakingInput ||
+      this.awaitingServerUserResponse ||
+      this.question ||
+      this.response ||
+      this.awaitingResponse ||
+      this.isPlaybackActive() ||
+      this.pendingContinuation ||
+      this.pendingResults.length > 0 ||
+      this.queuedReply ||
+      this.runningTools.size > 0
+    ) {
+      return false;
+    }
+    const text = greetingText.trim().slice(0, 120);
+    if (!text) return false;
+    const greetingPayload = JSON.stringify({
+      openingGreeting: { text },
+      narrationRequirement:
+        'The voice call just opened and the entry chime finished — say ONLY the exact brief opening greeting in openingGreeting.text warmly and naturally in first person so the user knows they can start speaking now. STRICTLY FORBIDDEN: NEVER add extra questions or commentary, NEVER call any tools, and stop immediately if the user starts speaking.',
+    });
+    try {
+      if (this.adapter.isGeminiLive) {
+        this.pendingGeminiGreetingText = greetingPayload;
+      } else {
+        this.send({
+          type: 'conversation.item.create',
+          item: {
+            type: 'message',
+            role: 'system',
+            content: [{ type: 'input_text', text: greetingPayload }],
+          },
+        });
+      }
+      this.deps.log?.info('realtime opening greeting triggered', { chars: text.length });
+      this.pendingContinuation = true;
+      this.pendingExplicitKind = 'greeting';
+      this.continueResponse();
+      return true;
+    } catch (error) {
+      this.deps.log?.warn?.('realtime opening greeting failed', {
+        reason: error instanceof Error ? error.message : 'greeting_failed',
+      });
+      return false;
+    }
+  }
+
+  /**
    * Deliver an optional, non-disruptive progress milestone while a long handoff
    * is still running. Only fires when the call is completely quiet/idle (including
    * client speaker playback) so it never interrupts the user, stacks behind ongoing
@@ -1723,6 +1785,10 @@ export class RealtimeVoiceSession {
           !isUserReply && resultsToFlush.length === 0 && explicitKind === 'progress'
             ? this.pendingGeminiProgressText
             : null;
+        const greetingText =
+          !isUserReply && resultsToFlush.length === 0 && explicitKind === 'greeting'
+            ? this.pendingGeminiGreetingText
+            : null;
         if (resultsToFlush.length > 0) {
           resultsToFlush.forEach((item, idx) => {
             const payload = JSON.stringify({
@@ -1744,6 +1810,9 @@ export class RealtimeVoiceSession {
         } else if (userText) {
           this.pendingGeminiUserText = null;
           this.send({ type: 'gemini.client_content', text: userText, turnComplete: true });
+        } else if (greetingText) {
+          this.pendingGeminiGreetingText = null;
+          this.send({ type: 'gemini.client_content', text: greetingText, turnComplete: true });
         } else if (progressText) {
           this.pendingGeminiProgressText = null;
           this.send({ type: 'gemini.client_content', text: progressText, turnComplete: true });
@@ -1902,6 +1971,7 @@ export class RealtimeVoiceSession {
     this.cancelledGeminiToolCallIds.clear();
     this.pendingGeminiUserText = null;
     this.pendingGeminiProgressText = null;
+    this.pendingGeminiGreetingText = null;
     this.supersedePendingProgress = false;
     this.totalBuffered = 0;
     this.socket?.terminate();

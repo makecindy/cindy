@@ -3254,7 +3254,7 @@
       },
       "interactionSound": {
         "label": "交互提示音",
-        "hint": "语音输入开始和结束时播放短提示音。",
+        "hint": "在语音输入起止，以及语音通话开始、断连和重连时播放短提示音。",
         "ariaLabel": "切换交互提示音"
       },
       "fastActivation": {
@@ -3539,6 +3539,10 @@
         },
         "sentencePlayback": {
           "label": "语音合成按句朗读"
+        },
+        "openingGreeting": {
+          "label": "开场白问候",
+          "hint": "入场提示音结束后，由 AI 说一句简短开场白，提示已就绪可以开始说话。"
         },
         "byok": {
           "label": "管理模型供应商（BYOK）"

@@ -66,6 +66,15 @@ export const voiceInputSettings = defineSettings({
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'bots.voiceMode.sentencePlaybackHint',
   },
+  conversationOpeningGreeting: {
+    id: 'settings.voiceInput.conversation.openingGreeting.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-opening-greeting',
+    titleKey: 'settings.voiceInput.conversation.openingGreeting.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.openingGreeting.hint',
+  },
   conversationByok: {
     id: 'settings.voiceInput.conversation.byok.label',
     fallbackTargetId: 'settings-panel-voice-input',

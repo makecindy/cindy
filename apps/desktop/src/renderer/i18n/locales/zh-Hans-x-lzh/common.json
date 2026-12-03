@@ -3254,7 +3254,7 @@
       },
       "interactionSound": {
         "label": "交互示音",
-        "hint": "语音输入始末时，奏短提示音。",
+        "hint": "语音输入始末，及通话启始、断绝与复通时，奏短提示音。",
         "ariaLabel": "启闭交互示音"
       },
       "fastActivation": {
@@ -3539,6 +3539,10 @@
         },
         "sentencePlayback": {
           "label": "语音合成逐句朗读"
+        },
+        "openingGreeting": {
+          "label": "开场问候",
+          "hint": "入场示音既毕，由 AI 致简短开场问候，示已就绪可言。"
         },
         "byok": {
           "label": "理模型供应商（BYOK）"

@@ -1,3 +1,4 @@
+import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
 import { RealtimeVoiceSession, type RealtimeDisconnectInfo } from './realtimeSession.js';
@@ -14,6 +15,7 @@ import {
   type AudioTrace,
 } from '@cindy/voice-input-core';
 import {
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   voiceModelKey,
   type SpeechModelSelection,
   type SpeechPreviewStart,
@@ -21,7 +23,9 @@ import {
   type SpeechStartResult,
   type SpeechAudioResult,
   type VoiceExitDecision,
+  type VoiceOpeningGreetingResult,
 } from '../../shared/voiceConversation.js';
+import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
 import type {
   VoiceConversationEvent,
   VoiceConversationModel,
@@ -79,6 +83,9 @@ type Call = {
   subtitleStartedAt?: number;
   subtitleRestartTimer?: ReturnType<typeof setTimeout>;
   skipLocalAudioGate?: boolean;
+  locale?: string;
+  openingGreetingTriggered?: boolean;
+  userSpoke?: boolean;
   selection: VoiceConversationStart;
   exitUtterance: { id: string; text: string } | null;
   exitJudgment: AbortController | null;
@@ -126,6 +133,7 @@ export class VoiceConversationService {
       fetch: typeof fetch;
       hasReplyHook?(): boolean;
       classifyExit?(input: VoiceExitClassification): Promise<VoiceExitDecision>;
+      getSettings?(): Pick<VoiceInputSettings, 'defaultOpeningGreetingOverride'>;
       emit(sender: VoiceCallSender, event: VoiceConversationEvent): void;
       log?: Pick<Logger, 'debug' | 'info' | 'warn'>;
     },
@@ -308,6 +316,7 @@ export class VoiceConversationService {
       subtitleInputTeardown: Promise.resolve(),
       subtitleRestartAttempts: 0,
       skipLocalAudioGate: options?.skipLocalAudioGate === true,
+      locale: options?.locale,
     };
     this.call = call;
     const callStartedAt = Date.now();
@@ -998,6 +1007,7 @@ export class VoiceConversationService {
       inputTeardown: Promise.resolve(),
       inputReady: Promise.resolve(),
       skipLocalAudioGate: options?.skipLocalAudioGate === true,
+      locale: options?.locale,
     };
     this.call = call;
     const startedAt = Date.now();
@@ -1076,6 +1086,7 @@ export class VoiceConversationService {
           (event.type === 'draft' && event.text.trim()) ||
           event.type === 'utterance'
         ) {
+          call.userSpoke = true;
           this.cancelExitJudgment(call);
           // Only the most recent ASR final is eligible, once. The renderer
           // supplies its ID, never an arbitrary prompt or a provider route.
@@ -1424,7 +1435,48 @@ export class VoiceConversationService {
     const call = this.requireCall(sender, id);
     if (call.selection.mode === 'realtime') return false;
     if (!call.dialogue || call.kind !== "conversation") return false;
+    call.userSpoke = true;
     return call.dialogue.submit(inputId, text, forceHandoff);
+  }
+
+  /**
+   * Trigger the brief spoken opening greeting once per conversation call,
+   * invoked by the client strictly after microphone open and entry cue finish.
+   */
+  playOpeningGreeting(sender: VoiceCallSender, id: string): VoiceOpeningGreetingResult {
+    const call = this.requireCall(sender, id);
+    if (call.kind !== 'conversation') return { played: false };
+    if (call.openingGreetingTriggered) return { played: false };
+    const enabled =
+      this.deps.getSettings?.().defaultOpeningGreetingOverride ??
+      DEFAULT_VOICE_CALL_OPENING_GREETING;
+    if (!enabled) return { played: false };
+    if (
+      call.userSpoke ||
+      call.suspendedForDictation ||
+      call.realtimeMuted ||
+      call.speechMuted ||
+      call.realtimeQuestion ||
+      call.realtimeReconnecting ||
+      call.realtimeStandby
+    ) {
+      call.openingGreetingTriggered = true;
+      return { played: false };
+    }
+    call.openingGreetingTriggered = true;
+    const text =
+      call.dialogue?.openingGreetingText() ??
+      buildVoiceOpeningGreeting({
+        companionName: 'Cindy',
+        identity: '',
+        locale: call.locale,
+      });
+    if (call.selection.mode === 'realtime') {
+      const played = call.realtime?.speakOpeningGreeting(text) ?? false;
+      return { played, ...(played ? { text } : {}) };
+    }
+    call.dialogue?.recordOpeningGreeting(text);
+    return { played: true, text };
   }
 
   async end(sender: VoiceCallSender, id?: string): Promise<void> {
