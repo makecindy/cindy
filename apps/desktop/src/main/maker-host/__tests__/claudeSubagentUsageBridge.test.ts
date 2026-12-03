@@ -743,6 +743,58 @@ it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'old-model-p
   },
 );
 
+// #12615 unit regression: equal aggregate buckets do not identify a tariff or cache TTL.
+it.each(['tariff', 'positive 1h split', 'zero 1h split'])(
+  'prices the SDK request when an earlier same-ID receipt differs only in %s', async dimension => {
+    const { bridge, queue, sdkSessionId, ctx } = billingFixture();
+    const model = 'child-model';
+    const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
+    emit({ type: 'assistant', message: { content: [
+      { type: 'tool_use', name: 'Agent', id: 'tool', input: { prompt: model } },
+    ] } });
+    emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'launched' }] },
+      tool_use_result: { isAsync: true, agentId: 'agent', resolvedModel: model, prompt: model } });
+    const cache = dimension === 'tariff' ? 0 : 80;
+    const sdk1h = dimension === 'positive 1h split' ? 10 : 0;
+    const usage = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: cache };
+    for (const reqId of [1, 2]) {
+      const first = reqId === 1;
+      createClaudeSubagentUsageRequestTransform(bridge)({
+        ...requestPayload(model, model), speed: first && !cache ? 'fast' : 'standard',
+      }, { reqId, method: 'POST', url: '/v1/messages',
+        headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'agent' } });
+      const sink = openObservation(bridge, reqId, model, model);
+      const frames = [
+        { type: 'message_start', message: { id: 'same', model, usage: {
+          ...usage, cache_creation: { ephemeral_1h_input_tokens: first && cache ? 30 : sdk1h },
+        } } },
+        { type: 'message_delta', usage: { output_tokens: 10 } },
+        ...(first ? [{ type: 'message_stop' }] : []),
+      ];
+      sink?.onData?.(Buffer.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+      sink?.onEnd?.();
+      if (!first) for (const event of frames) emit({ type: 'stream_event', parent_tool_use_id: 'tool', event });
+    }
+    emit({ type: 'result', result: 'done', usage });
+    queue.end();
+    const amounts = [];
+    for await (const event of queue) {
+      if (event.type !== 'done') continue;
+      const done = event.data as { usageSegments?: unknown; usageSegmentsComplete?: boolean };
+      const { perModel } = resolveClaudeTurnCostSinks([{
+        model, inputTokensDelta: 100, outputTokensDelta: 10, cacheReadTokensDelta: 0, cacheCreateTokensDelta: cache, costUsdDelta: 0,
+      }], { supplier: { [model]: {
+        modelId: model, providerId: 'supplier', source: 'user-override', currency: 'USD', approximate: true,
+        inputPerMtok: 20, outputPerMtok: 0, cacheCreatePerMtok: 5, cacheCreate1hPerMtok: 20,
+        priority: { inputPerMtok: 40, outputPerMtok: 0 },
+      } } }, { providerId: 'supplier', billingRoute: 'provider-api', region: 'global' },
+      normalizeTurnUsageSegments(done.usageSegments), done.usageSegmentsComplete);
+      amounts.push(...perModel.map(row => row.money?.amount));
+    }
+    expect(amounts).toEqual([(2000 + 5 * (cache - sdk1h) + 20 * sdk1h) / 1_000_000]);
+  },
+);
+
 it('retains an accepted billing receipt when the card registry evicts its task', () => {
   const bridge = new ClaudeSubagentUsageBridge();
   const sdkSessionId = 'sdk';

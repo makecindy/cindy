@@ -461,19 +461,23 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         merged.push({ ...request, id });
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
-        if (request.model !== previous.model) continue;
+        // Four aggregate counters cannot establish either the tariff or how many
+        // cache writes used each TTL. A receipt may extend both TTL buckets, but
+        // must never reclassify cache writes already accounted for by the SDK.
+        const sdk1h = previous.cacheCreate1hTokens ?? 0;
+        const proxy1h = request.cacheCreate1hTokens ?? 0;
+        const sdk5m = (previous.cacheCreateTokens ?? 0) - sdk1h;
+        const proxy5m = (request.cacheCreateTokens ?? 0) - proxy1h;
+        if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
+            proxy1h < sdk1h || proxy5m < sdk5m) continue;
         // A complete receipt can fill missing counters, but a lower counter can
         // belong to an earlier HTTP request that reused this provider message ID.
         if (request.complete && (
           request.inputTokens < previous.inputTokens ||
           request.outputTokens < previous.outputTokens ||
           (request.cacheReadTokens ?? 0) < (previous.cacheReadTokens ?? 0) ||
-          (request.cacheCreateTokens ?? 0) < (previous.cacheCreateTokens ?? 0) ||
-          (request.cacheCreate1hTokens ?? 0) < (previous.cacheCreate1hTokens ?? 0)
+          (request.cacheCreateTokens ?? 0) < (previous.cacheCreateTokens ?? 0)
         )) {
-          if (request.priceVariant !== previous.priceVariant) {
-            merged[index] = { ...previous, ambiguousPriceVariant: true };
-          }
           continue;
         }
         merged[index] = request.complete ? { ...request, id } : {
