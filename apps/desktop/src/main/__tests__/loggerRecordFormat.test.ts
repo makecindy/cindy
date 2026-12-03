@@ -515,6 +515,40 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(localCredRec?.msg).toContain('<redacted>:1:');
       expect(localCredRec?.msg).not.toContain('PRIVATE_FAKE_LOCAL_CRED');
       expect(localCredRec?.msg).not.toContain('bob');
+
+      // 回归(UNC 短用户名家目录)：os.homedir() 为 \\corp\apps\desktop\Al 时，真实 VM/EventEmitter 告警
+      // 经 INFO 落盘与 collectLogs 后不得把 UNC 家目录里的 apps/desktop 误认作仓库锚点而泄露 Al。
+      homedirSpy.mockReturnValue('\\\\corp\\apps\\desktop\\Al');
+      class VmUncShortUserEmitter extends EventEmitter {}
+      vm.runInNewContext(
+        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
+        { TargetEmitter: VmUncShortUserEmitter },
+        { filename: '\\\\corp\\apps\\desktop\\Al\\app.js' },
+      );
+      const uncContent = await readMainLogContaining(
+        'MaxListenersExceededWarning emitter=VmUncShortUserEmitter',
+      );
+      const uncDiskLine = uncContent.slice(
+        uncContent.indexOf('MaxListenersExceededWarning emitter=VmUncShortUserEmitter'),
+      );
+      expect(uncDiskLine).toContain('<file>/app.js:1:');
+      expect(uncDiskLine).not.toContain('apps/desktop/Al');
+      expect(uncDiskLine).not.toContain('/Al/');
+      expect(uncDiskLine).not.toContain('\\Al\\');
+      expect(uncDiskLine).not.toContain('corp');
+
+      const uncCollected = await collectTestMainLogs('\\\\corp\\apps\\desktop\\Al');
+      const uncRec = uncCollected.records.find(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=VmUncShortUserEmitter'),
+      );
+      expect(uncRec?.msg).toContain('emitter=VmUncShortUserEmitter event=closed count=11');
+      expect(uncRec?.msg).toContain('<file>/app.js:1:');
+      expect(uncRec?.msg).not.toContain('apps/desktop/Al');
+      expect(uncRec?.msg).not.toContain('Al');
+      expect(uncRec?.msg).not.toContain('corp');
     } finally {
       homedirSpy.mockRestore();
       setLogLevel(prevLevel);
@@ -632,6 +666,76 @@ describe('main 日志的记录边界（写侧）', () => {
         forbidden: ['SecretDir', 'apps/desktop'],
       },
       {
+        label: 'Windows UNC 短用户名家目录含 apps/desktop 时完整折叠前缀，不泄露用户名',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (\\\\corp\\apps\\desktop\\Al\\app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Al', 'corp', 'apps/desktop'],
+      },
+      {
+        label: 'UNC 短用户名家目录的斜杠/大小写变体与点段均先折叠家目录',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (//CORP/./Apps/Desktop/al/sub/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['al', 'Al', 'CORP', 'corp', 'apps/desktop', 'sub'],
+      },
+      {
+        label: 'UNC 扩展长路径与 4 斜杠 file:// UNC 均折叠短用户名家目录',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (file:////corp/apps/desktop/Al/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Al', 'corp', 'apps/desktop'],
+      },
+      {
+        label: '\\\\?\\UNC 与 file:////?/UNC 扩展长路径均折叠短用户名家目录',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (file:////?/UNC/corp/apps/desktop/Al/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Al', 'corp', 'apps/desktop'],
+      },
+      {
+        label: 'UNC 家目录下真实仓库路径仍正常投影为 <repo>/apps/desktop/...',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (\\\\corp\\apps\\desktop\\Al\\work\\apps\\desktop\\src\\main\\watcher.ts:9:2)',
+        expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:9:2)',
+        forbidden: ['Al', 'corp', 'work'],
+      },
+      {
+        label: 'localhost UNC 家目录与 file://localhost/<share> 路径一致折叠',
+        homeDir: '\\\\localhost\\apps\\desktop\\Al',
+        frame: '    at run (file://localhost/apps/desktop/Al/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Al', 'localhost', 'apps/desktop'],
+      },
+      {
+        label: '非当前家目录的 UNC/WSL Users/home 路径跳过服务器/共享/用户名段',
+        homeDir: 'C:\\Users\\Bob',
+        frame: '    at run (\\\\wsl.localhost\\Ubuntu\\home\\packages\\Al\\app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Al', 'packages', 'Ubuntu', 'wsl.localhost'],
+      },
+      {
+        label: 'file:// 部分百分号编码（pathToFileURL 保留逗号）仍匹配家目录前缀',
+        homeDir: 'D:\\My, Work\\apps\\desktop\\Al',
+        frame: '    at run (file:///D:/My,%20Work/apps/desktop/Al/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Al', 'My', 'Work', 'apps/desktop'],
+      },
+      {
+        label: '含路径穿越段（.. 或 %2e%2e）与编码分隔符（%5C）时整条 fail-closed',
+        homeDir: '\\\\corp\\apps\\desktop\\Al',
+        frame: '    at run (\\\\corp\\foo\\..\\apps\\desktop\\Al\\app.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['Al', 'corp', 'apps/desktop'],
+      },
+      {
+        label: 'file:// 含编码路径分隔符 %5C 时整条 fail-closed',
+        homeDir: 'D:\\foo\\bar\\apps\\desktop\\Al',
+        frame: '    at run (file:///D:/foo%5Cbar/apps/desktop/Al/app.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['Al', 'foo', 'bar', 'apps/desktop'],
+      },
+      {
         label: '标准家目录用户名恰好叫 packages，不误判为仓库锚点',
         homeDir: '/Users/packages',
         frame: '    at run (/Users/packages/SecretDir/app.js:1:2)',
@@ -663,9 +767,9 @@ describe('main 日志的记录边界（写侧）', () => {
       {
         label: '非本机 host/userinfo 的 file:// URL 直接折叠',
         homeDir: '/Users/alice',
-        frame: '    at run (file://alice:PRIVATE_FAKE_PASS@corp.internal/app.js:1:2)',
+        frame: '    at run (file://alice:PRIVATE_FAKE_PASS@corp.invalid/app.js:1:2)',
         expected: '  at run (file:<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_PASS', 'corp.internal', 'alice'],
+        forbidden: ['PRIVATE_FAKE_PASS', 'corp.invalid', 'alice'],
       },
       {
         label: '伪造仓库锚点夹带敏感字段或非法段时整条 fail-closed',
@@ -678,9 +782,9 @@ describe('main 日志的记录边界（写侧）', () => {
         label: '本地路径嵌入 https:// 协议时 fail-closed',
         homeDir: '/Users/alice',
         frame:
-          '    at run (/tmp/https://alice:PRIVATE_FAKE_PASS@evil.test/apps/desktop/src/a.js:1:2)',
+          '    at run (/tmp/https://alice:PRIVATE_FAKE_PASS@evil.invalid/apps/desktop/src/a.js:1:2)',
         expected: '  at run (<redacted>:1:2)',
-        forbidden: ['PRIVATE_FAKE_PASS', 'evil.test', 'alice'],
+        forbidden: ['PRIVATE_FAKE_PASS', 'evil.invalid', 'alice'],
       },
       {
         label: '伪造 node: 模块带查询参数或路径穿越时 fail-closed',

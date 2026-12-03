@@ -57,6 +57,12 @@ const EMBEDDED_SCHEME_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 const WINDOWS_DRIVE_SEGMENT_RE = /^[A-Za-z]:$/;
 const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:[/\\]/;
 const FILE_URL_LOCALHOST_RE = /^localhost(?=[/\\]|$)/i;
+const EXTENDED_WIN_PREFIX_RE = /^[/\\]*[/\\]{2}(?:[?.]|%3f)[/\\](?:UNC[/\\])?/i;
+const EXTENDED_WIN_UNC_PREFIX_RE = /^[/\\]*[/\\]{2}(?:[?.]|%3f)[/\\]UNC[/\\]/i;
+const UNC_BACKSLASH_PREFIX_RE = /^\\\\[^\\/?]/;
+const FILE_URL_UNC_SLASH_PREFIX_RE = /^\/{2,}[^/\\?]/;
+const LEADING_DRIVE_PREFIX_RE = /^[/\\]+[A-Za-z](?::|%3a)[/\\]/i;
+const ENCODED_PATH_SEPARATOR_RE = /%(?:2f|5c)/i;
 
 const SAFE_NODE_BUILTIN_RE = /^node:[A-Za-z0-9_./-]{1,120}$/;
 const SAFE_CODE_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,80}$/;
@@ -332,63 +338,184 @@ function stripFileUrlQueryAndFragment(text: string): string {
   return text;
 }
 
+function isPathSeparator(ch: string): boolean {
+  return ch === '/' || ch === '\\';
+}
+
+function safeDecodePercent(segment: string): string {
+  if (!segment.includes('%')) return segment;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
 function stripExtendedWinPrefix(text: string): string {
   return text
-    .replace(/^\/+(?=\/\/\?\/|\\\\\?\\)/, '')
-    .replace(/^\\\\\?\\(?:UNC\\)?|^\/\/\?\/(?:UNC\/)?/i, '')
-    .replace(/^\/(?=[A-Za-z]:[/\\])/, '');
+    .replace(EXTENDED_WIN_PREFIX_RE, '')
+    .replace(/^[/\\]+(?=[A-Za-z]:[/\\])/, '');
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function isExplicitUncPath(rawPath: string, isFileUrl: boolean): boolean {
+  if (EXTENDED_WIN_UNC_PREFIX_RE.test(rawPath)) return true;
+  if (EXTENDED_WIN_PREFIX_RE.test(rawPath)) return false;
+  if (UNC_BACKSLASH_PREFIX_RE.test(rawPath)) return true;
+  if (isFileUrl && !LEADING_DRIVE_PREFIX_RE.test(rawPath)) {
+    if (/^[/\\]?\\\\[^\\/?]/.test(rawPath) || FILE_URL_UNC_SLASH_PREFIX_RE.test(rawPath)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-function encodeRfc3986(value: string): string {
-  return encodeURIComponent(value).replace(
-    /[!'()*]/g,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
+function splitCleanSegments(rawPath: string): string[] {
+  return stripExtendedWinPrefix(rawPath)
+    .split(/[/\\]+/)
+    .filter((seg) => seg.length > 0 && seg !== '.');
+}
+
+function isLocalhostUncHome(homeDir: string | undefined): boolean {
+  if (!homeDir) return false;
+  if (!/^[/\\]{2}[^\\/?]/.test(homeDir) && !EXTENDED_WIN_UNC_PREFIX_RE.test(homeDir)) {
+    return false;
+  }
+  const segs = splitCleanSegments(homeDir);
+  return segs.length >= 2 && segs[0].toLowerCase() === 'localhost';
+}
+
+function segmentMatchesHome(
+  candidate: string,
+  expectedVariants: readonly string[],
+  isFileUrl: boolean,
+): boolean {
+  const lower = candidate.toLowerCase();
+  if (expectedVariants.includes(lower)) return true;
+  if (isFileUrl && candidate.includes('%')) {
+    const decodedLower = safeDecodePercent(candidate).toLowerCase();
+    if (expectedVariants.includes(decodedLower)) return true;
+  }
+  return false;
 }
 
 /**
  * 将路径开头的已知 `homeDir` 前缀整体折叠为 `<home>`。
  * 在 `redact()` 之后、`file://` 的 `?`/`#` 截断之前执行：
- * - Windows 盘符路径按大小写不敏感匹配，避免 `D:\CustomHomes\Alice # Smith` 中的 `#`
- *   被误判为 `file://` fragment 或因大小写差异漏匹配；
- * - 即使 `homeDir` 本身包含 `apps/desktop` 或短用户名，也会先整体折叠，不会被误判为代码锚点。
+ * - 允许 0/1/2+ 个前导路径分隔符，覆盖 POSIX、盘符、Windows UNC（`\\server\share\...`）、
+ *   扩展长路径（`\\?\UNC\...`）与 `file:////server/share/...`；
+ * - 逐段按大小写不敏感与安全百分号解码匹配，兼容 `D:\CustomHomes\Alice # Smith` 与
+ *   Node `pathToFileURL` 的部分百分号编码，并跳过前导/段间 `.`；
+ * - 即使 `homeDir` 本身包含 `apps/desktop`、`packages` 或 `< 3` 字符短用户名，也会先整体折叠，
+ *   不会被误判为代码锚点。
  */
 function maskHomeDirPrefix(text: string, homeDir: string | undefined, isFileUrl: boolean): string {
   if (!homeDir) return text;
-  const homeSegs = stripExtendedWinPrefix(homeDir).split(/[/\\]+/).filter(Boolean);
-  if (homeSegs.length < 2) return text;
+  const rawHomeSegs = splitCleanSegments(homeDir);
+  if (rawHomeSegs.length < 2) return text;
 
-  const caseInsensitive = WINDOWS_DRIVE_SEGMENT_RE.test(homeSegs[0]);
-  const segPatterns = homeSegs.map((seg, idx) => {
-    const alts = new Set<string>([seg]);
-    if (idx === homeSegs.length - 1) alts.add('<user>');
-    if (isFileUrl) {
-      alts.add(encodeURIComponent(seg));
-      alts.add(encodeRfc3986(seg));
+  const redactedHome = redact(homeDir, homeDir);
+  const redactedHomeSegs = redactedHome.includes('<redacted:')
+    ? null
+    : splitCleanSegments(redactedHome);
+  const useRedactedSegs =
+    redactedHomeSegs !== null && redactedHomeSegs.length === rawHomeSegs.length;
+
+  const expectedByIndex = rawHomeSegs.map((seg, idx) => {
+    const variants = new Set<string>([seg.toLowerCase()]);
+    if (useRedactedSegs) {
+      variants.add(redactedHomeSegs[idx].toLowerCase());
     }
-    return `(?:${Array.from(alts).map(escapeRegExp).join('|')})`;
+    if (idx === rawHomeSegs.length - 1) {
+      variants.add('<user>');
+    }
+    return Array.from(variants);
   });
 
-  const prefixRe = new RegExp(
-    `^([/\\\\]?)${segPatterns.join('[/\\\\]+')}(?=[/\\\\]|$)`,
-    caseInsensitive ? 'i' : '',
-  );
-  return text.replace(prefixRe, '$1<home>');
+  let pos = 0;
+  while (pos < text.length && isPathSeparator(text[pos])) {
+    pos++;
+  }
+
+  let matched = 0;
+  while (matched < expectedByIndex.length && pos < text.length) {
+    let segEnd = pos;
+    while (segEnd < text.length && !isPathSeparator(text[segEnd])) {
+      segEnd++;
+    }
+    const rawSeg = text.slice(pos, segEnd);
+    if (rawSeg === '.') {
+      pos = segEnd;
+      while (pos < text.length && isPathSeparator(text[pos])) pos++;
+      continue;
+    }
+
+    const expected = expectedByIndex[matched];
+    if (segmentMatchesHome(rawSeg, expected, isFileUrl)) {
+      matched++;
+      pos = segEnd;
+      if (matched < expectedByIndex.length) {
+        while (pos < text.length && isPathSeparator(text[pos])) pos++;
+      }
+      continue;
+    }
+
+    // file:// 路径末段紧跟 ?query 或 #fragment 时，尝试匹配分隔符前的前缀并保留 ?/# 供后续剥离。
+    if (isFileUrl && matched === expectedByIndex.length - 1) {
+      for (let i = 1; i < rawSeg.length; i++) {
+        if (
+          (rawSeg[i] === '?' || rawSeg[i] === '#') &&
+          segmentMatchesHome(rawSeg.slice(0, i), expected, true)
+        ) {
+          matched++;
+          pos += i;
+          break;
+        }
+      }
+      if (matched === expectedByIndex.length) break;
+    }
+
+    return text;
+  }
+
+  if (matched !== expectedByIndex.length) return text;
+  return `<home>${text.slice(pos)}`;
 }
 
-function computeAnchorSearchStart(segments: readonly string[]): number {
-  let start = 0;
+function computeAnchorSearchStart(segments: readonly string[], isUnc: boolean): number {
   if (segments[0] === '<home>') {
-    start = 1;
+    return 1;
+  }
+
+  let start = 0;
+  if (isUnc) {
+    // UNC 路径前两段固定为 <server>/<share>，绝不是代码仓库锚点；
+    // 若 share 或其下首段为 Users/home（如 \\corp\Users\<user> 或 \\wsl.localhost\Ubuntu\home\<user>），
+    // 再跳过对应的用户名段。
+    start = Math.min(segments.length, 2);
+    if (
+      segments.length >= 3 &&
+      (segments[1].toLowerCase() === 'users' || segments[1].toLowerCase() === 'home')
+    ) {
+      start = Math.max(start, 3);
+    } else if (
+      segments.length >= 4 &&
+      (segments[2].toLowerCase() === 'users' || segments[2].toLowerCase() === 'home')
+    ) {
+      start = Math.max(start, 4);
+    }
+    return start;
   }
 
   // 跳过跨平台标准家目录前缀（/Users/<user>、/home/<user>、<drive>:/Users/<user>），
   // 防止用户名本身恰好叫 `packages` 或 `node_modules` 时被误判为代码锚点。
-  if (segments.length >= 2 && (segments[0] === 'Users' || segments[0] === 'home')) {
+  const firstLower = segments[0].toLowerCase();
+  if (segments.length >= 2 && (firstLower === 'users' || firstLower === 'home')) {
     start = Math.max(start, 2);
   } else if (
     segments.length >= 3 &&
@@ -422,7 +549,11 @@ function sanitizeLocalPath(rawSource: string, isFileUrl: boolean, homeDir?: stri
     if (afterPrefix.startsWith('/') || afterPrefix.startsWith('\\')) {
       localBody = afterPrefix;
     } else if (FILE_URL_LOCALHOST_RE.test(afterPrefix)) {
-      localBody = afterPrefix.slice('localhost'.length);
+      const afterHost = afterPrefix.slice('localhost'.length);
+      localBody =
+        isLocalhostUncHome(homeDir) && !LEADING_DRIVE_PREFIX_RE.test(afterHost)
+          ? afterPrefix
+          : afterHost;
     } else if (WINDOWS_DRIVE_PREFIX_RE.test(afterPrefix)) {
       localBody = afterPrefix;
     } else {
@@ -434,7 +565,9 @@ function sanitizeLocalPath(rawSource: string, isFileUrl: boolean, homeDir?: stri
     localBody = rawSource;
   }
 
-  // 先对完整未拆分的本地路径执行红线脱敏：保证跨斜杠引号敏感值（如 token='SECRET/home/alice'）、
+  const isUnc = isExplicitUncPath(localBody, isFileUrl);
+
+  // 先对完整未拆分的本地路径执行红线脱敏：保证跨斜杠引号敏感值（如 token='FAKE_SECRET/home/alice'）、
   // Authorization 整头以及真实 homeDir 用户名都在拆分或截断前被完整识别。
   const normalized = maskHomeDirPrefix(
     stripExtendedWinPrefix(redact(localBody, homeDir)),
@@ -443,15 +576,28 @@ function sanitizeLocalPath(rawSource: string, isFileUrl: boolean, homeDir?: stri
   );
   const pathPart = isFileUrl ? stripFileUrlQueryAndFragment(normalized) : normalized;
 
-  // 红线扫描在路径主体内命中任意凭证/敏感规则时直接 fail-closed，不保留任何路径片段。
-  if (pathPart.includes('<redacted:')) {
+  // 红线扫描在路径主体内命中任意凭证/敏感规则，或 file:// 含编码路径分隔符时直接 fail-closed。
+  if (pathPart.includes('<redacted:') || (isFileUrl && ENCODED_PATH_SEPARATOR_RE.test(pathPart))) {
     return '<redacted>';
   }
 
   const segments = pathPart.split(/[/\\]+/).filter(Boolean);
   if (segments.length === 0) return '<redacted>';
 
-  const searchStart = computeAnchorSearchStart(segments);
+  // 含路径穿越段（..）或非前导 `.` 段（含 file:// 百分号编码变体）时 fail-closed，
+  // 防止借 `foo/../apps/desktop/Al` 或 `C:/./Users/packages/...` 绕过家目录与标准前缀剥离。
+  for (let i = 0; i < segments.length; i++) {
+    const decoded = isFileUrl ? safeDecodePercent(segments[i]) : segments[i];
+    if (decoded === '..' || (decoded === '.' && i > 0)) {
+      return '<redacted>';
+    }
+  }
+  if ((isFileUrl ? safeDecodePercent(segments[0]) : segments[0]) === '.') {
+    segments.shift();
+    if (segments.length === 0) return '<redacted>';
+  }
+
+  const searchStart = computeAnchorSearchStart(segments, isUnc);
 
   let anchor: { prefix: string; tail: string[]; allowScopedFirst: boolean } | null = null;
   for (let i = searchStart; i < segments.length; i++) {
