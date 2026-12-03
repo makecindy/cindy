@@ -927,6 +927,56 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
+  // PR #3299 review r4785730768, tier: unit. Every restart path (companion
+  // switch, companion deletion, policy re-enable) used to start a fresh epoch
+  // with the captured dead credentials and report connected. Minimal failing
+  // input: needs_reauth from a send or poll, then any routing/policy restart.
+  it.each([
+    ['send AUTH_REPLACED', 'switch'], ['send AUTH_REPLACED', 'delete'], ['send AUTH_REPLACED', 'policy'],
+    ['third SEND_REJECTED', 'switch'], ['third SEND_REJECTED', 'delete'], ['third SEND_REJECTED', 'policy'],
+    ['poll AUTH_REPLACED', 'switch'], ['poll AUTH_REPLACED', 'delete'], ['poll AUTH_REPLACED', 'policy'],
+  ] as const)('keeps needs_reauth after %s when the %s path restarts the connection', async (trigger, restart) => {
+    const { im, transport, db, testHost } = restoredConnection(() => 0);
+    const baseQueryOne = vi.mocked(db.queryOne).getMockImplementation()!;
+    const context = encryptWechatContextToken('owner-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+    vi.mocked(db.queryOne).mockImplementation((async (sql: string, params?: unknown[]) =>
+      sql.includes('FROM wechat_inbox') && sql.includes('peer_id = ?')
+        ? { taskId: 'owner-message', sessionId: null, contextNonce: context.nonce,
+          contextCiphertext: context.ciphertext, contextTag: context.tag }
+        : baseQueryOne(sql, params)) as DbClient['queryOne']);
+    const code = trigger === 'third SEND_REJECTED' ? 'SEND_REJECTED' : 'AUTH_REPLACED';
+    transport.sendMessage = vi.fn(async () => { throw new WechatIlinkError(code, 'synthetic', false); });
+    if (trigger === 'poll AUTH_REPLACED') {
+      const blocking = vi.mocked(transport.poll).getMockImplementation()!;
+      transport.poll = vi.fn(blocking)
+        .mockRejectedValueOnce(new WechatIlinkError('AUTH_REPLACED', 'synthetic', false)) as WechatTransport['poll'];
+    }
+    await im.init();
+    try {
+      if (trigger === 'poll AUTH_REPLACED') {
+        await vi.waitFor(() => expect(im.getState().phase).toBe('needs_reauth'));
+      } else {
+        for (let attempt = 0; attempt < (code === 'SEND_REJECTED' ? 3 : 1); attempt += 1) {
+          await expect(im.sendText('owner', 'hello')).rejects.toThrow('synthetic');
+        }
+      }
+      const errorCode = code.toLowerCase();
+      expect(im.getState()).toMatchObject({ phase: 'needs_reauth', errorCode });
+      const broadcasts = vi.mocked(testHost.ipc.broadcast).mock.calls.length;
+      const update = vi.fn();
+      if (restart === 'switch') await im.updateCompanionBinding(update);
+      if (restart === 'delete') await im.updateCompanionBinding(update, { cancelPendingIf: () => true });
+      if (restart === 'policy') {
+        await im.setCompatibilityDisabled(true);
+        await im.setCompatibilityDisabled(false);
+      } else expect(update).toHaveBeenCalledOnce();
+      expect(im.getState()).toMatchObject({ phase: 'needs_reauth', errorCode, bound: true });
+      expect(transport.notifyStart).toHaveBeenCalledOnce();
+      expect(vi.mocked(testHost.ipc.broadcast).mock.calls.slice(broadcasts)
+        .map(([, payload]) => (payload as { phase?: string }).phase)).not.toContain('connected');
+    } finally { await im.dispose(); }
+  });
+
   // PR #6492: idle-switch coverage missed a poll response arriving during abort.
   // Unit: public binding switch + real task-store boundary must retain the owner
   // task and original bot context, then reject switching once that task is queued.

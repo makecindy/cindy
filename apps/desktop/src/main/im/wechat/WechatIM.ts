@@ -226,6 +226,13 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   #compatibilityRevision = 0;
   #lifecycleBarrier: Promise<void> = Promise.resolve();
   readonly #sendRejectionHealth = new SendRejectionHealth();
+  /**
+   * Binding whose credentials this process saw rejected, replaced or expired.
+   * Every restart path goes through #startEpoch, which refuses this binding so a
+   * companion change or policy toggle cannot report the dead credentials as
+   * connected. A successful reauthorization creates a new binding epoch.
+   */
+  #authInvalidated: { bindingEpoch: string; errorCode: string } | null = null;
 
   constructor(deps: WechatIMDeps) {
     super('wechat', deps.host);
@@ -937,6 +944,14 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     compatibilityRevision: number,
   ): Promise<void> {
     if (!this.#isCompatibilityRevisionAllowed(compatibilityRevision)) return;
+    if (binding.bindingEpoch === this.#authInvalidated?.bindingEpoch) {
+      this.#setState({
+        ...this.#state,
+        phase: 'needs_reauth',
+        errorCode: this.#authInvalidated.errorCode,
+      });
+      return;
+    }
     this.#sendRejectionHealth.reset();
     const generation = this.#deps.captureAccountGeneration();
     if (generation === null) throw new Error('WECHAT_ACCOUNT_SCOPE_CLOSED');
@@ -969,11 +984,13 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (
       this.#epoch !== epoch ||
       abort.signal.aborted ||
+      binding.bindingEpoch === this.#authInvalidated?.bindingEpoch ||
       !this.#isCompatibilityRevisionAllowed(compatibilityRevision)
     ) {
       // The exact epoch was already rejected or replaced (for example by a
-      // needs_reauth transition that cleaned it up). Do not stop a newer
-      // epoch and do not overwrite the needs_reauth state.
+      // needs_reauth transition, including a first poll that reported the
+      // credentials replaced). Do not stop a newer epoch and do not overwrite
+      // the needs_reauth state.
       return;
     }
     this.#setState({
@@ -1206,6 +1223,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         if (!isCurrent()) return;
         const safe = asWechatIlinkError(error);
         if (safe.code === 'AUTH_REPLACED' || safe.code === 'AUTH_EXPIRED') {
+          this.#authInvalidated = {
+            bindingEpoch: binding.bindingEpoch,
+            errorCode: safe.code.toLowerCase(),
+          };
           this.#setState({
             ...this.#state,
             phase: 'needs_reauth',
@@ -2110,6 +2131,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         }
         if (shouldTransition) {
           this.#sendRejectionHealth.reset();
+          this.#authInvalidated = { bindingEpoch, errorCode: safe.code.toLowerCase() };
           if (this.#state.phase !== 'needs_reauth') {
             this.#setState({
               ...this.#state,
