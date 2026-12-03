@@ -123,8 +123,11 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const detail = useProviderShareDetail({ active: useIsFocused(), deviceId, providerId });
-  const catalog = useDeviceProviders(deviceId);
+  const focused = useIsFocused();
+  const detail = useProviderShareDetail({ active: focused, deviceId, providerId });
+  // 页面开着就算「正在看目录」：那台电脑短暂离线又回来(手机的中转没断、连接代际不变)时，目录被标成过期，
+  // 只有这样才会重新读；否则「同意分享」一直不可点、生成链接一直停在「正在确认」。
+  const catalog = useDeviceProviders(deviceId, focused);
   const provider = catalog.ready ? catalog.providers.find((entry) => entry.id === providerId) : undefined;
   // 目录没读出来时不写「正在确认」，也不当成供应商不在了：单独说明，生成链接与同意都不开放。
   const catalogFailed = !catalog.ready && catalog.error !== null;
@@ -161,7 +164,8 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
   const members = detail.share?.members ?? [];
   // 同一时间只发一个写请求：生成链接与处理申请进行中时，另一类按钮一并停用，不留点了没反应的按钮。
   const writing = detail.deciding !== null || detail.link.status === 'creating';
-  const grouped = detail.group?.grouped === true || providerHasGroup(provider);
+  // 有没有组以那台电脑现读的组状态为准(电脑刚删组时，目录缓存可能还记着组)；组状态还没读到才看目录。
+  const grouped = detail.group !== null ? detail.group.grouped : providerHasGroup(provider);
   // 同意前的核对：目录里确有这个供应商(类型、有没有组都已知)。
   const approvalReady = provider !== undefined;
 

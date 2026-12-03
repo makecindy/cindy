@@ -5,7 +5,7 @@
  */
 import { ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
 import { useAuth } from '@/auth/AuthContext';
@@ -39,7 +39,8 @@ function ProviderSharePickContent({ deviceId, deviceName }: { deviceId: string; 
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const catalog = useDeviceProviders(deviceId);
+  // 页面开着就算「正在看目录」：那台电脑短暂离线又回来时，过期的目录会重新读，不会一直转圈。
+  const catalog = useDeviceProviders(deviceId, useIsFocused());
   const providers = catalog.ready ? shareableProviders(catalog.providers) : [];
 
   return (
