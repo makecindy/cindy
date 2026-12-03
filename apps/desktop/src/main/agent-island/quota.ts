@@ -83,7 +83,7 @@ function windowGroupId(window: MenubarWindowInput): string | null {
 
 function windowNormalizedModels(window: MenubarWindowInput): string[] | null {
   if (window.models === undefined) return null;
-  return [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort();
+  return [...new Set(window.models.map((id) => id.trim()).filter(Boolean))].sort();
 }
 
 function windowModelScopeKey(window: MenubarWindowInput): string {
@@ -126,12 +126,18 @@ function selectSubscriptionGroupWindows(
   if (allGroupIds.size >= 2) {
     const preferred = preferredGroupId?.trim().toLowerCase();
     if (preferred && allGroupIds.has(preferred)) {
-      scoped = live.filter((window) => windowGroupId(window) === preferred);
+      scoped = live.filter((window) => {
+        const groupId = windowGroupId(window);
+        return groupId === preferred || groupId === null;
+      });
     } else {
       const primary = primaryWindow(live);
       const primaryGroupId = primary ? windowGroupId(primary) : null;
       if (primaryGroupId) {
-        scoped = live.filter((window) => windowGroupId(window) === primaryGroupId);
+        scoped = live.filter((window) => {
+          const groupId = windowGroupId(window);
+          return groupId === primaryGroupId || groupId === null;
+        });
       }
     }
   }
@@ -220,12 +226,19 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     const labels = [input.t('window.session', { hours: 5 }), input.t('window.week')];
     const detailText = [fiveHours, week].map((value, index) =>
       `${labels[index]} ${value === null ? '–' : `${value}%`}`).join(' · ');
-    const reset = (shortLimit ?? weeklyLimit)?.resetsAtMs;
-    const periodLabel = labels[shortLimit ? 0 : 1];
+    const resetWindow = shortLimit?.resetsAtMs != null
+      ? shortLimit
+      : (weeklyLimit?.resetsAtMs != null ? weeklyLimit : (shortLimit ?? weeklyLimit));
+    const reset = resetWindow?.resetsAtMs ?? null;
+    const periodLabel = labels[resetWindow === shortLimit ? 0 : 1];
     const resetTitle = input.t('fact.windowResets', { window: periodLabel });
+    const resetRemaining = remainingOf(resetWindow);
+    const resetValue = reset != null
+      ? resetFormat.format(reset)
+      : (resetRemaining !== null && resetRemaining >= 99.5 ? input.t('fact.notStarted') : '—');
     const resetLabel = cell.stale
       ? staleLabel
-      : `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
+      : `${resetTitle} · ${resetValue}`;
     const accessibilityLabel = [item.accessibilityLabel, detailText, resetLabel].filter(Boolean).join('. ');
 
     if (cell.reserve) {
