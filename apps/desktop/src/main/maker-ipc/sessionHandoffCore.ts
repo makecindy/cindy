@@ -16,7 +16,7 @@ import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBounda
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import { taskActionRevocationCode, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import { RemoteTaskActionSourceControlDisabled, validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
-import { PluginFollowUpLookupError } from './pluginTaskService.js';
+import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { uiText } from '../uiText.js';
 import type {
   SessionControlRemotePluginCaller,

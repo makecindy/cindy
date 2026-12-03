@@ -1,5 +1,6 @@
 import type { RemoteSessionHandoffResult } from '../mcp-integrations/sessionHandoffRemote.js';
-import { PluginFollowUpLookupError, type PluginTaskFollowUp } from './pluginTaskService.js';
+import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
+import type { PluginTaskFollowUp } from './pluginTaskService.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 

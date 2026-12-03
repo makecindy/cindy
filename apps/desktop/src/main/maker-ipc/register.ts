@@ -81,7 +81,8 @@ import type { OrcaMcpDeps } from '@cindy/mcps';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
-import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginFollowUpLookupError, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
+import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
+import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,

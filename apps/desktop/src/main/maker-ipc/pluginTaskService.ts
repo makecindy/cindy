@@ -17,6 +17,7 @@ import {
   type OwnedQueuedInput,
   type SessionExecutionIdentity,
 } from './sessionExecutionOwnership.js';
+import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 
 export interface PluginTaskReceipt {
   id: string;
@@ -82,9 +83,6 @@ export function parsePluginPageBinding(payload: string): PluginPageBinding | nul
       typeof value.sourceKey === 'string' ? { viewId: value.viewId, name: value.name, sourceKey: value.sourceKey } : null;
   } catch { return null; }
 }
-
-/** This attempt failed during read-only routing. A previous attempt may still have a receipt. */
-export class PluginFollowUpLookupError extends Error {}
 
 export class PluginTaskError extends Error {
   constructor(
