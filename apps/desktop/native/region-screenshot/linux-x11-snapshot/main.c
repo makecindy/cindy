@@ -45,6 +45,21 @@
 #define MIN_WINDOW_SIDE 4
 #define MAX_SCROLL_CLICKS 3
 
+/* X11 core input state bits (X.h), defined here because headers are not required at build time.
+ * Lock (Caps Lock) and Mod2 (conventionally Num Lock) are latched toggles that do not change
+ * wheel semantics; every other modifier or held button would turn an injected wheel step into
+ * zoom, horizontal scroll or a drag, so scrolling is refused while any of them is down. */
+#define X11_SHIFT_MASK (1u << 0)
+#define X11_CONTROL_MASK (1u << 2)
+#define X11_MOD1_MASK (1u << 3)
+#define X11_MOD3_MASK (1u << 5)
+#define X11_MOD4_MASK (1u << 6)
+#define X11_MOD5_MASK (1u << 7)
+#define X11_BUTTONS_MASK (0x1fu << 8)
+#define X11_UNSAFE_SCROLL_STATE                                                          \
+  (X11_SHIFT_MASK | X11_CONTROL_MASK | X11_MOD1_MASK | X11_MOD3_MASK | X11_MOD4_MASK | \
+   X11_MOD5_MASK | X11_BUTTONS_MASK)
+
 /* Standard X11 ABI types matching <X11/Xlib.h> (LP64 and ILP32). */
 typedef struct _XDisplay Display;
 typedef unsigned long XID;
@@ -1176,6 +1191,11 @@ static bool parse_request(const char *line, Request *req) {
   }
 }
 
+/* XTest wheel events inherit the real keyboard/pointer state; never alter that state, refuse instead. */
+static bool scroll_input_state_safe(unsigned int mask) {
+  return (mask & X11_UNSAFE_SCROLL_STATE) == 0;
+}
+
 static bool double_to_coord(double v, int *out) {
   if (!isfinite(v)) return false;
   double r = floor(v + 0.5);
@@ -1225,12 +1245,14 @@ static bool perform_scroll(X11Context *ctx, const Request *req) {
     return false;
   }
 
-  /* Save pointer position so scrolling does not permanently move the user's cursor. */
+  /* Save pointer position so scrolling does not permanently move the user's cursor, and
+   * confirm no modifier or mouse button is held before moving the pointer or injecting. */
   Window q_root = 0, q_child = 0;
   int saved_x = 0, saved_y = 0, win_x = 0, win_y = 0;
   unsigned int mask = 0;
   Bool had_pointer = ctx->api.XQueryPointer(ctx->dpy, ctx->root, &q_root, &q_child,
                                             &saved_x, &saved_y, &win_x, &win_y, &mask);
+  if (!had_pointer || !scroll_input_state_safe(mask)) return false;
 
   ctx->api.XTestFakeMotionEvent(ctx->dpy, ctx->screen, x, y, 0);
   for (int i = 0; i < clicks; i++) {
@@ -1238,10 +1260,8 @@ static bool perform_scroll(X11Context *ctx, const Request *req) {
     ctx->api.XTestFakeButtonEvent(ctx->dpy, 5, 0, 0);
   }
   ctx->api.XSync(ctx->dpy, 0);
-  if (had_pointer) {
-    ctx->api.XTestFakeMotionEvent(ctx->dpy, ctx->screen, saved_x, saved_y, 0);
-    ctx->api.XFlush(ctx->dpy);
-  }
+  ctx->api.XTestFakeMotionEvent(ctx->dpy, ctx->screen, saved_x, saved_y, 0);
+  ctx->api.XFlush(ctx->dpy);
   return true;
 }
 
@@ -1445,7 +1465,17 @@ static int run_self_test(void) {
   if (parse_request("[1,2,3]", &req)) return 29;
   if (parse_request("{\"id\":1,\"op\":\"windows\"} trailing", &req)) return 30;
 
-  /* 6. XWindowAttributes ABI sanity check on LP64. */
+  /* 6. Wheel injection is refused while modifiers or buttons are held; toggles are allowed. */
+  if (!scroll_input_state_safe(0)) return 45;
+  if (!scroll_input_state_safe((1u << 1) | (1u << 4))) return 46; /* Caps Lock + Num Lock */
+  if (scroll_input_state_safe(1u << 0)) return 47;                /* Shift */
+  if (scroll_input_state_safe(1u << 2)) return 48;                /* Control */
+  if (scroll_input_state_safe(1u << 3)) return 49;                /* Alt (Mod1) */
+  if (scroll_input_state_safe(1u << 6)) return 50;                /* Super (Mod4) */
+  if (scroll_input_state_safe(1u << 8)) return 51;                /* Button1 held */
+  if (scroll_input_state_safe((1u << 4) | (1u << 2))) return 52;  /* Num Lock + Control */
+
+  /* 7. XWindowAttributes ABI sanity check on LP64. */
   if (sizeof(unsigned long) == 8) {
     if (sizeof(XWindowAttributes) != 136 || offsetof(XWindowAttributes, map_state) != 92) {
       return 31;

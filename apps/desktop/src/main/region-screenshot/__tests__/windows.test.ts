@@ -1216,9 +1216,11 @@ describe('screenshot window lifecycle', () => {
   });
 
   // Big Item A (PR1): Linux X11 snapshot helper reports physical root pixels;
-  // session.ts must convert window rectangles via screenToDipPoint, convert
-  // query/scroll points via dipToScreenPoint, and pass overlay XIDs in exclude.
-  // Gap: existing session tests only cover Windows screenToDipRect and macOS DIP.
+  // session.ts must map them with the uniform X11 scale (Electron's
+  // screenToDipPoint / dipToScreenPoint are Windows-only and absent on Linux),
+  // and pass overlay XIDs in exclude.
+  // Gap: existing session tests only cover Windows screenToDipRect and macOS DIP,
+  // and the first version of this test injected the Windows-only converters.
   // Minimal failing input: Linux 2x display with physical window [200, 100, 600, 500].
   // Tier: unit.
   it('converts Linux X11 physical window coordinates and excludes overlays on hit-test and scroll', async () => {
@@ -1229,9 +1231,10 @@ describe('screenshot window lifecycle', () => {
       workArea: { x: 0, y: 0, width: 800, height: 600 },
       scaleFactor: 2,
     } as unknown as Electron.Display;
-    const screenToDipPoint = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: x / 2, y: y / 2 }));
-    const dipToScreenPoint = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: x * 2, y: y * 2 }));
-    Object.assign(mocks.screen, { screenToDipPoint, dipToScreenPoint });
+    // Linux Electron has no DIP/screen converters; the session must not depend on them.
+    const dipToScreenPoint = mocks.screen.dipToScreenPoint;
+    delete (mocks.screen as unknown as Record<string, unknown>).dipToScreenPoint;
+    mocks.screen.getAllDisplays.mockReturnValue([scaledDisplay]);
     const capturedWindow = { handle: 500, pid: 1234, rect: [200, 100, 600, 500] as [number, number, number, number] };
     const helper = {
       windowAt: vi.fn(async () => capturedWindow),
@@ -1286,8 +1289,46 @@ describe('screenshot window lifecycle', () => {
       session.close();
     } finally {
       vi.unstubAllGlobals();
-      delete (mocks.screen as unknown as Record<string, unknown>).screenToDipPoint;
-      mocks.screen.dipToScreenPoint = (point: unknown) => point;
+      mocks.screen.dipToScreenPoint = dipToScreenPoint;
+    }
+  });
+
+  // Ambiguous mixed X11 scaling cannot be mapped; snapping must fall back to manual
+  // selection rather than framing the wrong area. Minimal failing input: displays
+  // with scale 1 and 2. Tier: unit.
+  it('disables Linux X11 window snapping and auto scroll when display scaling is mixed', async () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    const primary = {
+      id: 11,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 1,
+    } as unknown as Electron.Display;
+    const secondary = { ...primary, id: 12, bounds: { x: 800, y: 0, width: 800, height: 600 }, scaleFactor: 2 } as unknown as Electron.Display;
+    mocks.screen.getAllDisplays.mockReturnValue([primary, secondary]);
+    const capturedWindow = { handle: 500, pid: 1234, rect: [200, 100, 600, 500] as [number, number, number, number] };
+    const helper = { windowAt: vi.fn(async () => capturedWindow), dispose: vi.fn() } as unknown as SnapshotHelper;
+    try {
+      const overlay = pool.ensure(primary)!;
+      const contents = overlay.window.webContents;
+      pool.markShellReady(contents, contents.mainFrame);
+      const session = new RegionScreenshotSession({
+        pool,
+        captures: [{ display: primary, image }],
+        helper,
+        windows: [capturedWindow],
+        lastRegions: new Map(),
+        onClosed: vi.fn(),
+        onResult: vi.fn(),
+      });
+      await session.open();
+      const begin = vi.mocked(contents.send).mock.calls.find(([ch]) => ch === 'region-screenshot:begin')![1];
+      expect(begin.windows).toEqual([]);
+      expect(await session.elementsAt(contents, contents.mainFrame, session.token, 0, 300, 200)).toBeNull();
+      expect(helper.windowAt).not.toHaveBeenCalled();
+      session.close();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
