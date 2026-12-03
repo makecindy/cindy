@@ -1543,6 +1543,11 @@ export class Maker {
     this.localUserPromptRuntimeGeneration += 1;
   }
 
+  /** Desktop only：读当前启动代数（托管早读绑代数用，见 maker-ipc/register.ts）。 */
+  readLocalStartupUserPromptGeneration(): number {
+    return this.localUserPromptRuntimeGeneration;
+  }
+
   /**
    * Desktop only：把「读取 userPrompt」与「捕获启动代数」绑定为同一边界。
    * main 侧预检（本地模型就绪、指令注入等）可能横跨一次保存——先读值后捕获
@@ -1553,8 +1558,9 @@ export class Maker {
   /**
    * 同边界读取最新启动提示词并捕获启动代数：先取代数再读值（中间的保存只会
    * 触发发布后退役，不会漏接）。读取器失败不 reject —— 返回 undefined 值并
-   * 保留已捕获的代数，调用方保留自己的快照兜底，发布点栅栏仍会在「读取期间
-   * 有保存推进代数」时命中（makerSendTransaction / hook / IM 直发共用该语义）。
+   * 保留已捕获的代数。契约：调用方只在读到正文时安装该代数，读取失败则
+   * 保留早读代数（与旧正文绑定），否则旧值配新代数会漏过发布点栅栏
+   * （makerSendTransaction / hook / IM 直发共用该语义）。
    */
   readLatestStartupUserPrompt(
     read: () => string | undefined | Promise<string | undefined>,

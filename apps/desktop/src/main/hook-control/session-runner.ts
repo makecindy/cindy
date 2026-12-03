@@ -157,6 +157,7 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
+import { manageAppPreferences } from '../app-settings/preferences.js';
 import { imText } from '../im/shared/imText.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
@@ -1372,6 +1373,22 @@ export function createMakerHookSessionRunner(
           const existing = readImRuntimePorts().maker().getSession(req.sessionId);
           if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
             await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+            // 重建后的运行时必须接住最新自定义指令：软退役重建不走
+            // bootstrapSession 的 admit 终读，这里同边界补读（先代数后值）。
+            // 仅退役重建路径注入，普通 hook resume 维持原语义（不带注入）。
+            try {
+              const resolved = await readImRuntimePorts()
+                .maker()
+                .readLatestStartupUserPrompt(async () => {
+                  const prefs = await manageAppPreferences('user-prompt');
+                  return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+                });
+              if (typeof resolved.userPrompt === 'string') {
+                (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
+                (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+                  resolved.generation;
+              }
+            } catch { /* 读取失败沿用请求快照（不带注入） */ }
           }
         }
         session = req.isNew

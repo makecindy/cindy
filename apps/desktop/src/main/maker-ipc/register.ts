@@ -9883,6 +9883,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 注入前基线：applyProjectContextInjection 等后续注入都挂在它上面，
       // admit 终读据此切出尾段，只替换个性化正文、保留项目知识入口。
       hostedPromptBase = o.userPrompt;
+      // 注入前同边界捕获启动代数：托管终读失败时保留该代数（与旧正文绑定），
+      // 发布点栅栏仍会命中；终读成功则以新代数覆盖。
+      (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+        maker.readLocalStartupUserPromptGeneration();
     }
     // 本地任务：请求快照可能已旧。先做一次预检前现读（早读）并同边界捕获
     // 启动代数；基线在早读之后固定（后续 append 都挂在早读结果上）。预检
@@ -10002,8 +10006,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (typeof latest.userPrompt === 'string') {
           mutable.userPrompt = latest.userPrompt + suffix;
           mutable.hostStartupPreferences.userPrompt = mutable.userPrompt;
+          // 代数只与读到的正文绑定安装；读取失败时保留早读代数（与旧正文
+          // 绑定），发布点栅栏仍会在预检期间的保存上命中。
+          mutable.startupUserPromptGeneration = latest.generation;
         }
-        mutable.startupUserPromptGeneration = latest.generation;
       } catch { /* 预检快照兜底，保存即退役收敛 */ }
     }
     // 托管实例（getInstanceConfig）：captureHostPersonalization 的早读

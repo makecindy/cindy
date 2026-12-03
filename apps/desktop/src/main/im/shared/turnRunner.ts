@@ -226,6 +226,7 @@ import {
   type PermissionModeChangeResult,
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
+import { manageAppPreferences } from '../../app-settings/preferences.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { needsAskMultiCard } from './interactionCardModel';
 
@@ -2892,6 +2893,22 @@ export function createTurnRunner(
       // Maker retries the retired instance's close before publishing its replacement.
       // Keep this turn's observer alive across that exact instance's close event.
       rebuildingRuntimeCloses.add(current ?? previous);
+      // 自定义提示词保存后：直发重建不走 bootstrapSession 的 admit 终读，
+      // 这里同边界补读（先代数后值）并把最新指令带进重建的启动参数；读取
+      // 失败沿用「不带注入」的旧行为，由发布点栅栏/下次发送收敛。
+      let rebuiltPromptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
+      try {
+        const latestPrompt = await maker.readLatestStartupUserPrompt(async () => {
+          const prefs = await manageAppPreferences('user-prompt');
+          return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+        });
+        if (typeof latestPrompt.userPrompt === 'string') {
+          rebuiltPromptPatch = {
+            userPrompt: latestPrompt.userPrompt,
+            startupUserPromptGeneration: latestPrompt.generation,
+          };
+        }
+      } catch { /* 读取失败沿用旧行为 */ }
       current = await runtime.createSession({
         id: sessionId,
         agentKind,
@@ -2905,6 +2922,7 @@ export function createTurnRunner(
         agentDeviceId: row.agentDeviceId ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,
         resumeSessionId: row.sdkSessionId ?? undefined,
+        ...rebuiltPromptPatch,
         ...startOverride,
         vendorOptions: ownsChannelOutput(state)
           ? adapter.buildVendorOptions(userId, state.scopeKey)
