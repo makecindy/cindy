@@ -7,12 +7,20 @@ import {
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { toast, type ToastAction } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import type {
   CheckoutRequest,
   CheckoutReply,
   CheckoutStatus,
   CheckoutReceipt,
 } from '../../shared/worktreeCheckout';
+
+function resolveCheckoutErrorCode(error: unknown): 'timeout' | 'changed' | 'git' {
+  const ipc = extractIpcError(error);
+  if (ipc?.code === 'DEVICE_LINK_TIMEOUT' || ipc?.message === 'checkout:timeout') return 'timeout';
+  if (ipc?.message === 'checkout:changed') return 'changed';
+  return 'git';
+}
 
 export function formatCheckoutError(
   t: TFunction,
@@ -41,8 +49,11 @@ export function useCheckout(
   supported: boolean,
   onBusyChange?: (busy: boolean) => void,
   observeSessionActivity = false,
+  onAutoWorktree?: (branch: string) => boolean,
 ) {
   const { t } = useTranslation();
+  const onAutoWorktreeRef = useRef(onAutoWorktree);
+  onAutoWorktreeRef.current = onAutoWorktree;
   const key = JSON.stringify([repo, deviceId]);
   const currentKey = useRef(key);
   currentKey.current = key;
@@ -126,10 +137,10 @@ export function useCheckout(
           update({ status: reply.status, error: undefined });
           return reply.status;
         }
-      } catch {
+      } catch (error) {
         if (request === serial.current) {
           update({ status: undefined });
-          reportError('git');
+          reportError(resolveCheckoutErrorCode(error));
         }
       }
     },
@@ -290,8 +301,8 @@ export function useCheckout(
                 : undefined,
           );
         return reply;
-      } catch {
-        reportError('git');
+      } catch (error) {
+        reportError(resolveCheckoutErrorCode(error));
         // A lost reply is not permission to repeat checkout. Only re-read facts.
         if (isCurrent()) {
           try {
@@ -386,6 +397,14 @@ export function useCheckout(
         const status = await refresh(branch);
         if (!status || !isCurrent()) return;
         if (status.blocked) {
+          if (
+            (status.blocked === 'busy' ||
+              status.blocked === 'operation' ||
+              status.blocked === 'occupied') &&
+            onAutoWorktreeRef.current?.(branch)
+          ) {
+            return;
+          }
           reportError(status.blocked, status, branch);
           return;
         }
@@ -497,6 +516,11 @@ export function useCheckout(
       toast.update(notice.id, notice.message, { action: notice.action });
     }
   }, [state.busy, state.status, state.receipt]);
+  const closeDialog = useCallback(() => update({ dialog: undefined }), [update]);
+  const usedWorktree = useCallback(() => {
+    dismissError();
+    update({ dialog: undefined, error: undefined });
+  }, [dismissError, update]);
   return {
     ...(state.key === key ? state : { key }),
     refresh,
@@ -504,9 +528,7 @@ export function useCheckout(
     performSwitch,
     undo,
     restore,
-    closeDialog: () => update({ dialog: undefined }),
-    usedWorktree: () => {
-      update({ dialog: undefined, error: undefined });
-    },
+    closeDialog,
+    usedWorktree,
   };
 }

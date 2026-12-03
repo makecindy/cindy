@@ -6,7 +6,10 @@
 // - 现有覆盖缺口：Desktop 的 authColdStartRecovery 测试把 cloudGuestAuthorization 整个替换掉，本模块此前没有测试。
 // - 最小失败输入：报到接口持续返回 503 超过 10 分钟后恢复；或返回 403。
 // - tier：unit（内存凭证存储、注入的 fetch、假时钟、临时 HOME，不做真实网络或等待，不读开发者的真实目录）。
-// - 实测耗时：单独运行约 0.2 秒（5 条用例）。
+// - watchCloudGuestReconnect（已登录过的云桌面失去登录态后低频重试报到）：断言只在已登录过且 prepare 放行时才请求、
+//   被拒保持静默并继续、约 5 分钟一次、成功后交给 prepare 返回的函数完成登录、stopped 后停止。
+//   依据：2026-11-28 云桌面掉登录后只能重装；主人在控制台发起重新连接后，机器需要自己在 15 分钟窗口内报到。
+// - 实测耗时：单独运行约 0.5 秒（7 条用例）。
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +17,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthApiError } from "../index.js";
-import { cloudGuestAuthorization, cloudGuestFailureReason } from "../linuxCloud.mjs";
+import {
+  cloudGuestAuthorization,
+  cloudGuestFailureReason,
+  markCloudGuestSaved,
+  watchCloudGuestReconnect,
+} from "../linuxCloud.mjs";
 
 const authBase = "https://auth.example.invalid/";
 
@@ -115,5 +123,81 @@ describe("cloudGuestAuthorization", () => {
   it("reports the status and code of a failed code exchange", () => {
     const error = new AuthApiError("SESSION_REJECTED", 403, "rejected");
     expect(cloudGuestFailureReason(error)).toEqual({ reason: "exchange", status: 403, code: "SESSION_REJECTED" });
+  });
+});
+
+describe("watchCloudGuestReconnect", () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "cindy-cloud-reconnect-"));
+    vi.stubEnv("HOME", home);
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("asks only while signed out after a first sign-in, silently through refusals, about every five minutes", async () => {
+    // Refused until the owner opens a window on the third attempt.
+    const h = setup((call) => (call < 3 ? 403 : 200));
+    let signedOut = false;
+    let stop = false;
+    const complete = vi.fn(async () => {
+      stop = true;
+    });
+    const onRetrying = vi.fn();
+    const watch = watchCloudGuestReconnect(h.guest, "device", authBase, h.store, h.serviceFetch, {
+      prepare: () => (signedOut ? complete : null),
+      stopped: () => stop,
+      onRetrying,
+      random: () => 0,
+    });
+    // Never signed in: first-boot enrollment owns the guest. Signed in: nothing to do. Neither sends anything.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await markCloudGuestSaved(h.guest, h.store);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.calls()).toBe(0);
+    signedOut = true;
+    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.waitFor(() => expect(h.calls()).toBe(1));
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(h.calls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(h.calls()).toBe(2));
+    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledExactlyOnceWith({ code: "grant", verifier: expect.stringMatching(/^[\w-]{64}$/) }));
+    expect(onRetrying).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300_000);
+    await watch;
+    expect(h.calls()).toBe(3);
+  });
+
+  it("reports other failures once per reason and keeps the same verifier across attempts", async () => {
+    const h = setup(() => 503);
+    await markCloudGuestSaved(h.guest, h.store);
+    const onRetrying = vi.fn();
+    let stop = false;
+    const watch = watchCloudGuestReconnect(h.guest, "device", authBase, h.store, h.serviceFetch, {
+      prepare: () => async () => {},
+      stopped: () => stop,
+      onRetrying,
+      random: () => 0,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(h.calls()).toBe(1));
+    const sent = () => (h.serviceFetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
+      ([, init]) => JSON.parse(String((init as RequestInit).body)).codeChallenge,
+    );
+    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.waitFor(() => expect(h.calls()).toBe(2));
+    expect(onRetrying).toHaveBeenCalledExactlyOnceWith({ reason: "unavailable", status: 503 });
+    expect(new Set(sent()).size).toBe(1);
+    stop = true;
+    await vi.advanceTimersByTimeAsync(300_000);
+    await watch;
+    expect(h.calls()).toBe(2);
   });
 });

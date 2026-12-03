@@ -198,6 +198,38 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'maker:list-plugin-engines',
+    webPath: 'maker.listPluginEngines',
+    hostPath: '/api/plugin-engines/list',
+    body: () => null,
+  },
+  {
+    desktopChannel: 'maker:refresh-plugin-engines',
+    webPath: 'maker.refreshPluginEngines',
+    hostPath: '/api/plugin-engines/refresh',
+    body: ([targetGhostId]) => (targetGhostId !== undefined ? { targetGhostId } : {}),
+  },
+  {
+    desktopChannel: 'maker:get-plugin-engine-usage',
+    webPath: 'maker.getPluginEngineUsage',
+    hostPath: '/api/plugin-engines/usage',
+    body: ([key, task]) => ({ key, ...(task !== undefined ? { task } : {}) }),
+  },
+  {
+    desktopChannel: 'maker:set-plugin-engine-remote-use',
+    webPath: 'maker.setPluginEngineRemoteUse',
+    hostPath: '/api/plugin-engines/set-remote-use',
+    trustedRenderer: true,
+    body: ([input]) => ({ input }),
+  },
+  {
+    desktopChannel: 'maker:set-plugin-engine-prefs',
+    webPath: 'maker.setPluginEnginePrefs',
+    hostPath: '/api/plugin-engines/set-prefs',
+    trustedRenderer: true,
+    body: ([input]) => ({ input }),
+  },
+  {
     desktopChannel: 'maker:provider:list',
     webPath: 'maker.listProviders',
     hostPath: '/api/providers',
@@ -281,7 +313,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:enqueue',
     webPath: 'maker.input.enqueue',
     hostPath: '/api/input/enqueue',
-    body: ([sessionId, item]) => ({ sessionId, item }),
+    body: ([sessionId, item, options]) => ({ sessionId, item, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:stop',
@@ -309,13 +341,35 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:remove',
     webPath: 'maker.input.remove',
     hostPath: '/api/input/remove',
-    body: ([sessionId, clientId]) => ({ sessionId, clientId }),
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
+  },
+  {
+    desktopChannel: 'maker:input:set-hold',
+    webPath: 'maker.input.setHold',
+    hostPath: '/api/input/set-hold',
+    // clientId 有值 = 在该条设置停点, null = 解除停点(同一处入口的两个方向)。
+    // options 带远程控制端的清空边界前置条件,与 remove 一致地转给 Host 核对。
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:retry-last-error',
     webPath: 'maker.input.retryLastError',
     hostPath: '/api/input/retry-last-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => {
+      const confirmedRecoveryClientId =
+        opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
+        && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+      const ownerConfirmed = Boolean(
+        opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
+        && confirmedRecoveryClientId,
+      );
+      return {
+        sessionId,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      };
+    },
   },
   {
     desktopChannel: 'maker:input:clear-error',
@@ -456,6 +510,62 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:get-state',
     webPath: 'auth.getState',
     hostPath: '/api/auth/state',
+    body: () => ({}),
+  },
+
+  // --- Smart Routing / Model Groups ---
+  {
+    desktopChannel: 'model-groups:get',
+    webPath: 'modelGroups.get',
+    hostPath: '/api/model-groups/get',
+    body: ([options]) => options ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:set',
+    webPath: 'modelGroups.set',
+    hostPath: '/api/model-groups/set',
+    body: ([config]) => ({ config }),
+  },
+  {
+    desktopChannel: 'model-groups:resolve',
+    webPath: 'modelGroups.resolve',
+    hostPath: '/api/model-groups/resolve',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:commit',
+    webPath: 'modelGroups.commit',
+    hostPath: '/api/model-groups/commit',
+    body: ([decisionId]) => ({ decisionId }),
+  },
+  {
+    desktopChannel: 'model-groups:bind-session',
+    webPath: 'modelGroups.bindSession',
+    hostPath: '/api/model-groups/bind-session',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:unbind-session',
+    webPath: 'modelGroups.unbindSession',
+    hostPath: '/api/model-groups/unbind-session',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:get-session-binding',
+    webPath: 'modelGroups.getSessionBinding',
+    hostPath: '/api/model-groups/get-session-binding',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:switch-offer',
+    webPath: 'modelGroups.switchOffer',
+    hostPath: '/api/model-groups/switch-offer',
+    body: ([request]) => (typeof request === 'string' ? { sessionId: request } : request ?? {}),
+  },
+  {
+    desktopChannel: 'model-groups:decisions',
+    webPath: 'modelGroups.decisions',
+    hostPath: '/api/model-groups/decisions',
     body: () => ({}),
   },
 

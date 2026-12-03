@@ -1,10 +1,19 @@
 ## 插件界面扩展：具名页面、原生入口和宿主操作
 
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
-本章新增入口用于 Desktop 本机。旧工具卡片的手机/远程查看和旧 panel/mainView/taskView 保持原契约。
+原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
 复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
+
+### 打开任务和设置链接
+
+用原有 `app.openLink({ url })` 打开 `cindy://session/<任务 ID>` 或 `get_settings_link`
+返回的 `cindy://settings-link/…`。任务链接可保留 `device` 和 `message` 参数。
+Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，远程 Desktop 和手机省略任务设备时
+使用页面的执行电脑。其余 `cindy://` 链接及共享任务访客请求会失败。调用仍沿用原有
+网页链接的触发规则，无额外点按要求。执行端或查看端版本不支持时，捕获这一次
+`openLink` 的失败并保留页面原位。HTTP(S) 继续按原有规则打开。
 
 ### 标题、全屏与可用尺寸
 
@@ -43,6 +52,8 @@
 页面只需引用 `mcpApps.ui.resources`，允许 `tools:{}`。`scope` 缺省为 `global`，不借台前任务；
 `task` 页面只能从真实本机任务打开。已安装并启用插件声明的页面和命令可从插件详情、任务标题栏菜单进入。
 同实例、视图和任务再次打开会聚焦已有页签；更新输入不重建页面。
+
+页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；

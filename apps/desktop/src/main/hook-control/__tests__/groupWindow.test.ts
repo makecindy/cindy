@@ -33,11 +33,6 @@ vi.mock('../../localDb/client/current.js', () => ({
   }),
 }));
 
-vi.mock('../../im/shared/groupHistoryImages.js', () => ({
-  resolveGroupHistoryImageFile: (...args: unknown[]) =>
-    holder.resolveGroupHistoryImageFile(...args),
-}));
-
 import {
   buildGroupContextPrefix,
   groupLaneOf,
@@ -1016,7 +1011,8 @@ describe('buildGroupContextPrefix', () => {
         mimeType: ref.mimeType,
       }),
     );
-    const collected = await collectOfficialGroupHistoryImages(payload, assembly, () => true);
+    const imageServices = { resolveGroupHistoryImageFile: holder.resolveGroupHistoryImageFile, warn() {} };
+    const collected = await collectOfficialGroupHistoryImages(imageServices, payload, assembly, () => true);
     expect(collected.images).toEqual([
       {
         absPath: '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/tom1.jpg',
@@ -1033,7 +1029,7 @@ describe('buildGroupContextPrefix', () => {
     ]);
 
     // Stale account generation stops immediately.
-    const expired = await collectOfficialGroupHistoryImages(payload, assembly, () => false);
+    const expired = await collectOfficialGroupHistoryImages(imageServices, payload, assembly, () => false);
     expect(expired.images).toEqual([]);
   });
 });

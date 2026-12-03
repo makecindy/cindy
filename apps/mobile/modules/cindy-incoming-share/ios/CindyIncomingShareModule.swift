@@ -40,5 +40,11 @@ public final class CindyIncomingShareModule: Module {
         }
       }
     }
+    Function("getShareContainerUri") { () -> String? in
+      guard let group = try? self.group,
+            let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+      else { return nil }
+      return url.absoluteString
+    }
   }
 }

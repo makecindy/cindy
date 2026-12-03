@@ -128,6 +128,8 @@ interface SessionActivityState {
   engineActive: boolean;
   /** 最近一次快照:该会话是否有仍在运行、会自己结束的后台命令(不含长驻服务)。 */
   commandWork: boolean;
+  /** 本机执行器(cindy_exec)上报有仍会唤醒会话的后台命令的那些执行器(reporterId)。 */
+  executorCommandWork: Set<string>;
   /** 已广播的「回合已结束但后台命令仍在工作」。 */
   commandWorkActive: boolean;
   commandWorkOffTimer: NodeJS.Timeout | null;
@@ -172,6 +174,7 @@ function ensureState(sessionId: string): SessionActivityState {
       engineOpenTools: new Set(),
       engineActive: false,
       commandWork: false,
+      executorCommandWork: new Set(),
       commandWorkActive: false,
       commandWorkOffTimer: null,
     };
@@ -283,12 +286,16 @@ export function observePluginEngineEvent(sessionId: string, event: AgentEvent): 
   const background = event.turnScope === 'background' && PLUGIN_ENGINE_WORK_EVENT_TYPES.has(event.type);
   let st = states.get(sessionId);
   if (event.type === 'tool_use' && typeof data.toolUseId === 'string' && data.toolUseId) {
-    // 只记会自己结束的调用:常驻服务的未完成调用不代表 Agent 还在干活(见
-    // isLongRunningPluginEngineTool),否则 `pnpm dev` 一停下来就点亮 31 分钟。
+    // 只记会自己结束的真实工具调用:
+    //  1. 展示用快照(`runtimeActivity: 'snapshot'`,如 ACP `plan` / `plan_update` 合成的
+    //     `update_plan`)永远没有配对的 `tool_result`,与 maker-core 的 observeTurnControl /
+    //     observeToolLoop 同口径,不计入未完成调用;
+    //  2. 常驻服务的未完成调用不代表 Agent 还在干活(见 isLongRunningPluginEngineTool),
+    //     否则 `pnpm dev` 一停下来就点亮 31 分钟。
     // `input` 是 translator 经 parseMessageToolUse 拍平后的工具入参(maker-shared)。
     // ACP 会先发空入参的 tool_use、再用 tool_call_update 补齐同 id 的入参:补上的入参
     // 才带常驻标记时,先前已记下的 id 必须撤掉,否则服务照样点亮。
-    if (isLongRunningPluginEngineTool(data.input)) {
+    if (data.runtimeActivity === 'snapshot' || isLongRunningPluginEngineTool(data.input)) {
       st?.engineOpenTools.delete(data.toolUseId);
     } else {
       st ??= ensureState(sessionId);
@@ -372,6 +379,12 @@ export function noteClaudeSessionTurnState(sessionId: string, running: boolean):
 // CLI 会在它结束后自动开新一轮。这里把「回合已结束 + 仍有这类命令在跑」广播给任务列表,
 // 显示为运行中,与 Codex / Pi(命令没跑完回合就不结束)一致。只影响展示:不改回合边界、
 // 完成提醒、发送排队与停止语义。长驻服务(backgroundCommandKind=service)不计。
+//
+// 第二个来源 —— 本机执行器(cindy_exec,2026-12-02):Agent 在另一台电脑上运行的任务(插件引擎、远程
+// Claude Code 等),run_in_background 的 Bash 在本机执行器里跑,工具调用立即返回,Agent 自己的任务表里
+// 没有它;命令退出后由执行器唤醒会话续跑(backgroundJobWakeup.ts)。执行器按本机进程事件上报「仍会唤醒
+// 会话的命令有没有」(noteExecutorBackgroundCommandWork),与上面的快照分开记,两者任一为真即算在工作。
+// 命令在本机运行,断线、让出名额、连回都不影响它的终态;执行器关闭与会话关闭各自清账。
 
 /** 后台任务快照里是否有仍在运行、会自己结束的后台命令。种类未知按工作算。 */
 export function hasWorkingBackgroundCommand(
@@ -396,20 +409,24 @@ function setCommandWorkActive(sessionId: string, st: SessionActivityState, next:
   }
 }
 
+function hasCommandWork(st: SessionActivityState): boolean {
+  return st.commandWork || st.executorCommandWork.size > 0;
+}
+
 function evaluateCommandWork(sessionId: string, st: SessionActivityState): void {
   if (st.turnRunning) {
     // 回合在跑:列表本来就显示运行中,这一层让位。
     setCommandWorkActive(sessionId, st, false);
     return;
   }
-  if (st.commandWork) {
+  if (hasCommandWork(st)) {
     setCommandWorkActive(sessionId, st, true);
     return;
   }
   if (!st.commandWorkActive || st.commandWorkOffTimer) return;
   st.commandWorkOffTimer = setTimeout(() => {
     st.commandWorkOffTimer = null;
-    if (st.turnRunning || !st.commandWork) setCommandWorkActive(sessionId, st, false);
+    if (st.turnRunning || !hasCommandWork(st)) setCommandWorkActive(sessionId, st, false);
   }, COMMAND_WORK_END_GRACE_MS);
 }
 
@@ -429,6 +446,24 @@ export function noteClaudeSessionBackgroundCommandWork(sessionId: string, hasWor
   if (!existing && !hasWork) return;
   const st = existing ?? ensureState(sessionId);
   st.commandWork = hasWork;
+  evaluateCommandWork(sessionId, st);
+}
+
+/**
+ * 本机执行器(cindy_exec)上报:它那里有没有仍在运行、退出时会唤醒会话的后台命令。每次给的是该执行器的
+ * 当前结论(启动、退出、被结束、停止回合、执行器关闭时各报一次);reporterId 区分同一任务先后的执行器,
+ * 旧执行器关闭时的熄灭不会盖掉新执行器的点亮。命令结束后同样保留续跑空窗,唤醒那一轮开始即让位。
+ */
+export function noteExecutorBackgroundCommandWork(
+  sessionId: string,
+  reporterId: string,
+  hasWork: boolean,
+): void {
+  const existing = states.get(sessionId);
+  if (!existing && !hasWork) return;
+  const st = existing ?? ensureState(sessionId);
+  if (hasWork) st.executorCommandWork.add(reporterId);
+  else st.executorCommandWork.delete(reporterId);
   evaluateCommandWork(sessionId, st);
 }
 
@@ -452,6 +487,7 @@ export function clearClaudeSessionBackgroundActivity(sessionId: string): void {
   }
   // 进程已关,后台命令随之结束:不等续跑空窗,立即熄灭。
   st.commandWork = false;
+  st.executorCommandWork.clear();
   setCommandWorkActive(sessionId, st, false);
   states.delete(sessionId);
 }

@@ -370,6 +370,61 @@ describe('MobileDownloadDialog', () => {
     expect(await screen.findByAltText('sidebar.mobileDownload.qrAlt')).toBeTruthy();
   });
 
+  // 依据:登录码只是附加能力,图片生成失败时弹窗仍要给出可用的下载码,不能一直转圈;
+  // 也不再为这张显示不了的码轮询,到期后不能用「已过期」盖掉下载码(server-channel-review)。
+  it('falls back to the download QR when the login code image cannot be generated', async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const authQrHandoffState = vi.fn(async () => ({ success: true as const, status: 'pending' as const }));
+    Object.assign(window.electronAPI, {
+      authQrHandoffCreate: vi.fn(async () => ({
+        success: true as const,
+        handoffId: 'handoff-render-fail',
+        payload: 'https://cindy.cn/download/?cindy_login=render-fail',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      })),
+      authQrHandoffState,
+      authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
+    });
+    toDataURL.mockImplementation(async (...args: unknown[]) => {
+      if (String(args[0]).includes('cindy_login=')) throw new Error('canvas busy');
+      return 'data:image/png;base64,mobile-download';
+    });
+    render(
+      <MobileDownloadDialog
+        open
+        onOpenChange={vi.fn()}
+        remoteAvailable
+        onOpenRemoteSettings={vi.fn()}
+        onOpenDevices={vi.fn()}
+        triggerRef={detachedTriggerRef}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(toDataURL).toHaveBeenCalledWith(
+        'https://cindy.cn/download/?cindy_login=render-fail',
+        expect.anything(),
+      ),
+    );
+    const qr = await screen.findByAltText('sidebar.mobileDownload.qrAlt');
+    expect(qr.getAttribute('src')).toBe('data:image/png;base64,mobile-download');
+    expect(screen.queryByText('sidebar.mobileDownload.preparing')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(130_000);
+    });
+    expect(authQrHandoffState).not.toHaveBeenCalled();
+    expect(screen.queryByText('sidebar.mobileDownload.qrExpired')).toBeNull();
+    expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe(
+      'data:image/png;base64,mobile-download',
+    );
+    vi.useRealTimers();
+    toDataURL.mockImplementation(async () => 'data:image/png;base64,mobile-download');
+  });
+
   it('subscribes to Device Link pushes only while the dialog is open', async () => {
     const props = {
       onOpenChange: vi.fn(),
@@ -432,6 +487,48 @@ describe('MobileDownloadDialog', () => {
     expect(onOpenDevices).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /sidebar\.mobileDownload\.allowControl/ }));
     expect(onOpenRemoteSettings).toHaveBeenCalledTimes(1);
+  });
+
+  // 依据：2026-12-01 产品要求——已经连过设备也要能继续扫码登录新设备，界面要说清楚扫这张码能直接登录。
+  it('keeps offering scan-to-login with the login code when a phone is already linked', async () => {
+    Object.assign(window.electronAPI, {
+      authQrHandoffCreate: vi.fn(async () => ({
+        success: true as const,
+        handoffId: 'handoff-linked',
+        payload: 'https://cindy.cn/download/?cindy_login=linked',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      })),
+      authQrHandoffState: vi.fn(async () => ({ success: true as const, status: 'pending' as const })),
+      authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
+    });
+    // 登录码图片故意晚一点生成（模拟慢机器），确保断言不依赖渲染时序。
+    toDataURL.mockImplementation(async (...args: unknown[]) => {
+      if (!String(args[0]).includes('cindy_login=')) return 'data:image/png;base64,mobile-download';
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return 'data:image/png;base64,login-code';
+    });
+    render(
+      <MobileDownloadDialog
+        open
+        onOpenChange={vi.fn()}
+        remoteAvailable
+        onOpenRemoteSettings={vi.fn()}
+        onOpenDevices={vi.fn()}
+        triggerRef={detachedTriggerRef}
+      />,
+    );
+
+    // 出码、生成二维码与读设备列表都是异步的，负载高时会超过默认 1 秒。
+    expect(await screen.findByText('sidebar.mobileDownload.scanAnotherToLogin', {}, { timeout: 5_000 })).toBeTruthy();
+    expect(screen.getByText('sidebar.mobileDownload.scanToLogin')).toBeTruthy();
+    expect(screen.queryByText('sidebar.mobileDownload.scanAnother')).toBeNull();
+    expect(screen.getByTestId('mobile-download-qr-card').dataset.compact).toBe('true');
+    // 标题先于二维码图片出现（图片异步生成），等图片换成登录码再断言。
+    await waitFor(
+      () => expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe('data:image/png;base64,login-code'),
+      { timeout: 5_000 },
+    );
+    toDataURL.mockImplementation(async () => 'data:image/png;base64,mobile-download');
   });
 
   it('preserves the linked layout when a later device-list refresh fails', async () => {

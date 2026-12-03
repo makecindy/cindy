@@ -3,6 +3,7 @@ import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { expect, it } from 'vitest';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
+import { projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
 import { findMobileRenderItemKeyByClientId } from '../session/messageScroll';
 import type { RemoteMessage } from '../session/types';
 const row = (id: string, role: RemoteMessage['role'], content: unknown, agentMeta: RemoteMessage['agentMeta'] = null): RemoteMessage => ({
@@ -307,5 +308,61 @@ it('retains the first thinking-only work before any progress text', async () => 
     expect(items.filter(item => item.type === 'work_group')).toHaveLength(1);
     expect(JSON.stringify(items.find(item => item.type === 'work_group'))).toContain('Initial work');
     expect(items.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Result']);
+  }
+});
+
+// Unit regression (companion started tasks): real normalize → group → companionProcessItems
+// pipeline surfaces send_to_session receipts on the announcing reply, keeps standalone rows
+// when no reply exists yet, isolates separate sealed turns, and survives large-input projection.
+it('attaches send_to_session started tasks to companion replies and keeps standalone rows without a reply', () => {
+  const sendTool = (id: string, toolUseId: string, toolName: string, input: unknown, receipt: Record<string, unknown>): RemoteMessage[] => [
+    row(id, 'tool_use', { toolName, toolUseId, input }),
+    { ...row(`${id}-res`, 'tool_result', JSON.stringify(receipt)), toolUseId },
+  ];
+
+  const turnWithReply: RemoteMessage[] = [
+    row('u1', 'user', '盘点模型配置入口'),
+    ...sendTool('t2', 'send-1', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { message: 'x'.repeat(35_000) } },
+      { ok: true, target_session_id: 's-a', target_title: '模型入口盘点', wake_kind: 'created' }),
+    ...sendTool('t3', 'send-2', 'mcp:cindy_helper:call_tool', JSON.stringify({ name: 'send_to_session', args: {} }),
+      { ok: true, target_session_id: 's-a', target_title: '模型入口盘点（更新）', wake_kind: 'woken' }),
+    ...sendTool('t4', 'send-3', 'send_to_session', {},
+      { ok: true, target_session_id: 's-b', target_title: '跟进检查', wake_kind: 'woken' }),
+    row('a5', 'assistant', '已在 Cindy 项目启动任务。', { turnCompleted: true }),
+    row('u6', 'user', '再来一个'),
+    ...sendTool('t7', 'send-4', 'mcp__cindy_helper__call_tool', null,
+      { ok: true, target_session_id: 's-c', target_title: '后台排查', wake_kind: 'provisioning' }),
+  ];
+
+  const projected = projectLargeSettledToolInputs(turnWithReply);
+  const items = companionProcessItems(buildMobileMessageRenderItems(projected, { isSessionStreaming: true }), true);
+  const reply = items.find((item) => item.type === 'message' && item.message.source.clientId === 'a5');
+  expect(reply?.type === 'message' ? reply.message.botStartedTasks : null).toEqual([
+    { sessionId: 's-a', title: '模型入口盘点（更新）', created: true },
+    { sessionId: 's-b', title: '跟进检查', created: false },
+  ]);
+  const standalone = items.filter((item) => item.type === 'bot_started_tasks');
+  expect(standalone).toEqual([
+    {
+      type: 'bot_started_tasks',
+      key: 'started-tasks-u6',
+      tasks: [{ sessionId: 's-c', title: '后台排查', created: true }],
+    },
+  ]);
+});
+
+it.each([HISTORY_GAP_SPLIT_MS, HISTORY_GAP_SPLIT_MS + 1])('places task receipts on the correct side of a %i ms history gap', gap => {
+  const tool = row('t1', 'tool_use', { toolName: 'send_to_session', toolUseId: 'send', input: {} });
+  const receipt = { ...row('r2', 'tool_result', JSON.stringify({ ok: true, target_session_id: 'old-task' })), toolUseId: 'send' };
+  const reply = { ...row('a3', 'assistant', 'Answer', { turnCompleted: true }),
+    createdAt: new Date(Date.parse(receipt.createdAt) + gap).toISOString() };
+  const items = companionProcessItems(buildMobileMessageRenderItems([tool, receipt, reply]), false);
+  const replyIndex = items.findIndex(item => item.type === 'message' && item.message.body === 'Answer');
+  const answer = items[replyIndex];
+  if (gap > HISTORY_GAP_SPLIT_MS) {
+    expect(items[replyIndex - 1]).toMatchObject({ type: 'bot_started_tasks', tasks: [{ sessionId: 'old-task' }] });
+    expect(answer).not.toHaveProperty('message.botStartedTasks');
+  } else {
+    expect(answer).toMatchObject({ message: { botStartedTasks: [{ sessionId: 'old-task' }] } });
   }
 });

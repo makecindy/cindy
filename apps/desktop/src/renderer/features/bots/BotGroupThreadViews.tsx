@@ -140,6 +140,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
             <blockquote className={`min-w-0 break-words text-[var(--msg-assistant-text)] ${CHAT_BODY_CLASS}`}>
               <SessionQuickSendProvider value={null}>
                 <MarkdownRenderer workingDir="" content={share.content} allowPrivilegedLinks={false}
+                  preserveGroupMessageLines={share.authorKind === 'user'}
                   renderRichAnswers={share.authorKind === 'bot'} streamFadeKey={`group:${richScope}:${share.messageId}`} />
               </SessionQuickSendProvider>
             </blockquote>

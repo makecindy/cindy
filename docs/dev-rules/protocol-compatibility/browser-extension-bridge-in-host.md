@@ -51,3 +51,29 @@ Native Messaging 临时注册失败由宿主按 5 秒、15 秒、30 秒、1 分�
 扩展只显示阶段；线协议版本不变。插件侧来源为 `tasks.getRun().preview`（见
 [插件任务流式预览](plugin-task-run-preview.md)）。实现见 `bridge.ts` `relayProgress`，回归见
 `bridge.test.ts`。
+
+WebSocket 保活与即时唤醒（2026-11-28）：`/health` 的 `capabilities` 新增 `'ws-v1'`，线协议版本保持
+`0.4.13` 不变。宿主在原回环端口新增 `POST /ws/ticket`（沿用现有自定义头与会话鉴权，发放一次性
+15 秒有效期、绑定 `clientId`/`origin`/`session` 的短票据）、`GET /poll?nowait=1`（无任务立即返回
+`{job: null}`）以及 `GET /ws` WebSocket 升级入口（仅接受 `127.0.0.1` Host 且持有有效票据的扩展
+Origin；首帧校验 `{type: 'auth', clientId, session, ticket}` 后进入长连）。宿主每 15 秒发送
+`{type: 'ping', ts}` 保活（扩展回 `{type: 'pong', ts}` 以刷新 `seen` 并重置 Chrome MV3 30 秒空闲
+回收计时），有任务入队时主动推送 `{type: 'job_available'}` 触发扩展立即通过 `/poll?nowait=1` 取任务；
+无在途任务且无 HTTP `/poll` 等待者时，WS 异常断开会立即失效该客户端租约，避免 macOS 零窗口 Profile
+卸载后继续误判在线 35 秒。旧扩展无视 `ws-v1` 照常走 HTTP `/poll` 与 `/health`；新扩展在旧宿主
+（`capabilities` 不含 `ws-v1`）或 WS 握手/断连失败时自动回落到既有 HTTP 长轮询，不要求同步升级。
+实现见 `main/browser-extension/bridge.ts`，回归见 `bridge.test.ts`。
+
+点击操作标记直达对应任务（2026-12-02）：宿主下发给扩展的 `/poll` 作业信封新增可选顶层字段
+`taskId`（来自 `UserBrowserBackend` 的权威 `__mcpSessionId`，绝不放入 `job.payload`，避免进入
+页面 `MAIN` 世界或策略载荷校验，插件管子 `browser-extension-request` 的 `act` 也无法伪造）；
+当宿主具备主窗口导航能力（Desktop 注入 `onOpenTask`）时，`/health` 的 `capabilities` 新增
+`'open-task-v1'`，并在原回环端口新增 `POST /open-task`（沿用现有自定义头与会话鉴权，仅放行
+最近向该浏览器连接下发过页面作业的 `taskId`，TTL 10 分钟、每连接上限 64 条，浏览器重启、
+密钥变化、取消配对或桥接关闭即清空），聚焦 Cindy 主窗口并跳转到对应任务；无本地主窗口（如
+Node Host）不声明 `'open-task-v1'` 且返回 501 `UNSUPPORTED`，主窗口不可用返回 503
+`WINDOW_UNAVAILABLE`。旧扩展忽略 `job.taskId` 与 `'open-task-v1'`；新扩展在旧宿主（无
+`job.taskId`）上保持纯展示标记，在无 `'open-task-v1'` 或 `UNSUPPORTED` / `WINDOW_UNAVAILABLE`
+时回退 `cindy://session/<taskId>`（`FORBIDDEN` / `INVALID_TASK` 不绕过），线协议版本 `0.4.13`
+不变。实现见 `main/browser-extension/bridge.ts`、`main/mcp-integrations/browser-backend/user-browser-backend.ts`
+与 `main/cindy-brain/browserExtensionSlot.ts`，回归见同名单测。

@@ -538,6 +538,7 @@ function SourceFilter({
       label={t('settings.sessionImport.sourceFilterAria')}
       value={value}
       size="compact"
+      width="sm"
       options={[
         { value: 'all', label: t('settings.sessionImport.allSources'), endAdornment: count(total) },
         ...options.map(([id, n]) => ({ value: id, label: IMPORT_SOURCE_NAMES[id], endAdornment: count(n) })),

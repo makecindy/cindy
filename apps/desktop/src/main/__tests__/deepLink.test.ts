@@ -29,6 +29,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 }));
 
 import { vi } from 'vitest';
+import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
 import {
   parseDeepLink,
   buildFocusDeepLink,
@@ -48,6 +49,7 @@ import {
   handleIncomingShareFile,
   openMainWindowVoiceSettings,
   openMainWindowSession,
+  openMainWindowPluginEngineSettings,
   openMainWindowRemoteControlSettings,
   setDeepLinkMainWindow,
   takePendingDeepLink,
@@ -203,6 +205,11 @@ describe('chat invitation handoff', () => {
       expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
     }
     expect(parseDeepLink('cindy://chat-invite')).toBeNull();
+    // A group's public address (server contract docs/chat-server-public-addresses.md) opens the same confirmation.
+    expect(parseDeepLink('cindy://public-group/cindy-feedback')).toEqual({ type: 'public-group', address: 'cindy-feedback' });
+    for (const value of ['cindy://public-group/Bad_Name', 'cindy://public-group/cindy/x', 'cindy://public-group/']) {
+      expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
+    }
   });
   it('queues one malformed-link notice behind valid invitations without logging the link', () => {
     setDeepLinkMainWindow(null);
@@ -289,6 +296,24 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
+  // MCP Apps owner boundary, unit: a settings link queued without the main
+  // window may only be consumed by the account that owned its View.
+  it('drops a pending App settings link when the data owner changes', () => {
+    const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
+    expect(link).not.toBeNull();
+    const generation = owner.generation;
+    setDeepLinkMainWindow(null);
+    try {
+      openMcpAppCindyLink(link!);
+      expect(takePendingDeepLink()).toEqual(link?.target);
+      openMcpAppCindyLink(link!);
+      owner.generation++;
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      takePendingDeepLink();
+      owner.generation = generation;
+    }
+  });
   // #913 / #500: workspace focus:true must navigate without taking the OS foreground.
   // Existing tests cover explicit clicks, not background navigation or a hidden/loading main window.
   // Production entry: openMainWindowSession; minimal input: focus:'if-active', no focused app window.
@@ -314,6 +339,33 @@ describe('internal main-window navigation', () => {
       for (const effect of [win.show, win.restore, win.focus, win.moveTop, win.setAlwaysOnTop, app.focus]) {
         expect(effect).not.toHaveBeenCalled();
       }
+    } finally {
+      takePendingDeepLink();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  // plugin-security-and-authoring.md「插件页面打开自己引擎的供应商设置」: a plugin page's request reaches the
+  // main window as a navigation event, and a request nobody can show is dropped instead of being replayed
+  // at the next start. Existing cases cover session and settings links, not this main-only intent.
+  // Production entry: openMainWindowPluginEngineSettings; minimal input: no window, or one still loading.
+  // tier: unit; the window is a stand-in.
+  it('shows a plugin engine in the ready main window and drops the request when there is none', () => {
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: vi.fn(() => false), send: vi.fn() },
+    };
+    try {
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(false);
+      setDeepLinkMainWindow(win as unknown as BrowserWindow);
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(true);
+      expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate',
+        { type: 'plugin-engine-settings', engineKey: 'agy-plugin:agy' });
+      win.webContents.isLoading.mockReturnValue(true);
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(false);
+      expect(win.webContents.send).toHaveBeenCalledOnce();
+      expect(takePendingDeepLink()).toBeNull();
     } finally {
       takePendingDeepLink();
       setDeepLinkMainWindow(null);

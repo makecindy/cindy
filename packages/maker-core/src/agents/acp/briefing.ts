@@ -4,11 +4,18 @@
  * Plugin engines get no Cindy system prompt (docs/plans/acp-plugin-bridge.md), so without this
  * they cannot know which plugins and Skills the user installed: the built-in engines learn the
  * plugin roster from their system prompt and the Skills from their native Skill loading. The
- * user chose (2026-11-24) to send only these two lists, nothing else from the system prompt.
+ * user chose (2026-11-24) to send these two capability lists, not the Cindy system prompt.
+ * On 2026-11-27 the user also approved the shared Orca discovery note for eligible new local
+ * ordinary tasks with cindy_orca, in place of (not alongside) role-specific instructions.
  */
 
 /** The Cindy MCP server that carries the installed-plugin gateway (ghost_list / ghost_info / ghost_call). */
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
+/** The Cindy MCP server that owns timers and recurring schedules outside the active turn. */
+export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
+
+const CINDY_SCHEDULER_TURN_GUIDANCE =
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
 /** A Skill the task can use, as the host discovered it for the built-in Pi engine. */
 export interface PluginEngineBriefingSkill {
@@ -318,6 +325,83 @@ export interface PluginEngineCapabilityBriefingInput {
 }
 
 /**
+ * Formats extra reference and writable directory grants for a plugin engine
+ * briefing, matching the built-in Pi directory tags and keeping the host-owned
+ * plugin library root out of the general reference list.
+ */
+export function formatPluginEngineDirectoryGrants(
+  readOnlyDirs: readonly string[],
+  writableDirs: readonly string[],
+  libraryRoot?: string | null,
+): string {
+  const sections: string[] = [];
+  const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
+  if (dedupReadOnly.length > 0) {
+    const userDirs = typeof libraryRoot === 'string'
+      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
+      : dedupReadOnly;
+    sections.push(
+      '<cindy-extra-reference-directories>',
+      'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
+      ...userDirs.map((dir) => `- ${dir}`),
+      '</cindy-extra-reference-directories>',
+    );
+  }
+  const dedupWritable = [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))];
+  if (dedupWritable.length > 0) {
+    sections.push(
+      '<cindy-extra-writable-directories>',
+      'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
+      ...dedupWritable.map((dir) => `- ${dir}`),
+      '</cindy-extra-writable-directories>',
+    );
+  }
+  return sections.join('\n');
+}
+
+/**
+ * Formats a mid-session directory grant update (including explicit revocations)
+ * prepended to the next prompt after `setExtraDirs` / `setWritableDirs`.
+ */
+export function formatPluginEngineDirectoryGrantsUpdate(
+  readOnlyDirs: readonly string[],
+  writableDirs: readonly string[],
+  libraryRoot?: string | null,
+): string {
+  const formatted = formatPluginEngineDirectoryGrants(readOnlyDirs, writableDirs, libraryRoot);
+  if (!formatted) {
+    return [
+      '<cindy-directory-grants-update>',
+      'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+      'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+      '</cindy-directory-grants-update>',
+    ].join('\n');
+  }
+  const dedupReadOnly = readOnlyDirs.some((dir) => dir.trim().length > 0);
+  const dedupWritable = writableDirs.some((dir) => dir.trim().length > 0);
+  const notes: string[] = [
+    '<cindy-directory-grants-update>',
+    'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+    ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
+    ...(dedupWritable ? [] : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
+    '</cindy-directory-grants-update>',
+  ];
+  return `${notes.join('\n')}\n${formatted}`;
+}
+
+const COMPACTION_BRIEFING_HEADER =
+  '[Context restored after compaction: durable Cindy memory index, installed plugin roster, and Skills still apply to this session.]';
+
+/**
+ * Wraps the durable capability/memory briefing re-injected after context compaction so the model
+ * recognizes it as restored session instructions rather than a repeated user request.
+ */
+export function formatPluginEngineCompactionBriefing(body: string): string {
+  const trimmed = body.trim();
+  return trimmed ? `${COMPACTION_BRIEFING_HEADER}\n\n${trimmed}` : '';
+}
+
+/**
  * The capability part of the briefing, given the MCP servers the agent actually accepted. The
  * roster only helps through the plugin gateway, so it is left out when the agent did not take
  * that server (no HTTP MCP, or the bridge was unavailable).
@@ -332,5 +416,8 @@ export function renderPluginEngineCapabilityBriefing(
       ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
       : '',
     formatPluginEngineSkillList(input.skills),
+    acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
+      ? CINDY_SCHEDULER_TURN_GUIDANCE
+      : '',
   ].filter(Boolean).join('\n\n');
 }

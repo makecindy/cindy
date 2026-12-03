@@ -339,7 +339,7 @@ function fixture(agentKind: ScheduledModelSelection['agentKind'] = 'codex') {
     getTarget: vi.fn(async () => ({ agentKind, status: 'active' })),
     isBusy: vi.fn(() => false),
     resolveSelection: vi.fn(async (selection: ScheduledModelSelection) => selection),
-    switchHarness: vi.fn(async (_selection: ScheduledModelSelection) => ({ engineReady: true })),
+    switchHarness: vi.fn(async (_selection: ScheduledModelSelection): Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }> => ({ engineReady: true })),
     applyModel: vi.fn(async (_selection: ScheduledModelSelection) => {}),
   };
 }
@@ -448,6 +448,28 @@ describe('saved automation model selection at dispatch', () => {
     const deps = fixture();
     deps.switchHarness.mockResolvedValue({ engineReady: false });
     await expect(applyScheduledModelSelection(selection, deps)).rejects.toThrow('did not become ready');
+    expect(deps.applyModel).not.toHaveBeenCalled();
+  });
+
+  // 测试价值：定时任务跨 Harness 切换时若新引擎启动失败并带 bootstrapError，必须透传根因而非掩盖为 HARNESS_SWITCH_NOT_READY；
+  // retryPending 时保留 HARNESS_SWITCH_NOT_READY 恢复语义。生产入口 applyScheduledModelSelection；tier: unit。
+  it('surfaces the harness bootstrap failure instead of masking it as HARNESS_SWITCH_NOT_READY', async () => {
+    const deps = fixture();
+    deps.switchHarness.mockResolvedValueOnce({
+      engineReady: false,
+      bootstrapError: 'No subscription account is available',
+    });
+    await expect(applyScheduledModelSelection(selection, deps))
+      .rejects.toThrow('No subscription account is available');
+    expect(deps.applyModel).not.toHaveBeenCalled();
+
+    deps.switchHarness.mockResolvedValueOnce({
+      engineReady: false,
+      retryPending: true,
+      bootstrapError: 'No subscription account is available',
+    });
+    await expect(applyScheduledModelSelection(selection, deps))
+      .rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
     expect(deps.applyModel).not.toHaveBeenCalled();
   });
 
@@ -1020,13 +1042,17 @@ describe('scheduled baseline permissionMode preservation', () => {
       providerShareGuestPeer('share-1', 'member-1', 'peer-2'),
     )).toThrow('cannot be used for scheduled tasks');
 
-    // Standalone scheduler-created tasks (e.g. a PR created inside an automation run)
-    // can also switch to/from a plugin engine, while IM and teammate routines stay refused.
-    expect(() => assertScheduledHarnessSupported(
-      { agentKind: 'acp', status: 'active', source: 'scheduler', providerId: REMOTE_ENGINE },
-      'codex',
-      null,
-    )).not.toThrow();
+    // Scheduler, IM, collaboration, and teammate tasks can all switch to/from a plugin engine,
+    // while SSH targets remain refused.
+    for (const target of [
+      { agentKind: 'acp' as const, status: 'active', source: 'scheduler', providerId: REMOTE_ENGINE },
+      { agentKind: 'acp' as const, status: 'active', source: 'feishu', providerId: REMOTE_ENGINE },
+      { agentKind: 'acp' as const, status: 'active', source: 'telegram', providerId: REMOTE_ENGINE },
+      { agentKind: 'acp' as const, status: 'active', source: 'bot', providerId: REMOTE_ENGINE },
+      { agentKind: 'acp' as const, status: 'active', source: 'desktop', orcaRole: 'lead', providerId: REMOTE_ENGINE },
+    ]) {
+      expect(() => assertScheduledHarnessSupported(target, 'codex', null)).not.toThrow();
+    }
     expect(() => assertScheduledHarnessSupported(
       { agentKind: 'codex', status: 'active', source: 'scheduler' },
       'acp',
@@ -1034,9 +1060,10 @@ describe('scheduled baseline permissionMode preservation', () => {
       REMOTE_ENGINE,
     )).not.toThrow();
     expect(() => assertScheduledHarnessSupported(
-      { agentKind: 'acp', status: 'active', source: 'feishu', providerId: REMOTE_ENGINE },
-      'codex',
+      { agentKind: 'codex', status: 'active', source: 'desktop', remoteHostId: 'ssh-box' },
+      'acp',
       null,
-    )).toThrow('This task cannot switch to or from a plugin engine');
+      REMOTE_ENGINE,
+    )).toThrow('SSH automation targets must keep their current Harness');
   });
 });

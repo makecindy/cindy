@@ -207,7 +207,8 @@ function versionsForManual(index: string[] | null, appVersion: string): string[]
   return [appVersion, ...olderVersions];
 }
 
-export function useUpdateNotice(): UseUpdateNoticeReturn {
+export function useUpdateNotice(options?: { disableAutoFetch?: boolean }): UseUpdateNoticeReturn {
+  const disableAutoFetch = options?.disableAutoFetch === true;
   const { t } = useTranslation();
   const { effectiveLocale } = useLocale();
   const [open, setOpen] = useState(false);
@@ -273,6 +274,7 @@ export function useUpdateNotice(): UseUpdateNoticeReturn {
   );
 
   useEffect(() => {
+    if (disableAutoFetch) return;
     const appVersion = window.electronAPI.appVersion;
     let lastRead: string | null = null;
     try {
@@ -349,7 +351,7 @@ export function useUpdateNotice(): UseUpdateNoticeReturn {
     });
 
     return () => { cancelled = true; };
-  }, [fetchVersionsForCurrentLocale]);
+  }, [disableAutoFetch, fetchVersionsForCurrentLocale]);
 
   // Re-select every version currently owned by the hook when the language
   // changes. Renderer raw caching keeps this local: no extra CDN/IPC request.

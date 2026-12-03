@@ -1412,6 +1412,38 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
   });
 
+  // Unit regression: the real Windows dialog test can miss Number collisions.
+  // Keep that filesystem test; inject two distinct IDs that round to one Number
+  // through the production scan-to-IPC grant and native approval boundary.
+  it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
+    const original = fs.statSync;
+    let inode = 9007199259163327n;
+    const replacementInode = 9007199259163328n;
+    expect(Number(inode)).toBe(Number(replacementInode));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof original>) => {
+      const result = Reflect.apply(original, fs, args) as fs.Stats | fs.BigIntStats | undefined;
+      if (!result || typeof args[0] !== 'string' || !args[0].endsWith(path.join('.agents', 'skills', 'local'))) return result;
+      return Object.assign(result, { ino: typeof result.ino === 'bigint' ? inode : Number(inode) });
+    }) as typeof original);
+    try {
+      const { event, absolutePath } = await scanLocalFixture();
+      if (operation === 'uninstall') {
+        showMessageBox.mockImplementationOnce(async () => {
+          inode = replacementInode;
+          return { response: 0 };
+        });
+      } else {
+        inode = replacementInode;
+      }
+      await expect(handlers.get(`skillhub:${operation}`)!(event, { absolutePath, enabled: false }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+      expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+      expect(setCindySkillEnabled).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
   it('does not queue repeated native uninstall dialogs from one renderer', async () => {
     const { event, absolutePath } = await scanLocalFixture();
     let cancel!: (value: { response: number }) => void;

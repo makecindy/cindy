@@ -14,11 +14,24 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
+  DIALOGUE_FILTER_KEY,
+  getSidebarFilterChangeSnapshot,
   loadHideTaskCreated,
+  persistCreators,
+  persistHideAutomations,
   persistHideTaskCreated,
+  persistLastActivity,
+  persistProjects,
+  persistVendor,
   sidebarContentFilterCount,
+  subscribeSidebarFilterChanges,
 } from '../../hooks/helpers/sidebarFilterCore';
-import { filterSidebarTasks } from '../sidebarTaskFilters';
+import {
+  collectSidebarHiddenSessionIds,
+  filterSidebarTasks,
+  isSessionHiddenBySidebarRules,
+  type SidebarVisibilityContext,
+} from '../sidebarTaskFilters';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   return {
@@ -158,5 +171,143 @@ describe('hideTaskCreated persistence and filter count', () => {
       hideAutomations: false,
       hideTaskCreated: true,
     })).toBe(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：subscribeSidebarFilterChanges + persist*；断言主窗常驻灵动岛同步可即时感知侧栏筛选变更。
+  // - 需求依据：侧栏筛选持久化在 localStorage（同窗写入不触发 storage 事件），需通过订阅通知常驻同步 hook。
+  // - 现有覆盖缺口：此前无筛选变更订阅机制与单测。
+  // - 最小失败输入：依次调用 persistHideAutomations / persistHideTaskCreated / persistCreators / persistProjects /
+  //   persistVendor / persistLastActivity 后取消订阅；tier=unit。
+  it('notifies subscribers whenever content filter preferences are persisted', () => {
+    const backing = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => { backing.set(k, v); },
+        removeItem: (k: string) => { backing.delete(k); },
+      },
+    });
+    const before = getSidebarFilterChangeSnapshot();
+    let calls = 0;
+    const unsubscribe = subscribeSidebarFilterChanges(() => { calls += 1; });
+    persistHideAutomations(true, 'tasks');
+    persistHideTaskCreated(true, 'tasks');
+    persistCreators('none', 'owner-1', 'tasks');
+    persistProjects(['local:/repo'], 'owner-1', 'tasks');
+    persistVendor(['codex'], 'tasks');
+    persistLastActivity('7d', 'tasks');
+    expect(calls).toBe(6);
+    expect(getSidebarFilterChangeSnapshot()).toBe(before + 6);
+    unsubscribe();
+    persistHideAutomations(false, 'tasks');
+    expect(calls).toBe(6);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：isSessionHiddenBySidebarRules / collectSidebarHiddenSessionIds，断言任务列表与收件箱两套模式下的隐藏集合。
+// - 需求依据：灵动岛与左侧栏采用同一套隐藏、筛选、置顶豁免、隐藏项目转对话与收件箱稍后处理口径。
+// - 现有覆盖缺口：sidebarTaskFilters.test.ts 此前只测 filterSidebarTasks，未覆盖项目/Harness/置顶豁免/隐藏项目与收件箱 snooze 组合。
+// - 最小失败输入：覆盖自动化、AI 创建、伙伴任务、置顶会话、置顶项目、已移除项目、Harness、活跃时间与稍后处理的最小会话集；tier=unit。
+describe('isSessionHiddenBySidebarRules', () => {
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  const baseContext = (overrides: Partial<SidebarVisibilityContext> = {}): SidebarVisibilityContext => ({
+    rules: {
+      mode: 'tasks',
+      hideAutomations: false,
+      hideTaskCreated: false,
+      creators: 'all',
+      projects: 'all',
+      vendor: 'all',
+      lastActivity: 'all',
+    },
+    hiddenProjectKeys: new Set(),
+    pinnedProjectKeys: new Set(),
+    taskCreatorIndex: emptyCreators,
+    localPlatform: 'darwin',
+    now,
+    ...overrides,
+  });
+
+  it('hides automations, task-created, and teammate tasks while exempting pinned tasks and pinned projects', () => {
+    const sessions: Session[] = [
+      makeSession({ id: 'normal', title: 'Normal' }),
+      makeSession({ id: 'auto', title: 'Daily', source: 'scheduler' }),
+      makeSession({ id: 'auto-pinned', title: 'Pinned Daily', source: 'scheduler', pinnedAt: '2026-11-29T00:00:00.000Z' }),
+      makeSession({
+        id: 'child',
+        title: 'AI child',
+        createdBySession: { kind: 'session', sessionId: 'normal', title: 'Normal' },
+      }),
+      makeSession({
+        id: 'child-in-pinned-proj',
+        title: 'Child in pinned repo',
+        workingDir: '/pinned-repo',
+        projectDir: '/pinned-repo',
+        createdBySession: { kind: 'session', sessionId: 'normal', title: 'Normal' },
+      }),
+      makeSession({
+        id: 'teammate-routine',
+        title: 'Bot routine',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'routine' },
+      }),
+    ];
+
+    const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
+      rules: {
+        mode: 'tasks',
+        hideAutomations: true,
+        hideTaskCreated: true,
+        creators: 'none',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      pinnedProjectKeys: new Set(['local:/pinned-repo']),
+    }));
+
+    expect([...hidden].sort()).toEqual(['auto', 'child', 'teammate-routine']);
+  });
+
+  it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {
+    const sessions: Session[] = [
+      makeSession({ id: 'repo-a-cc', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'repo-b-cc', workingDir: '/repo-b', projectDir: '/repo-b', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'repo-a-codex', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'codex', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'hidden-proj-task', workingDir: '/removed-repo', projectDir: '/removed-repo', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'old-task', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-20T11:00:00.000Z', userSendAt: '2026-11-20T11:00:00.000Z' }),
+    ];
+
+    // Hidden project task is normalized as dialogue: visible when DIALOGUE_FILTER_KEY is selected.
+    const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
+      rules: {
+        mode: 'tasks',
+        hideAutomations: false,
+        hideTaskCreated: false,
+        creators: 'all',
+        projects: ['local:/repo-a', DIALOGUE_FILTER_KEY],
+        vendor: ['cc'],
+        lastActivity: '1d',
+      },
+      hiddenProjectKeys: new Set(['local:/removed-repo']),
+    }));
+    expect([...hidden].sort()).toEqual(['old-task', 'repo-a-codex', 'repo-b-cc']);
+
+    // Inbox mode hides snoozed non-pinned tasks, while tasks mode does not.
+    const snoozed = makeSession({
+      id: 'snoozed-task',
+      snoozedUntil: '2026-11-30T18:00:00.000Z',
+    });
+    expect(isSessionHiddenBySidebarRules(snoozed, baseContext())).toBe(false);
+    expect(isSessionHiddenBySidebarRules(snoozed, baseContext({
+      rules: { ...baseContext().rules, mode: 'inbox' },
+    }))).toBe(true);
+    expect(isSessionHiddenBySidebarRules(
+      { ...snoozed, pinnedAt: '2026-11-29T00:00:00.000Z' },
+      baseContext({ rules: { ...baseContext().rules, mode: 'inbox' } }),
+    )).toBe(false);
   });
 });

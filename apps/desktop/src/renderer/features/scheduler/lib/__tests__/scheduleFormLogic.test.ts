@@ -1337,10 +1337,85 @@ describe('plugin engine selection', () => {
     });
   });
 
+  // 2026-11-27: persistent plugin-engine schedules preserve agentKind='acp', providerId, model,
+  // effort, and deviceId both before and after binding targetSessionId.
+  it('saves and reopens persistent plugin-engine schedules before and after binding', () => {
+    const unboundPersistent = buildScheduleInput(makeForm({
+      persistentSession: true,
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      pluginEngine: { providerId: ENGINE, modelId: 'deepseek-v4', effort: 'high', deviceId: 'studio' },
+    }));
+    expect(unboundPersistent).toMatchObject({
+      persistentSession: true,
+      agentKind: 'acp',
+      modelAgentKind: 'acp',
+      providerId: ENGINE,
+      model: 'deepseek-v4',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'studio',
+      modelAgentDeviceId: 'studio',
+    });
+    const boundPersistent = buildScheduleInput(makeForm({
+      persistentSession: true,
+      targetSessionId: 'persist-acp-1',
+      boundAgent: { sessionId: 'persist-acp-1', agentKind: 'claude-code' },
+      pluginEngine: { providerId: ENGINE, modelId: 'deepseek-v4', effort: 'high', deviceId: 'studio' },
+    }));
+    expect(boundPersistent).toMatchObject({
+      persistentSession: true,
+      targetSessionId: 'persist-acp-1',
+      agentKind: 'acp',
+      modelAgentKind: 'acp',
+      providerId: ENGINE,
+      model: 'deepseek-v4',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'studio',
+      modelAgentDeviceId: 'studio',
+    });
+    const reopened = scheduleEngineFormFields({
+      ...boundPersistent,
+      id: 's-persist-acp',
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+      notify: { desktop: true, feishu: false },
+    } as Schedule);
+    expect(reopened.pluginEngine).toEqual({
+      providerId: ENGINE,
+      modelId: 'deepseek-v4',
+      effort: 'high',
+      deviceId: 'studio',
+    });
+  });
+
   it('keeps built-in automations unchanged', () => {
     const input = buildScheduleInput(makeForm({ agentKind: 'codex', model: 'gpt-5.5', pluginEngine: null }));
     expect(input.agentKind).toBe('codex');
     expect(scheduleEngineFormFields({ ...input, id: 's', status: 'active', createdAt: 1, updatedAt: 1,
       notify: { desktop: true, feishu: false } } as Schedule).pluginEngine).toBeNull();
+  });
+
+  // 测试价值：验证桌面端编辑启用了 sessions.dispatch 的脚本自动化时保留其 modelGroup，
+  // 避免隐藏的模型区把经 MCP 配好的智能路由静默清空；依据 model-groups.md §6.3；
+  // 生产入口 buildScheduleInput；最小失败输入为 executionMode='script' + sessions.dispatch + modelGroup；tier: unit。
+  it('preserves modelGroup when editing script automations with sessions.dispatch capability', () => {
+    const withDispatch = buildScheduleInput(makeForm({
+      executionMode: 'script',
+      scriptCommand: 'python3 watch.py',
+      scriptCapabilities: ['github.read', 'sessions.dispatch'],
+      modelGroup: 'group-worker',
+    }));
+    expect(withDispatch.modelGroup).toBe('group-worker');
+
+    const withoutDispatch = buildScheduleInput(makeForm({
+      executionMode: 'script',
+      scriptCommand: 'python3 poll.py',
+      scriptCapabilities: ['github.read'],
+      modelGroup: 'group-worker',
+    }));
+    expect(withoutDispatch.modelGroup).toBeUndefined();
   });
 });

@@ -15,8 +15,8 @@ const mocks = vi.hoisted(() => ({
   readRemotePluginEngines: vi.fn(),
   listPluginEngineViews: vi.fn((): unknown[] => []),
 }));
-vi.mock('../../../remote-agent/controller/deviceCatalog', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog')>()),
+vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
@@ -68,6 +68,17 @@ import type { ImCardBuilders } from '../cardBuilders';
 import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';
 import type { ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
+
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readDeviceProviderViews } from '../../../remote-agent/controller/deviceCatalog';
+
+bindImRuntimeFixture({
+  maker: mocks.getMaker,
+  listProviders: mocks.listProviders,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+  readRemoteProviderViews: async deviceId => readDeviceProviderViews((await import('../../../device-link')).remoteBackgroundInvoke, deviceId),
+});
 
 const defaultRow: ImSessionRow = {
   id: 'feishu-session',

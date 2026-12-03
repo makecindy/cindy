@@ -11,6 +11,7 @@ import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
 import { readOriginDefaultBranch } from './branchSync';
 import { createBranchSyncHandlers } from './branchSyncHandlers';
+import { readWorkspaceClutterSummary } from './workspaceClutter';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
@@ -24,7 +25,8 @@ import * as worktreeStore from './worktreeStore';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
 import { generateModelWorktreeName } from './modelName';
 import { createLogger } from '../logger';
-import { throwIpcError } from '../utils/ipcValidate';
+import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
+import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
 
 const log = createLogger('worktree');
 
@@ -39,12 +41,18 @@ import type {
 export * as WorktreeManager from './WorktreeManager';
 export * as WorktreePool from './WorktreePool';
 export * as worktreeStore from './worktreeStore';
-export { resolveFreshSourceBranch, type FreshSourceResolution } from './freshBase';
+export {
+  resolveExplicitSourceRef,
+  resolveFreshSourceBranch,
+  type ExplicitSourceResolution,
+  type FreshSourceResolution,
+} from './freshBase';
 export {
   recycleWorktreeForRemovedSession,
   reconcileWorktreesForDeletedSessions,
 } from './sessionRemovalRecycle';
 export { reconcilePendingSafeDirectoryCleanups } from './WorktreeManager';
+export { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from './multiboxAutoUpdate';
 export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
   getWorktreeRestoreStatus,
@@ -98,12 +106,42 @@ export function registerWorktreeIpc(
   });
   ipcMain.handle('worktree:branch-sync-status', branchSync.status);
   ipcMain.handle('worktree:sync-branch', branchSync.sync);
+  ipcMain.handle('worktree:workspace-clutter-summary', (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return readWorkspaceClutterSummary(baseRepo);
+  });
 
-  ipcMain.handle('worktree:create', (_e, req: CreateWorktreeReq) => {
+  ipcMain.handle('worktree:create', (event, req: CreateWorktreeReq) => {
     const context = getDeviceLinkInvokeContext();
+    let lastEmitAt = 0;
+    let lastPhase: string | undefined;
+    let lastPercent: number | undefined;
+    const onProgress =
+      !isDeviceLinkInvoke() && req?.sessionId
+        ? (progress: import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress) => {
+            if (event.sender.isDestroyed()) return;
+            const now = Date.now();
+            const phaseChanged = progress.phase !== lastPhase;
+            const completed = progress.percent === 100 && lastPercent !== 100;
+            if (!phaseChanged && !completed && now - lastEmitAt < 500) return;
+            lastEmitAt = now;
+            lastPhase = progress.phase;
+            lastPercent = progress.percent;
+            event.sender.send(WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
+              sessionId: req.sessionId,
+              progress,
+            });
+          }
+        : undefined;
     // Experience routing only: mobile/unknown controllers keep using their local ref.
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
+      ...(onProgress ? { onProgress } : {}),
     });
   });
 
@@ -211,5 +249,33 @@ export function registerWorktreeIpc(
       return { ok: false, message: 'invalid sessionId' };
     }
     return restoreWorktreeForSession(sessionId);
+  });
+
+  ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.LIST, async (event) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:list is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
+    const service = getHandoffProvisioningService();
+    if (!service) return [];
+    await service.reconcileForCurrentOwner().catch(() => undefined);
+    return service.listSnapshots();
+  });
+
+  ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.RETRY, async (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:retry is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      throwIpcError('INVALID_PARAMS', 'sessionId required');
+    }
+    const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
+    const service = getHandoffProvisioningService();
+    if (!service) {
+      throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
+    }
+    return service.retryProvisioning(sessionId.trim());
   });
 }

@@ -1,18 +1,19 @@
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
 import { PluginDetailHero } from './PluginDetailHero';
-import { ChevronRight, Info, Plus, RotateCw, Search } from 'lucide-react';
+import { Building2, ChevronRight, Globe, Info, Plus, RotateCw } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
 import type { GhostPluginListItem } from './lib/ghostPluginViewModel';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { AccountSwitcherDialog } from '@/components/sidebar/AccountSwitcherDialog';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { SETTINGS_PAGE_TITLE_CLASS } from '@/components/ui/settings-rows';
 import { cn } from '@/lib/utils';
 import {
@@ -28,6 +29,7 @@ import {
 } from './PluginPublishVersions';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
+import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
 export { contributionErrorKey } from './lib/useContributionPreview';
@@ -44,7 +46,14 @@ import type {
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS, PluginManagementPage } from './PluginManagementLayout';
 import { GhostPluginIcon } from './GhostPluginIcon';
-import { PluginPublishDialog, type PluginPublishDialogRequest, type PluginSubmitOptions } from './PluginPublishDialog';
+import { PluginPublishDialog, type PluginPublishDialogRequest, type PluginSubmitOptions, type TeamPublishingOption } from './PluginPublishDialog';
+import { TeamPluginDetail } from './team/TeamPluginDetail';
+import { TeamPluginRows } from './team/TeamPluginRows';
+import { TeamPublishResults } from './team/TeamPublishResults';
+import { matchesTeamFilter, matchesTeamQuery } from './team/teamPluginModel';
+import { useTeamPlugins } from './team/useTeamPlugins';
+import { useRecoverWhenShown } from './team/useRecoverWhenShown';
+import { ORGANIZATION_REVIEW_ID_PREFIX } from '../../../shared/pluginAuthor';
 export type { PluginSubmitOptions } from './PluginPublishDialog';
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
 import './plugin-detail-layout.css';
@@ -64,10 +73,22 @@ export interface MyPluginsPageCache {
   selectedRelease?: { pluginId: string; key: string };
 }
 
+/** The team detail's scroll container, with its own top-bar scroll state. */
+function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => ReactNode }) {
+  const { scrolled, onScroll } = usePluginDetailScrolled();
+  return (
+    <main data-testid="team-detail-scroll" onScroll={onScroll}
+      className="app-wallpaper-surface plugin-publish-detail min-h-0 flex-1 overflow-y-auto bg-[var(--surface)]">
+      {children(scrolled)}
+    </main>
+  );
+}
+
 /** Kept independent of transport DTOs; the Host supplies an owner-fenced read projection. */
 export function MyPluginsPage({
   reader,
   localPlugins,
+  teamPublishing,
   installedPluginCount,
   onSubmitUpdate,
   onPrepare,
@@ -80,6 +101,8 @@ export function MyPluginsPage({
 }: {
   reader: PluginContributionsApi;
   localPlugins: readonly GhostPluginListItem[];
+  /** Organization identity: the publish dialog offers team sharing first. */
+  teamPublishing?: TeamPublishingOption;
   installedPluginCount: number;
   cache: MyPluginsPageCache;
   onSubmitUpdate: (instanceId: string, options?: PluginSubmitOptions) => Promise<boolean>;
@@ -160,6 +183,10 @@ export function MyPluginsPage({
   const detail = ownerMatches ? storedDetail : null;
   const failure = ownerMatches ? storedFailure : null;
   const loading = ownerMatches && storedLoading;
+  const publicListPage = useRef(page);
+  publicListPage.current = page;
+  const publicListLoading = useRef(loading);
+  publicListLoading.current = loading;
   const request = useRef(0);
   const mounted = useRef(true);
   const currentOwner = useRef(ownerKey);
@@ -172,6 +199,61 @@ export function MyPluginsPage({
   const contributor = mode === 'cloud' && (user?.membershipKind === 'personal' || user?.membershipKind === 'org');
   const openPicker = () => {
     setPicker({ id: ++pickerSequence.current, owner: ownerKey, open: true });
+  };
+
+  // Organization identity: the page also manages team-shared plugins (#1541).
+  const isOrg = contributor && user?.membershipKind === 'org';
+  const teamPluginId = isOrg ? params.get('teamPlugin') : null;
+  const [teamRefresh, setTeamRefresh] = useState(0);
+  // Read only while the list is shown; the team detail reads its own plugin. The list reads again
+  // when the organization change signal moves (any author-visible change, not only review results:
+  // a first submission or becoming a maintainer), when a review result changes, and when a team
+  // publish from the UI or the conversation succeeds. The public list never follows these.
+  const teamReviewSignal = reviewUpdates.updates
+    .filter((item) => item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map((item) => item.key).join('|');
+  const { publishedSignal: teamPublishedSignal } = useTeamPublishProgress();
+  // A hidden window does not read (engineering-conventions §8.3): changes that arrive meanwhile
+  // (a publish finishing, a change signal) only move the latest signal; the list and the open
+  // detail follow the value last seen while shown, so showing the window again reads once.
+  const windowShown = useWindowShown();
+  const teamSignal = JSON.stringify([teamReviewSignal, reviewUpdates.teamChangeToken, teamPublishedSignal]);
+  const shownTeamSignal = useRef(teamSignal);
+  if (windowShown) shownTeamSignal.current = teamSignal;
+  // A list hidden behind a detail does not read either (server-channel-review; #12495 Greptile): the
+  // team list is off while a detail is shown and, shown again, reads once only when its key moved
+  // meanwhile (useTeamPlugins). Writes made in a team detail (delist, audience, maintainers) move no
+  // signal, so returning from one reads the list once.
+  const teamDetailReturns = useRef(0);
+  const lastTeamPluginId = useRef(teamPluginId);
+  if (lastTeamPluginId.current !== teamPluginId) {
+    if (lastTeamPluginId.current && !teamPluginId) teamDetailReturns.current += 1;
+    lastTeamPluginId.current = teamPluginId;
+  }
+  const team = useTeamPlugins(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId, ownerKey,
+    JSON.stringify([teamRefresh, shownTeamSignal.current, teamDetailReturns.current]));
+  // A failed team list reads again when the page recovers, like the public list (MagicLizi review).
+  useRecoverWhenShown(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId && team.status === 'failed',
+    windowShown, () => setTeamRefresh((value) => value + 1));
+  // The public list is hidden while a team detail is open: its first read, review-result and
+  // foreground refreshes are skipped and remembered, and coming back reads once only if one was
+  // skipped, nothing was read yet, or a read was cut off when the detail opened.
+  const publicListHidden = Boolean(teamPluginId) && !selectedId;
+  const publicListHiddenRef = useRef(publicListHidden);
+  publicListHiddenRef.current = publicListHidden;
+  const publicListSkipped = useRef(false);
+  const publicListWasHidden = useRef(false);
+  const teamLocalPlugins = teamPublishing?.plugins ?? [];
+  const openTeamDetail = (pluginId: string) => {
+    if (scrollFrame.current) listScroll.current = scrollFrame.current.scrollTop;
+    cache.scroll = listScroll.current;
+    const next = new URLSearchParams(params);
+    next.set('teamPlugin', pluginId);
+    setParams(next);
+  };
+  const closeTeamDetail = () => {
+    const next = new URLSearchParams(params);
+    next.delete('teamPlugin');
+    setParams(next, { replace: true });
   };
 
   useEffect(() => { setPicker(null); }, [selectedId]);
@@ -240,6 +322,10 @@ export function MyPluginsPage({
   const refresh = useCallback(
     async (cursor?: string) => {
       if (!contributor || !ownerMatches) return;
+      if (!selectedId && publicListHiddenRef.current) {
+        publicListSkipped.current = true;
+        return;
+      }
       const id = ++request.current;
       const owner = ownerKey;
       setLoading(true);
@@ -308,12 +394,25 @@ export function MyPluginsPage({
     if (!selectedId) {
       /* Retain this account's list while returning from a detail. */
     } else setDetail((current) => (current?.plugin.pluginId === selectedId ? current : null));
+    const invalidate = () => { request.current++; };
+    if (publicListHidden) {
+      // Hiding cuts off a read in flight (or finds none done yet); anything changing while hidden
+      // (a submission) also needs a read on return.
+      if (publicListWasHidden.current || publicListLoading.current || !publicListPage.current)
+        publicListSkipped.current = true;
+      publicListWasHidden.current = true;
+      return invalidate;
+    }
+    const returning = publicListWasHidden.current;
+    publicListWasHidden.current = false;
+    if (returning && !publicListSkipped.current) return invalidate;
+    publicListSkipped.current = false;
     const timer = window.setTimeout(() => void refresh(), query ? 200 : 0);
     return () => {
       window.clearTimeout(timer);
-      request.current++;
+      invalidate();
     };
-  }, [refresh, selectedId, query, filter, submissionRevision]);
+  }, [refresh, selectedId, query, filter, submissionRevision, publicListHidden]);
   const loadVersions = useCallback(
     async (cursor?: string) => {
       if (!selectedId || !contributor || !ownerMatches) return;
@@ -375,7 +474,9 @@ export function MyPluginsPage({
   }, [refresh, loadVersions]);
   const refreshAllRef = useRef(refreshAll);
   refreshAllRef.current = refreshAll;
-  const reviewSignature = reviewUpdates.updates.map(item => item.key).sort().join('|');
+  // Public results only: a team result changing must not reload (and reset) the public list.
+  const reviewSignature = reviewUpdates.updates
+    .filter(item => !item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map(item => item.key).sort().join('|');
   const lastReviewRefresh = useRef('');
   useEffect(() => {
     const signature = `${ownerKey}:${reviewSignature}`;
@@ -393,10 +494,11 @@ export function MyPluginsPage({
     window.addEventListener('offline', offline);
     return () => { window.removeEventListener('online', online); window.removeEventListener('offline', offline); };
   }, [refreshAll]);
+  // Coming back from a team detail mounts the list's scroll container again: restore its position.
   useLayoutEffect(() => {
     if (scrollFrame.current)
       scrollFrame.current.scrollTop = selectedId ? 0 : listScroll.current;
-  }, [selectedId, page]);
+  }, [selectedId, page, teamPluginId]);
 
   const loadSnapshot = useCallback(
     async (submissionId: string) => {
@@ -607,7 +709,12 @@ export function MyPluginsPage({
     if (snapshotToRead && !visibleHasContent) void loadSnapshot(snapshotToRead);
   }, [selectedKey, snapshotToRead, visibleHasContent, loadSnapshot]);
   const isDetail = Boolean(selectedId);
-  const listEmpty = page?.plugins.length === 0;
+  const teamPlugins = team.status === 'unsupported' ? null : team.plugins;
+  const visibleTeamPlugins = teamPlugins?.filter((entry) => matchesTeamFilter(entry, filter) && matchesTeamQuery(entry, query)) ?? null;
+  const showTeamGroup = Boolean(isOrg) && team.status !== 'unsupported';
+  const publicEmpty = page?.plugins.length === 0;
+  // With team sharing, the page is empty only when both groups are.
+  const listEmpty = publicEmpty && (!showTeamGroup || (team.status === 'ready' && visibleTeamPlugins?.length === 0 && !team.nextCursor));
   const cancelReview = async (plugin: MyPluginView, release: ContributionReleaseView) => {
     if (cancelling.current || !writeReady || !plugin.actions.submitUpdate || !release.canCancelReview || !navigator.onLine) return;
     const owner = ownerKey;
@@ -677,7 +784,10 @@ export function MyPluginsPage({
         aria-label={t(`${copy}.${isDetail ? 'refreshDetail' : 'refreshList'}`)}
         loading={loading || versionsLoading}
         disabled={!contributor}
-        onClick={() => void refreshAll()}
+        onClick={() => {
+          if (isOrg && !isDetail) setTeamRefresh((value) => value + 1);
+          void refreshAll();
+        }}
       >
         <RotateCw size={16} />
       </Button>
@@ -813,9 +923,45 @@ export function MyPluginsPage({
     </section>
   ) : null;
 
+  if (teamPluginId) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        {/* Its own scroll container per plugin, never the list's: the detail opens at the top and the
+            list keeps its position for the way back (MagicLizi review on #12495). */}
+        <TeamDetailScrollFrame key={JSON.stringify([ownerKey, teamPluginId])}>{(detailScrolled) => (
+          <TeamPluginDetail
+            key={JSON.stringify([ownerKey, teamPluginId])}
+            pluginId={teamPluginId}
+            memberId={user?.id ?? null}
+            orgName={teamPublishing?.orgName || user?.orgName || user?.orgSlug || ''}
+            localPlugins={teamLocalPlugins}
+            onStartPublish={teamPublishing?.onStart ?? (async () => false)}
+            refreshSignal={shownTeamSignal.current}
+            renderHeaderAction={(refreshTeam, teamLoading) => (
+              <Tip text={t(`${copy}.refreshDetail`)}>
+                <Button variant="secondary" tone="quiet" size="sm" className="size-7 p-0"
+                  aria-label={t(`${copy}.refreshDetail`)} loading={teamLoading} onClick={refreshTeam}>
+                  <RotateCw size={16} />
+                </Button>
+              </Tip>
+            )}
+            // Same frame as the public detail (#12773): back and refresh in the top bar.
+            renderFrame={(headerAction, body) => <>
+              <PluginDetailTopBar label={t(`${copy}.backToPublish`)} onBack={closeTeamDetail} scrolled={detailScrolled}
+                actions={headerAction}
+                frameClassName={`${PLUGIN_MANAGEMENT_FRAME_CLASS} plugin-publish-detail-frame`} />
+              <PluginManagementPage className="plugin-publish-detail-frame pt-6">{body}</PluginManagementPage>
+            </>}
+          />
+        )}</TeamDetailScrollFrame>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <main
+        key="list"
         ref={scrollFrame}
         className={`app-wallpaper-surface min-h-0 flex-1 overflow-y-auto bg-[var(--surface)] ${isDetail ? 'plugin-publish-detail' : 'plugin-publish-list'}`}
         onScroll={(event) => {
@@ -876,15 +1022,13 @@ export function MyPluginsPage({
                       value, label: t(`${copy}.filter.${value}`),
                     }))}
                     onValueChange={value => setFilter(value as MyPluginFilter)} />
-                  <div className="relative min-w-0 max-[540px]:ml-auto">
-                    <Search size={15} aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 z-raised my-auto text-[var(--text-tertiary)]" />
-                    <Input size="sm" type="search" value={query} onChange={setQuery}
-                      placeholder={t(`${copy}.search`)} aria-label={t(`${copy}.search`)} inputClassName="pl-9" />
-                  </div>
+                  <SearchInput value={query} onChange={setQuery} className="min-w-0 max-[540px]:ml-auto"
+                    placeholder={t(`${copy}.search`)} aria-label={t(`${copy}.search`)} />
                 </div>
               ) : null}
             </header>
           )}
+          {!isDetail && contributor ? <TeamPublishResults /> : null}
           {!contributor ? (
             <div className="space-y-4">
               <p role="status" className="text-14 leading-6 text-[var(--text-secondary)]">
@@ -935,6 +1079,13 @@ export function MyPluginsPage({
                         </Button>
                       ) : null}
                     </div>
+                  ) : null}
+                  {showTeamGroup && !listEmpty && page ? (
+                    <GroupHeading icon={<Globe size={16} aria-hidden="true" />} label={t(`${copy}.target.public`)}
+                      count={page.plugins.length} more={Boolean(page.nextCursor)} first />
+                  ) : null}
+                  {showTeamGroup && !listEmpty && publicEmpty ? (
+                    <p className="pb-2 text-14 leading-[1.714] text-[var(--text-tertiary)]">{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
                   ) : null}
                   {page?.plugins.length ? (
                     <ul className="-mx-3 grid gap-0.5">
@@ -1020,6 +1171,32 @@ export function MyPluginsPage({
                       {t(`${copy}.loadMore`)}
                     </Button>
                   ) : null}
+                  {showTeamGroup && !listEmpty ? (
+                    <section aria-label={t('settings.ghosts.page.origin.organization')}>
+                      <GroupHeading icon={<Building2 size={16} aria-hidden="true" />} label={t('settings.ghosts.page.origin.organization')}
+                        count={visibleTeamPlugins?.length ?? null}
+                        more={'nextCursor' in team && Boolean(team.nextCursor)} />
+                      {team.status === 'failed' ? (
+                        <p role="alert" className="pb-3 text-14 leading-[1.714] text-[var(--text-secondary)]">
+                          {t(team.errorKey, { defaultValue: t(`${copy}.loadFailed`) })}
+                        </p>
+                      ) : null}
+                      {visibleTeamPlugins === null ? (
+                        team.status === 'loading' ? <p role="status" className="text-14 text-[var(--text-secondary)]">{t(`${copy}.loading`)}</p> : null
+                      ) : visibleTeamPlugins.length ? (
+                        <TeamPluginRows plugins={visibleTeamPlugins} localPlugins={teamLocalPlugins}
+                          reviewUpdates={reviewUpdates.updates} onOpen={openTeamDetail} />
+                      ) : (
+                        <p className="text-14 leading-[1.714] text-[var(--text-tertiary)]">{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
+                      )}
+                      {'nextCursor' in team && team.nextCursor ? (
+                        <Button variant="secondary" size="sm" compact className="mt-3" loading={team.status === 'loading'}
+                          disabled={team.status === 'loading'} onClick={team.loadMore}>
+                          {t(`${copy}.loadMore`)}
+                        </Button>
+                      ) : null}
+                    </section>
+                  ) : null}
                 </>
               ) : currentDetail && plugin ? (
                 <>
@@ -1053,6 +1230,9 @@ export function MyPluginsPage({
           ownerKey={ownerKey}
           reader={reader}
           localPlugins={localPlugins}
+          team={teamPublishing}
+          // A re-read keeps the last list, so under-review marks do not vanish while it runs.
+          teamPlugins={teamPlugins}
           installedPluginCount={installedPluginCount}
           onPrepare={onPrepare}
           onSubmitUpdate={onSubmitUpdate}
@@ -1064,5 +1244,18 @@ export function MyPluginsPage({
         />
       ) : null}
     </div>
+  );
+}
+
+/** 「公开市场 / 团队共享」 group title with its count, shown only for organization identities. */
+function GroupHeading({ icon, label, count, more = false, first = false }: {
+  icon: ReactNode; label: string; count: number | null; more?: boolean; first?: boolean;
+}) {
+  return (
+    <h2 className={cn('mb-2 flex items-center gap-2 text-14 font-medium leading-normal text-[var(--text-primary)]', first ? 'mt-1' : 'mt-9')}>
+      <span className="text-[var(--text-tertiary)]">{icon}</span>
+      <span>{label}</span>
+      {count !== null ? <span className="font-normal tabular-nums text-[var(--text-tertiary)]">{count}{more ? '+' : ''}</span> : null}
+    </h2>
   );
 }

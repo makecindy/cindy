@@ -363,3 +363,39 @@ it('keeps processing after an omitted-agent default fails and returns the next a
       provider_id: 'provider', agent_device_id: 'local', defaults: { source: 'original-policy', fallback_reason: 'saved provider disconnected' } },
   ] });
 });
+
+// 2026-12-01 回归：create_workers 批量建 Worker 须支持逐项 model_group 透传，并在单条混传冲突时标记该项 INVALID_PARAMS。
+// 生产入口：registerCreateWorkersTool；最小输入：两条批处理（一条合法 model_group、一条与 agent 冲突）；tier: unit。
+it('forwards model_group per worker in create_workers and marks conflicting items INVALID_PARAMS', async () => {
+  const createWorker = vi.fn<CreateWorkerDeps['createWorker']>().mockResolvedValueOnce({
+    ok: true,
+    workerId: 'w-mg',
+    workerSessionId: 's-mg',
+    resolved: {
+      agent: 'codex',
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'frontline',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+    },
+  });
+  const registry = setup(createWorker);
+  const result = parse(await registry.call('create_workers', {
+    workers: [
+      { role: 'developer', label: 'mg_ok', model_group: 'frontline' },
+      { role: 'reviewer', label: 'mg_bad', model_group: 'frontline', agent: 'codex' },
+    ],
+  }));
+  expect(createWorker).toHaveBeenCalledTimes(1);
+  expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ label: 'mg_ok', modelGroup: 'frontline' }));
+  expect(result).toMatchObject({
+    success_count: 1,
+    failure_count: 1,
+    results: [
+      { label: 'mg_ok', status: 'created', model_group: 'frontline', model: 'gpt-6' },
+      { label: 'mg_bad', status: 'failed', error_code: 'INVALID_PARAMS' },
+    ],
+  });
+});

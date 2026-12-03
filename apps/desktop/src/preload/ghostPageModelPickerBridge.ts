@@ -8,6 +8,7 @@ import type {
 export function exposePluginPageModelPicker(): void {
   if (!process.isMainFrame) return;
   contextBridge.exposeInMainWorld('cindyUI', {
+    supportsClearOption: true,
     pickModel: async (options: PluginPageModelPickerOptions): Promise<PluginModelPickerResult> => {
       const cancel = () => ipcRenderer.send('ghost-page:cancel-model-picker');
       const hidden = () => {

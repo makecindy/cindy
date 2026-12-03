@@ -480,4 +480,86 @@ describe('durable subscription Fast constraints', () => {
     ).rejects.toThrow('owner changed');
     expect(fs.existsSync(config.filePath())).toBe(false);
   });
+
+  // Unit: real Fast policy & binding shard stores. Repeated no-op binding writes,
+  // stale revisions, duplicate/stale acknowledgements, and absent session purges
+  // must not reload or rewrite disk files while preserving fail-closed unreadable checks.
+  it('skips reloading and rewriting on no-op receive, acknowledge, and forgetSessions', async () => {
+    const time = { wall: 1_700_000_000_000, mono: 0 };
+    const config = { ...fixture(), clock: { wall: () => time.wall, mono: () => time.mono } };
+    const store = createGroupFastPolicyStore(config);
+    const initial = await store.prepare('group', true, ['one'], current, true);
+    await store.acknowledge('group', 'one', initial.revision, current);
+    await store.receive(
+      'owner',
+      { group: 'group', revision: 2, allowFast: true, binding: { sessionId: 'task-1' } },
+      'executor',
+      current,
+      'task-1',
+    );
+    const shard = path.join(
+      `${config.filePath()}.bindings`,
+      `${createHash('sha256').update('task-1').digest('hex').slice(0, 2)}.json`,
+    );
+    const timestamp = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(config.filePath(), timestamp, timestamp);
+    fs.utimesSync(shard, timestamp, timestamp);
+    // Sync cache identity after utimesSync.
+    store.outgoing();
+    store.allows('task-1');
+
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const writeFile = vi.spyOn(fs, 'writeFileSync');
+    try {
+      // Stale/duplicate acknowledgements are no-ops.
+      await store.acknowledge('group', 'one', initial.revision, current);
+      await store.acknowledge('group', 'one', initial.revision - 1, current);
+      // Re-receiving an already-bound task with a stale revision (or cached) does not touch shard or policy file.
+      await store.receive(
+        'owner',
+        { group: 'group', revision: 1, allowFast: true, binding: { sessionId: 'task-1' } },
+        'executor',
+        current,
+        'task-1',
+      );
+      await store.receive(
+        'owner',
+        { group: 'group', revision: 2, allowFast: true, binding: { sessionId: 'task-1' } },
+        'executor',
+        current,
+        'task-1',
+        true,
+      );
+      // Forgetting an unbound session must not touch the policy file or create/rewrite shards.
+      await store.forgetSessions(['never-bound'], current);
+
+      expect(
+        readFile.mock.calls.filter(([target]) => target === config.filePath() || target === shard),
+      ).toEqual([]);
+      expect(
+        writeFile.mock.calls.filter(
+          ([target]) => target === `${config.filePath()}.tmp` || target === `${shard}.tmp`,
+        ),
+      ).toEqual([]);
+      expect(fs.statSync(config.filePath()).mtimeMs).toBe(timestamp.getTime());
+      expect(fs.statSync(shard).mtimeMs).toBe(timestamp.getTime());
+
+      // Refreshing confirmedAt at a later time still persists policy without touching the unchanged binding shard.
+      time.wall += 60_000;
+      time.mono += 60_000;
+      await store.receive(
+        'owner',
+        { group: 'group', revision: 2, allowFast: true, binding: { sessionId: 'task-1' } },
+        'executor',
+        current,
+        'task-1',
+      );
+      expect(readFile.mock.calls.filter(([target]) => target === config.filePath())).toEqual([]);
+      expect(writeFile.mock.calls.filter(([target]) => target === `${shard}.tmp`)).toEqual([]);
+      expect(writeFile.mock.calls.filter(([target]) => target === `${config.filePath()}.tmp`)).toHaveLength(1);
+    } finally {
+      readFile.mockRestore();
+      writeFile.mockRestore();
+    }
+  });
 });

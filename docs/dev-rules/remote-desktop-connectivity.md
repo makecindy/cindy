@@ -24,7 +24,16 @@ Missing endpoint, empty configuration, invalid response and an eight-second time
 fall back to the old public STUN list. With a valid self-hosted list, public STUN
 is not added. All configured nodes participate in ICE checks; a dead first node
 does not prevent using candidates from the others. URI ordering is not a promise
-of priority. Candidate statistics already distinguish direct, relay and JPEG paths.
+of priority. Candidate statistics already distinguish direct, relay and JPEG paths,
+and Desktop logs privacy-safe route transitions (candidate/network/protocol enums
+without IPs or URLs) when the selected path changes. Both browser viewer and
+Desktop capture host use `bundlePolicy: 'max-bundle'` (matching the iOS native
+receiver) so data, video and audio share one ICE transport. In the incremental
+(trickle) ICE exchange, both endpoints skip link-local host candidates
+(`169.254.0.0/16`, `fe80::/10`) and cap the local candidate list at
+`maxCandidates` while keeping the attempt active. These guards apply to the
+separately exchanged candidate list. The legacy full-SDP path sends the
+candidates gathered in the peer connection's local SDP as generated.
 
 Every existing bounded media retry fetches fresh configuration on both peers.
 No configuration cache, WSS reconnect or new global retry loop. All Desktop/Mobile

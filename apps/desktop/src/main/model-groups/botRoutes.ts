@@ -7,7 +7,7 @@
  */
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
-import type { ModelGroupCandidate, ModelGroupRoute, ModelGroupsConfig } from '../../shared/modelGroups.js';
+import { expandMergedSources, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from './routeFor.js';
 
 const harnessOf = (kind: ModelGroupCandidate['agentKind']): BotModelRoute['harness'] => (kind === 'cc' ? 'claude' : kind);
@@ -34,7 +34,8 @@ export function modelGroupCandidateRoute(
 
 const members = (route: ModelGroupRoute | undefined, groupId: string) =>
   (route?.candidates ?? []).filter((candidate) => !candidate.off)
-    .map((candidate) => modelGroupCandidateRoute(candidate, groupId, route?.effort));
+    // 来源自己配了推理强度时用它，否则跟随路由(model-groups.md §推理强度)。
+    .map((candidate) => modelGroupCandidateRoute(candidate, groupId, candidate.effort ?? route?.effort));
 
 /** 从这些组出发，经时段例外能走到的组 id(含自身，按先后)。 */
 function reachableGroupIds(start: readonly string[], config: ModelGroupsConfig): string[] {
@@ -75,7 +76,11 @@ export function expandBotModelGroups(chain: readonly BotModelRoute[], config: Mo
     const others = reachableGroupIds([modelGroup], config).filter((id) => id !== target.route.id);
     const segment = [
       ...members(target.route, modelGroup),
-      ...others.flatMap((id) => members(config.routes.find((route) => route.id === id), modelGroup)),
+      // 引用合并的供应商的那几行换成真实成员(与 modelGroupRouteFor 给出的那条同一种展开)。
+      ...others.flatMap((id) => {
+        const other = config.routes.find((route) => route.id === id);
+        return members(other ? expandMergedSources(other, config) : undefined, modelGroup);
+      }),
       { ...plain, modelGroup },
     ];
     for (const route of segment) push(route);
@@ -92,5 +97,8 @@ export function botModelGroupsSignature(chain: readonly BotModelRoute[], config:
   const start = chain.flatMap((route) => (route.modelGroup ? [route.modelGroup] : []));
   if (start.length === 0) return undefined;
   return JSON.stringify(reachableGroupIds(start, config).sort()
-    .map((id) => config.routes.find((route) => route.id === id) ?? { id, missing: true }));
+    .map((id) => {
+      const route = config.routes.find((item) => item.id === id);
+      return route ? expandMergedSources(route, config) : { id, missing: true };
+    }));
 }

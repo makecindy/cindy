@@ -4,6 +4,8 @@ import {
   ModelSelector,
   type RemoteAgentSelectorOptions,
 } from '@/components/new-chat/ModelSelector';
+import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
+import type { ModelGroupSelection } from '../../../shared/modelGroups';
 import {
   ImDefaultSettingsSectionFrame,
   ImDefaultSettingsSectionView,
@@ -84,6 +86,8 @@ export function CloudImSettings({
   display,
 }: Props) {
   const { t } = useTranslation();
+  const deviceGroups = useDeviceModelGroups(section === 'defaults' ? deviceId : null, section === 'defaults');
+  const lastUnifiedCloudRef = useRef<{ agent: ImDefaultBuiltinAgentKind; modelId: string; providerId: string | null; effort: unknown } | null>(null);
   const channel = itemId.replace(/^bot:/, '') as keyof typeof channels;
   const domain = channels[channel];
   if (!domain || (section === 'telegram' && channel !== 'telegram')) return null;
@@ -139,7 +143,35 @@ export function CloudImSettings({
       toast.error(t('hostSettings.saveFailed'));
       return false;
     }
-    return commit(state, { agentKind: agent, [routeKey(agent)]: { providerId, modelId, effort } });
+    return commit(state, {
+      agentKind: agent,
+      [routeKey(agent)]: { providerId, modelId, effort },
+      ...(value.modelGroup ? { modelGroup: null } : {}),
+    });
+  };
+  const selectModelGroup = async (selection: ModelGroupSelection) => {
+    if (!state || !value || !deviceGroups.config) return;
+    const group = deviceGroups.config.routes.find((r) => r.id === selection.id);
+    const preview = await resolveDeviceModelGroup(deviceId, selection, undefined, undefined, undefined);
+    if (preview?.outcome !== 'routed') {
+      toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
+      return;
+    }
+    if (preview.route.agentKind === 'acp') {
+      toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
+      return;
+    }
+    const agent: ImDefaultBuiltinAgentKind = preview.route.agentKind === 'cc' ? 'claude-code' : preview.route.agentKind;
+    if (!agents.includes(agent)) {
+      toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
+      return;
+    }
+    const effort = isImDefaultEffort(preview.route.effort) ? preview.route.effort : value[routeKey(agent)].effort;
+    await commit(state, {
+      agentKind: agent,
+      [routeKey(agent)]: { providerId: preview.route.providerId, modelId: preview.route.model, effort },
+      modelGroup: selection.id,
+    });
   };
   const always = Array.isArray(groups?.value?.always)
     ? groups.value.always.filter((id): id is string => typeof id === 'string')
@@ -240,26 +272,38 @@ export function CloudImSettings({
                   : 'auto',
               isCustomized: !!state.isCustomized,
             }}
-            reset={() => commit(state, {}, Object.keys(state.defaults ?? {}))}
-            automaticModel={!active.modelId}
+            reset={() =>
+              commit(state, {}, [
+                ...Object.keys(state.defaults ?? {}),
+                ...(value.modelGroup ? ['modelGroup'] : []),
+              ])
+            }
+            automaticModel={!active.modelId && !value.modelGroup}
             activeModel={active.modelId}
             showAutomaticUnavailable={false}
-            useAutomatic={() =>
-              commit(state, {
-                agentKind: 'claude-code',
-                ...Object.fromEntries(
-                  ['claudeCode', 'codex', 'pi'].map((key) => [
-                    key,
-                    { providerId: null, modelId: '', effort: 'high' },
-                  ]),
-                ),
-              })
-            }
             onGroupPermissionChange={(groupPermissionMode) =>
               commit(state, { groupPermissionMode })
             }
             modelPicker={
               <ModelSelector
+                purpose="im-config"
+                // 列表首行「自动选择」，与本机 IM 新对话默认同一种做法(§1.2)。
+                fallbackOption={{
+                  active: !active.modelId && !value.modelGroup,
+                  label: t('newChat.modelSelector.follow.automatic'),
+                  badge: t('newChat.modelSelector.follow.badgeAuto'),
+                  onSelect: () =>
+                    commit(state, {
+                      agentKind: 'claude-code',
+                      ...(value.modelGroup ? { modelGroup: null } : {}),
+                      ...Object.fromEntries(
+                        ['claudeCode', 'codex', 'pi'].map((key) => [
+                          key,
+                          { providerId: null, modelId: '', effort: 'high' },
+                        ]),
+                      ),
+                    }),
+                }}
                 deviceId={deviceId}
                 remoteAgent={INSTANCE_ONLY_AGENTS}
                 modelId={shown?.route.model ?? active.modelId}
@@ -267,7 +311,29 @@ export function CloudImSettings({
                 disabled={disabled}
                 fastModeConfigurable={false}
                 unifiedAgents={agents}
-                configurationEnabled={false}
+                readModelGroupDevices={deviceGroups.read}
+                {...(deviceGroups.config ? {
+                  modelGroups: {
+                    config: deviceGroups.config,
+                    active: value.modelGroup && deviceGroups.config.routes.some((r) => r.id === value.modelGroup)
+                      ? { type: 'route' as const, id: value.modelGroup }
+                      : null,
+                    onSelect: (selection: ModelGroupSelection) => { void selectModelGroup(selection); },
+                    onAttach: (selection: ModelGroupSelection) => {
+                      const last = lastUnifiedCloudRef.current;
+                      lastUnifiedCloudRef.current = null;
+                      if (!last) return;
+                      const effort = isImDefaultEffort(last.effort) ? last.effort : value[routeKey(last.agent)].effort;
+                      void commit(state, {
+                        agentKind: last.agent,
+                        [routeKey(last.agent)]: { providerId: last.providerId, modelId: last.modelId, effort },
+                        modelGroup: selection.id,
+                      });
+                    },
+                  },
+                } : {})}
+                // 推理强度照常可调：云端实例按存下的档位建任务(与本机 IM 同一条 resolveImSessionDefaults)。
+                // IM 不存速度，fastModeConfigurable 保持 false。
                 recordRecentUsage={false}
                 currentProviderId={active.providerId}
                 vendorKey={vendorOf(shown?.agentKind ?? value.agentKind)}
@@ -292,9 +358,11 @@ export function CloudImSettings({
                     effort ?? active.effort,
                   )
                 }
-                onUnifiedSelect={({ engine, modelId, providerId, effort }) =>
-                  select(engine === 'cc' ? 'claude-code' : engine, modelId, providerId, effort)
-                }
+                onUnifiedSelect={({ engine, modelId, providerId, effort }) => {
+                  const agent: ImDefaultBuiltinAgentKind = engine === 'cc' ? 'claude-code' : engine;
+                  lastUnifiedCloudRef.current = { agent, modelId, providerId, effort };
+                  return select(agent, modelId, providerId, effort);
+                }}
               />
             }
           />

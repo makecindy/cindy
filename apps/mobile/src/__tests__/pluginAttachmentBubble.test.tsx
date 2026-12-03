@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn() }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
@@ -25,6 +25,8 @@ vi.mock('expo-modules-core', () => ({
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+// Explanation sheet behavior is covered separately; this suite checks message warnings.
+vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null, NoticeExplainSheet: () => null }));
 
 // Keep the production list, bubble gate, invocation header, and message model.
 // Only native surfaces and unrelated heavy viewers are replaced for Node rendering.
@@ -50,7 +52,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.renders += 1;
     viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToOffset() {}, getState() { return undefined; } }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex() {}, scrollToOffset() {}, getState() { return undefined; } }));
     return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
   },
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
@@ -98,6 +100,8 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
+import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
@@ -191,6 +195,59 @@ describe('partner work feedback', () => {
     const completed = renderToStaticMarkup(<MessageRenderer items={done} companion companionWorkingLabel="Saving memory…" />);
     expect(completed).not.toContain('Saving memory…');
     expect(completed).toContain('message.workGroupToggle');
+  });
+
+  // Row-storm regression (Android: each teammate step re-rendered every visible row). LegendList
+  // re-runs renderItem for all visible rows when extraData changes, so a new progress label must
+  // update the running row without a new extraData. Minimal failure: label A -> B. Tier: unit/jsdom.
+  it('updates the live work title without invalidating every row', () => {
+    const messages = [msg('u', 'user', 'Remember this'), msg('c', 'tool_use', {
+      toolName: 'bot_memory', toolUseId: 'c', input: { action: 'write' },
+    }, { toolUseId: 'c' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    const { act } = require('react') as typeof import('react');
+    const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Saving memory…"
+      onCopyMessageLink={() => {}} />));
+    const before = viewportHarness.list.extraData;
+    expect(host.innerHTML).toContain('Expand Saving memory…');
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Reading memory…"
+      onCopyMessageLink={() => {}} />));
+    expect(host.innerHTML).toContain('Expand Reading memory…');
+    expect(host.innerHTML).not.toContain('Saving memory…');
+    expect(viewportHarness.list.extraData).toBe(before);
+    act(() => root.unmount());
+  });
+});
+
+describe('settled Markdown body reuse', () => {
+  // Reopen/scroll regression (Android: ~108 full parses per 30 s for 371 messages). Production rows
+  // remount on every task reopen; a settled body must reuse its parse, a streaming one must not be
+  // kept. Minimal failure: mount the same settled reply twice. Tier: unit/jsdom.
+  it('parses a settled reply once across remounts and does not keep streaming text', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const metrics = await import('@/session/mobileMarkdownRenderMetrics');
+    const { clearMobileMarkdownDocumentCache } = await import('@/session/messageMarkdown');
+    clearMobileMarkdownDocumentCache();
+    setMobileDebugSink(() => {});
+    try {
+      const settled = buildMobileMessageRenderItems([msg('a', 'assistant', 'Settled **reply** body')], { isSessionStreaming: false });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={settled} />);
+      renderClient(<MessageRenderer items={settled} />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 1, cacheHitCount: 1 });
+      const streaming = buildMobileMessageRenderItems([msg('b', 'assistant', 'Streaming **reply** so far', { agentMeta: { isStreaming: true } })], { isSessionStreaming: true });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 2, cacheHitCount: 0 });
+    } finally {
+      setMobileDebugSink(undefined);
+      clearMobileMarkdownDocumentCache();
+    }
   });
 });
 
@@ -469,6 +526,85 @@ it('copies a kept row with the attachment prefix of the current UI language', as
     act(() => root.unmount());
     await i18n.changeLanguage(previous);
     vi.mocked(copyMessageText).mockReset();
+  }
+});
+
+// Unit regression #14561: mount once, deactivate and reactivate the same
+// LegendList. Remount-based tests cannot exercise this native viewport path.
+it.each([
+  'newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over',
+  'native scroll', 'layout scroll', 'initial seek', 'raw refocus',
+] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const dev = 'bookmark-test-device';
+  const session = `retained-${outcome}`;
+  const old = msg('old', 'user', 'Earlier');
+  const next = msg('new', 'assistant', 'Latest');
+  const items = buildMobileMessageRenderItems([old]);
+  const render = (active: boolean, messages = items, focusedItemKey?: string,
+    readingTailFresh: boolean | (() => boolean) = true) => act(async () => {
+    root.render(<MessageHistoryActive.Provider value={active}>
+      <MessageHistoryPositioning.Provider value={active}>
+        <MessageRenderer items={messages} remoteDeviceId={dev} scrollResetKey={session} focusedItemKey={focusedItemKey}
+          readingTail={{ clientId: messages === items ? old.clientId : next.clientId }} readingTailFresh={readingTailFresh} />
+      </MessageHistoryPositioning.Provider>
+    </MessageHistoryActive.Provider>);
+  });
+  const bookmark = messageReadingPosition(dev, session);
+  bookmark.write({ anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: old.clientId } });
+  try {
+    const latest = buildMobileMessageRenderItems([old, next]);
+    const nativeScroll = outcome === 'native scroll' || outcome === 'layout scroll' || outcome === 'initial seek';
+    const cachedEntry = outcome === 'cached entry' || outcome === 'user took over' || nativeScroll;
+    const rawRefocus = outcome === 'raw refocus';
+    let detailGeneration = 1;
+    const firstVisitFresh = () => detailGeneration === 1;
+    if (nativeScroll) vi.useFakeTimers();
+    await render(true, items, undefined, rawRefocus ? firstVisitFresh : !cachedEntry);
+    if (outcome === 'before leaving') await render(true, latest);
+    if (!cachedEntry) await render(false);
+    if (outcome === 'user took over') await act(async () => viewportHarness.list.onScrollBeginDrag({
+      nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
+    }));
+    if (nativeScroll) {
+      // A controller changes the native offset without any touch or drag callbacks.
+      const scroll = (y: number, height = 1600) => viewportHarness.list.onScroll({
+        nativeEvent: { contentSize: { height }, layoutMeasurement: { height: 400 }, contentOffset: { y } },
+      });
+      await act(async () => scroll(250));
+      if (outcome !== 'initial seek') await act(async () => vi.advanceTimersByTime(1100));
+      if (outcome === 'layout scroll') await act(async () => viewportHarness.list.onContentSizeChange(400, 1500));
+      await act(async () => scroll(150, outcome === 'layout scroll' ? 1500 : 1600));
+    }
+    viewportHarness.scrollToEnd.mockClear();
+    if (cachedEntry) {
+      await render(true, latest, undefined, false);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+    if (rawRefocus) {
+      // On refocus the retained list can still see the first route's props.
+      detailGeneration += 1;
+      await render(true, items, undefined, firstVisitFresh);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+      expect(bookmark.read()?.atEnd).toBe(false);
+    }
+    await render(true, outcome === 'unchanged' ? items : latest, outcome === 'focused' ? items[0].key : undefined);
+    const advanced = rawRefocus || outcome === 'newer' || outcome === 'cached entry'
+      || outcome === 'layout scroll' || outcome === 'initial seek';
+    expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(advanced ? 1 : 0);
+    expect(bookmark.read()?.atEnd).toBe(advanced);
+    if (outcome === 'before leaving') expect(bookmark.read()?.readingTail?.clientId).toBe(next.clientId);
+    if (outcome === 'unchanged') {
+      await render(true, latest);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    clearMessageReadingPositions(dev, session);
+    viewportHarness.scrollToEnd.mockClear();
   }
 });
 

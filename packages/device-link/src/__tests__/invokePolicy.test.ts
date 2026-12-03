@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canCoalesceRemoteListing,
+  DL_SESSION_HANDOFF_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
   isCompletedInvokeRetryableReadChannel,
@@ -134,6 +135,26 @@ describe('remote invoke policy boundaries', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, ...)。
+  //   仅 control-session 的 compact 使用 11 分钟预算，其它 handoff / session-control 动作保持 65 秒，不放开自动重试。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（跨电脑 compact 超时防误报 REMOTE_RESULT_UNKNOWN）。
+  // - 现有覆盖缺口：此前 handoff 通道仅有静态 65 秒测试，未覆盖按动作区分 compact 预算。
+  // - 最小失败输入：{ action: 'control-session', control: { action: 'compact' } } vs pause / set-runtime。
+  // - tier：unit（纯函数，<5ms）。
+  it.each(['desktop', 'mobile'] as const)('gives cross-computer handoff compact the 11-minute budget on %s while keeping other actions at 65s', (platform) => {
+    expect(resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, [{ action: 'control-session', sessionId: 's', control: { action: 'compact' } }], platform)).toBe(11 * 60_000);
+    for (const args of [
+      [{ action: 'control-session', sessionId: 's', control: { action: 'pause' } }],
+      [{ action: 'set-runtime', sessionId: 's' }],
+      [{ sessionId: 's', message: 'hi' }],
+    ]) {
+      expect(resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, args, platform)).toBe(65_000);
+    }
+    expect(isPeerResetRetryableReadChannel(DL_SESSION_HANDOFF_CHANNEL)).toBe(false);
+    expect(isCompletedInvokeRetryableReadChannel(DL_SESSION_HANDOFF_CHANNEL)).toBe(false);
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：normalizeRemoteListingArgsKey / isControllerCoalescibleListingChannel / resolveMaxControllerInvokeWaitMs。
   //   同义默认参数合并为同一键、fresh 标记单独提取而不拆裂缓存键，不同 limit / status / includePinned / tagCatalog / 未知选项严格隔离。
   // - Bug／规则依据：64 帧可靠窗口积压事故（6 条重复 sessions:list 大结果占 1385 KiB）；protocol-compatibility.md 与参数语义隔离。
@@ -142,8 +163,20 @@ describe('remote invoke policy boundaries', () => {
   // - tier：unit（纯函数表驱动，<5ms）。
   it('normalizes equivalent session listing args while isolating distinct filters and wire flags', () => {
     expect(isControllerCoalescibleListingChannel('local-db:sessions:list')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:get-capabilities')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:schedule:list-sidebar-index-runs')).toBe(true);
-    expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(false);
+    expect(isControllerCoalescibleListingChannel('local-db:sessions:get')).toBe(false);
+    expect(isControllerCoalescibleListingChannel('maker:send')).toBe(false);
+
+    const claudeCap = normalizeRemoteListingArgsKey('maker:get-capabilities', ['claude-code']);
+    const codexCap = normalizeRemoteListingArgsKey('maker:get-capabilities', ['codex']);
+    expect(claudeCap).toEqual({ key: 'maker:get-capabilities\u0000["claude-code"]', fresh: false });
+    expect(codexCap?.key).not.toBe(claudeCap?.key);
+    const baseProviders = normalizeRemoteListingArgsKey('maker:provider:list', []);
+    const capProviders = normalizeRemoteListingArgsKey('maker:provider:list', [{ capabilities: ['provider-logo-kinds-v2'] }]);
+    expect(baseProviders).toEqual({ key: 'maker:provider:list\u0000[]', fresh: false });
+    expect(capProviders?.key).not.toBe(baseProviders?.key);
 
     const base = normalizeRemoteListingArgsKey('local-db:sessions:list', []);
     expect(base).toEqual({ key: 'local-db:sessions:list\u0000[20,"all",false]', fresh: false });

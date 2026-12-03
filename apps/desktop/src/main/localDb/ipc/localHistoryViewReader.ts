@@ -34,6 +34,7 @@ import {
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
+import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
@@ -184,6 +185,26 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   };
 }
 
+/**
+ * "This task's history may have changed" for the outline revision and settled-page cache.
+ * Writes through other connections increment data_version. Own writes to this task's messages
+ * or session row bump its temp counter (historySessionWrites.ts); without those triggers, fall
+ * back to total_changes, which moves with every write on the connection. Both run on the
+ * existing database worker.
+ */
+export async function readHistorySessionRevision(sessionId: string): Promise<string> {
+  const current = getCurrentDbClientSnapshot();
+  if (!current) throw new Error('DbClient not ready');
+  const [version] = await current.client.query<{ changes: number; version: number; counted: number }>(
+    `SELECT total_changes() AS changes, data_version AS version,
+      (SELECT count(*) FROM temp.sqlite_master WHERE type = 'table' AND name = ?) AS counted
+    FROM pragma_data_version`, [HISTORY_SESSION_WRITES_TABLE]);
+  if (!version.counted) return `${current.clientEpoch}:${version.version}:${version.changes}`;
+  const [session] = await current.client.query<{ version: number }>(
+    `SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
+  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
+}
+
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
@@ -193,15 +214,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
     // readMessagesList skips paged imports only for device-link callers (#318).
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
-    revision: async () => {
-      const current = getCurrentDbClientSnapshot();
-      if (!current) throw new Error('DbClient not ready');
-      // Own writes increment total_changes; writes through other connections
-      // increment data_version. Both run on the existing database worker.
-      const [version] = await current.client.query<{ changes: number; version: number }>(
-        'SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version');
-      return `${current.clientEpoch}:${version.version}:${version.changes}`;
-    },
+    revision: readHistorySessionRevision,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();

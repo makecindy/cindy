@@ -52,6 +52,17 @@ function call(source: string, start: string): string {
 }
 
 describe('Host main.ts wiring', () => {
+  // #13877: if reconciliation rejects inside input.releaseDesktopHold, the
+  // monitor skips every release callback, including IM and scheduler recovery.
+  it('leaves worktree reconciliation to the profile monitor after input release', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
+    const input = call(monitor, 'input:{');
+    assert.match(input, /releaseDesktopHold/);
+    assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
+  });
+
   // 放行表第 33 项：两端必须共享同一个裁决、超时和熔断工厂。行为测试能证明单个输入的
   // 结果相同，不能隔离“另一端改用独立工厂”的结构变化。
   it('builds the desktop and Host plugin controls from the same factory', () => {
@@ -127,15 +138,18 @@ describe('Host main.ts wiring', () => {
   });
 
   // 规则：Host 进程启动时在 macOS 上读静态系统代理设置（放行表第 28 行 28b）：main.ts 在分发命令之前调一次
-  // startHostSystemProxySettings（登录命令也走出口代理），它只在 darwin 上接 scutil 读取，scutil 写死绝对路径。
+  // startHostSystemProxySettings（登录和 Pi 检查／安装命令也走出口代理），它只在 darwin 上接 scutil 读取，
+  // scutil 写死绝对路径。Serve 先提供本地健康检查，再等待预热后继续账号初始化。
   // 单测注入固定的 scutil 输出，走不到这一行。失效后果：Host 不再跟随系统代理，只靠系统代理才能连出去的
   // 用户全部直连；或 scutil 经 PATH 查找、被同名程序顶替。
   it('reads the macOS system proxy settings at startup, with the system scutil', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
-    assert.ok(main.includes("command === undefined || command === 'serve' || command === 'login'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes('await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));'));
+    assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
+    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);
@@ -741,7 +755,7 @@ describe('runtime selection moved out of register.ts', () => {
 });
 
 /**
- * The event types the desktop's event pipeline acts on, each classified for the Node Host.
+ * The event types and payload discriminants the desktop pipeline acts on, classified for the Node Host.
  *
  * Rule: the desktop decides per event type in its pipeline (sessionEventPreparation.ts, sessionEventDelivery.ts,
  * sessionEventTerminal.ts) and in register.ts's emitWiredSessionEvent; the Host's executor
@@ -757,6 +771,9 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
   const EVENT_TYPE_PARITY: Record<string, { host?: string; gaps?: string[]; platform?: string }> = {
     account_usage: { gaps: ['row 13 (Codex account_usage snapshot)'] },
     agent_task_update: { host: 'turn-executor.mjs noteBackgroundActivity; history.event (sessionEventStreamCore, shared)' },
+    'codex/usage_receipt': {
+      host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
+    },
     compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
@@ -1033,6 +1050,37 @@ function hostImportGraph(): Promise<string[]> {
   })();
 }
 
+// The official runner is shared. Resolving its desktop assembler would pull
+// Electron UI and credential services into the Linux Host import graph.
+it('loads official hook logic without its desktop assembly', async () => {
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/hook-control/session-runner.ts');
+  expect(graph.filter(file => /\/hook-control\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
+/**
+ * Personal IM transports share the Host's IM boundary. If profile release moves
+ * worktree reconciliation back into releaseDesktopHold, a write failure skips
+ * IM resume (and other release callbacks). The smallest failure is that single
+ * moved call; this guard complements the profile release integration test.
+ * Tier: source contract for the main.ts composition root.
+ */
+it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
+  const main = read(path.join(hostSrc, 'main.ts'));
+  const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
+  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
+  expect(release).toContain('await telegramPausing;');
+  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  expect(release).not.toContain('reconcileForCurrentOwner');
+  expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
+  expect(monitor).toContain('telegram?.start();');
+  expect(main).toContain('await attempt(() => telegram?.close());');
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/im/feishu/adapterCore.ts');
+  expect(graph).toContain('apps/desktop/src/main/im/discord/adapterCore.ts');
+  expect(graph.filter(file => /\/im\/(?:feishu|discord)\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
 /**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup
  * (setX(impl)). Unlike a factory port it fails nothing when unbound: the module falls back to null, a
@@ -1148,8 +1196,9 @@ describe('Host Chromium proxy helper (row 28, 28c)', () => {
  * apps/host/src/host-network-modules.ts: whether its traffic to other machines takes the outbound proxy resolver
  * (release table row 28). Collection over the Host's import graph (as for the setters below): a value import of
  * node:http, https, net, tls, http2, dgram, undici or ws (import, require or dynamic import), a reference to the
- * global fetch, a direct fetch call, or `new WebSocket(…)`. Counts also catch additional calls through an
- * existing network import, fetch or WebSocket constructor in an already classified file. Failure without it: a new
+ * global fetch, a direct fetch call, or `new WebSocket(…)`, including static source passed to an eval Worker.
+ * Counts also catch additional calls through an existing network import, fetch or WebSocket constructor in an
+ * already classified file. Failure without it: a new
  * outbound call that bypasses the resolver (direct in a network that needs a proxy) lands unnoticed.
  */
 describe('network modules the Host loads, classified for the Host', () => {
@@ -1165,11 +1214,28 @@ describe('network modules the Host loads, classified for the Host', () => {
     let socketConstructors = 0;
     let fetchCalls = 0;
     let networkCalls = 0;
-    const importedNames = new Set<string>();
+    const workerSources = new Map<string, ts.Expression>();
+    for (const statement of sf.statements) {
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (ts.isIdentifier(name) && initializer) workerSources.set(name.text, initializer);
+      }
+    }
     const declares = (n: ts.Node): n is ts.ParameterDeclaration | ts.VariableDeclaration | ts.BindingElement | ts.FunctionDeclaration =>
       ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n);
-    const visit = (n: ts.Node): void => {
+    const visit = (n: ts.Node, importedNames: Set<string>, inWorker = false): void => {
       if (ts.isTypeNode(n)) return;
+      if (!inWorker && ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'Worker') {
+        const [input, options] = n.arguments ?? [];
+        if (input && options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+          ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+          && property.name.text === 'eval' && property.initializer.kind === ts.SyntaxKind.TrueKeyword)) {
+          const source = ts.isIdentifier(input) ? workerSources.get(input.text) : input;
+          if (source && (ts.isStringLiteral(source) || ts.isNoSubstitutionTemplateLiteral(source))) {
+            visit(ts.createSourceFile(file + '.worker.js', source.text, ts.ScriptTarget.Latest, true), new Set(), true);
+          }
+        }
+      }
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && NETWORK.has(bare(n.moduleSpecifier.text))) {
         const clause = n.importClause;
         const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!clause.namedBindings && ts.isNamedImports(clause.namedBindings)
@@ -1186,6 +1252,7 @@ describe('network modules the Host loads, classified for the Host', () => {
       if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && NETWORK.has(bare(n.arguments[0].text))
         && ((ts.isIdentifier(n.expression) && n.expression.text === 'require') || n.expression.kind === ts.SyntaxKind.ImportKeyword)) {
         uses.add(`imports ${bare(n.arguments[0].text)}`);
+        if (inWorker && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) importedNames.add(n.parent.name.text);
       }
       if (declares(n) && n.name && ts.isIdentifier(n.name) && n.name.text === 'fetch') declaresFetch = true;
       if (ts.isIdentifier(n) && n.text === 'fetch') {
@@ -1207,9 +1274,9 @@ describe('network modules the Host loads, classified for the Host', () => {
         while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) base = base.expression;
         if (ts.isIdentifier(base) && importedNames.has(base.text)) networkCalls++;
       }
-      ts.forEachChild(n, visit);
+      ts.forEachChild(n, child => visit(child, importedNames, inWorker));
     };
-    visit(sf);
+    visit(sf, new Set());
     const fetchUses = qualifiedFetches + (declaresFetch ? fetchCalls : fetchReferences);
     if (fetchUses) uses.add(`fetch ×${fetchUses}`);
     if (socketConstructors) uses.add(`new WebSocket ×${socketConstructors}`);

@@ -14,6 +14,8 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { __testing as vintageTesting } from '@/features/cc-agent/lib/sidebarInstallVintage';
+
 import {
   CREATORS_KEY,
   loadCreators,
@@ -23,8 +25,15 @@ import {
   VENDOR_KEY,
   loadVendor,
   persistVendor,
+  nextVendorAfterToggle,
+  harnessFilterPredicate,
+  type FilterVendor,
   PROJECTS_KEY,
   GROUP_BY_KEY,
+  GROUP_DIALOGUE_KEY,
+  GROUP_AUTOMATION_KEY,
+  loadGroupPlugin,
+  persistGroupPlugin,
   LAST_ACTIVITY_KEY,
   SORT_BY_KEY,
   PROJECT_ORDER_KEY,
@@ -66,6 +75,7 @@ import {
   moveManualProjectOrder,
   normalizeManualPinnedOrder,
   mergeVisibleReorder,
+  applyVisibleProjectReorder,
   snapshotManualProjectOrder,
   type FilterProjects,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
@@ -224,6 +234,25 @@ describe('loadGroupBy', () => {
   });
 });
 
+describe('plugin-page grouping preference', () => {
+  beforeEach(() => installMemoryLocalStorage());
+  afterEach(uninstallLocalStorage);
+
+  it('uses the shared grouping default and restores its own saved value without rewriting other groups', () => {
+    localStorage.setItem(GROUP_BY_KEY, 'flat');
+    localStorage.setItem(GROUP_DIALOGUE_KEY, 'false');
+    localStorage.setItem(GROUP_AUTOMATION_KEY, 'false');
+    expect(loadGroupPlugin()).toBe(true);
+    persistGroupPlugin(false);
+    expect(loadGroupPlugin()).toBe(false);
+    persistGroupPlugin(true);
+    expect(loadGroupPlugin()).toBe(true);
+    expect(localStorage.getItem(GROUP_BY_KEY)).toBe('flat');
+    expect(localStorage.getItem(GROUP_DIALOGUE_KEY)).toBe('false');
+    expect(localStorage.getItem(GROUP_AUTOMATION_KEY)).toBe('false');
+  });
+});
+
 describe('loadLastActivity', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
@@ -290,10 +319,36 @@ describe('loadSortBy', () => {
 });
 
 describe('loadProjectOrder', () => {
-  beforeEach(() => installMemoryLocalStorage());
-  afterEach(() => uninstallLocalStorage());
+  beforeEach(() => {
+    installMemoryLocalStorage();
+    vintageTesting.resetMemo();
+  });
+  afterEach(() => {
+    uninstallLocalStorage();
+    vintageTesting.resetMemo();
+  });
 
-  it("defaults to 'activity' when storage is empty", () => {
+  // 2026-11-28 user decision: project rows keep a manual order by default. It applies to new
+  // installs only; an install already in use keeps following its tasks (sidebar-redesign-plan §3.0).
+  it('defaults a new install to the manual order and keeps it on the next launch', () => {
+    expect(loadProjectOrder()).toBe('custom');
+    // By the next launch the install has usage traces and is no longer "new": the choice must be saved.
+    localStorage.setItem('cc-agent.lastChatView.v1', '{"kind":"new"}');
+    vintageTesting.resetMemo();
+    expect(loadProjectOrder()).toBe('custom');
+  });
+
+  it.each([
+    ['classified as new by an earlier version', 'fresh'],
+    ['classified as upgraded by an earlier version', 'legacy'],
+  ])('keeps following tasks on an install %s', (_name, vintage) => {
+    localStorage.setItem(vintageTesting.INSTALL_VINTAGE_KEY, vintage);
+    expect(loadProjectOrder()).toBe('activity');
+    expect(localStorage.getItem(PROJECT_ORDER_KEY)).toBeNull();
+  });
+
+  it('keeps following tasks on an install that shows earlier use but was never classified', () => {
+    localStorage.setItem('sidebar.cardMode', 'card');
     expect(loadProjectOrder()).toBe('activity');
   });
 
@@ -882,25 +937,131 @@ describe('项目拖拽(机器过滤态):mergeVisibleReorder + normalizeManualPro
     // setManualProjectOrder 内部会再归一化一次 → 必须幂等(不追加、不打乱)。
     expect(normalizeManualProjectOrder(merged, all)).toEqual([p2, h1, p1, h2]);
   });
+
+  // 折叠溢出下的项目拖拽：非溢出保持原槽位；溢出时按单次移动插到相邻可见项前后，
+  // 防止豁免项拖到头部把原末位可见项推到隐藏项之后，或下拖错提豁免项。
+  it.each([
+    {
+      name: '非溢出态保持隐藏项原槽位',
+      full: ['a', 'h', 'b', 'c'],
+      before: ['a', 'b', 'c'],
+      after: ['c', 'a', 'b'],
+      collapsedScope: undefined,
+      move: { movedId: 'c', oldIndex: 2, newIndex: 0 },
+      expected: ['c', 'h', 'a', 'b'],
+    },
+    {
+      name: '溢出态上拖豁免项到顶部时，原末位可见项留在隐藏项之前',
+      full: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p5', 'p1', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p5', oldIndex: 2, newIndex: 0 },
+      expected: ['p5', 'p1', 'p2', 'h1', 'h2', 'h3'],
+    },
+    {
+      name: '溢出态下拖到豁免项之后时，保留范围外项目的槽位',
+      full: ['p1', 'p2', 'outside', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p1', 'p5', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p2', oldIndex: 1, newIndex: 2 },
+      expected: ['p1', 'h1', 'outside', 'h2', 'p5', 'p2', 'h3'],
+    },
+    {
+      name: '溢出态上拖豁免项到原末位可见项之前（带 move 方向）',
+      full: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p1', 'p5', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p5', oldIndex: 2, newIndex: 1 },
+      expected: ['p1', 'p5', 'p2', 'h1', 'h2', 'h3'],
+    },
+    {
+      name: '溢出态缺少 move 参数时自动从前后列表推导单次移动',
+      full: ['p1', 'p2', 'p3', 'h1', 'p5'],
+      before: ['p1', 'p2', 'p3', 'p5'],
+      after: ['p5', 'p1', 'p2', 'p3'],
+      collapsedScope: ['p1', 'p2', 'p3', 'h1', 'p5'],
+      move: undefined,
+      expected: ['p5', 'p1', 'p2', 'p3', 'h1'],
+    },
+    {
+      name: '溢出态含不在全量中的新项时回退到 mergeVisibleReorder',
+      full: ['p1', 'p2'],
+      before: ['p1', 'p2'],
+      after: ['p2', 'p1', 'p3'],
+      collapsedScope: ['p1', 'p2', 'p3'],
+      move: undefined,
+      expected: ['p2', 'p1', 'p3'],
+    },
+  ])('$name', ({ full, before, after, collapsedScope, move, expected }) => {
+    expect(
+      applyVisibleProjectReorder(full, before, after, {
+        collapsedScope,
+        move,
+      }),
+    ).toEqual(expected);
+  });
 });
 
 describe('Harness filter persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
 
-  it.each(['all', 'cc', 'codex', 'pi'] as const)(
-    'restores %s from the existing preference key',
-    (vendor) => {
-      persistVendor(vendor);
-      expect(localStorage.getItem(VENDOR_KEY)).toBe(vendor);
-      expect(loadVendor()).toBe(vendor);
-    },
-  );
+  // A single built-in choice keeps the pre-multi-select storage format, so a preference saved by
+  // an older version still loads and an older window still reads what this one saved.
+  it.each(['cc', 'codex', 'pi'] as const)('keeps the single built-in choice %s in the legacy format', (vendor) => {
+    localStorage.setItem(VENDOR_KEY, vendor);
+    expect(loadVendor()).toEqual([vendor]);
+    persistVendor([vendor]);
+    expect(localStorage.getItem(VENDOR_KEY)).toBe(vendor);
+  });
 
-  it('keeps the all default for absent or unknown harness values', () => {
+  it('restores several harnesses, including one a plugin provides', () => {
+    const selection = ['cc', 'acp-plugin:demo-plugin:engine'];
+    persistVendor(selection);
+    expect(loadVendor()).toEqual(selection);
+    persistVendor('all');
     expect(loadVendor()).toBe('all');
-    localStorage.setItem(VENDOR_KEY, 'unknown');
+  });
+
+  it('keeps the generic plugin-engine selection saved by #13285', () => {
+    localStorage.setItem(VENDOR_KEY, 'acp');
+    expect(loadVendor()).toEqual(['acp']);
+    const matches = harnessFilterPredicate(loadVendor());
+    expect(matches?.({ agentKind: 'acp', providerId: 'acp-plugin:example:engine' })).toBe(true);
+    expect(matches?.({ agentKind: 'cc' })).toBe(false);
+  });
+
+  it.each([null, 'unknown', '[]', '[1, ""]', '["cc"'])('falls back to all for the stored value %s', (raw) => {
+    if (raw !== null) localStorage.setItem(VENDOR_KEY, raw);
     expect(loadVendor()).toBe('all');
+  });
+
+  it('returns to all when the last selected harness is unchecked', () => {
+    expect(nextVendorAfterToggle('all', 'pi')).toEqual(['pi']);
+    expect(nextVendorAfterToggle(['pi'], 'codex')).toEqual(['pi', 'codex']);
+    expect(nextVendorAfterToggle(['pi'], 'pi')).toBe('all');
+  });
+
+  // Before 2026-11-28 the filter only knew cc / codex / pi: a plugin-harness task could not be
+  // selected, and choosing any built-in harness hid every one of them.
+  it('matches plugin-harness tasks by their own engine, not by a built-in harness', () => {
+    const engineA = { agentKind: 'acp', providerId: 'acp-plugin:demo-plugin:a' };
+    const engineB = { agentKind: 'acp', providerId: 'acp-plugin:demo-plugin:b' };
+    const claude = { agentKind: 'cc', providerId: 'anthropic' };
+    const visible = (selection: FilterVendor) => {
+      const matches = harnessFilterPredicate(selection);
+      return [engineA, engineB, claude, { agentKind: null }].filter((task) => !matches || matches(task));
+    };
+    expect(harnessFilterPredicate('all')).toBeNull();
+    expect(visible(['cc'])).toEqual([claude, { agentKind: null }]);
+    expect(visible([engineA.providerId])).toEqual([engineA]);
+    expect(visible(['cc', engineB.providerId])).toEqual([engineB, claude, { agentKind: null }]);
+    // A registered project with no task only records the agent kind: any selected plugin harness keeps it.
+    expect(harnessFilterPredicate([engineA.providerId])?.({ agentKind: 'acp' })).toBe(true);
+    expect(harnessFilterPredicate(['cc'])?.({ agentKind: 'acp' })).toBe(false);
   });
 });
 

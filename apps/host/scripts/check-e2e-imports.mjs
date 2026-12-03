@@ -20,13 +20,6 @@ import { fileURLToPath } from 'node:url';
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const hostDir = path.dirname(scriptsDir);
 
-/** Scripts that are known not to load yet. Each entry says why; remove it once fixed. */
-const KNOWN_LOAD_FAILURES = {
-  'scheduler-runtime.e2e.mjs': 'Since main 41ed3b9f40 the desktop scheduler runner reaches electron through '
-    + 'im/shared/turnRetryNotice.ts -> im/shared/imText.ts -> i18n.desktop.ts '
-    + '(docs/host/personal-migration-release-table.md, row 乙 1).',
-};
-
 if (process.argv[2] === '--load') {
   // Child: load the given specifiers as the script would (this file sits in the same directory,
   // so relative and package specifiers resolve exactly as they do from the script).
@@ -66,17 +59,10 @@ async function importsOf(file) {
 }
 
 const scripts = fs.readdirSync(scriptsDir).filter((name) => name.endsWith('.e2e.mjs')).sort();
-const stale = Object.keys(KNOWN_LOAD_FAILURES).filter((name) => !scripts.includes(name));
-let failed = stale.length > 0;
-for (const name of stale) console.error(`FAIL ${name}: listed as a known load failure but the script no longer exists`);
+let failed = false;
 
 for (const name of scripts) {
   const file = path.join(scriptsDir, name);
-  const known = KNOWN_LOAD_FAILURES[name];
-  if (known) {
-    console.log(`SKIP ${name}: known load failure, remove it from KNOWN_LOAD_FAILURES once it loads. ${known}`);
-    continue;
-  }
   const specifiers = await importsOf(file);
   if (specifiers.length === 0) {
     // Every script imports something; none found means the collection itself broke.

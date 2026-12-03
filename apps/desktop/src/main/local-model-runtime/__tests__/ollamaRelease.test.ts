@@ -14,12 +14,18 @@ const GOOD_WIN_AMD64_URL =
   'https://github.com/ollama/ollama/releases/download/v0.32.14/ollama-windows-amd64.zip';
 const GOOD_WIN_ARM64_URL =
   'https://github.com/ollama/ollama/releases/download/v0.32.14/ollama-windows-arm64.zip';
+const GOOD_LINUX_AMD64_URL =
+  'https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64.tar.zst';
+const GOOD_LINUX_ARM64_URL =
+  'https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-arm64.tar.zst';
 
 describe('ollamaRelease', () => {
-  it('accepts official darwin and windows sidecar URLs', () => {
+  it('accepts official darwin, windows, and linux sidecar URLs', () => {
     expect(isAllowedOllamaDownloadUrl(GOOD_DARWIN_URL)).toBe(true);
     expect(isAllowedOllamaDownloadUrl(GOOD_WIN_AMD64_URL)).toBe(true);
     expect(isAllowedOllamaDownloadUrl(GOOD_WIN_ARM64_URL)).toBe(true);
+    expect(isAllowedOllamaDownloadUrl(GOOD_LINUX_AMD64_URL)).toBe(true);
+    expect(isAllowedOllamaDownloadUrl(GOOD_LINUX_ARM64_URL)).toBe(true);
     expect(isAllowedOllamaDownloadUrl('https://evil.example/ollama-darwin.tgz')).toBe(false);
     expect(
       isAllowedOllamaDownloadUrl(
@@ -29,6 +35,11 @@ describe('ollamaRelease', () => {
     expect(
       isAllowedOllamaDownloadUrl(
         'https://github.com/ollama/ollama/releases/download/v0.32.14/ollama-windows-amd64-mlx.zip',
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedOllamaDownloadUrl(
+        'https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64-rocm.tar.zst',
       ),
     ).toBe(false);
   });
@@ -122,11 +133,47 @@ describe('ollamaRelease', () => {
     ).toBeNull();
   });
 
-  it('is offered on macOS and Windows, not Linux or 32-bit Windows', () => {
+  // Regression (Linux parity): Ollama publishes official .tar.zst archives for
+  // linux-amd64 and linux-arm64 with GitHub sha256 digests. Tier: unit (node).
+  it.each([
+    ['x64', 'ollama-linux-amd64.tar.zst', GOOD_LINUX_AMD64_URL, 1_650_000_000],
+    ['arm64', 'ollama-linux-arm64.tar.zst', GOOD_LINUX_ARM64_URL, 1_710_000_000],
+  ] as const)('picks the official linux %s .tar.zst asset and checksum', (arch, assetName, url, sizeBytes) => {
+    expect(
+      pickOfficialSidecarAsset(
+        {
+          tag_name: 'v0.40.19',
+          assets: [
+            { name: assetName, browser_download_url: url, digest: GOOD_SHA, size: sizeBytes },
+            {
+              name: 'ollama-linux-amd64-rocm.tar.zst',
+              browser_download_url:
+                'https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64-rocm.tar.zst',
+              digest: GOOD_SHA,
+              size: 2_000_000_000,
+            },
+          ],
+        },
+        'linux',
+        arch,
+      ),
+    ).toEqual({
+      version: '0.40.19',
+      url,
+      sha256: 'ab'.repeat(32),
+      sizeBytes,
+      assetName,
+    });
+  });
+
+  it('is offered on macOS, Windows, and 64-bit Linux, not 32-bit platforms', () => {
     expect(supportsManagedOllamaInstall('darwin')).toBe(true);
     expect(supportsManagedOllamaInstall('win32', 'x64')).toBe(true);
     expect(supportsManagedOllamaInstall('win32', 'arm64')).toBe(true);
     expect(supportsManagedOllamaInstall('win32', 'ia32')).toBe(false);
-    expect(supportsManagedOllamaInstall('linux')).toBe(false);
+    expect(supportsManagedOllamaInstall('linux', 'x64')).toBe(true);
+    expect(supportsManagedOllamaInstall('linux', 'arm64')).toBe(true);
+    expect(supportsManagedOllamaInstall('linux', 'ia32')).toBe(false);
+    expect(supportsManagedOllamaInstall('freebsd', 'x64')).toBe(false);
   });
 });

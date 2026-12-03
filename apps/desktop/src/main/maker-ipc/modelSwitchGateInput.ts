@@ -81,9 +81,9 @@ export function resolveModelSwitchContextTokens(
 }
 
 /**
- * Which check made the destructive-rebuild window gate refuse a model change (a remote owner
- * selection on a task that still holds native context), in the gate's own check order; null when
- * the gate passes. Names only: provider/model ids and Pi's non-secret preview reason.
+ * Why the destructive-rebuild window gate refused a remote owner model change. Report every
+ * missing window or usage reading while keeping the first failing check as the category.
+ * Return null when the gate passes.
  */
 export function describeModelWindowGateFailure(input: {
   contextTokensKnown: boolean;
@@ -100,14 +100,19 @@ export function describeModelWindowGateFailure(input: {
   // and the existing overflow recovery handle an actual capacity problem.
   if (input.runtimeAgentKind !== 'pi') return null;
   const route = input.targetRouteProviderId ? `${input.targetRouteProviderId}/${input.model}` : input.model;
+  const missingChecks: { category: string; detail: string }[] = [];
   if (!input.contextTokensKnown) {
-    return { category: 'context-usage-unknown', detail: 'the task has no context usage reading' };
+    missingChecks.push({ category: 'context-usage-unknown', detail: 'the task has no context usage reading' });
   }
   if (!input.verifiedCurrentWindow) {
-    return { category: 'current-window-unverified', detail: 'the current context window could not be verified' };
+    missingChecks.push({ category: 'current-window-unverified', detail: 'the current context window could not be verified' });
   }
   if (!input.targetContextWindow) {
-    return { category: 'target-window-unverified', detail: `target model ${route} has no verified context window` };
+    missingChecks.push({ category: 'target-window-unverified', detail: `target model ${route} has no verified context window` });
+  }
+  const firstMissingCheck = missingChecks[0];
+  if (firstMissingCheck) {
+    return { category: firstMissingCheck.category, detail: missingChecks.map(check => check.detail).join(', ') };
   }
   if (input.rebuildLiveOrcaWorker) {
     return { category: 'orca-worker-rebuild', detail: 'a live Orca worker would have to be rebuilt' };

@@ -28,6 +28,12 @@ export type FallbackAsrCandidate = {
   kind: VoiceInputProviderKind;
   /** Lazily constructs the underlying provider; only called when this candidate is attempted. */
   create: () => Promise<AsrProvider>;
+  /**
+   * Tried only after every earlier candidate has failed, never as a hedge
+   * against a slow one (offline recognition must not win just because the
+   * network is a little slow).
+   */
+  lastResort?: boolean;
 };
 
 export type FallbackAsrProviderOptions = {
@@ -93,6 +99,8 @@ export class FallbackAsrProvider implements AsrProvider {
    * controller attempt (and log) recovery on providers that cannot recover.
    */
   recover?: () => Promise<void>;
+  /** Assigned in start() only when the committed provider supports proactive session rotation. */
+  rotateSession?: () => Promise<void>;
 
   constructor(candidates: FallbackAsrCandidate[], options: FallbackAsrProviderOptions = {}) {
     if (candidates.length === 0) {
@@ -141,10 +149,14 @@ export class FallbackAsrProvider implements AsrProvider {
         : Date.now() + this.hedgeDelayMs;
     };
 
+    const canHedgeNext = (): boolean => this.hedgeDelayMs !== null
+      && nextIndex < this.candidates.length
+      && !this.candidates[nextIndex].lastResort;
+
     launch(nextIndex);
     while (!this.active && !this.disposed) {
       const pending = [...this.attempts.values()];
-      const waitMs = this.hedgeDelayMs !== null && nextIndex < this.candidates.length
+      const waitMs = canHedgeNext()
         ? Math.max(0, nextLaunchAt - Date.now())
         : null;
       let timerHandle: ReturnType<typeof setTimeout> | undefined;
@@ -167,7 +179,7 @@ export class FallbackAsrProvider implements AsrProvider {
         // candidate failure launched the next attempt. Ignore that stale tick
         // and wait for the current deadline instead of opening a third socket
         // earlier than the configured hedge interval.
-        if (this.hedgeDelayMs !== null && Date.now() >= nextLaunchAt && !this.active && !this.disposed && nextIndex < this.candidates.length) {
+        if (canHedgeNext() && Date.now() >= nextLaunchAt && !this.active && !this.disposed) {
           launch(nextIndex);
         }
         continue;
@@ -177,6 +189,22 @@ export class FallbackAsrProvider implements AsrProvider {
         if (this.isSharedAccountRateLimit(result.error)) {
           // A concurrent winner takes precedence over a losing attempt's error.
           if (this.active) return;
+          // The quota is shared by cloud candidates, but the on-device model
+          // does not use that account. Skip the remaining cloud chain without
+          // penalizing its health, and keep the offline last resort available.
+          const localIndex = this.candidates.findIndex(
+            (candidate, index) => index >= nextIndex && candidate.lastResort,
+          );
+          if (localIndex >= 0) {
+            for (const attempt of this.attempts.values()) {
+              attempt.cancelled = true;
+              if (attempt.provider) void this.cleanupAttempt(attempt);
+            }
+            this.attempts.clear();
+            nextIndex = localIndex;
+            launch(nextIndex);
+            continue;
+          }
           // Reuse disposal to cancel pending/late candidates before returning
           // the original error, without waiting for network cleanup to finish.
           void this.dispose();
@@ -384,6 +412,9 @@ export class FallbackAsrProvider implements AsrProvider {
       this.activeKind = candidate.kind;
       this.recover = provider.recover
         ? () => this.recoverActiveProvider(provider, candidate.kind)
+        : undefined;
+      this.rotateSession = provider.rotateSession
+        ? () => provider.rotateSession!()
         : undefined;
       markVoiceInputProviderSuccess('asr', candidate.kind);
       if (attempt.connectedEvent) {

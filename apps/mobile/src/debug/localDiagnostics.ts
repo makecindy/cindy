@@ -131,6 +131,7 @@ export function flushDiagnostics(): Promise<void> {
     dirty = true;
   }
   if (!ready || (!dirty && !debugBatch && !dropped)) return writes;
+  const needsSnapshotWrite = dirty;
   dirty = false;
   flushing = true;
   const batch =
@@ -146,9 +147,13 @@ export function flushDiagnostics(): Promise<void> {
   dropped = 0;
   // Snapshot before enqueueing; sequential writes prevent an older flush resurrecting cleared logs.
   const snapshotOverride = override;
-  const snapshot = JSON.stringify({ enabled: snapshotOverride, events });
+  const snapshot = needsSnapshotWrite
+    ? JSON.stringify({ enabled: snapshotOverride, events })
+    : undefined;
+  let snapshotPersisted = !needsSnapshotWrite;
   const pending = writes.then(async () => {
-    // File failure must not discard the pending settings/summary write.
+    // File failure must not discard a pending settings/summary write,
+    // and debug-file-only ticks must not rewrite the unchanged AsyncStorage snapshot.
     try {
       appendMobileDebugFile(batch);
     } catch (error) {
@@ -156,13 +161,16 @@ export function flushDiagnostics(): Promise<void> {
       if (batch) dropped += batch.split("\n").length - 1;
       throw error;
     } finally {
-      await AsyncStorage.setItem(KEY, snapshot);
-      persistedOverride = snapshotOverride;
+      if (snapshot !== undefined) {
+        await AsyncStorage.setItem(KEY, snapshot);
+        persistedOverride = snapshotOverride;
+        snapshotPersisted = true;
+      }
     }
   });
   writes = pending
     .catch(() => {
-      dirty = true;
+      if (!snapshotPersisted) dirty = true;
       // Do not grow an unbounded retry queue when storage is unavailable.
       // A later successful flush explicitly records the gap.
     })

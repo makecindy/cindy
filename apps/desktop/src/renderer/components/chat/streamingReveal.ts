@@ -1,5 +1,5 @@
 /**
- * 流式正文匀速放出（DESIGN.md §14.4「Stream pacing」）。
+ * 流式正文匀速放出（docs/design-rules/chat-surfaces.md「Stream pacing」）。
  *
  * 网络与 IPC 送来的文本是成块到达的：模型、中转与 renderer 批处理会把几十到
  * 几百个字合成一批。直接按批渲染，整段会同帧出现，看起来一顿一顿。这里在

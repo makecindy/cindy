@@ -12,6 +12,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { okPayload, errorPayload } from './_payload.js';
 import {
   createWorkerSpecSchema,
+  validateCreateWorkerModelGroup,
   workerCreationRoutePayload,
   workerHandoffPayload,
   toHostAgentDeviceId,
@@ -21,6 +22,7 @@ import {
   type InitialTaskState,
   type WorkerFileAccess,
   type WorkerLimitSnapshot,
+  hardLimitSuggestions,
 } from './create_worker.js';
 
 const workersSchema = z
@@ -47,12 +49,12 @@ const DESCRIPTION = [
   '用户一次要求创建多个 Worker 时必须使用本工具，不要并行或连续多次调用 create_worker。',
   '本工具按 workers 顺序创建并返回真实逐项终态；首次命中 WORKER_LIMIT_HARD_EXCEEDED 后立即停止，剩余项标记 skipped，不再调用 host。',
   '结果包含 request_count / attempted_count / success_count / failure_count / skipped_count / not_created_count、hard limit 快照、确定生成的 user_report，以及每个 label 对应的 worker/session 或失败原因。success/failure/skipped 是互斥分区。',
-  '每个 initial_task 的正文要自包含：目标、背景、边界与交付要求写进正文，文件只作补充并给绝对路径。逐项结果的 file_access 说明该 Worker 能看到什么（lead_working_directory / own_worktree / explicit_directory / other_computer），initial_task_state 说明首条任务的真实状态（delivered 已送达 / queued 已排队 / not_delivered 未送到 / none 未附任务）；创建成功不等于任务已完成。',
+  '每个 initial_task 的正文要自包含：目标、背景、边界与交付要求写进正文，文件只作补充并给绝对路径。逐项结果的 file_access 说明该 Worker 能看到什么（lead_working_directory / own_worktree / explicit_directory / other_computer），initial_task_state 说明首条任务的真实状态（delivered 已送达 / queued 已排队 / unknown 送达未确认，请勿重派 / not_delivered 未送到 / none 未附任务）；创建成功不等于任务已完成。',
   'label 只需与团队里现有的 Worker 不同；已归档 Worker 的名字可以直接重新使用。Worker 只是出错时不必归档重建：它原样保留，可直接 send_to_worker 继续。',
   '工具返回后必须向用户逐字转告 user_report 并补充逐项结果；达到 hard limit 时同时转告 suggestions 中的调整设置、复用 Worker 或分批执行方案。',
   '每个 Worker 的 working_dir：可选，Worker 所在主机上已存在的绝对目录。省略时继承 Lead 任务记录的工作目录（启动时的目录），不会跟随之后 cd 进入的 worktree。希望共用你当前的 worktree（含 git worktree add 自建的）时，请显式传其绝对路径；需要独立的新 worktree 时用 new_worktree。显式 working_dir / new_worktree 按会话权限审批。指定 execution_device_id 时目录属于那台电脑，省略由那台分配；校验失败不回退。',
   '每个 Worker 可传 new_worktree: {} 新建自有 worktree，source_branch 可选，与 Lead 同一仓库时使用目标目录当前分支或提交，其他仓库默认先用仓库源分支记忆，失效退回当前分支，worktree_source 返回实际分支与原因；仅支持本机有提交的 Git 项目，不支持 SSH / execution_device_id。逐项成功结果的 working_dir 是实际启动目录，worktree 是归档时按普通任务规则回收的自有检出目录和新分支。',
-  '每项 agent 可省略：使用用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。记忆不可用且无法确定 agent 时该项返回 INVALID_PARAMS，指定 agent 后重试即可；其他项继续创建。返回实际 agent/model/provider/位置与 defaults 来源和回退原因。',
+  '每项 agent 可省略：使用用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。也可传 model_group（取 list_available_models 的 model_groups[].id）由模型组自动选路并持续托管该 Worker（不能与 agent / model / provider_id / agent_device_id / execution_device_id 同传）。记忆不可用且无法确定 agent 时该项返回 INVALID_PARAMS，指定 agent 后重试即可；其他项继续创建。返回实际 agent/model/provider/位置与 defaults 来源和回退原因。',
   'create_workers 建的是持久、UI 可见的 Orca workers，不是一次性 subagent。',
 ].join('\n');
 
@@ -94,14 +96,6 @@ function baseResult(worker: CreateWorkerSpec) {
   };
 }
 
-function hardLimitSuggestions(): string[] {
-  return [
-    '在协同设置中提高 Worker hard limit 后，只重试未创建项。',
-    '复用已有 Worker，通过 send_to_worker 继续派发任务。',
-    '归档不再需要的 Worker 释放名额，或把剩余任务分批执行。',
-  ];
-}
-
 function hostNotReadySuggestions(): string[] {
   return [`等待 ${BRAND_NAME} 主进程协同服务就绪后，只重试未创建项。`];
 }
@@ -113,6 +107,7 @@ function describeInitialTasks(states: readonly InitialTaskState[]): string {
   const parts = [
     [count('delivered'), '已送达'],
     [count('queued'), '已排队、尚未开始'],
+    [count('unknown'), '送达未确认，请勿重复派发'],
     [count('not_delivered'), '未送达'],
     [count('none'), '未附任务'],
   ].flatMap(([total, text]) => (total ? [`${total} 个${text}`] : []));
@@ -177,12 +172,23 @@ export function registerCreateWorkersTool(
       for (let index = 0; index < workers.length; index += 1) {
         const worker = workers[index]!;
         attemptedCount += 1;
+        const modelGroupError = validateCreateWorkerModelGroup(worker);
+        if (modelGroupError) {
+          results.push({
+            ...baseResult(worker),
+            status: 'failed',
+            error_code: 'INVALID_PARAMS',
+            hint: modelGroupError,
+          });
+          continue;
+        }
         const result = await deps.createWorker({
           leadSessionId: ctx.sessionId,
           role: worker.role,
           agent: worker.agent,
           model: worker.model,
           providerId: worker.provider_id,
+          ...(worker.model_group !== undefined ? { modelGroup: worker.model_group } : {}),
           effort: worker.effort,
           fast: worker.fast,
           label: worker.label,

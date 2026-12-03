@@ -19,7 +19,6 @@ import {
   Plug,
   Settings2,
   Sparkles,
-  Waypoints,
   Wrench,
   Users,
 } from 'lucide-react';
@@ -72,7 +71,7 @@ const TAB_ICON: Record<VisibleSettingsTab, SettingsNavIcon> = {
   usage: ChartColumn,
   personalization: Sparkles,
   providers: Boxes,
-  'model-groups': Waypoints,
+  'model-groups': Sparkles,
   'voice-input': Mic,
   shortcuts: Keyboard,
   'agent-island': AgentIslandNavIcon,
@@ -107,6 +106,7 @@ interface SettingsSidebarNavProps {
   activeTab: SettingsTab | null;
   activePanelId?: string;
   leadingTab?: SettingsNavExtraTab;
+  extraTabs?: readonly SettingsNavExtraTab[];
   trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
   onSelectSearchResult?: (result: { tab: SettingsTab; sectionId: string }) => void;
@@ -132,6 +132,7 @@ export function SettingsSidebarNav({
   selectedPluginPage,
   onSelectPluginPage,
   leadingTab,
+  extraTabs,
   trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
@@ -145,6 +146,7 @@ export function SettingsSidebarNav({
       selected: activeTab === tabId && !selectedPluginPage,
       onSelect: () => onSelectTab(tabId),
     })),
+    ...(extraTabs ?? []),
     ...(trailingTab ? [trailingTab] : []),
   ];
 

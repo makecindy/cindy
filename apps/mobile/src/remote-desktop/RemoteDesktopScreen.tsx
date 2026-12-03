@@ -121,6 +121,7 @@ import { goBackGuarded } from "@/utils/backGuard";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
   RTC_DIAGNOSTIC_REVISION,
+  createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
 } from "./rtcDiagnostics";
 import {
@@ -449,6 +450,7 @@ export function RemoteDesktopSession({
   const ready = useRef(false);
   const streaming = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
+  const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
   const receiveWindow = useRef({
     since: Date.now(),
     bytes: 0,
@@ -2201,7 +2203,7 @@ export function RemoteDesktopSession({
       return;
     switch (message.type) {
       case "rtcDiagnostic": {
-        const summary = rtcDiagnosticSummary(message);
+        const summary = rtcDiagnosticThrottle.current(rtcDiagnosticSummary(message));
         if (summary)
           mobileDebugLog(
             "info",

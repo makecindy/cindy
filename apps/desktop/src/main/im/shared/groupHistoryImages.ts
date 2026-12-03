@@ -1,11 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { TelegramHistoryImageRef } from '@cindy/im';
-import { resolveSafe } from '../../cindy-media/blobStore.desktop';
 import { getBlobInfo } from '../../cindy-media/ledger';
-import { integrationCacheGet, integrationCachePut } from '../../cindy-media/integrationCache';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current';
-import { readOfficialGroupImage } from '../../hook-control/groupImageBridge';
 import { verifiedInboundMediaMime } from './inboundMediaVerify';
 import type { GroupHistorySearchLane } from './groupHistorySearch';
 import type { GroupHistoryAccessScope } from './groupHistoryAccess';
@@ -18,9 +15,17 @@ export interface GroupHistoryImageReadArgs {
   isCurrent: () => boolean;
 }
 
+export interface GroupHistoryImagePorts {
+  resolveSafe: ReturnType<typeof import('../../cindy-media/blobStore.js').createBlobStore>['resolveSafe'];
+  integrationCacheGet: ReturnType<typeof import('../../cindy-media/integrationCacheCore.js').createIntegrationCache>['integrationCacheGet'];
+  integrationCachePut: ReturnType<typeof import('../../cindy-media/integrationCacheCore.js').createIntegrationCache>['integrationCachePut'];
+  readOfficialGroupImage: typeof import('../../hook-control/groupImageBridge.js').readOfficialGroupImage;
+}
+
 const MAX_HISTORY_IMAGE_BYTES = 20 * 1024 * 1024;
 
 async function loadGroupHistoryImage(
+  ports: GroupHistoryImagePorts,
   args: GroupHistoryImageReadArgs,
   needBytes: boolean,
 ): Promise<{ absPath: string; mimeType: string; bytes?: Buffer } | null> {
@@ -32,7 +37,7 @@ async function loadGroupHistoryImage(
   };
   assertCurrent();
   if (args.ref.fileId.startsWith('cindy-media://')) {
-    const resolved = resolveSafe(args.ref.fileId);
+    const resolved = ports.resolveSafe(args.ref.fileId);
     // Physical blobs are shared; only the captured account's ledger authorizes access.
     const info = await getBlobInfo(resolved.hash, snapshot.client.drizzle);
     assertCurrent();
@@ -62,7 +67,7 @@ async function loadGroupHistoryImage(
         JSON.stringify([args.lane, args.messageId, args.ref.fileId, args.ref.downloadToken ?? '']),
       )
       .digest('hex');
-  const cached = await integrationCacheGet(cacheKey, snapshot.client.drizzle);
+  const cached = await ports.integrationCacheGet(cacheKey, snapshot.client.drizzle);
   assertCurrent();
   if (cached) {
     try {
@@ -84,14 +89,14 @@ async function loadGroupHistoryImage(
   }
   const bytes =
     args.lane.provider.startsWith('telegram:') && args.ref.downloadToken
-      ? await readOfficialGroupImage(args.lane, args.ref.downloadToken)
+      ? await ports.readOfficialGroupImage(args.lane, args.ref.downloadToken)
       : args.lane.provider === args.scope.provider && args.scope.readImage
         ? await args.scope.readImage(args.ref.fileId)
         : null;
   assertCurrent();
   if (!bytes || bytes.length === 0 || bytes.length > MAX_HISTORY_IMAGE_BYTES) return null;
   const mimeType = verifiedInboundMediaMime(bytes, args.ref.mimeType, 'image');
-  const stored = await integrationCachePut(
+  const stored = await ports.integrationCachePut(
     {
       cacheKey,
       integration: 'telegram-history',
@@ -111,15 +116,17 @@ async function loadGroupHistoryImage(
 
 /** Resolve an authorized group history image to a cached local cindy-media blob file path. */
 export async function resolveGroupHistoryImageFile(
+  ports: GroupHistoryImagePorts,
   args: GroupHistoryImageReadArgs,
 ): Promise<{ absPath: string; mimeType: string } | null> {
-  const loaded = await loadGroupHistoryImage(args, false);
+  const loaded = await loadGroupHistoryImage(ports, args, false);
   return loaded ? { absPath: loaded.absPath, mimeType: loaded.mimeType } : null;
 }
 
 export async function readGroupHistoryImage(
+  ports: GroupHistoryImagePorts,
   args: GroupHistoryImageReadArgs,
 ): Promise<{ data: string; mimeType: string } | null> {
-  const loaded = await loadGroupHistoryImage(args, true);
+  const loaded = await loadGroupHistoryImage(ports, args, true);
   return loaded?.bytes ? { data: loaded.bytes.toString('base64'), mimeType: loaded.mimeType } : null;
 }

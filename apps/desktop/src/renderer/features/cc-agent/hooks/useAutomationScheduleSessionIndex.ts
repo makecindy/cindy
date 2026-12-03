@@ -123,14 +123,21 @@ function subscribePublishedIndex(listener: () => void): () => void {
   };
 }
 
+export function getPublishedAutomationScheduleSessionIndex(): ReadonlyMap<
+  string,
+  AutomationScheduleSessionInfo
+> {
+  return publishedIndex;
+}
+
 export function usePublishedAutomationScheduleSessionIndex(): ReadonlyMap<
   string,
   AutomationScheduleSessionInfo
 > {
   return useSyncExternalStore(
     subscribePublishedIndex,
-    () => publishedIndex,
-    () => publishedIndex,
+    getPublishedAutomationScheduleSessionIndex,
+    getPublishedAutomationScheduleSessionIndex,
   );
 }
 
@@ -314,7 +321,7 @@ export function useAutomationScheduleSessionIndex(
         }
       } else if (event.type === 'failed' || event.type === 'deferred') {
         clearSilencedRun(event.runId);
-        if (event.type === 'failed' && event.sessionId && event.error !== 'aborted') {
+        if (event.type === 'failed' && event.sessionId && event.error !== 'aborted' && !event.silenced) {
           rememberOptimisticUnread(event.sessionId, event.runId, 'failed');
         }
       }

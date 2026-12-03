@@ -47,6 +47,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const { value } = ports(routed());
     const start = createModelGroupSessionStart({ ...value, resolve: async () => { throw new Error('catalog read failed'); } });
     await expect(start.prepare('daily', { keptModelName: 'gpt-saved' })).resolves.toBeNull();
+    await expect(start.prepare('daily', { keptModelName: 'gpt-saved', throwOnResolveError: true })).rejects.toThrow('catalog read failed');
   });
 
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
@@ -99,7 +100,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const kept = ports({ outcome: 'unavailable', groupName: 'Daily mode', trace: [] });
     const start = createModelGroupSessionStart(kept.value);
     const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
-    expect(prepared).toEqual({ token: 'tok-1' });
+    expect(prepared).toEqual({ token: 'tok-1', unavailable: { outcome: 'unavailable', groupName: 'Daily mode', trace: [] } });
     start.attach('task-1', prepared!.token);
     start.dispatched('task-1', 'msg-1');
     expect(kept.calls.bind).not.toHaveBeenCalled();
@@ -118,5 +119,36 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(calls.resolve[1]).toEqual({ selection: { type: 'route', id: 'daily' }, dryRun: true });
     expect(await start.exists('daily')).toBe(true);
     expect(await createModelGroupSessionStart(ports({ outcome: 'missing', groupName: 'Gone', trace: [] }).value).exists('gone')).toBe(false);
+  });
+
+  // 2026-11-28 回归：拆平后的单账号选路在 attach 时必须调用 pinLocalSource 固定账号槽位，
+  // 且 dispatched 直接写明已含账号名的说明、不再等待内层 innerChoice。
+  it('pins the picked local accountId on attach and skips innerChoice when already flattened', async () => {
+    const pinned: Array<{ sessionId: string; route: { providerId: string; accountId?: string } }> = [];
+    const innerChoice = vi.fn(async () => 'should-not-run');
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-flat',
+      groupName: 'OpenAI',
+      route: { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
+      modelName: 'GPT-6.2',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      pinLocalSource: (sessionId, route) => { pinned.push({ sessionId, route }); },
+      innerChoice,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    expect(prepared?.route).toMatchObject({ providerId: 'openai', accountId: 'second' });
+    start.attach('s-flat', prepared!.token);
+    expect(pinned).toEqual([{ sessionId: 's-flat', route: { providerId: 'openai', accountId: 'second' } }]);
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:second');
+    start.dispatched('s-flat', 'user-1');
+    expect(innerChoice).not.toHaveBeenCalled();
+    expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('GPT-6.2 · OpenAI · second@example.com · Codex');
   });
 });

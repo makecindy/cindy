@@ -35,6 +35,8 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
+  type Ref,
   useMemo,
   useRef,
   useState,
@@ -120,6 +122,7 @@ import { useBotGroupVoiceInput } from './useBotGroupVoiceInput';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { isVoiceInputShortcutMatch } from '@/voice-input/shortcut';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { botGroupInputElement, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
@@ -185,9 +188,15 @@ const NO_ATTACHMENTS: BotGroupComposerAttachments = {
   clearFiles: () => undefined,
 } as unknown as BotGroupComposerAttachments;
 
+export interface BotGroupComposerHandle {
+  mentionReplyAuthor(authorId: string | null): void;
+}
+
 export function BotGroupComposer({
+  ref,
   groupId,
   mode = 'group',
+  assistantEnabled,
   conversationKind,
   draftKey,
   members,
@@ -210,8 +219,11 @@ export function BotGroupComposer({
   onSent,
   onSending,
   footerStart,
+  aboveCard,
 }: {
+  ref?: Ref<BotGroupComposerHandle>;
   groupId: string;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   /** `thread`: a 话题's reply box (attachments, without 分工 or quotes). */
   mode?: 'group' | 'thread';
@@ -249,6 +261,8 @@ export function BotGroupComposer({
   /** Main-group send was queued; keep the timeline at the bottom. */
   onSending?: () => void;
   footerStart?: (sending: boolean) => ReactNode;
+  /** A request waiting on this person, docked above the input like a permission request. */
+  aboveCard?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { preference: sendShortcutPreference } = useComposerSendShortcutPreference();
@@ -278,7 +292,8 @@ export function BotGroupComposer({
   const [division, setDivision] = useState(false);
   const divisionRef = useRef(division);
   divisionRef.current = division;
-  const savedEdit = thread ? undefined : getDraft(draftKey)?.botGroupEdit;
+  const savedDraft = thread ? undefined : getDraft(draftKey);
+  const savedEdit = savedDraft?.botGroupEdit;
   const groupAttemptRef = useRef<{ clientId: string; signature: string; enqueueOperationId?: string;
     editSource?: { groupId: string; clientId: string; revision: number } } | null>(
       savedEdit?.source.groupId === groupId
@@ -307,6 +322,7 @@ export function BotGroupComposer({
   // Same @ picker in the group and in a 话题; the 话题 also resolves the server's aliases.
   const mention = useBotGroupMentionPicker({
     text,
+    initialTracked: savedDraft?.botGroupMentions,
     disabled: disabled || sending || voice.isBusy,
     onTextChange: (value) => {
       // A 话题 reply is a new attempt as soon as its text changes (even if typed back the same).
@@ -314,12 +330,14 @@ export function BotGroupComposer({
       setText(value);
     },
     members,
+    assistantEnabled,
     conversationKind,
     textareaRef,
     allLabels: thread ? threadAllLabels : undefined,
     allowMentionAll,
     allowMentionAllBots,
   });
+  useImperativeHandle(ref, () => ({ mentionReplyAuthor: mention.mentionReplyAuthor }));
   const attachmentsRef = useRef(attachmentState.attachments);
   attachmentsRef.current = attachmentState.attachments;
   const quoteRef = useRef(quote?.view ?? null);
@@ -363,13 +381,16 @@ export function BotGroupComposer({
 
   // Keep the unsent text with the group (or 话题), like a task's composer draft.
   const discardTokenRef = useRef(captureDraftDiscardToken(draftKey));
-  const persistDraft = useRef((value: string) => {
+  const trackedRef = useRef(mention.tracked);
+  trackedRef.current = mention.tracked;
+  const persistDraft = useRef((value: string, tracked = trackedRef.current) => {
     if (!isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
     const existing = getDraft(draftKey);
     if (!existing && !value) return;
     saveDraft(
       draftKey,
       { ...existing, attachments: existing?.attachments ?? [], text: value ? botGroupDraftDoc(value) : null,
+        botGroupMentions: !thread && value && tracked.length ? tracked : undefined,
         botGroupEdit: groupAttemptRef.current?.editSource
           ? { source: groupAttemptRef.current.editSource, signature: groupAttemptRef.current.signature,
               clientId: groupAttemptRef.current.clientId, enqueueOperationId: groupAttemptRef.current.enqueueOperationId } : undefined },
@@ -387,7 +408,7 @@ export function BotGroupComposer({
   useEffect(() => {
     const timer = window.setTimeout(() => persistDraft(text), DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [persistDraft, text]);
+  }, [persistDraft, text, mention.tracked]);
   useEffect(() => () => persistDraft(textRef.current), [persistDraft]);
 
   // Auto-grow; the CSS max height caps it and turns on scrolling. A width change (window
@@ -518,7 +539,7 @@ export function BotGroupComposer({
             onQuoteChangeRef.current?.(entry.quote);
           }
           if (entry.files.length > 0) attachmentsRef.current = restoreAttachmentsRef.current(entry.files);
-          persistDraft(entry.draft);
+          persistDraft(entry.draft, [...entry.tracked]);
           return true;
         },
         notifyFailed: (errorKey) => toast.error(tRef.current(errorKey)),
@@ -724,6 +745,7 @@ export function BotGroupComposer({
     }
     if (voice.isBusy) {
       if (event.key === 'Escape') {
+        if (hasOpenLightboxLayer()) return;
         event.preventDefault();
         event.stopPropagation();
         void voice.cancel();
@@ -772,8 +794,7 @@ export function BotGroupComposer({
       <div className={cn(BOT_GROUP_COMPOSER_COLUMN, thread && 'max-w-none')}>
         {error ? <p role="alert" className="mb-2 text-13 text-[var(--error-fg)]">{error}</p> : null}
         <FieldVoiceInputNotice
-          error={voice.lastError}
-          speakerFiltered={Boolean(voice.speakerFiltered)}
+          {...voice.noticeProps}
           className="mb-2"
         />
         {/* Same floating slot above the card as a task's composer: files that did not attach. */}
@@ -785,6 +806,7 @@ export function BotGroupComposer({
             />
           </div>
         ) : null}
+        {aboveCard}
         {mention.list}
         <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (

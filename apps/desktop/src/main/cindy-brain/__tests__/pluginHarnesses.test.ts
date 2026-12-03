@@ -220,6 +220,27 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(8);
   });
 
+  // Google can allow quota reads immediately after browser verification, inside the manual 15s
+  // cooldown. Invalidating this one account must let the next read reach the plugin right away.
+  it('forgets an account quota and its manual cooldown after external verification', async () => {
+    let now = 1_000_000;
+    const read = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ updatedAt: 2, windows: [{ label: 'Quota', remainingPercent: 60 }] });
+    const { registry } = setup(
+      [ghost()],
+      { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods: [{ id: 'api-key', label: 'Key', kind: 'secret' }] } }] },
+      'en',
+      { now: () => now, readUsage: read },
+    );
+    const key = 'dsh-plugin:dsh';
+    expect(await registry.readUsage(key)).toBeNull();
+    now += 1_000;
+    expect(await registry.readUsage(key, undefined, { force: true })).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    registry.invalidateUsage(key);
+    expect(await registry.readUsage(key, undefined, { force: true })).toMatchObject({ windows: [{ remainingPercent: 60 }] });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('backs off exponentially on plugin usage worker failures and preserves last known snapshot locally', async () => {
     let now = 1_000_000;
     const good = { updatedAt: now, balances: [{ currency: 'USD', amount: '12.00' }] };
@@ -331,6 +352,28 @@ describe('plugin harness registry', () => {
     expect(await r.registry.loginAccount('dsh-plugin:dsh', account, 'api-key', 'sk-1')).toEqual({ ok: true });
     expect(call).toHaveBeenLastCalledWith('dsh-plugin', 'accountLogin',
       { harnessId: 'dsh', accountDir: account, methodId: 'api-key', secret: 'sk-1' }, expect.objectContaining({ maxTotalMs: expect.any(Number) }));
+  });
+
+  // 2026-11-29: an account the provider wants verified in a browser carries the page to open. Only an
+  // https page without credentials on a signed-in account leaves the worker; older plugins send none.
+  // Minimal failing input: a signed-in status with `verification.url`.
+  it('passes on the verification page of a signed-in account and drops anything else', async () => {
+    const root = path.resolve('/data/owners/u/plugin-engine-accounts/dsh-plugin/dsh');
+    const account = path.join(root, 'cindy-0123456789ab-00000000-0000-4000-8000-00000000000a');
+    const r = setup([ghost()], { harnesses: [{ id: 'dsh', available: true, accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] } }] });
+    r.deps.accountRoot = () => root;
+    let reply: unknown = null;
+    r.deps.callAccount = vi.fn(async () => reply);
+    const read = () => r.registry.readAccountStatus('dsh-plugin:dsh', account);
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    reply = { state: 'signed-in', identity: { email: 'a@example.com' }, verification: { url: page } };
+    expect(await read()).toEqual({ state: 'signed-in', identity: { email: 'a@example.com' }, verification: { url: page } });
+    for (const url of ['http://accounts.google.com/x', 'https://user:pw@example.test/x', 'javascript:alert(1)', `https://example.test/${'x'.repeat(2100)}`, 42]) {
+      reply = { state: 'signed-in', verification: { url } };
+      expect(await read()).toEqual({ state: 'signed-in' });
+    }
+    reply = { state: 'signed-out', verification: { url: page } };
+    expect(await read()).toEqual({ state: 'signed-out' });
   });
 
   it('lists only enabled, approved, declared, receipt-approved engines with a known protocol', () => {

@@ -1,3 +1,5 @@
+import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-protocol';
+export type { PluginPageTaskView } from '@cindy/plugin-protocol';
 import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
 /**
@@ -9,11 +11,13 @@ export type PluginTaskMessageRelay = MessageSourcePluginRelay;
 export interface PluginTaskRoute {
   /** Omitted = plugin host; a paired computer or share:<id> selects remote Agent execution. */
   agentDeviceId?: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string;
   model: string;
   effort: string;
   fastMode: boolean | 'ultrafast';
+  /** Optional smart route id; concrete fields above always remain populated as fallback for legacy callers. */
+  modelGroup?: string;
 }
 /** Same location vocabulary as an explicit route: a paired computer id or share:<id>; never 'local'. */
 export function isPluginTaskAgentDeviceId(value: unknown): value is string {
@@ -129,6 +133,8 @@ export interface PluginImProjectOverride {
 /** Display label the plugin shows in Cindy's confirmation; never an identity or a grant. */
 export const PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS = 120;
 export type PluginTaskRequest = (
+  | ({ type: 'tasks-request'; kind: 'createPage' } & CreatePluginPageTask)
+  | ({ type: 'tasks-request'; kind: 'updatePage' } & UpdatePluginPageTask)
   | { type: 'tasks-request'; kind: 'capabilities' | 'models' | 'imProjects' }
   /** Current shared settings of one project, i.e. what "follow IM" resolves to now. */
   | { type: 'tasks-request'; kind: 'imProjectConfig'; imProject: string }

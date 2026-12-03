@@ -1023,3 +1023,158 @@ describe('OpenCode Go subscription quota', () => {
     expect(await read(true)).toMatchObject({ status: 'unavailable', error: 'auth' });
   });
 });
+
+// Unit tier: Command Code official billing quota integration through readProviderAccountUsage (#14027).
+describe('Command Code subscription quota', () => {
+  let current: Provider;
+  const fetcher = vi.fn<typeof fetch>();
+  const CREDITS_BODY = {
+    credits: {
+      monthlyCredits: 680,
+      monthlyCreditsGranted: 1000,
+      purchasedCredits: 500,
+    },
+    windowLimits: {
+      fiveHour: { used: 32, cap: 100, resetAt: '2026-11-30T10:00:00Z' },
+      weekly: { used: 50, cap: 200, resetAt: '2026-12-06T00:00:00Z' },
+    },
+  };
+  const SUBSCRIPTION_BODY = {
+    success: true,
+    data: {
+      planId: 'goat',
+      status: 'active',
+      currentPeriodEnd: '2026-12-30T00:00:00Z',
+    },
+  };
+
+  beforeEach(() => {
+    resetProviderAccountUsageForTest();
+    nowMs = 1_000_000;
+    current = mkProvider({
+      id: 'command-code',
+      name: 'Command Code',
+      source: 'user',
+      routing: {
+        'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.commandcode.ai/provider/v1', authStrategy: 'api-key-header' },
+      },
+    } as Partial<Provider>);
+    setAccountUsageProviderReader(() => current);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'fixture', generation: 1 }));
+    setAccountUsageKeyReader(() => 'synthetic-command-code-key');
+    setAccountUsageNow(() => nowMs);
+    fetcher.mockReset().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') return jsonRes(CREDITS_BODY);
+      if (url === 'https://api.commandcode.ai/alpha/billing/subscriptions') return jsonRes(SUBSCRIPTION_BODY);
+      throw new Error(`unexpected url: ${url}`);
+    });
+    setAccountUsageFetch(fetcher);
+  });
+
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('fetches credits and subscriptions with Bearer API key and caches the result', async () => {
+    const result = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(result).toMatchObject({
+      status: 'ready',
+      stale: false,
+      agent: 'claude-code',
+      snapshot: {
+        kind: 'command-code-quota',
+        planId: 'goat',
+        windows: [
+          { id: 'fiveHour', usedPercent: 32, resetsAt: Date.parse('2026-11-30T10:00:00Z') },
+          { id: 'weekly', usedPercent: 25, resetsAt: Date.parse('2026-12-06T00:00:00Z') },
+          { id: 'monthly', usedPercent: 32, resetsAt: Date.parse('2026-12-30T00:00:00Z') },
+        ],
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.commandcode.ai/alpha/billing/credits',
+      expect.objectContaining({
+        redirect: 'error',
+        headers: expect.objectContaining({
+          Authorization: 'Bearer synthetic-command-code-key',
+          Accept: 'application/json',
+        }),
+      }),
+    );
+    await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('still returns credits windows when the optional subscriptions endpoint fails', async () => {
+    fetcher.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') return jsonRes(CREDITS_BODY);
+      return jsonRes({ error: 'temporary' }, 500);
+    });
+    const result = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(result).toMatchObject({
+      status: 'ready',
+      snapshot: {
+        kind: 'command-code-quota',
+        planId: null,
+        windows: [
+          { id: 'fiveHour', usedPercent: 32 },
+          { id: 'weekly', usedPercent: 25 },
+          { id: 'monthly', usedPercent: 32, resetsAt: null },
+        ],
+      },
+    });
+  });
+
+  it('honors subscriptions 429 Retry-After without blocking credits refreshes', async () => {
+    let subCalls = 0;
+    let creditsCalls = 0;
+    fetcher.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') {
+        creditsCalls += 1;
+        return jsonRes(CREDITS_BODY);
+      }
+      if (url === 'https://api.commandcode.ai/alpha/billing/subscriptions') {
+        subCalls += 1;
+        if (subCalls === 1) return jsonRes({}, 429, { 'retry-after': '120' });
+        return jsonRes(SUBSCRIPTION_BODY);
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const first = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(first).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
+    expect(creditsCalls).toBe(1);
+    expect(subCalls).toBe(1);
+
+    // 16s later: past manual refresh cooldown, still inside subscriptions 120s Retry-After.
+    nowMs += 16_000;
+    const second = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
+    expect(second).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
+    expect(creditsCalls).toBe(2);
+    expect(subCalls).toBe(1);
+
+    // Past 120s Retry-After: resumes querying subscriptions.
+    nowMs += 105_000;
+    const third = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
+    expect(third).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: 'goat' } });
+    expect(creditsCalls).toBe(3);
+    expect(subCalls).toBe(2);
+  });
+
+  it('revokes cached quota when credits returns 401 and ignores proxy routes', async () => {
+    await readProviderAccountUsage({ providerId: 'command-code' });
+    nowMs += 300_001;
+    fetcher.mockImplementation(async () => jsonRes({}, 401));
+    expect(await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true })).toMatchObject({
+      status: 'unavailable',
+      error: 'auth',
+    });
+
+    current.routing['claude-code']!.upstream = 'https://proxy.example/provider';
+    current.routing.codex!.upstream = 'https://proxy.example/provider/v1';
+    expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
+  });
+});

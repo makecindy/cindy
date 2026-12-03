@@ -33,7 +33,7 @@ import { isPreservingUnreadableSettingsFilesByDefault } from '../maker-host/over
 import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsObject, validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 
 export interface DeviceLinkSettings {
-  /** Device-local V2 preference; absent in existing files means V1. */
+  /** Device-local Agent-Net preference; defaults to true when absent. */
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
   /** 同账号另一台电脑最近一次远程打开 / 关闭 Agent-Net(开关下面写「由谁在几点」);本机再改后清除。 */
@@ -62,6 +62,11 @@ export interface DeviceLinkSettings {
   lastKnownDeviceNames: Record<string, string>;
   /** 逐设备的 Agent-Net 选路偏好覆盖（仅存非 auto 的手动选择；缺省或空时省略，保持旧文件形状不变）。 */
   peerPathPreferences?: Record<string, 'direct' | 'relay'>;
+  /**
+   * 「允许我的其他设备 SSH 到这台电脑」的本机选择（ssh-access/sshAccessTargetCore.ts）。只存用户明确的选择；缺省时
+   * 跟随默认（Cindy 云电脑开、其它电脑关），恢复默认即删除。登录时不写入。
+   */
+  sshAccessEnabled?: boolean;
 }
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
@@ -78,6 +83,7 @@ function inspectDeviceLinkSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      sshAccessEnabled: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
     }),
@@ -85,7 +91,7 @@ function inspectDeviceLinkSettings() {
 }
 
 const DEFAULTS: DeviceLinkSettings = {
-  agentNetEnabled: false,
+  agentNetEnabled: true,
   agentNetOnlyEncrypted: false,
   remoteDesktopEnabled: false,
   remoteControlEnabled: false,
@@ -103,7 +109,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
   return {
-    agentNetEnabled: r.agentNetEnabled === true,
+    agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
     // 远程切换的两条记录只在发生过时出现，旧文件与默认值的形状不变。
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),
@@ -118,6 +124,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     disabledControlDeviceIds: normalizeStringList(r.disabledControlDeviceIds),
     lastKnownDeviceNames: normalizeDeviceNameMap(r.lastKnownDeviceNames),
     ...optional('peerPathPreferences', normalizePeerPathPreferences(r.peerPathPreferences)),
+    ...(typeof r.sshAccessEnabled === 'boolean' ? { sshAccessEnabled: r.sshAccessEnabled } : {}),
   };
 }
 

@@ -532,4 +532,55 @@ describe('im default settings store', () => {
     const orphan = __testing.normalize({ agentKind: 'acp', agents: IM_DEFAULT_SETTINGS.agents });
     expect(orphan.agentKind).toBe(IM_DEFAULT_SETTINGS.agentKind);
   });
+
+  it('preserves modelGroup on effort-only patches and clears it when concrete route identity changes', () => {
+    writeImDefaultSettingsPatch({
+      agentKind: 'codex',
+      modelGroup: 'coding',
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'high' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu').modelGroup).toBe('coding');
+
+    // Effort-only update on the same concrete route keeps modelGroup attached.
+    writeImDefaultSettingsPatch({
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'xhigh' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu')).toMatchObject({
+      modelGroup: 'coding',
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'xhigh' } },
+    });
+
+    // Changing concrete model clears modelGroup.
+    writeImDefaultSettingsPatch({
+      agents: { codex: { providerId: 'openai', model: 'gpt-5-mini', effort: 'xhigh' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu').modelGroup).toBeUndefined();
+  });
+
+  // 回归(2026-11-29)：IM 默认选的智能路由此刻预览到插件引擎(acp)时，落盘重读不能丢掉 modelGroup。tier: unit。
+  it('preserves modelGroup when IM default settings preview resolves to a plugin engine (acp)', () => {
+    writeImDefaultSettingsPatch({
+      agentKind: 'acp',
+      modelGroup: 'dashen',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:antigravity:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+          agentDeviceId: null,
+        },
+      },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu')).toMatchObject({
+      agentKind: 'acp',
+      modelGroup: 'dashen',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:antigravity:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+        },
+      },
+    });
+  });
 });

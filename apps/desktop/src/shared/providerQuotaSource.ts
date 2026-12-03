@@ -40,3 +40,11 @@ export function providerWeeklyQuotaSource(
 export function providerUsageReaderSource(provider: ProviderView): ReturnType<typeof providerWeeklyQuotaSource> {
   return provider.subscriptionPool ? null : providerWeeklyQuotaSource(provider);
 }
+
+/**
+ * 按量计费的连接：API key 接入的，以及转接多家模型的 Cindy AI。它没有订阅余额可读——选路把它归进兜底那一档，
+ * 关系图上它那一格写「按量」不写百分比。别人分享来的读不到接入方式，不按这条判断。
+ */
+export function isPayAsYouGoProvider(provider: Pick<ProviderView, 'id' | 'access'> | null | undefined): boolean {
+  return provider?.access?.kind === 'api' || provider?.id === 'xd';
+}

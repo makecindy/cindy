@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import {
@@ -132,6 +132,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
 
   const owner = useRef<ReturnType<typeof getDataOwnerGeneration> | null>(null);
   const startedDraft = useRef<string | null>(null);
+  const observedDraftKey = useRef(draftKey);
   const runGeneration = useRef(0);
   const expectedText = useRef('');
   const caret = useRef<number | null>(null);
@@ -157,6 +158,9 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     return () => {
       mounted.current = false;
       runGeneration.current += 1;
+      if (owner.current !== null && !isDataOwnerGenerationCurrent(owner.current)) {
+        latest.current?.voice.discardDictionaryLearningWatches();
+      }
       if (activeFieldVoiceOwner === identity) activeFieldVoiceOwner = null;
     };
   }, [identity]);
@@ -272,6 +276,27 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     return start();
   }, [inputRef, start]);
 
+  const retryRecognition = useCallback((): boolean => {
+    if (
+      current.current.disabled ||
+      !mounted.current ||
+      (activeFieldVoiceOwner !== null && activeFieldVoiceOwner !== identity)
+    ) {
+      return false;
+    }
+    owner.current = getDataOwnerGeneration();
+    startedDraft.current = current.current.draftKey;
+    expectedText.current = current.current.value;
+    caret.current = null;
+    const claimed = latest.current.voice.retryRecognition();
+    if (claimed) {
+      runGeneration.current += 1;
+      activeFieldVoiceOwner = identity;
+      tooLongNotified.current = false;
+    }
+    return claimed;
+  }, [identity]);
+
   const cancel = useCallback(async (): Promise<void> => {
     runGeneration.current += 1;
     await latest.current.voice.cancel();
@@ -327,6 +352,24 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     }
   }, [canApply, cancel, draftKey, effectiveDisabled, value, voice.isBusy]);
 
+  useEffect(() => {
+    if (owner.current !== null && !isDataOwnerGenerationCurrent(owner.current)) {
+      observedDraftKey.current = draftKey;
+      latest.current.voice.discardDictionaryLearningWatches();
+      latest.current.voice.clearRetainedFailedAudio();
+      return;
+    }
+    if (observedDraftKey.current !== draftKey) {
+      observedDraftKey.current = draftKey;
+      latest.current.voice.flushDictionaryLearningWatches();
+      latest.current.voice.clearRetainedFailedAudio();
+      return;
+    }
+    if (!effectiveDisabled) {
+      latest.current.voice.inspectTextTargetValue(value);
+    }
+  }, [draftKey, effectiveDisabled, value]);
+
   // ── Keyboard shortcut + Escape cancel ──
   useEffect(() => {
     if (!enableShortcut || effectiveDisabled) return;
@@ -366,6 +409,12 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isInputFocused() && latest.current.voice.handleUndoKeyDown(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+
       // Escape cancels active dictation even if focus moved to the toolbar,
       // yielding only to foreground overlays that do not contain this field.
       if (
@@ -383,8 +432,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
           event.repeat ||
           event.isComposing ||
           event.keyCode === 229 ||
-          getTextPreviewHost() ||
-          document.querySelector('[data-mermaid-lightbox-overlay]') ||
+          hasOpenLightboxLayer(dom) ||
           (foreignOverlay && !(dom && foreignOverlay.contains(dom)))
         ) {
           return;
@@ -485,6 +533,15 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     const gesture = createComposerLongPressVoiceGesture({
       getState: () => latest.current.voice.getState(),
       prepare: () => latest.current.voice.prepare(),
+      onHoldWarmup: () => {
+        const bridge = getVoiceInputBridge();
+        if (!bridge?.prewarmOnPress) return;
+        const { language, refinementEnabled } = latest.current.settings;
+        void bridge.prewarmOnPress({ sourceLanguage: language, refinementEnabled }).catch(() => undefined);
+        return () => {
+          void bridge.discardPressPrewarm?.().catch(() => undefined);
+        };
+      },
       start: () => start(),
       stop: async () => {
         await stop();
@@ -586,9 +643,17 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     onHoldChange: setHolding,
   };
 
+  const noticeProps = {
+    error: voice.lastError,
+    speakerFiltered: voice.speakerFiltered,
+    onRetry: voice.canRetryRecognition ? () => { retryRecognition(); } : undefined,
+    retryDisabled: voice.isBusy || effectiveDisabled,
+  };
+
   return {
     ...voice,
     cancel,
+    retryRecognition,
     samplesRef: recordingSamplesRef,
     start,
     startFromButton,
@@ -599,5 +664,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     shortcutLabel,
     holding,
     buttonProps,
+    noticeProps,
   };
 }

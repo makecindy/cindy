@@ -10,7 +10,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
-import { RsbWindowController, type RsbWindowControllerDeps } from '../controller.js';
+import { broadcastRsbWindowState, RsbWindowController, type RsbWindowControllerDeps } from '../controller.js';
+import { RSB_WINDOW_STATE_CHANGED_CHANNEL } from '../../../shared/rightSidebarWindow.js';
 import type { RsbWindowSettings } from '../settings-store.js';
 
 interface FakeWindow {
@@ -102,7 +103,7 @@ function fakeWindow(id = 1): FakeWindow {
 
 function makeHarness(
   initial: Partial<RsbWindowSettings> = {},
-  extras: Pick<RsbWindowControllerDeps, 'resolveHostContext'> = {},
+  extras: Partial<Pick<RsbWindowControllerDeps, 'resolveHostContext' | 'broadcastState'>> = {},
 ) {
   let settings: RsbWindowSettings = { detached: false, lastOpen: false, ...initial };
   let quitting = false;
@@ -127,7 +128,7 @@ function makeHarness(
       return w as unknown as BrowserWindow;
     },
     getMainWindow: () => mainWin as unknown as BrowserWindow,
-    broadcastState: (s) => { broadcasts.push(s); },
+    broadcastState: extras.broadcastState ?? (s => { broadcasts.push(s); }),
     sendToWindow: (win, channel, payload) => {
       sends.push({ channel, payload });
       sendTargets.push((win.webContents as unknown as FakeWindow['webContents']).id);
@@ -1872,6 +1873,27 @@ describe('crash recovery', () => {
 // dispose
 // ═══════════════════════════════════════════════════════════════════════
 describe('dispose', () => {
+  // #14026 / unit: prior dispose tests replaced the entire broadcast. A crashed
+  // main renderer can still own a window while a healthy sibling awaits the closing state.
+  it('finishes disposal and sends closing state only to live frames', () => {
+    const target = (crashed: boolean) => {
+      const send = vi.fn();
+      const contents = { isDestroyed: () => false, isCrashed: () => crashed,
+        mainFrame: { isDestroyed: () => false, detached: false, send }, send };
+      return { isDestroyed: () => false, webContents: contents };
+    };
+    const dead = target(true);
+    const live = target(false);
+    const windows = [dead, live] as unknown as BrowserWindow[];
+    const h = makeHarness({}, { broadcastState: state => broadcastRsbWindowState(windows, state) });
+    h.controller.prewarm();
+    live.webContents.send.mockClear();
+    h.controller.dispose();
+    expect(h.windows[0].isDestroyed()).toBe(true);
+    expect(dead.webContents.send).not.toHaveBeenCalled();
+    expect(live.webContents.send.mock.calls).toEqual([[RSB_WINDOW_STATE_CHANGED_CHANNEL, { detached: false, open: false }]]);
+  });
+
   it('dispose destroys the window and prevents further prewarm', () => {
     const h = makeHarness();
     h.controller.prewarm();
@@ -2074,6 +2096,37 @@ describe('sender guard', () => {
     markReady(h.controller, h.windows[0]);
     const delivered = h.sends.filter((entry) => entry.channel === 'cmd-channel').map((entry) => entry.payload);
     expect(delivered).toEqual([other, fresh]);
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: RightSidebarWindowController.closeIfOpenForSession；验证任务在新窗口中打开时，
+  //   仅当 detached 独立侧栏正打开且承载同一 sessionId 才静默隐藏并广播 userClose:false（不覆写任务展开偏好），
+  //   其它 sessionId 或已关闭态不受影响。
+  // - Bug／规则依据: 打开了侧边栏的任务在新窗口打开后，旧窗口侧边栏应关闭、新窗口呈现侧边栏。
+  // - 现有覆盖缺口: 此前仅测试无参 close()（默认 userClose:true），未覆盖按 sessionId 条件关闭与 userClose:false 透传。
+  // - 最小失败输入: detached 独立侧栏打开在 session 's1'，先后以 's2' 与 's1' 调用 closeIfOpenForSession。
+  // - tier: unit。
+  it('closeIfOpenForSession hides detached window with userClose:false only for the matching session', () => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    h.controller.open();
+    markReady(h.controller, h.windows[0]);
+    expect(h.controller.isOpen()).toBe(true);
+
+    // 不匹配的 session 不关闭
+    expect(h.controller.closeIfOpenForSession('other-session')).toBe(false);
+    expect(h.controller.isOpen()).toBe(true);
+
+    // 匹配当前承载 session 时隐藏并广播 userClose: false，防止主窗误写 collapsed=true
+    const beforeBroadcasts = h.broadcasts.length;
+    expect(h.controller.closeIfOpenForSession('s1')).toBe(true);
+    expect(h.controller.isOpen()).toBe(false);
+    const closeState = h.broadcasts.at(-1);
+    expect(h.broadcasts.length).toBeGreaterThan(beforeBroadcasts);
+    expect(closeState).toMatchObject({ detached: true, open: false, userClose: false });
+
+    // 已关闭后再次调用返回 false
+    expect(h.controller.closeIfOpenForSession('s1')).toBe(false);
   });
 
 });

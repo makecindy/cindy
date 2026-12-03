@@ -31,6 +31,7 @@ import {
   createAutoReviewAgentTextTracker,
   isAutoReviewNewUserInput,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   formatPermissionDenial,
   PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
   toolAutoReviewAction,
@@ -966,6 +967,15 @@ describe('Host-stamped references the current message points at', () => {
     // A delegated continuation of the same turn keeps them.
     expect(appendAutoReviewUserIntent(intent, 'Lead continuation', { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }))
       .toEqual(intent);
+    // Restored Host history passed via AUTO_REVIEW_USER_INTENT also keeps current turn references.
+    expect(appendAutoReviewUserIntent(undefined, content, {
+      [AUTO_REVIEW_USER_INTENT]: { earlierUserMessages: ['请帮我给 Ricky 发飞书'], currentUserMessage: '发吧' },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin, rawChannelText: '发吧', autoReviewReferences: references },
+    })).toEqual({
+      earlierUserMessages: ['请帮我给 Ricky 发飞书'],
+      currentUserMessage: '发吧',
+      currentUserReferences: references,
+    });
   });
 
   it('keeps unreferenced intents byte-identical and ignores string-keyed imitations', () => {
@@ -1016,5 +1026,19 @@ describe('Host-stamped references the current message points at', () => {
     expect(factory().withReferences('这啥情况', references)).toEqual({
       earlierUserMessages: [], currentUserMessage: '这啥情况', currentUserReferences: references,
     });
+  });
+
+  // Basis: message-source.md & IM owner continuity (2026-11-30).
+  // Gap: switching between desktop default (undefined) and IM owner ({ requesterAuthority: 'owner', source: 'group' | 'direct' })
+  // previously failed strict JSON equality and wiped prior owner intent.
+  // Minimal failing input: previous=undefined, next={ requesterAuthority: 'owner', source: 'group' }; guest/unknown must remain isolated.
+  // Tier: unit.
+  it('treats desktop and IM owner authorities as the same principal while isolating guests and unknown senders', () => {
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'owner', source: 'direct' })).toBe(true);
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'owner', source: 'group' })).toBe(true);
+    expect(sameAutoReviewAuthority({ requesterAuthority: 'owner', source: 'group' }, undefined)).toBe(true);
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'guest', source: 'group' })).toBe(false);
+    expect(sameAutoReviewAuthority(undefined, { requesterAuthority: 'unknown', source: 'direct' })).toBe(false);
+    expect(sameAutoReviewAuthority({ requesterAuthority: 'guest', source: 'group' }, undefined)).toBe(false);
   });
 });
