@@ -28,8 +28,11 @@ if [[ $mode == --uninstall ]]; then
   exec 9> "$prefix/.install.lock"
   flock -n 9 || fail 'Another installation is in progress.'
   # Unregister desktop entry, shared-mime-info XML and defaults before deleting
-  # the prefix. Prefer the helper shipped beside this uninstaller; an installed
-  # helper from an older release may predate --unregister.
+  # the prefix. This cleanup is optional: any managed PREFIX that --install
+  # accepted must stay uninstallable, so a missing, outdated or failing helper
+  # (e.g. XDG directories outside HOME) only produces a warning. Prefer the
+  # helper shipped beside this uninstaller; an installed helper from an older
+  # release may predate --unregister.
   register_helper=''
   script_helper="$(dirname -- "$0")/register-desktop.sh"
   installed_helper="$prefix/current/resources/linux/register-desktop.sh"
@@ -38,10 +41,8 @@ if [[ $mode == --uninstall ]]; then
   elif [[ -f $installed_helper && ! -L $installed_helper && -O $installed_helper ]] && grep -q -- '--unregister' "$installed_helper"; then
     register_helper=$installed_helper
   fi
-  if [[ -n $register_helper ]]; then
-    bash "$register_helper" --unregister "$prefix"
-  else
-    printf 'Cindy: desktop integration helper with --unregister not found; remove any "Cindy (User)" menu entry manually.\n' >&2
+  if [[ -z $register_helper ]] || ! bash "$register_helper" --unregister "$prefix"; then
+    printf 'Cindy: desktop integration was not removed; remove any "Cindy (User)" menu entry and file associations manually.\n' >&2
   fi
   # Move the prefix aside while still holding the install lock, so a concurrent
   # --install/--apply can never write into a directory that is being deleted.

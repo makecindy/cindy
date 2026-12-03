@@ -448,6 +448,19 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.existsSync(oddPrefix)).toBe(false);
     expect(fs.readdirSync(path.join(root, 'home')).filter((name) => name.startsWith('.cindy-uninstall.'))).toEqual([]);
 
+    // Desktop cleanup is optional: XDG directories outside HOME make the helper refuse,
+    // yet the managed install is still removed, with a warning instead of an abort.
+    const outsideXdgPrefix = path.join(root, 'home', 'outside-xdg-cindy');
+    expect(run('1.0.0', false, { prefix: outsideXdgPrefix }).status).toBe(0);
+    const outsideXdg = spawnSync('bash', [installer, '--uninstall', outsideXdgPrefix], {
+      env: { ...env, XDG_CONFIG_HOME: path.join(root, 'outside-config') },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(outsideXdg.status).toBe(0);
+    expect(outsideXdg.stderr).toContain('desktop integration was not removed');
+    expect(fs.existsSync(outsideXdgPrefix)).toBe(false);
+
     // Registration fails before writing anything when update-mime-database is missing.
     const noMimeBin = path.join(root, 'no-mime-bin');
     fs.mkdirSync(noMimeBin);

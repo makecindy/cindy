@@ -282,7 +282,10 @@ lock, removes this installation's desktop entry, `.cindy` / `.cshare` MIME
 registration and default-application entries (other applications' entries in
 `mimeapps.list` are kept), moves the prefix aside while still holding the lock,
 then deletes it. Any prefix that `--install` accepted can be uninstalled, even
-one desktop integration would reject. Remove any CLI symlink you
+one desktop integration would reject. Desktop cleanup is best-effort: if it
+cannot run (for example `XDG_*` directories outside your home), the uninstaller
+prints a warning, still deletes the prefix, and leaves the menu entry and file
+associations for you to remove manually. Remove any CLI symlink you
 added and re-register another installation if required. User data and the
 keyring live outside the prefix and are retained. Old release directories are not automatically pruned; review
 their disk usage and retain a suitable backup before cleaning them.
