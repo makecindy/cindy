@@ -95,3 +95,9 @@ export function projectCreationDirectoryPreview(
   const base = windows ? root.replace(/[\\/]+$/, "") : root.replace(/\/+$/, "");
   return base + separator + folder;
 }
+
+export interface ProjectFolderAvailability {
+  requestedPath: string;
+  availablePath: string;
+  existingKind: "directory" | "other" | null;
+}

@@ -122,10 +122,13 @@ describe('ProjectSettingsDialog', () => {
 
   // #15174, unit: a Windows host may allocate a numbered folder after the preview renders.
   it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
-    const snap = { ...makeSnapshot(), platform: 'win32', creationRoot: 'D:\\Projects\\' };
-    const actual = 'D:\\Projects\\Demo-2';
-    invoke.mockImplementation(async (_deviceId: string, channel: string) =>
-      channel === PROJECT_ALIASES_GET_CHANNEL ? snap : { createdProjectKey: `local:${actual}` },
+    const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
+    const candidate = 'D:\\Projects\\Demo-3';
+    const actual = 'D:\\Projects\\Demo-4';
+    invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) =>
+      channel === PROJECT_ALIASES_GET_CHANNEL
+        ? args?.length ? { ...snap, folderAvailability: { requestedPath: 'D:\\Projects\\Demo', existingKind: 'directory', availablePath: candidate } } : snap
+        : { createdProjectKey: `local:${actual}` },
     );
     await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
     const onCreated = vi.fn();
@@ -144,6 +147,10 @@ describe('ProjectSettingsDialog', () => {
     expect(view.getByText('projectSettings.automaticMain')).toBeTruthy();
     expect(view.getByRole('button', { name: 'projectSettings.chooseExistingFolder' })).toBeTruthy();
     fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+    expect(await view.findByText(candidate)).toBeTruthy();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(view.getByRole('button', { name: 'projectSettings.useExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createNamedFolder' }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(actual));
     expect(invoke).toHaveBeenCalledWith(DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
       expect.objectContaining({ projectKey: 'local:', create: true }),

@@ -6,7 +6,7 @@ import { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { prepareNewProject } from '../projectCreation';
+import { inspectProjectFolder, prepareNewProject } from '../projectCreation';
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
@@ -75,6 +75,16 @@ it('allocates non-conflicting directories atomically without replacing existing 
     new Set([path.join(root, 'Demo-2'), path.join(root, 'Demo-3')]),
   );
   expect(await readFile(path.join(root, 'Demo', 'keep'), 'utf8')).toBe('mine');
+});
+// Unit: the create form needs the first free sibling and whether it may offer to reuse the base.
+it('checks only the sanitized siblings and skips files as well as directories', async () => {
+  await mkdir(path.join(root, 'A-B'));
+  await writeFile(path.join(root, 'A-B-2'), 'existing project');
+  expect(await inspectProjectFolder('A/B', root)).toEqual({
+    requestedPath: path.join(root, 'A-B'), existingKind: 'directory', availablePath: path.join(root, 'A-B-3'),
+  });
+  expect((await inspectProjectFolder('A-B-2', root)).existingKind).toBe('other');
+  expect(await readdir(root)).toEqual(['A-B', 'A-B-2']);
 });
 // #15174: choosing the occupied folder itself must reuse it and preserve its files.
 it('uses the explicitly selected non-empty folder even when its name matches the project', async () => {
