@@ -204,9 +204,10 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
    - 既有 `usage` 追加可选参数 `accountDir`（只发给声明了登录方式的引擎；旧插件收不到，避免把原有登录的用量当成每个账号的用量）；
      窗口追加可选 `windowMinutes`（1–527040，窗口长度，用于按急迫度排序）与 `models`（该窗口只约束这些模型，缺省约束全部模型）。
 4. **错误类型**：入口在 `session/new`、`session/load`、`session/resume`、`session/prompt` 的 JSON-RPC 错误里可带
-   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded', resetsAt?: 毫秒, model?: string }`。maker-core 把会话打开时的分类映射为
+   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error', resetsAt?: 毫秒, model?: string, proxy?: string }`。maker-core 把会话打开时的账号分类映射为
    `AcpAccountError`（消息用 Cindy 稳定码 `[SUBSCRIPTION_ACCOUNT_LIMITED]` / `[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]`，并立即结束这个入口进程，让账号池能换下一个账号），
-   运行中的分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`。既有 `-32000` 仍按需要重新登录处理；
+   运行中的账号分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`；
+   `network-error`（2026-12-04 追加，`proxy` 可选且只保留脱敏后的 `host:port` 或不含凭证的代理地址）用于上游或出站代理不可达：会话打开与恢复时映射为 `AcpNetworkError`（不触发账号冷却、不把 `session/resume` 误报为 `AcpResumeUnavailableError`，并过滤可能误触发账号冷却或含代理凭证的原始文本），运行中以 `acp-request-failed` 透传且保证消息带标准网络不可达特征以便自愈与错误横幅识别。旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误统一包成 `AcpResumeUnavailableError`，因此兼容旧宿主的插件应优先在 `session/new` 与 `session/prompt` 返回 `network-error`（或通过 `minCindyVersion` 隔离）。另外，新建会话显式指定了非 `default` 模型但 `session/new` 未返回任何可用模型选项且无当前默认模型时，maker-core 以 `AcpModelCatalogUnavailableError` 快速失败并保留已选模型（不静默放行到 `session/prompt`）；单模型插件若不在 `session/new` 返回 `model` 配置项，应继续不发布 `models` 列表而使用 `default`。既有 `-32000` 仍按需要重新登录处理；
    不认识的 `kind` 按普通错误处理；旧 Cindy 忽略 `data`。插件给的 `resetsAt` 是普通任务等重置后自动继续的唯一时间来源，不解析插件错误原文。
    例外（2026-12-02，Slack 用户反馈）：agy 对没有产品许可的 Google 账号不报 JSON-RPC 错误，而是以 `end_turn` 回一句
    「⚠ You do not have a valid license of this product. … (#3501)」（Google 的 `SUBSCRIPTION_REQUIRED`，2026-09 起上游反复出现）。
