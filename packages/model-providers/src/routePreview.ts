@@ -128,7 +128,7 @@ const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|�
  * 猜错会让试算用错榜、错估验收成本；所以只认明确的词，其余按问答处理。
  * 界面多语言时，关键词表跟着界面语言走，而不是只看中文。
  */
-export function inferTaskType(request: string): RouteTaskType {
+export function inferTaskType(request: string): 'code' | 'document' | 'qa' {
   if (CODE_HINTS.test(request)) return 'code';
   if (DOCUMENT_HINTS.test(request)) return 'document';
   return 'qa';
