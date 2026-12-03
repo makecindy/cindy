@@ -50,6 +50,7 @@ import {
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
+  useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
@@ -273,7 +274,7 @@ import {
   defaultPermissionModeForNewSessionAgent,
   resolvePermissionModeForNewSessionAgent,
   buildRemoteCreateSessionOptions,
-  buildRecentWorkspaceOptions,
+  buildNewSessionProjectOptions,
   filterRecentWorkspaceOptions,
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
@@ -672,29 +673,45 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const projectInfo = useProjectInfoSnapshots().get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const workspaceSessions = useMemo(
-    () => sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
-    [selectedDeviceId, sessions],
+  // 项目候选 = 会话推导的最近项 + 被控端登记的项目目录(按项目目录去重)。
+  // 只从会话推导时,项目下的任务全部归档后这个项目会从新建页消失(#13362);
+  // 被控端登记的项目目录与任务归档无关,合并后仍能选到。
+  // 电脑不可达 / 恢复时补读登记项目:离线打开新建页读不到,恢复后必须再读一次,
+  // 否则归档掉的项目一直不出现。
+  const deviceAvailable = getPresenceAvailability(selectedDeviceId);
+  // 这台电脑自己的链路代次:被控端挂在独立的 scoped/legacy 连接上时,它和全局的
+  // connectionEpoch 不是一回事——全局那条连接重连不该作废它的清单(白扫一遍登记目录),
+  // 它自己那条重连才该。跟下面工作区探测用的是同一个口径。
+  const deviceConnectionEpoch = selectedDeviceId
+    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
+    : connectionEpoch;
+  const registeredProjects = useRegisteredProjects(
+    selectedDeviceId,
+    invoke,
+    deviceAvailable,
+    deviceConnectionEpoch,
   );
-  // 搜索要走完整候选列表(不截断到 6 项):面板默认只显示最近 6 个项目,但用户要能
-  // 搜到第 7 个及以后的项目 —— 截断后的列表里根本没有那些项可搜。
-  const allWorkspaces = useMemo(
-    () => buildRecentWorkspaceOptions(
-      workspaceSessions,
-      selectedDeviceId,
-      Infinity,
+  const projectOptions = useMemo(
+    () => buildNewSessionProjectOptions({
+      sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
+      deviceId: selectedDeviceId,
       projectAliases,
-    ),
-    [selectedDeviceId, workspaceSessions, projectAliases],
+      registered: registeredProjects.rows,
+      // 会话列表还没到时(冷启动只有旧快照),冷启动缓存里的项目顶上;登记目录先到了
+      // 也不把缓存整份丢掉(上游口径是「没有活的会话行才用缓存」)。
+      cached: cachedWorkspaces ?? undefined,
+    }),
+    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
   );
-  const liveWorkspaces = useMemo(() => allWorkspaces.slice(0, 6), [allWorkspaces]);
-  const recentWorkspaces = liveWorkspaces.length ? liveWorkspaces : cachedWorkspaces ?? liveWorkspaces;
+  // 完整项目清单不被快捷项的 6 条上限截断;快捷选择另取前 6 条。
+  const recentWorkspaces = projectOptions;
+  const workspaceQuickPicks = recentWorkspaces.slice(0, 6);
+  // 搜索要走完整候选清单(不截断到 6 项):快捷项只有 6 个,用户要能搜到第 7 个
+  // 及以后的项目 —— 只在快捷项里搜,完整清单里根本没有那些项可搜。
   const [workspaceQuery, setWorkspaceQuery] = useState('');
-  // 冷启动快照里只有 6 项,没有实时会话时只能就它搜索。
-  const workspaceSearchPool = liveWorkspaces.length ? allWorkspaces : (cachedWorkspaces ?? allWorkspaces);
   const visibleWorkspaces = useMemo(
-    () => filterRecentWorkspaceOptions(workspaceSearchPool, workspaceQuery, workspaceQuery.trim() ? undefined : 6),
-    [workspaceSearchPool, workspaceQuery],
+    () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery),
+    [recentWorkspaces, workspaceQuery],
   );
   useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
@@ -1670,9 +1687,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // effect 在 commit 后才会把旧探测结果重置为 probing；render 期先按设备 + cwd +
   // 当前目标设备的连接/可用性代次同步对齐 target，切项目/设备或目标重连后立即创建也拿不到旧结果，
   // 同时避免其它设备的 presence、直连/中继切路径或本机在线态 busy 翻转触发无谓重探。
-  const worktreeConnectionEpoch = selectedDeviceId
-    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
-    : connectionEpoch;
+  const worktreeConnectionEpoch = deviceConnectionEpoch;
   const worktreePresenceEpoch = selectedDeviceId
     ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
     : presenceVersion;
@@ -2828,6 +2843,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     runtimeActionSeqRef.current += 1;
     setRemoteAgentChoice(null);
     setModelGroupChoice(null);
+    setAttachedSourceRouteChoice(null);
+    setPinnedSourceDeviceId(selectedDeviceId);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
@@ -2915,13 +2932,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setRemoteAgentChoice(null);
     setPluginEngineChoice(null);
     setModelGroupChoice(null);
+    setAttachedSourceRouteChoice(null);
+    if (selectedDeviceId) setPinnedSourceDeviceId(selectedDeviceId);
     forgetRemoteAgentPick(draft.agentKind);
     explicitProviderModelSelectionRef.current = null;
     setDraft((current) =>
       reconcileRuntimeDraftWithCapabilities({ ...current, model: option.id, providerId: null }, capabilities));
     requestHostChoiceWrite(true);
     setModelSheetOpen(false);
-  }, [capabilities, draft.agentKind, forgetRemoteAgentPick, requestHostChoiceWrite]);
+  }, [capabilities, draft.agentKind, forgetRemoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
 
   // 选中行的 effort/fast 变更:落 draft(live 真相)+ 写草稿记忆(下次选回恢复)。
   // 记忆槽的来源 id:显式选中的来源,未显式选时用当前高亮的默认来源(activeSourceIdRef)。
@@ -4364,6 +4383,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (fallback && fallback.kind !== draft.agentKind) switchAgent(fallback.kind);
   }, [availableAgentKinds, draft.agentKind, switchAgent]);
 
+  // 用户正在显式选设备/工作区/目录(或在建项目):这时初始工作区的兜底先别动,
+  // 否则清单一空,3s 后就把用户正在用的面板换成目录浏览器。
+  // 建项目那段有个交接空档:onBrowse 先关掉工作区选择器,onClosed 才开建项目弹层,
+  // 中间这段时间 createProjectPending 为真,也得算「正在显式选择」。
+  const explicitSelectionOpen = devicePickerOpen || workspacePickerOpen || browseOpen
+    || createProjectOpen || createProjectPending.current;
+
   useNewSessionInitialWorkspace({
     selectedDeviceId,
     draft,
@@ -4373,6 +4399,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     initialWorkingDir,
     initialWorkspaceKeyRef,
     recentWorkspaces,
+    registeredProjectsSettled: registeredProjects.settled,
+    explicitSelectionOpen,
     newSessionPreferences,
     selectWorkingDir,
     setBrowseOpen,
@@ -6476,14 +6504,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       <ActivityIndicator color={colors.textSecondary} size="small" />
                     ) : null}
                 </View>
-                {recentWorkspaces.length > 0 ? (
+                {workspaceQuickPicks.length > 0 ? (
                   <ScrollView
                     horizontal
                     contentContainerStyle={styles.workspaceQuickPickRow}
                     keyboardShouldPersistTaps="handled"
                     showsHorizontalScrollIndicator={false}
                   >
-                    {recentWorkspaces.map((workspace) => (
+                    {workspaceQuickPicks.map((workspace) => (
                       <Pressable
                         accessibilityLabel={t('session.new.selectProjectNamed', { title: workspace.title })}
                         accessibilityRole="button"
@@ -7071,7 +7099,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {createProjectOpen && selectedDeviceId && (
         <ProjectSettingsSheet create deviceId={selectedDeviceId} projectKey="local:"
           title="" directory="" visible onClose={() => setCreateProjectOpen(false)}
-          onCreated={selectRecentProject} />
+          onCreated={(path) => {
+            selectRecentProject(path);
+            // 电脑上刚建的项目进了被控端的登记目录:清单重读一次,不然这个项目
+            // 在清单里看不到(要重开页面才出现)。
+            registeredProjects.refresh();
+          }} />
       )}
       {nativeSelectionSheet ? (
         <NewTaskSelectionSheet

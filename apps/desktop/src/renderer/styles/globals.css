@@ -917,12 +917,14 @@ html:lang(ko) {
   }
 }
 
-/* AI working glow on Stop — registered loop (DESIGN.md §14.4, §2). Port of the
-   open-source border-beam 1.4.1 size "sm" (MIT): a rim beam, an inner glow and a
-   blurred bloom, clipped to the button. Compositor-only: each layer rotates by
-   transform, and its colour child counter-rotates so the colours stay in place
-   while the beam travels over them. A dark disc uses the package's dark-surface
-   values, a light disc (Dark mode) its light-surface values. */
+/* AI working glow on Stop — registered loop (composer.md, exceptions/motion.md).
+   Single compositor layer: `.composer-send-beam-rotor` carries the sole transform
+   rotation (zero real-time CSS filter / blur, zero counter-rotating layers). Its
+   static ::before (soft radial-masked inner wash + local radial head bloom) and
+   ::after (crisp luminous rim) rasterize once into that single layer, clipped to
+   the button. Dark discs (Light themes) get a subtle warm-white comet highlight;
+   light discs (Dark themes and atom-one-light) use saturated vivid hues with no
+   dark wash so the glow stays clearly legible on near-white buttons. */
 .composer-send-beam {
   --beam-green: #32c850;
   --beam-teal: #1eb9aa;
@@ -933,35 +935,36 @@ html:lang(ko) {
   --beam-blue: #288cff;
   --beam-red: #ff3264;
   --beam-light: #ffffff;
-  --beam-stroke: 0.46;
-  --beam-inner: 0.24;
-  --beam-bloom: 0.38;
-  --beam-saturate: 1.2;
-  --beam-highlight: conic-gradient(
+  --beam-ring-opacity: 0.7;
+  --beam-glow-opacity: 0.7;
+  --beam-spectrum: conic-gradient(
     from 0deg,
-    transparent 0% 54%,
-    color-mix(in srgb, var(--beam-light) 10%, transparent) 57%,
-    color-mix(in srgb, var(--beam-light) 30%, transparent) 60%,
-    color-mix(in srgb, var(--beam-light) 60%, transparent) 63%,
-    color-mix(in srgb, var(--beam-light) 75%, transparent) 66%,
-    color-mix(in srgb, var(--beam-light) 60%, transparent) 69%,
-    color-mix(in srgb, var(--beam-light) 30%, transparent) 72%,
-    color-mix(in srgb, var(--beam-light) 10%, transparent) 75%,
-    transparent 78% 100%
+    var(--beam-orange) 0%,
+    color-mix(in srgb, var(--beam-orange) 20%, transparent) 4.5%,
+    transparent 9% 38%,
+    color-mix(in srgb, var(--beam-green) 22%, transparent) 46%,
+    color-mix(in srgb, var(--beam-teal) 54%, transparent) 54%,
+    color-mix(in srgb, var(--beam-blue) 76%, transparent) 63%,
+    color-mix(in srgb, var(--beam-violet) 88%, transparent) 72%,
+    var(--beam-purple) 80%,
+    var(--beam-pink) 87%,
+    var(--beam-red) 93%,
+    var(--beam-orange) 100%
   );
-  --beam-bloom-fill: conic-gradient(
+  --beam-head-rim: conic-gradient(
     from 0deg,
-    transparent 0% 58%,
-    color-mix(in srgb, var(--beam-light) 3%, transparent) 62%,
-    color-mix(in srgb, var(--beam-light) 8%, transparent) 65%,
-    color-mix(in srgb, var(--beam-light) 20%, transparent) 67%,
-    color-mix(in srgb, var(--beam-light) 45%, transparent) 69%,
-    color-mix(in srgb, var(--beam-light) 85%, transparent) 70% 70.5%,
-    color-mix(in srgb, var(--beam-light) 45%, transparent) 71.5%,
-    color-mix(in srgb, var(--beam-light) 20%, transparent) 73%,
-    color-mix(in srgb, var(--beam-light) 8%, transparent) 75%,
-    color-mix(in srgb, var(--beam-light) 3%, transparent) 78%,
-    transparent 82%
+    color-mix(in srgb, var(--beam-light) 34%, transparent) 0%,
+    color-mix(in srgb, var(--beam-light) 13%, transparent) 3.5%,
+    transparent 7% 85%,
+    color-mix(in srgb, var(--beam-light) 8%, transparent) 91%,
+    color-mix(in srgb, var(--beam-light) 23%, transparent) 96%,
+    color-mix(in srgb, var(--beam-light) 34%, transparent) 100%
+  );
+  --beam-head-bloom: radial-gradient(
+    circle 11px at 50% 4%,
+    color-mix(in srgb, var(--beam-light) 19%, transparent) 0%,
+    color-mix(in srgb, var(--beam-orange) 32%, transparent) 48%,
+    transparent 100%
   );
   position: absolute;
   inset: 0;
@@ -969,24 +972,40 @@ html:lang(ko) {
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
-  transition: opacity calc(var(--motion-base) * 2) var(--motion-ease-out);
+  transition:
+    inset var(--motion-instant) var(--motion-ease-out),
+    opacity calc(var(--motion-base) * 2) var(--motion-ease-out);
 }
-.dark .composer-send-beam {
-  --beam-light: #000000;
-  --beam-stroke: 0.12;
-  --beam-inner: 0.3;
-  --beam-bloom: 0.16;
-  --beam-saturate: 1.8;
+.dark .composer-send-beam,
+[data-theme='atom-one-light'] .composer-send-beam {
+  --beam-ring-opacity: 0.5;
+  --beam-glow-opacity: 0.86;
+  --beam-head-rim: conic-gradient(
+    from 0deg,
+    color-mix(in srgb, var(--beam-red) 60%, transparent) 0%,
+    color-mix(in srgb, var(--beam-orange) 30%, transparent) 4%,
+    transparent 7% 84%,
+    color-mix(in srgb, var(--beam-purple) 30%, transparent) 91%,
+    color-mix(in srgb, var(--beam-pink) 50%, transparent) 96%,
+    color-mix(in srgb, var(--beam-red) 60%, transparent) 100%
+  );
+  --beam-head-bloom: radial-gradient(
+    circle 11px at 50% 4%,
+    color-mix(in srgb, var(--beam-red) 46%, transparent) 0%,
+    color-mix(in srgb, var(--beam-pink) 24%, transparent) 52%,
+    transparent 100%
+  );
+}
+.composer-send:not([data-companion='true']):enabled:active .composer-send-beam {
+  inset: 1px;
 }
 .composer-send-beam[data-active='true'] {
   opacity: 1;
-  transition: opacity calc(var(--motion-enter) * 2) var(--motion-ease-out) var(--motion-fast);
+  transition:
+    inset var(--motion-instant) var(--motion-ease-out),
+    opacity calc(var(--motion-enter) * 2) var(--motion-ease-out) var(--motion-fast);
 }
-.composer-send-beam-glow,
-.composer-send-beam-rim,
-.composer-send-beam-bloom,
-.composer-send-beam-counter,
-.composer-send-beam-highlight {
+.composer-send-beam-rotor {
   position: absolute;
   inset: 0;
   border-radius: inherit;
@@ -994,94 +1013,40 @@ html:lang(ko) {
 /* Attached only while working or settling (SendButton sets data-settling in the same
    render that clears data-active), so the beam keeps turning while it fades out and
    idle buttons carry no infinite animation. */
-.composer-send-beam[data-active='true'] .composer-send-beam-glow,
-.composer-send-beam[data-active='true'] .composer-send-beam-rim,
-.composer-send-beam[data-active='true'] .composer-send-beam-bloom,
-.composer-send[data-settling='true'] .composer-send-beam-glow,
-.composer-send[data-settling='true'] .composer-send-beam-rim,
-.composer-send[data-settling='true'] .composer-send-beam-bloom {
-  animation: composer-send-beam-spin 5s linear infinite;
+.composer-send-beam[data-active='true'] .composer-send-beam-rotor,
+.composer-send[data-settling='true'] .composer-send-beam-rotor {
+  animation: composer-send-beam-spin 3.4s linear infinite;
 }
-.composer-send-beam[data-active='true'] .composer-send-beam-counter,
-.composer-send[data-settling='true'] .composer-send-beam-counter {
-  animation: composer-send-beam-counter 5s linear infinite;
+.composer-send-beam-rotor::before,
+.composer-send-beam-rotor::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
-.composer-send-beam-glow {
-  opacity: var(--beam-inner);
-  filter: brightness(1.3) saturate(var(--beam-saturate));
-  mask-image: conic-gradient(
-    from 0deg,
-    transparent 0% 22%,
-    color-mix(in srgb, black 12%, transparent) 28%,
-    color-mix(in srgb, black 40%, transparent) 36%,
-    black 46% 82%,
-    color-mix(in srgb, black 40%, transparent) 88%,
-    color-mix(in srgb, black 12%, transparent) 94%,
-    transparent 97% 100%
+.composer-send-beam-rotor::before {
+  background: var(--beam-head-bloom), var(--beam-spectrum);
+  opacity: var(--beam-glow-opacity);
+  mask-image: radial-gradient(
+    circle,
+    transparent 36%,
+    color-mix(in srgb, black 16%, transparent) 56%,
+    color-mix(in srgb, black 58%, transparent) 78%,
+    black 100%
   );
 }
-.composer-send-beam-glow > .composer-send-beam-counter {
-  background:
-    radial-gradient(ellipse 9px 18px at 2% 68%, color-mix(in srgb, var(--beam-green) 50%, transparent), transparent),
-    radial-gradient(ellipse 4px 8px at 2% 68%, color-mix(in srgb, var(--beam-teal) 45%, transparent), transparent),
-    radial-gradient(ellipse 59px 9px at 72% -3%, color-mix(in srgb, var(--beam-orange) 35%, transparent), transparent),
-    radial-gradient(ellipse 42px 7px at 74% 100%, color-mix(in srgb, var(--beam-violet) 35%, transparent), transparent),
-    radial-gradient(ellipse 10px 17px at 100% 27%, color-mix(in srgb, var(--beam-pink) 30%, transparent), transparent),
-    radial-gradient(ellipse 10px 18px at 100% 27%, color-mix(in srgb, var(--beam-purple) 40%, transparent), transparent),
-    radial-gradient(ellipse 5px 10px at 100% 27%, color-mix(in srgb, var(--beam-blue) 30%, transparent), transparent),
-    radial-gradient(ellipse 11px 12px at 100% 27%, color-mix(in srgb, var(--beam-red) 30%, transparent), transparent);
-}
-.composer-send-beam-rim {
-  padding: var(--space-px);
-  opacity: var(--beam-stroke);
-  filter: brightness(1.3) saturate(var(--beam-saturate));
-  mask:
-    conic-gradient(
-      from 0deg,
-      transparent 0% 30%,
-      color-mix(in srgb, black 10%, transparent) 36%,
-      color-mix(in srgb, black 35%, transparent) 44%,
-      black 52% 80%,
-      color-mix(in srgb, black 35%, transparent) 86%,
-      color-mix(in srgb, black 10%, transparent) 92%,
-      transparent 95% 100%
-    ),
-    linear-gradient(black 0 0) content-box,
-    linear-gradient(black 0 0);
-  mask-composite: intersect, exclude;
-}
-.composer-send-beam-rim > .composer-send-beam-counter {
-  background:
-    radial-gradient(ellipse 9px 18px at 2% 68%, var(--beam-green), transparent),
-    radial-gradient(ellipse 4px 8px at 2% 68%, var(--beam-teal), transparent),
-    radial-gradient(ellipse 59px 9px at 72% -3%, var(--beam-orange), transparent),
-    radial-gradient(ellipse 42px 7px at 74% 100%, var(--beam-violet), transparent),
-    radial-gradient(ellipse 10px 17px at 100% 27%, var(--beam-pink), transparent),
-    radial-gradient(ellipse 10px 18px at 100% 27%, var(--beam-purple), transparent),
-    radial-gradient(ellipse 5px 10px at 100% 27%, var(--beam-blue), transparent),
-    radial-gradient(ellipse 11px 12px at 100% 27%, var(--beam-red), transparent);
-}
-.composer-send-beam-highlight {
-  background: var(--beam-highlight);
-}
-.composer-send-beam-bloom {
-  padding: var(--space-px);
-  background: var(--beam-bloom-fill);
+.composer-send-beam-rotor::after {
+  padding: 1.5px;
+  background: var(--beam-head-rim), var(--beam-spectrum);
+  opacity: var(--beam-ring-opacity);
   mask:
     linear-gradient(black 0 0) content-box,
     linear-gradient(black 0 0);
   mask-composite: exclude;
-  filter: blur(8px) brightness(1.3) saturate(var(--beam-saturate));
-  opacity: var(--beam-bloom);
 }
 @keyframes composer-send-beam-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-@keyframes composer-send-beam-counter {
-  to {
-    transform: rotate(-360deg);
   }
 }
 .ProseMirror :is([data-mention-chip], [data-pasted-text-chip], [data-composer-quote]) {
@@ -1503,10 +1468,7 @@ body.resizing-pane [data-ghost-webview] {
   [data-voice-mic-active='true'] [data-voice-mic-bar],
   .composer-send [data-send-icon],
   .composer-send-slot,
-  .composer-send-beam-glow,
-  .composer-send-beam-rim,
-  .composer-send-beam-bloom,
-  .composer-send-beam-counter,
+  .composer-send-beam-rotor,
   .status-bar-shimmer,
   .status-done-check,
   .session-status-breathing,
@@ -1564,10 +1526,7 @@ body.resizing-pane [data-ghost-webview] {
    循环动画必然带 infinite 字面量,而一次性的 animate-[xxx_200ms_ease-out] 不会。 */
 [data-app-hidden='true'] [data-voice-spinner-arc],
 [data-app-hidden='true'] [data-voice-mic-bar],
-[data-app-hidden='true'] .composer-send-beam-glow,
-[data-app-hidden='true'] .composer-send-beam-rim,
-[data-app-hidden='true'] .composer-send-beam-bloom,
-[data-app-hidden='true'] .composer-send-beam-counter,
+[data-app-hidden='true'] .composer-send-beam-rotor,
 /* .status-bar-shimmer 已 cadenced 化为一次性动画(2026-08-07),按「一次性动画
    不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
 [data-app-hidden='true'] .session-status-breathing,

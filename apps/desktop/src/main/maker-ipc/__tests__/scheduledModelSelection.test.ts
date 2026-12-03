@@ -92,6 +92,59 @@ describe('one-run automation model preferences', () => {
     await scope.restore('task');
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
+  // Regression (unit): a deferred smart-route or persisted remote manual choice supersedes
+  // the pre-schedule baseline. Restoring the obsolete baseline first can fail on a limited
+  // account before the send transaction applies the user's newer choice.
+  it.each([
+    {
+      label: 'deferred smart route',
+      pendingModelChoice: JSON.stringify({
+        schema: 1,
+        revision: 'rev-route',
+        kind: 'route',
+        selection: { type: 'route', id: 'route-1' },
+        options: { effort: 'high', taskEffort: true },
+      }),
+      skipsRestore: true,
+    },
+    {
+      label: 'persisted remote manual choice',
+      pendingModelChoice: JSON.stringify({
+        schema: 1,
+        revision: 'rev-manual',
+        kind: 'manual',
+        intent: {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          targetAgentDeviceId: 'peer-1',
+        },
+      }),
+      skipsRestore: true,
+    },
+    {
+      label: 'malformed pending choice',
+      pendingModelChoice: '{not-valid',
+      skipsRestore: false,
+    },
+  ])('restore with $label: skipsRestore=$skipsRestore', async ({ pendingModelChoice, skipsRestore }) => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const savedBefore = h.state();
+    const scope = createScheduledModelScope({
+      ...h.deps,
+      read: async () => ({ ...await h.deps.read(), pendingModelChoice }),
+    });
+    await scope.restore('task');
+    if (skipsRestore) {
+      expect(h.deps.apply).not.toHaveBeenCalled();
+      expect(h.state()).toEqual(savedBefore);
+    } else {
+      expect(h.deps.apply).toHaveBeenCalledTimes(1);
+      expect(h.state()).toEqual({ profile: h.original, baseline: null });
+    }
+  });
   // Unit: location is part of the durable restore record, including explicit local null.
   it.each([null, 'shared:owner'])('restores the original Agent location %j after restart', async (device) => {
     const h = scopeFixture('high', false, device);
