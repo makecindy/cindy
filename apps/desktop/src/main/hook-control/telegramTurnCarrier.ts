@@ -34,10 +34,15 @@ import {
 } from '@cindy/slack-hook-protocol';
 import type { StreamingProcessRecord } from '@cindy/im';
 import {
+  appendTelegramGroupMarkdownSignature,
+  appendTelegramGroupPlainSignature,
   callWithTelegramRateLimitRetry,
   chunkTelegramSource,
   editTelegramHtmlWithFallback,
+  formatSharedBotMarkdownSignature,
+  formatSharedBotPlainSignature,
   markdownToTelegramHtml,
+  sanitizeSharedBotOwnerName,
   sendTelegramHtmlWithFallback,
   startTelegramTurnCarrier,
   type TelegramStreamingDeps,
@@ -98,8 +103,12 @@ export interface OfficialTelegramTurnCarrierDeps {
   connectionId: string;
   requestId: string;
   externalKey: string;
-  /** 私聊 lane(终稿首段挂完成特效)。 */
+  /** 私聊 lane(终稿首段挂完成特效，且绝不拼接群聊归属署名)。 */
   directMessage: boolean;
+  /** 群聊共享 Bot 的绑定主人可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
+  ownerName?: string | null;
+  /** 当前桌面界面语言（用于署名中英文文案，缺省按中文）。 */
+  locale?: string;
   /** 该连接**当前**的发送函数; 断线时 undefined。每次出站现取, 不缓存旧 socket。 */
   getSend: () => MsgOpSendFn | undefined;
   router: MsgOpResultRouter;
@@ -306,10 +315,21 @@ export function createOfficialTelegramTurnCarrier(
   const retry = <T>(call: () => Promise<T>, live: () => boolean = isLive): Promise<T> =>
     callWithTelegramRateLimitRetry(call, { sleep: backoffSleep, isLive: live });
 
+  // 共享官方 Bot 群聊署名：仅群聊且拿到可读主人名时生效，私聊一律不加。
+  const groupOwner = deps.directMessage ? null : sanitizeSharedBotOwnerName(deps.ownerName);
+  const expectedMdSig = groupOwner ? formatSharedBotMarkdownSignature(groupOwner, deps.locale) : null;
+  const expectedPlainSig = groupOwner ? formatSharedBotPlainSignature(groupOwner, deps.locale) : null;
+  const signMarkdown = (markdown: string): string =>
+    groupOwner ? appendTelegramGroupMarkdownSignature(markdown, groupOwner, deps.locale) : markdown;
+  const signPlain = (text: string): string =>
+    groupOwner ? appendTelegramGroupPlainSignature(text, groupOwner, deps.locale) : text;
+
   const streamingDeps: TelegramStreamingDeps = {
     async send(markdown) {
-      const { html } = markdownToTelegramHtml(markdown);
-      const result = await sendTelegramHtmlWithFallback(html, markdown, (text, parseHtml) =>
+      const signedMarkdown = signMarkdown(markdown);
+      const { html } = markdownToTelegramHtml(signedMarkdown);
+      const plainFallback = signPlain(markdown);
+      const result = await sendTelegramHtmlWithFallback(html, plainFallback, (text, parseHtml) =>
         retry(
           () =>
             progressOp({ kind: 'send', text, tier: parseHtml ? 'html' : 'plain', silent: true }),
@@ -325,7 +345,7 @@ export function createOfficialTelegramTurnCarrier(
       return messageId;
     },
     async edit(messageId, markdown) {
-      const { html } = markdownToTelegramHtml(markdown);
+      const { html } = markdownToTelegramHtml(signMarkdown(markdown));
       await editTelegramHtmlWithFallback(html, async (text, parseHtml) => {
         await retry(
           () => progressOp({ kind: 'edit', messageId, text, tier: parseHtml ? 'html' : 'plain' }),
@@ -338,7 +358,12 @@ export function createOfficialTelegramTurnCarrier(
     },
     async sendFinalChunk(markdown, part) {
       const { html } = markdownToTelegramHtml(markdown);
-      const result = await sendTelegramHtmlWithFallback(html, markdown, (text, parseHtml) =>
+      // 末片已在 chunk() 末尾带上 Markdown 斜体署名；若 HTML 400 回落纯文本，去掉外层 `*`。
+      const plainFallback =
+        expectedMdSig && expectedPlainSig && markdown.endsWith(expectedMdSig)
+          ? `${markdown.slice(0, -expectedMdSig.length)}${expectedPlainSig}`
+          : markdown;
+      const result = await sendTelegramHtmlWithFallback(html, plainFallback, (text, parseHtml) =>
         retry(() =>
           finalOp(part, {
             kind: 'send',
@@ -354,9 +379,10 @@ export function createOfficialTelegramTurnCarrier(
       // Rich 是终稿的新消息; Telegram 完整应答后的任一 4xx(含退避重试后仍 429)= 这条
       // Rich 没有落地, 交给 finalize 回落 HTML —— 与个人 bot sendRichFinal 同一判据。
       // 拿不到应答 / 服务端自判拒绝码(无渠道错误码)必须抛出, 不能伪装成可安全降级。
+      const signedMarkdown = signMarkdown(markdown);
       try {
         const result = await retry(() =>
-          finalOp(0, { kind: 'send', text: markdown, tier: 'rich', ...effectFor(0) }),
+          finalOp(0, { kind: 'send', text: signedMarkdown, tier: 'rich', ...effectFor(0) }),
         );
         return messageIdOf(result, 'rich final');
       } catch (err) {
@@ -366,7 +392,14 @@ export function createOfficialTelegramTurnCarrier(
     },
     // 官方终稿的受管图片已由 runner 收成附件、正文里的引用已剥掉: 这里不会有图片
     // 引用; 带附件的轮次整轮交回服务端, 不走本端发布。
-    chunk: chunkTelegramSource,
+    // 长消息分片时只在最后一条分片末尾加一次署名，不每片重复。
+    chunk: (text) => {
+      const chunks = chunkTelegramSource(text);
+      if (!groupOwner || chunks.length === 0) return chunks;
+      const lastIndex = chunks.length - 1;
+      chunks[lastIndex] = signMarkdown(chunks[lastIndex]!);
+      return chunks;
+    },
     extractImageUrls: () => [],
     uploadImages: async () => {
       throw new Error('official telegram finals with attachments are published by the server');

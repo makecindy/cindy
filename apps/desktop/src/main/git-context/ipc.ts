@@ -72,10 +72,12 @@ import {
   resolveSessionGitDirLive,
 } from './sessionDirResolver.js';
 import {
+  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
 } from './remoteSessionDirResolver.js';
+import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -111,6 +113,7 @@ const log = createLogger('git-context/ipc');
 export const GIT_CONTEXT_INVOKE = {
   GET: 'git-context:get',
   GET_FOR_SESSION: 'git-context:get-for-session',
+  GET_FOR_SSH_DRAFT: 'git-context:get-for-ssh-draft',
   FIND_LINKED_WORKTREE: 'git-context:find-linked-worktree',
   WATCH: 'git-context:watch',
   UNWATCH: 'git-context:unwatch',
@@ -524,6 +527,29 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     const obj = payload as { sessionId?: unknown };
     const sessionId = requireString(obj?.sessionId, 'sessionId');
     return findLiveLinkedWorktreeLive(sessionId);
+  });
+
+  // Local-only display read. The renderer pair selects a saved project in the
+  // current account's DB. Direct reads use the saved cwd. Grouped project
+  // roots must also be confirmed by Git from the saved cwd.
+  ipcMain.handle(GIT_CONTEXT_INVOKE.GET_FOR_SSH_DRAFT, async (event, payload: unknown) => {
+    if (isDeviceLinkInvoke()) return null;
+    assertTrustedAppRendererEvent(event);
+    const owner = getCurrentDbClientSnapshot();
+    if (!owner) return null;
+
+    try {
+      return await readSshDraftGitHead(payload, {
+        isCurrentOwner: () =>
+          !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
+        findProjects: (hostId, workingDir) =>
+          findSshDraftProjectRows(owner.client.drizzle, hostId, workingDir),
+        getHost: (hostId) => getRemoteSshPool().get(hostId),
+      });
+    } catch {
+      // This optional label should disappear if the project or DB is unavailable.
+      return null;
+    }
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (_e, workdir: unknown) => {

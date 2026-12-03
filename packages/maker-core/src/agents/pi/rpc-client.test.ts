@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
 
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
+import { isOverloadErrorMessage } from '../shared/overload-error.js';
 import { PiRpcProcess, createPiStdioTransport } from './rpc-client.js';
 
 function makeStream() {
@@ -169,6 +171,40 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { '(other)': 1, message_end: 1, agent_settled: 1 },
     });
+  });
+
+  // #15066, unit: identical counts in the opposite order cannot establish
+  // that the interrupted reply followed a tool receipt.
+  it('does not claim a later tool receipt preceded the assistant message', () => {
+    const { feed, child, onExit } = createProcessWithMocks();
+    feed({ type: 'agent_start' });
+    feed({ type: 'tool_execution_start' });
+    feed({ type: 'message_start', message: { role: 'assistant' } });
+    feed({ type: 'tool_execution_end' });
+    child.emit('close', 23, null);
+    const diagnostic = onExit.mock.calls[0][0].turnDiagnostic;
+    expect(diagnostic).toContain('Exit cause unknown');
+    expect(diagnostic).not.toContain('following assistant reply');
+  });
+
+  // #15085, unit: exact frame counts belong in the local histogram. A count
+  // that resembles an HTTP status must not reclassify the terminal error.
+  it.each([502, 503, 504, 529])('keeps a count of %i out of retry classification', count => {
+    const { feed, child, onExit, logger } = createProcessWithMocks();
+    feed({ type: 'agent_start' });
+    for (let i = 0; i < count; i++) {
+      feed({ type: 'tool_execution_start' });
+      feed({ type: 'tool_execution_end' });
+    }
+    feed({ type: 'message_start', message: { role: 'assistant' } });
+    child.emit('close', 23, null);
+    const diagnostic = onExit.mock.calls[0][0].turnDiagnostic;
+    expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+      frames: { agent_start: 1, tool_execution_start: count, tool_execution_end: count, message_start: 1 },
+    });
+    expect(diagnostic).toContain('following assistant reply was interrupted');
+    expect(isNetworkishErrorMessage(diagnostic)).toBe(false);
+    expect(isOverloadErrorMessage(diagnostic)).toBe(false);
   });
 
   it('rejects pending RPC and flushes metadata at EOF without claiming executor exit', async () => {
