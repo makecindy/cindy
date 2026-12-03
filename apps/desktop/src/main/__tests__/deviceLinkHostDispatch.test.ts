@@ -522,23 +522,29 @@ describe('OpenCode Go same-account quota read', () => {
 });
 
 // Tier 2: the real tunnel must advertise quota support without releasing routes.
-it('advertises Kimi quota only from official routes in the redacted remote catalog', async () => {
+it('advertises coding-plan engines only from official routes in the redacted remote catalog', async () => {
   registerHandler('maker:provider:list', async () => ({ providers: [
-    { id: 'glm', connected: true, remoteInvocationEnabled: true, auth: { method: 'apiKey' }, routing: { pi: { upstream: 'https://api.z.ai/api/coding/paas/v4' } } },
+    { id: 'glm', connected: true, remoteInvocationEnabled: true, auth: { method: 'apiKey' }, routing: {
+      'claude-code': { upstream: 'https://api.z.ai/api/anthropic' },
+      codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', disabled: true },
+      pi: { upstream: 'https://api.z.ai/api/paas/v4' },
+    } },
     { id: 'kimi', name: 'Kimi', auth: { method: 'apiKey' }, agents: ['pi'], models: {}, routing: { pi: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' } } },
-    { id: 'proxy', name: 'Proxy', auth: { method: 'apiKey' }, agents: ['pi'], models: {}, kimiCodingUsageAgents: ['pi'], routing: { pi: { upstream: 'https://proxy.example/coding/v1' } } },
+    { id: 'proxy', name: 'Proxy', auth: { method: 'apiKey' }, agents: ['pi'], models: {}, kimiCodingUsageAgents: ['pi'], zhipuCodingPlanUsageAgents: ['pi'], routing: { pi: { upstream: 'https://proxy.example/coding/v1' } } },
     { id: 'opencode-go', name: 'OpenCode Go', source: 'user', auth: { method: 'apiKey' }, agents: ['codex'], models: {}, routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } } },
     { id: 'fake-opencode', name: 'Fake OpenCode', source: 'user', auth: { method: 'apiKey' }, agents: ['codex'], models: {}, opencodeGoUsageAgents: ['codex'], routing: { codex: { upstream: 'https://proxy.example/zen/go/v1' } } },
   ] }));
   const result = await runInvoke(SRC, { channel: 'maker:provider:list', args: [] });
   expect(result).toMatchObject({ ok: true, result: { providers: [
-    { id: 'glm', zhipuCodingPlanUsage: true },
+    { id: 'glm', zhipuCodingPlanUsage: true, zhipuCodingPlanUsageAgents: ['claude-code'] },
     { id: 'kimi', kimiCodingUsageAgents: ['pi'] }, { id: 'proxy' },
     { id: 'opencode-go', opencodeGoUsageAgents: ['codex'] }, { id: 'fake-opencode' },
   ] } });
   const text = JSON.stringify(result);
+  expect(text).not.toContain('api.z.ai');
   expect(text).not.toContain('api.kimi.com');
   expect(text).not.toContain('proxy.example');
   expect(text.match(/kimiCodingUsageAgents/g)).toHaveLength(1);
   expect(text.match(/opencodeGoUsageAgents/g)).toHaveLength(1);
+  expect(text.match(/zhipuCodingPlanUsageAgents/g)).toHaveLength(1);
 });

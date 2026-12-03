@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
+import type { PathRouteEvent } from './pathRouter.js';
 import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
@@ -201,9 +202,18 @@ export function candidatePriorityRank(address: string): number {
   if (priv && !v6) return 2;
   return 3;
 }
-/** Short non-sensitive peer reference matching workerSocket.ts log formatting. */
+/**
+ * Short non-sensitive peer reference matching workerSocket.ts log formatting (device-link `shortDeviceRef`): eight identifying
+ * characters, after a readable prefix such as `dev-dev-` that development computers share (2026-12-03: every development peer
+ * logged as `dev-dev-`, so the stay-on-relay lines could not be told apart).
+ */
 export function shortPeerLogRef(deviceId: string): string {
-  return deviceId.startsWith('guest:') ? deviceId.slice(0, 8) : deviceId.slice(0, 8);
+  const split = deviceId.lastIndexOf('-');
+  if (split > 0 && split <= 48) {
+    const tail = deviceId.slice(split + 1);
+    if (/^[a-f\d]{16,}$/i.test(tail)) return deviceId.slice(0, split + 1) + tail.slice(0, 8);
+  }
+  return deviceId.slice(0, 8);
 }
 /**
  * Classifies NAT mapping behavior from STUN responses observed on a single local UDP socket.
@@ -239,6 +249,19 @@ export function formatTransportDiagnosticsLog(diagnostics: TransportDiagnostics)
     + ` stun=${diagnostics.stunResponses}`
     + ` portMap=${diagnostics.portMapped ?? 'none'}`
     + ` candidates=public:${diagnostics.publicCandidates},local:${diagnostics.localCandidates}`;
+}
+export function formatPeerRouteEventLog(peer: string, event: PathRouteEvent): string {
+  const action = event.kind === 'auto-switch'
+    ? `auto-switch to=${event.to}`
+    : `return-to-relay attempt=${event.attempt} offRelayMs=${Math.round(event.offRelayMs)}`;
+  const parts = [`agent-net peer ${shortPeerLogRef(peer)} ${action}`];
+  if (event.directRttMs !== null && Number.isFinite(event.directRttMs)) {
+    parts.push(`directRtt=${Math.round(event.directRttMs)}ms`);
+  }
+  if (event.relayRttMs !== null && Number.isFinite(event.relayRttMs)) {
+    parts.push(`relayRtt=${Math.round(event.relayRttMs)}ms`);
+  }
+  return parts.join(' ');
 }
 /** Formats non-sensitive per-peer stay-on-relay diagnostics for `onLog` (never IPs, ports, or keys). */
 export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): string {
