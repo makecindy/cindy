@@ -46,6 +46,7 @@ import {
 import { DrizzleScheduleStorage } from './storage.desktop';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { manageAppPreferences } from '../app-settings/preferences.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { readAutoReviewHistoryPage } from '../localDb/ipc/messages.js';
@@ -98,6 +99,11 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       // 设了模式的定时任务新建任务时按模式选来源(model-groups.md §6.3)，选路记账由任务层做。
       modelGroupStart: modelGroupSessionStart,
       maker: deps.maker,
+      // Electron 通道在桌面层注入；Node Host 复用 runner 时不带此依赖。
+      readCurrentUserPrompt: async () => {
+        const prefs = await manageAppPreferences('user-prompt');
+        return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+      },
       bootstrapSession: bootstrapScheduledSession,
       getDb: deps.getDb,
       notifier,

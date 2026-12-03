@@ -17,7 +17,6 @@ import {
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
-import { manageAppPreferences } from '../app-settings/preferences';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
 import { withScheduleLock } from './scheduleLock';
@@ -391,6 +390,12 @@ export interface MakerScheduleRunnerDeps {
    */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   maker: Maker;
+  /**
+   * 自定义提示词的窗口侧读取器（Electron 通道在宿主层注入；Node Host 无此
+   * 通道时不注入，定时任务保持原启动选项）。注入后定时任务与 IM/hook 直发
+   * 同口径：先捕获启动代数再读值，发布点栅栏兜底。
+   */
+  readCurrentUserPrompt?: () => Promise<string | undefined>;
   /** Use the ordinary task startup funnel, including provider-group allocation.
    * The funnel may update the options to the member it actually selected. */
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void) => ReturnType<Maker['createSession']>;
@@ -2447,18 +2452,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
     // 自定义提示词：定时任务也是本机普通任务，同边界补读最新指令并捕获启动
-    // 代数（先代数后值，与 IM/hook 直发重建同口径）。读取失败保持原状 ——
-    // 冷恢复标记由保存即退役的清扫处理，栅栏在发布点兜底。
+    // 代数（先代数后值，与 IM/hook 直发重建同口径）。读取器由宿主注入 ——
+    // 本文件被 Node Host 复用，不能直接引 Electron 通道；宿主未注入时保持
+    // 原状，由保存即退役与发布点栅栏收敛。
     let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
-    try {
-      const latest = await this.deps.maker.readLatestStartupUserPrompt(async () => {
-        const prefs = await manageAppPreferences('user-prompt');
-        return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
-      });
-      if (typeof latest.userPrompt === 'string') {
-        promptPatch = { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
-      }
-    } catch { /* 读取失败保持原状 */ }
+    if (this.deps.readCurrentUserPrompt) {
+      try {
+        const reader = this.deps.readCurrentUserPrompt;
+        const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+        if (typeof latest.userPrompt === 'string') {
+          promptPatch = { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+        }
+      } catch { /* 读取失败保持原状 */ }
+    }
     const createSessionOpts = {
       ...promptPatch,
       ...membership,
