@@ -1874,6 +1874,10 @@ export class Session {
       || (await this.hasLiveBackgroundWork())) {
       return 'deferred';
     }
+    // 探针等待窗内可能已进入新回合/发送：重查与 finish 入口同组的同步条件，
+    // 不裸调 close() 打断在跑回合。不用 closeIfIdle：它要求 status==='active'，
+    // 会堵死 Stop/中止路径从中间态退役（见 canRetireAfterProbeWindow 注释）。
+    if (!this.canRetireAfterProbeWindow()) return 'deferred';
     await this.close();
     return 'closed';
   }
@@ -1903,6 +1907,21 @@ export class Session {
       && this.terminalEventObservedGeneration !== this.turnGeneration;
   }
 
+  /**
+   * 探针等待窗后的重查：条件与 finishRetirementIfSettled 入口同组，同步、
+   * 无 await —— 并发 send 要么先拿到 sendReservation（此处判忙），要么在
+   * close() 既有占用语义下被拒。不直接复用 closeIfIdle：后者要求
+   * status==='active'，会堵死 Stop/中止路径从 'aborting' 等中间态退役。
+   */
+  private canRetireAfterProbeWindow(): boolean {
+    return !this.terminationStarted && !this.hasUnsettledTurn()
+      && this.sendReservation === null && this.hostTurnLeases.size === 0
+      && this.retirementContinuationGeneration !== this.turnGeneration
+      && !this.hasPendingHostOperation()
+      && this.listBackgroundTasks().length === 0
+      && this.countPendingWakeContinuations() === 0;
+  }
+
   private finishRetirementIfSettled(): void {
     if (this.terminationStarted
       || (!this.retirementRequested && !this.softRetirementRequested)
@@ -1916,8 +1935,9 @@ export class Session {
     // Codex 原生在跑工作（子代理等）只经异步探针可见；探针异常按忙处理，
     // 与空闲回收通道同口径（回收器在调 closeIfIdle 前自行探针）。
     void this.hasLiveBackgroundWork().then((providerBusy) => {
-      if (providerBusy || this.terminationStarted
-        || this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
+      // 探针等待窗内可能已进入新回合/发送：重查同步条件（与 finish 入口同组，
+      // 见 canRetireAfterProbeWindow），忙则意图保留，等下一次收口边界。
+      if (providerBusy || !this.canRetireAfterProbeWindow()) return;
       return this.close();
     }).catch((error) => {
       this.logger.warn('runtime retirement close failed', { error: String(error) });

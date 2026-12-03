@@ -163,6 +163,52 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalled();
   });
 
+  it('lets a message racing the retirement probe win, then retires at the next settle', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let releaseProbe: (busy: boolean) => void = () => {};
+    let probeCalls = 0;
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork = () => {
+      probeCalls += 1;
+      if (probeCalls === 1) return new Promise<boolean>((resolve) => { releaseProbe = resolve; });
+      return Promise.resolve(false);
+    };
+    await session.send('work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    // 收口 finish 的探针挂起期间新消息进入；探针返回空闲后不得打断该回合。
+    idle();
+    await session.send('follow-up');
+    releaseProbe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handle.close).not.toHaveBeenCalled();
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    idle();
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    // 新回合收口后，延迟退役照常完成（意图一直在，无需再次登记）。
+    await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+    expect(handle.close).toHaveBeenCalled();
+  });
+
+  it('re-checks occupancy via closeIfIdle after the immediate-path probe window', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let releaseProbe: (busy: boolean) => void = () => {};
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork = () =>
+      new Promise<boolean>((resolve) => { releaseProbe = resolve; });
+    await session.send('work');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    const retirement = session.closeAfterCurrentTurn({ soft: true });
+    // 探针挂起期间新回合进入；探针返回空闲后立即分支不得裸调 close()。
+    idle();
+    await session.send('follow-up');
+    releaseProbe(false);
+    expect(await retirement).toBe('deferred');
+    expect(handle.close).not.toHaveBeenCalled();
+    await session.close();
+  });
+
   it('defers an immediate retirement when only background work is running (no turn guard to rely on)', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     let backgroundTasks: unknown[] = [{ id: 'bg-cross-turn' }];
