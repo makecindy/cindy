@@ -1605,7 +1605,7 @@ describe('scaffoldGhostDir', () => {
       }));
       expect(fetchImpl.mock.calls.map(([, request]) => request.method)).toEqual(['POST', 'POST', 'POST', 'DELETE']);
       expect(JSON.stringify(fetch.mock.calls)).not.toContain(syntheticToken);
-      fetch.mockResolvedValueOnce({ ok: true, status: 403, body: syntheticToken });
+      fetch.mockResolvedValueOnce({ ok: true, status: 403, headers: {}, body: syntheticToken });
       await invoke({ type: 'tool-call', tool: 'lookup_record', callId: 'mcp-2', args: { id: 'rec-1' } });
       expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, errorCode: 'MCP_ACCESS_DENIED' }));
       expect(JSON.stringify(send.mock.calls)).not.toContain(syntheticToken);
