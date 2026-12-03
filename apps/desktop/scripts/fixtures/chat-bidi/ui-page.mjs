@@ -85,13 +85,26 @@ export default {
         const fragmentCount = await fragments.count();
         for (let i = 0; i < fragmentCount; i += 1) {
           const overflows = await fragments.nth(i).evaluate((element) => {
-            const bubble = element.closest('[data-ui-page-subject]') ?? document.body;
-            const limit = bubble.getBoundingClientRect();
-            const rects = Array.from(element.getClientRects()).filter(r => r.width > 0);
+            // Measure the glyphs, not the chip's box: the inline-code chip
+            // carries horizontal padding (px-[0.4em]), so its border box always
+            // sticks out past the text it wraps.
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
             if (rects.length === 0) return null;
-            // Any painted fragment sticking out past the bubble's content edge
+            // The edge the message body has to stay inside: the assistant
+            // bubble's content box, its padding and border excluded. The outer
+            // page box is wider than the message column (the page has its own
+            // padding), so measuring against it lets a fragment cross the
+            // message column unnoticed.
+            const bubble = element.closest('[data-plugin-appearance-speaker="assistant"]');
+            if (!bubble) throw Error('assistant bubble not found');
+            const bubbleStyle = getComputedStyle(bubble);
+            const limit = bubble.getBoundingClientRect().right
+              - parseFloat(bubbleStyle.paddingRight) - parseFloat(bubbleStyle.borderRightWidth);
+            // Any painted glyph sticking out past the message content edge
             // means the token did not wrap inside the available width.
-            return Math.max(...rects.map(r => r.right)) - limit.right;
+            return Math.max(...rects.map(r => r.right)) - limit;
           });
           if (overflows === null || overflows <= worst) continue;
           worst = overflows;
