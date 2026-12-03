@@ -225,6 +225,64 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each([["`", ""], ["`", "\\"], ["```\n", ""], ["~~~\n", ""]])("preserves long code using %s with tail %s without injecting emphasis", async (opener, tail) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const closer = opener.includes("\n") ? `\n${opener.trim()}` : opener;
+    const text = `${opener}**${"x".repeat(4000)}**${tail}${closer}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      expect(bodies.map((body) => JSON.parse(body.msgParam).content).join("")).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("keeps intraword nested emphasis inside the outer strong span", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `**${"a".repeat(2000)}*${"b".repeat(2000)}*c**`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks[0]).toMatch(/^\*\*a+\*b+\*\*\*$/);
+      expect(chunks[1]).toMatch(/^\*\*\*b+\*c\*\*$/);
+      expect(chunks.join("").replace(/\*/g, "")).toBe(`${"a".repeat(2000)}${"b".repeat(2000)}c`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["# ", "> ", "- ", "1. "])("preserves the %s block prefix on continuation messages", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + "x".repeat(4000), terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      expect(chunks.every((chunk) => chunk.length <= 3500 && chunk.startsWith(prefix))).toBe(true);
+      expect(chunks.map((chunk) => chunk.slice(prefix.length)).join("")).toBe("x".repeat(4000));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["*", "_"])("preserves mixed %s emphasis when closing a nested span", async (marker) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

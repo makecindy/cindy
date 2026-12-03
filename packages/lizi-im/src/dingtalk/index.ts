@@ -995,19 +995,20 @@ function chunkMarkdownText(text: string): string[] | null {
   const chunks: string[] = [];
   let activeFormatting: MarkdownChunkSpan[] = [];
   let start = 0;
+  let continuationPrefix = "";
 
   while (
     start < text.length &&
     text.length - start + activeFormatting.reduce(
       (length, span) => length + span.opening.length,
       0,
-    ) > OUTBOUND_CHUNK_SIZE
+    ) + continuationPrefix.length > OUTBOUND_CHUNK_SIZE
   ) {
     const openingLength = activeFormatting.reduce(
       (length, span) => length + span.opening.length,
       0,
     );
-    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - openingLength);
+    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - openingLength - continuationPrefix.length);
     let splitAt = text.lastIndexOf("\n", start + maxSourceLength);
     if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) {
       splitAt = start + maxSourceLength;
@@ -1032,7 +1033,7 @@ function chunkMarkdownText(text: string): string[] | null {
         .map((span) => span.closing)
         .join("");
 
-      const encodedLength = reopening.length + splitAt - start + closing.length;
+      const encodedLength = continuationPrefix.length + reopening.length + splitAt - start + closing.length;
       if (encodedLength <= OUTBOUND_CHUNK_SIZE) break;
 
       const nextSplitAt = safeMarkdownChunkBoundary(
@@ -1073,18 +1074,22 @@ function chunkMarkdownText(text: string): string[] | null {
         .join("");
     }
 
-    const chunk = formatMarkdownChunk(text.slice(start, splitAt), reopening, closing);
+    const chunk = formatMarkdownChunk(text.slice(start, splitAt), reopening, closing, continuationPrefix);
     if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE) return null;
     chunks.push(chunk);
     activeFormatting = chunkFormatting.filter((span) => span.end > splitAt);
     start = splitAt;
+    const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+    continuationPrefix = lineStart < start && text[start] !== "\n"
+      ? markdownBlockPrefix(text.slice(lineStart))
+      : "";
   }
   if (start < text.length) {
     const reopening = activeFormatting
       .sort((left, right) => left.start - right.start)
       .map((span) => span.opening)
       .join("");
-    const chunk = formatMarkdownChunk(text.slice(start), reopening, "");
+    const chunk = formatMarkdownChunk(text.slice(start), reopening, "", continuationPrefix);
     if (chunk.length > OUTBOUND_CHUNK_SIZE) return null;
     chunks.push(chunk);
   }
@@ -1095,6 +1100,7 @@ function formatMarkdownChunk(
   rawChunk: string,
   reopening: string,
   closing: string,
+  continuationPrefix = "",
 ): string {
   const leadingWhitespace = rawChunk.match(/^\s*/)?.[0] ?? "";
   const remainder = rawChunk.slice(leadingWhitespace.length);
@@ -1103,18 +1109,22 @@ function formatMarkdownChunk(
     0,
     remainder.length - trailingWhitespace.length,
   );
-  const blockPrefix = formattedText.match(
-    /^(?:#{1,6}[ \t]+|>[ \t]?|(?:[-+*]|\d+\.)[ \t]+)/,
-  )?.[0] ?? "";
+  const blockPrefix = continuationPrefix ? "" : markdownBlockPrefix(formattedText);
   const hasFormattedText = formattedText.length > blockPrefix.length;
   return (
-    leadingWhitespace +
+    continuationPrefix + leadingWhitespace +
     blockPrefix +
     (hasFormattedText ? reopening : "") +
     formattedText.slice(blockPrefix.length) +
     (hasFormattedText ? closing : "") +
     trailingWhitespace
   );
+}
+
+function markdownBlockPrefix(text: string): string {
+  return text.match(
+    /^(?: {0,3}>[ \t]?)+(?: {0,3}(?:#{1,6}|[-+*]|\d+\.)[ \t]+)?|^ {0,3}(?:#{1,6}|[-+*]|\d+\.)[ \t]+/,
+  )?.[0] ?? "";
 }
 
 function safeMarkdownChunkBoundary(
@@ -1185,9 +1195,11 @@ function findMarkdownChunkSpans(text: string): {
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
 } {
+  const code = markdownCodeRanges(text);
+  const syntax = maskMarkdownCode(text, code);
   const linksFound: MarkdownChunkSpan[] = [];
   const links = /(?<![!\\])\[([^[\]\r\n]{1,512})\]\(https?:\/\/[^\s)]{1,2048}\)/g;
-  for (const match of text.matchAll(links)) {
+  for (const match of syntax.matchAll(links)) {
     const start = match.index;
     linksFound.push({
       start,
@@ -1199,9 +1211,15 @@ function findMarkdownChunkSpans(text: string): {
   }
 
   const formatting: MarkdownChunkSpan[] = [];
-  const active = new Map<string, Array<{ start: number; remaining: number }>>();
+  const active = new Map<string, Array<{ start: number; remaining: number; canClose: boolean }>>();
   let linkIndex = 0;
+  let codeIndex = 0;
   for (let index = 0; index < text.length; index += 1) {
+    if (code[codeIndex]?.start === index) {
+      index = code[codeIndex].end - 1;
+      codeIndex += 1;
+      continue;
+    }
     const link = linksFound[linkIndex];
     if (link && index === link.start) {
       index = link.end - 1;
@@ -1214,16 +1232,36 @@ function findMarkdownChunkSpans(text: string): {
     while (text[runEnd] === marker) runEnd += 1;
     const before = text[index - 1] ?? "";
     const after = text[runEnd] ?? "";
-    if (before === "\\" || (marker === "_" && isWordCharacter(before) && isWordCharacter(after))) {
+    if (markdownEscaped(text, index)) {
       index = runEnd - 1;
       continue;
     }
 
+    const beforeSpace = !before || /\s/.test(before);
+    const afterSpace = !after || /\s/.test(after);
+    const beforePunctuation = /[\p{P}\p{S}]/u.test(before);
+    const afterPunctuation = /[\p{P}\p{S}]/u.test(after);
+    const leftFlanking = !afterSpace && (!afterPunctuation || beforeSpace || beforePunctuation);
+    const rightFlanking = !beforeSpace && (!beforePunctuation || afterSpace || afterPunctuation);
+    const canOpen = leftFlanking && (marker !== "_" || !rightFlanking || beforePunctuation);
+    const canClose = rightFlanking && (marker !== "_" || !leftFlanking || afterPunctuation);
+
     const openers = active.get(marker) ?? [];
     let consumed = 0;
-    if (before && !/\s/.test(before)) {
+    if (canClose) {
       while (consumed < runEnd - index && openers.length > 0) {
-        const opener = openers[openers.length - 1];
+        let openerIndex = openers.length - 1;
+        while (openerIndex >= 0) {
+          const candidate = openers[openerIndex];
+          const remaining = runEnd - index - consumed;
+          if (!((candidate.canClose || canOpen) &&
+            (candidate.remaining + remaining) % 3 === 0 &&
+            (candidate.remaining % 3 !== 0 || remaining % 3 !== 0))) break;
+          openerIndex -= 1;
+        }
+        if (openerIndex < 0) break;
+        const opener = openers[openerIndex];
+        openers.splice(openerIndex + 1);
         // Consume the opening run from the inside out. A triple run can
         // close as ** then *, or as * then **, depending on the nesting.
         const width = Math.min(opener.remaining, runEnd - index - consumed, 2);
@@ -1240,8 +1278,8 @@ function findMarkdownChunkSpans(text: string): {
         if (opener.remaining === 0) openers.pop();
       }
     }
-    if (consumed < runEnd - index && after && !/\s/.test(after)) {
-      openers.push({ start: index + consumed, remaining: runEnd - index - consumed });
+    if (consumed < runEnd - index && canOpen) {
+      openers.push({ start: index + consumed, remaining: runEnd - index - consumed, canClose });
     }
     active.set(marker, openers);
     index = runEnd - 1;
@@ -1250,14 +1288,68 @@ function findMarkdownChunkSpans(text: string): {
   // The close delimiter order is the reverse of the open delimiter order for
   // nested formatting. Chunking walks spans by their opening position.
   formatting.sort((left, right) => left.start - right.start);
-  return { links: linksFound, formatting };
+  return {
+    links: [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "", atomic: true }))]
+      .sort((left, right) => left.start - right.start),
+    formatting,
+  };
 }
 
-function isWordCharacter(value: string): boolean {
-  return Boolean(value) && /[\p{L}\p{N}]/u.test(value);
+function markdownEscaped(text: string, index: number): boolean {
+  let slashes = 0;
+  while (index > 0 && text[--index] === "\\") slashes += 1;
+  return slashes % 2 === 1;
+}
+
+function markdownCodeRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let fence: { start: number; marker: string; length: number } | undefined;
+  const fences = /^ {0,3}(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm;
+  for (const match of text.matchAll(fences)) {
+    if (!fence) {
+      fence = { start: match.index, marker: match[1][0], length: match[1].length };
+    } else if (match[1][0] === fence.marker && match[1].length >= fence.length && !match[2].trim()) {
+      ranges.push({ start: fence.start, end: match.index + match[0].length });
+      fence = undefined;
+    }
+  }
+  if (fence) ranges.push({ start: fence.start, end: text.length });
+
+  const ticks = [...text.matchAll(/`+/g)].filter((match) =>
+    !ranges.some((range) => range.start <= match.index && match.index < range.end),
+  );
+  const next = new Map<number, number>();
+  const closing = new Map<number, number>();
+  for (let index = ticks.length - 1; index >= 0; index -= 1) {
+    const length = ticks[index][0].length;
+    const end = next.get(length);
+    if (end !== undefined) closing.set(index, end);
+    next.set(length, index);
+  }
+  for (let index = 0; index < ticks.length; index += 1) {
+    if (markdownEscaped(text, ticks[index].index)) continue;
+    const end = closing.get(index);
+    if (end === undefined) continue;
+    if (/\n[ \t]*\n/.test(text.slice(ticks[index].index, ticks[end].index)) ||
+      ranges.some((range) => ticks[index].index < range.start && range.start < ticks[end].index)) continue;
+    ranges.push({ start: ticks[index].index, end: ticks[end].index + ticks[end][0].length });
+    index = end;
+  }
+  return ranges.sort((left, right) => left.start - right.start);
+}
+
+function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: number }>): string {
+  const chars = text.split("");
+  for (const range of ranges) {
+    for (let index = range.start; index < range.end; index += 1) {
+      if (chars[index] !== "\n") chars[index] = " ";
+    }
+  }
+  return chars.join("");
 }
 
 function hasSupportedMarkdown(text: string): boolean {
+  text = maskMarkdownCode(text, markdownCodeRanges(text));
   return (
     /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
     /(\*\*|__)(?=\S)[\s\S]+?\1/.test(text) ||
