@@ -223,6 +223,7 @@ export const ProjectNode = memo(function ProjectNode({
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={isCollapsed || parentSectionCollapsed}
+            hideRemoteIcon={hideRemoteMachineLabel}
             onSessionClick={onSessionClick}
             onAction={onAction}
             onRename={onRename}
@@ -438,7 +439,7 @@ const ProjectHeader = memo(function ProjectHeader({
             // (2026-08-12 用户裁决,与会话行的标题 + 远程图标同款)。
             <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
-          {!isEditingName && isDeviceLink ? (
+          {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <Tip
               text={
                 remoteIdentity?.displayLabel ??
@@ -451,7 +452,7 @@ const ProjectHeader = memo(function ProjectHeader({
                 className="text-[var(--folder-item-icon)]"
               />
             </Tip>
-          ) : !isEditingName && isRemote ? (
+          ) : !isEditingName && !isDeviceLink && isRemote ? (
             <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
               <RemoteProjectIcon kind="ssh" className="text-[var(--folder-item-icon)]" />
             </Tip>

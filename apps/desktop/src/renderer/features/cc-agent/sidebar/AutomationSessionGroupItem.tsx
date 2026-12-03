@@ -91,6 +91,8 @@ export interface AutomationSessionGroupItemProps {
   sourceLabelMap?: ReadonlyMap<string, string>;
   /** 搜索命中字符下标；分组后的子行仍沿用普通会话行高亮。 */
   matchMap?: ReadonlyMap<string, readonly number[]>;
+  /** 按设备分组时隐藏子行重复的远程设备图标。 */
+  hideRemoteIcon?: boolean;
   /** 项目置顶列表模式下，展开的自动化运行也使用同一套列表行。 */
   sessionVariant?: 'text' | 'list';
 }
@@ -138,6 +140,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     foldExemptSessionIds,
     sourceLabelMap,
     matchMap,
+    hideRemoteIcon = false,
     sessionVariant = 'text',
   }: AutomationSessionGroupItemProps & SidebarNavigationProps) {
     const { t } = useTranslation();
@@ -966,12 +969,14 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 projectOptions,
                 matchIndices: matchMap?.get(session.id),
                 sourceLabel: sourceLabelMap?.get(session.id),
+                hideRemoteIcon,
               };
 
               return sessionVariant === 'list' ? (
                 <SessionCard
                   key={sessionRowKey(session)}
                   {...commonProps}
+                  insideAutomationGroup
                   variant="list"
                   isFirst={index === 0}
                   hideBottomDivider={nextHighlighted}

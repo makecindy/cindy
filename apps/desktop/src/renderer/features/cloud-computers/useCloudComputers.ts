@@ -9,6 +9,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { recordKnownCloudDeviceIds } from '@/features/remote-device/deviceIconStore';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { useOptionalAuthUser, useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import {
   hasActiveReconnectWindow,
@@ -97,9 +103,22 @@ export function useCloudComputers(options: {
   const readSequence = useRef(0);
   const prevOnlineRef = useRef<ReadonlySet<string>>(new Set());
 
-  const applyResult = useCallback((targetOwner: string, result: CloudComputerListResult, readNumber: number) => {
-    if (ownerRef.current !== targetOwner) return;
-    setState({
+  const applyResult = useCallback(
+    (
+      targetOwner: string,
+      ownerStamp: DataOwnerGeneration,
+      result: CloudComputerListResult,
+      readNumber: number,
+    ) => {
+      if (ownerRef.current !== targetOwner || !isDataOwnerGenerationCurrent(ownerStamp)) return;
+      if (result.supported) {
+        const accountKey = ownerStamp.dataOwnerId?.trim() || 'local';
+        recordKnownCloudDeviceIds(
+          result.machines.map((m) => m.deviceId).filter((id): id is string => Boolean(id)),
+          accountKey,
+        );
+      }
+      setState({
       owner: targetOwner,
       supported: result.supported,
       loading: false,
@@ -139,11 +158,12 @@ export function useCloudComputers(options: {
     if (inflightRef.current) return inflightRef.current;
 
     const readNumber = ++readSequence.current;
+    const ownerStamp = getDataOwnerGeneration();
     let task: Promise<void> | null = null;
     task = (async () => {
       try {
         const result = await read();
-        applyResult(targetOwner, result, readNumber);
+        applyResult(targetOwner, ownerStamp, result, readNumber);
       } catch {
         if (ownerRef.current === targetOwner) {
           setState((prev) =>
