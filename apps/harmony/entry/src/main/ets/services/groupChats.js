@@ -110,15 +110,18 @@ export class ServerGroups {
   }
   // Keep IDs after leaving or hiding a group. A connected computer can still
   // be advertising an old copy. No transcripts are retained by the directory.
-  async read(api, me) {
+  async read(api, me, { publishInitial, savedActivity } = {}) {
     if (!chatId(me?.actor?.id) || me.actor.kind !== 'human') throw feedbackError('room_actor_invalid');
     this.self = me.actor.id;
-    if (me.capabilities?.conversationListStateVersion === 1) await this.personal.sync(path => api(path));
+    const [firstPage] = await Promise.all([
+      api('/conversations?limit=100'),
+      me.capabilities?.conversationListStateVersion === 1 ? this.personal.sync(path => api(path)) : undefined,
+    ]);
     for (const id of this.personal.ids()) this.known.add(id);
     const rooms = new Map(), directRooms = new Map(), cursors = new Set();
     let after = '';
     do {
-      const page = await api('/conversations?limit=100' + (after ? '&after=' + after : ''));
+      const page = after ? await api('/conversations?limit=100&after=' + after) : firstPage;
       if (!Array.isArray(page)) throw feedbackError('room_catalog_invalid');
       for (const room of page) {
         if (!chatId(room?.id)) continue;
@@ -132,19 +135,41 @@ export class ServerGroups {
       cursors.add(after);
     } while (after);
     this.directRooms = directRooms;
-    const next = new Map(), pending = rooms.values();
+    const initial = !this.ready;
+    const previousRows = this.rows;
+    const next = new Map();
+    for (const room of rooms.values()) {
+      const hint = savedActivity?.get(room.id);
+      const previous = previousRows.get(room.id);
+      const updated = hint && hint.head === room.head && hint.revision === room.revision ? hint.updated : Date.parse(room.updated_at);
+      next.set(room.id, { key: groupKey('', room.id), host: '', id: room.id, group: true, avatar: '',
+        updated: updated || botGroupActivityAt({ createdAt: Date.parse(room.created_at) }),
+        ...previous, title: room.name, external: room.external ?? previous?.external ?? false });
+    }
+    // Publish only after personal visibility and every directory page have been checked.
+    // Newly listed rows have no member data or write permissions until their snapshot arrives.
+    if (initial && next.size) {
+      this.rows = next;
+      publishInitial?.();
+    }
+    const ordered = [...rooms.values()];
+    if (initial) ordered.sort((a, b) => next.get(b.id).updated - next.get(a.id).updated);
+    const pending = ordered.values();
     let partial = false;
     const worker = async () => {
       for (const room of pending) {
-        const previous = this.rows.get(room.id);
-        const row = { key: groupKey('', room.id), host: '', id: room.id, group: true, avatar: '',
-          updated: botGroupActivityAt({ createdAt: Date.parse(room.created_at) }), ...previous, title: room.name, external: room.external ?? previous?.external ?? false };
+        const previous = previousRows.get(room.id);
+        if (!next.has(room.id)) continue;
+        const row = { ...next.get(room.id) };
         if (!previous?.profile || room.head === undefined || room.head !== previous?.head || room.revision !== previous?.revision) {
           try {
             const snapshot = await api('/conversations/' + room.id + '/snapshot');
             if (snapshot?.room?.id !== room.id || snapshot.room.kind !== 'group' || !Array.isArray(snapshot.members) ||
               !Array.isArray(snapshot.messages)) throw feedbackError('room_history_invalid');
-            if (snapshot.room.archived || (snapshot.room.state && snapshot.room.state !== 'joined')) continue;
+            if (snapshot.room.archived || (snapshot.room.state && snapshot.room.state !== 'joined')) {
+              if (next.delete(room.id) && initial) publishInitial?.();
+              continue;
+            }
             const members = snapshot.members.filter(m => m?.state === 'joined' && typeof m.name === 'string');
             const snapshotPost = lastGroupPost(snapshot.messages);
             const needsMainPage = !snapshotPost && snapshot.messages.length > 0;
@@ -189,12 +214,19 @@ export class ServerGroups {
             row.head = previewReady ? room.head : undefined;
             row.revision = room.revision;
           } catch (error) {
-            if (lostRoom(error)) continue;
+            if (lostRoom(error)) {
+              if (next.delete(room.id) && initial) publishInitial?.();
+              continue;
+            }
             delete row.profile;
             partial = true;
           }
         }
-        next.set(room.id, row);
+        // Opening an early row may independently discover that access was revoked.
+        if (next.has(room.id) && (!previous || previousRows.has(room.id))) {
+          next.set(room.id, row);
+          if (initial && room === ordered[0] && ordered.length > 1) publishInitial?.();
+        } else next.delete(room.id);
       }
     };
     await Promise.all([worker(), worker()]);

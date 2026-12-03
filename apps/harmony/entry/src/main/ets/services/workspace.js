@@ -1096,7 +1096,9 @@ export class Workspace {
   }
   roomMentionIds(text, tracked) { return resolveBotGroupMentions(text, this.roomMentionInput(tracked)).botIds; }
   roomEditedMentions(previous, text, tracked) {
-    return retainBotGroupTrackedMentions(previous, text, this.roomMentionInput(tracked));
+    if (!tracked.length) return tracked;
+    // Editing only shifts or removes picked ranges. Resolve against current members when sending.
+    return retainBotGroupTrackedMentions(previous, text, { tracked, members: [], allLabels: [] });
   }
   saveRoomDraft(key, thread, draft) {
     const room = this.companions?.open;

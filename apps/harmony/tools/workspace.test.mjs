@@ -1865,6 +1865,131 @@ function roomMessage(n, authorId, minutes, content) {
     authorId, author: { kind: 'bot', name: 'Writer' }, content: content || [{ type: 'text', text: 'turn ' + n }] };
 }
 
+// Integration: the old cold-start path withheld every row behind one slow snapshot.
+// Open a directory-only row mid-refresh; a newer membership denial must beat the pending snapshot.
+test('cold home shows authorized companions before group details and honors revocation while opening one', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(10);
+  const group = { id: roomUuid(11), kind: 'group', state: 'joined', name: 'First', head: '1', revision: 1, created_at: '2026-01-01' };
+  const revoked = { ...group, id: roomUuid(12), name: 'Revoked', created_at: '2026-02-01' };
+  const hidden = { ...group, id: roomUuid(13), name: 'Hidden' };
+  const buddy = { id: roomUuid(14), kind: 'bot', externalId: 'buddy', homeDeviceId: 'host', name: 'Buddy' };
+  const directory = Promise.withResolvers(), directoryStarted = Promise.withResolvers();
+  const details = Promise.withResolvers(), snapshotStarted = Promise.withResolvers();
+  const app = await roomFixture('cold-directory', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true, conversationListStateVersion: 1 } };
+    if (path === '/actors') return [buddy];
+    if (path.startsWith('/conversation-list-state?')) return [{ conversationId: hidden.id, hidden: true, revision: 1 }];
+    if (path === '/conversations?limit=100') { directoryStarted.resolve(); return directory.promise; }
+    const room = [group, revoked].find(row => path === '/conversations/' + row.id + '/snapshot');
+    if (room) {
+      snapshotStarted.resolve();
+      await details.promise;
+      return { room, members: [{ id: self, kind: 'human', name: 'Owner', state: 'joined', role: 'owner' }], messages: [roomMessage(1, self, 0)] };
+    }
+    if (path === '/conversations/' + revoked.id + '/messages?limit=100') throw Object.assign(new Error('Revoked'), { httpStatus: 403 });
+    if (path === '/conversations/' + group.id + '/messages?limit=100') return [];
+    assert.fail('Unexpected path ' + path);
+  });
+  const cacheKey = [app.session.id, '', '', 'group-activity'];
+  await app.cache.write(cacheKey, [
+    { id: hidden.id, head: '1', revision: 1, updated: Date.parse('2026-06-01') },
+    { id: revoked.id, head: '1', revision: 0, updated: Date.parse('2026-05-01') },
+    { id: group.id, head: '1', revision: 1, updated: Date.parse('2026-04-01') },
+  ]);
+  const refresh = app.refreshCompanions();
+  await directoryStarted.promise;
+  await new Promise(setImmediate);
+  assert.deepEqual(app.state.companions.map(row => row.id), ['buddy']);
+  directory.resolve([group, revoked, hidden, { ...group, id: roomUuid(15), state: 'left' }]);
+  await snapshotStarted.promise;
+  assert.deepEqual(app.state.companions.map(row => row.id), [group.id, revoked.id, 'buddy']);
+  const key = id => app.state.companions.find(row => row.id === id).key;
+  await app.openCompanion(key(revoked.id));
+  assert.ok(!app.state.companions.some(row => row.id === revoked.id));
+  await app.openCompanion(key(group.id));
+  assert.equal(app.state.cloudProfile, undefined);
+  await assert.rejects(app.sendRoom('too early', [], [], ''));
+  details.resolve();
+  await refresh;
+  assert.deepEqual(app.state.cloudCompanion.faces.map(face => face.id), [self]);
+  assert.equal(app.state.cloudProfile.writable, true);
+  assert.equal(app.state.companions.find(row => row.id === group.id).preview, 'turn 1');
+  assert.ok(!app.state.companions.some(row => row.id === revoked.id));
+  assert.deepEqual(await app.cache.read(cacheKey), [{ id: group.id, head: '1', revision: 1, updated: Date.parse('2026-01-01') }]);
+});
+
+// Integration: verify the opposite arrival order. A pending actor request and a slow local cache
+// must neither hold up an authorized group nor repopulate the page after account teardown.
+test('cold group appears while actors and local order are pending, and late results respect account switching', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const group = { id: roomUuid(16), kind: 'group', state: 'joined', name: 'Group', head: '1' };
+  const actors = Promise.withResolvers(), order = Promise.withResolvers(), snapshot = Promise.withResolvers(), started = Promise.withResolvers();
+  const app = await roomFixture('cold-account-switch', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/me') return { actor: { id: roomUuid(17), kind: 'human' }, capabilities: { companionHome: true } };
+    if (path === '/actors') return actors.promise;
+    if (path === '/conversations?limit=100') return [group];
+    if (path === '/conversations/' + group.id + '/snapshot') { started.resolve(); return snapshot.promise; }
+    assert.fail('Unexpected path ' + path);
+  });
+  app.cache.read = () => order.promise;
+  app.storeSession = async () => {};
+  const writes = [];
+  app.cache.write = async key => { writes.push(key); };
+  const refresh = app.refreshCompanions();
+  await started.promise;
+  assert.deepEqual(app.state.companions.map(row => row.id), [group.id]);
+  await app.clearAccount(false, true);
+  actors.resolve([{ id: roomUuid(18), kind: 'bot', externalId: 'buddy', homeDeviceId: 'host', name: 'Buddy' }]);
+  snapshot.resolve({ room: group, members: [], messages: [] });
+  order.resolve([]);
+  await refresh;
+  assert.deepEqual(app.state.companions, []);
+  assert.deepEqual(writes, []);
+});
+
+// Integration: two pages of skipped system events used to make a single home refresh
+// keep fetching. A later refresh must reach the last human-visible message, including on older servers.
+test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(21), id = roomUuid(22), actor = roomUuid(23);
+  for (const withHead of [true, false]) {
+    let newest = 52;
+    let requests = [];
+    const app = await roomFixture('bounded-direct-' + withHead, async url => {
+      const path = url.split('/v1')[1];
+      if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+      if (path === '/actors') return [{ id: actor, kind: 'bot', externalId: 'buddy', homeDeviceId: 'host', name: 'Buddy' }];
+      if (path === '/conversations?limit=100') return [{ id, kind: 'direct', state: 'joined', head: withHead ? String(newest) : undefined }];
+      const page = new URL(url);
+      assert.equal(page.pathname, '/v1/conversations/' + id + '/messages');
+      const before = Number(page.searchParams.get('before') || newest + 1), limit = Number(page.searchParams.get('limit'));
+      requests.push(before);
+      return Array.from({ length: Math.min(before - 1, limit) }, (_, i) => {
+        const seq = before - i - 1;
+        return { ...roomMessage(seq, actor, 0), origin: seq === 1 || seq === 54 ? 'user' : 'system' };
+      });
+    });
+    app.companions.openedDirectRooms.set(actor, id);
+    await app.refreshCompanions();
+    assert.deepEqual(requests, [53, 52]);
+    assert.equal(app.state.companions[0].preview, '');
+    requests = [];
+    await app.refreshCompanions();
+    assert.deepEqual(requests, withHead ? [2] : [53, 2]);
+    assert.equal(app.state.companions[0].preview, 'turn 1');
+    newest = 53;
+    await app.refreshCompanions(); // Another full page, with a continuation outstanding.
+    newest = 54;
+    requests = [];
+    await app.refreshCompanions();
+    assert.deepEqual(requests, [55]);
+    assert.equal(app.state.companions[0].preview, 'turn 54');
+  }
+});
+
 test('group composer preserves a quoted send across a lost reply, opens its topic, and respects revocation', async () => {
   const id = roomUuid(900), bot = roomUuid(800), self = roomUuid(801), media = roomUuid(802);
   const member = { id: bot, kind: 'bot', state: 'joined', name: 'Editor' };
@@ -1932,8 +2057,13 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   const picked = [{ botId: bot, label: 'Editor', start: 0 }];
   assert.deepEqual(app.roomMentionIds('@Editor', picked), [bot]);
   assert.deepEqual(app.roomMentionIds('@Edith', []), []);
+  // Integration: even one unrelated member used to be read on every keystroke in a large group.
+  let labelsRead = 0;
+  peers.push({ id: roomUuid(808), get title() { labelsRead++; return 'Unrelated'; } });
+  assert.deepEqual(app.roomEditedMentions('a', 'ab', []), []);
   assert.deepEqual(app.roomEditedMentions('@Editor ', 'after @Editor ', picked).map(m => m.start), [6]);
   assert.deepEqual(app.roomEditedMentions('@Editor ', 'plain', picked), []);
+  assert.equal(labelsRead, 0);
   // These inputs used to return one URI, and silently discard earlier uploads on error.
   let pickerArgs;
   app.native={pickFile:async(...args)=>{pickerArgs=args;return ['one','one','two'];},uploadFile:async(_ctx,uri)=>{

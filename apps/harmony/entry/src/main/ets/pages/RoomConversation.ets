@@ -1,6 +1,7 @@
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { JumpToBottomButton, IconAction, PillAction } from './Controls';
+import { MemberListSource } from './MemberListSource';
 import { HistorySource } from './HistorySource';
 import { MessageScrollPosition } from './MessageScroll';
 import { MessageAttachments } from './MessageAttachments';
@@ -20,7 +21,7 @@ export struct RoomConversation {
   workspace?: Workspace;
   @Prop buddy: Companion;
   @Prop @Watch('rowsChanged') rows: Item[] = [];
-  @Prop profile: GroupProfile | undefined = undefined;
+  @Prop @Watch('membersChanged') profile: GroupProfile | undefined = undefined;
   @Prop root: Item | undefined = undefined;
   @Prop @Watch('restorePending') pending: RoomPending | undefined = undefined;
   @Prop more: boolean = false;
@@ -45,6 +46,7 @@ export struct RoomConversation {
   private active: boolean = true;
   private scroll: Scroller = new Scroller();
   private history: HistorySource = new HistorySource();
+  private mentionMembers: MemberListSource = new MemberListSource();
   private restoringSend: boolean = false;
   private lastMessage: Item | undefined = undefined;
   @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
@@ -70,7 +72,10 @@ export struct RoomConversation {
       this.text = this.pending.text; this.tracked = this.pending.tracked || []; this.files = this.pending.files; this.quote = this.pending.quoteId;
     }
   }
-  aboutToAppear(): void { this.active = true; this.restorePending(); this.rowsChanged(); }
+  private membersChanged(): void {
+    this.mentionMembers.replace(this.profile?.members || []);
+  }
+  aboutToAppear(): void { this.active = true; this.membersChanged(); this.restorePending(); this.rowsChanged(); }
   aboutToDisappear(): void { this.active = false; }
   private async run(action: () => Promise<void>): Promise<void> {
     if (this.busy) return;
@@ -255,10 +260,10 @@ export struct RoomConversation {
           if (this.profile?.allowBots) {
             ListItem() { Button($r('app.string.room_all_bots')).onClick(() => this.mention('@bots', this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.room_all_bots').id))) }
           }
-          ForEach(this.profile?.members || [], (m: GroupMember) => {
+          LazyForEach(this.mentionMembers, (m: GroupMember) => {
             ListItem() { Button(m.title).fontSize(16 * this.uiScale).width('100%').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
               .onClick(() => this.mention(m.id, m.title)) }
-          }, (m: GroupMember) => m.id)
+          }, (m: GroupMember) => JSON.stringify([m.id, m.title]))
         }.height(130)
       }
       if (this.quote) {

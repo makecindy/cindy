@@ -154,19 +154,46 @@ export class Companions {
     this.flight = this.readRoster().finally(() => { this.flight = null; });
     return this.flight;
   }
+  async readActors(me, initial) {
+    const actors = me?.actor?.kind === 'human' && me.capabilities?.companionHome === true ? await this.api('/actors') : [];
+    if (this.app.companions !== this || !Array.isArray(actors)) return;
+    this.actors = actors.filter(a => a?.kind === 'bot' && !a.disabled && chatId(a.id) && typeof a.externalId === 'string' && a.externalId && typeof a.homeDeviceId === 'string' && a.homeDeviceId && typeof a.name === 'string');
+    if (initial && this.actors.length) this.publish();
+  }
+  async readGroupActivity(key, activity) {
+    try {
+      const stored = await this.app.cache.read(key);
+      const entries = Array.isArray(stored) ? stored.slice(0, 100).filter(r => chatId(r?.id) && chatCursor(r.head) && Number.isFinite(r.updated)) : [];
+      this.savedGroupOrder ??= JSON.stringify(entries);
+      for (const row of entries) activity.set(row.id, row);
+    } catch { /* Local ordering is optional. */ }
+  }
+  async saveGroupActivity(key) {
+    if (!this.app.cache || this.groups.error) return;
+    // Keep the most recent groups only. Names, content and permissions come from the live account.
+    const entries = this.app.state.companions.filter(r => r.group && !r.host && chatCursor(r.head) && r.updated > 0)
+      .slice(0, 100).map(({ id, head, revision, updated }) => ({ id, head, revision, updated }));
+    const signature = JSON.stringify(entries);
+    if (signature === this.savedGroupOrder) return;
+    try {
+      await this.app.cache.write(key, entries);
+      this.savedGroupOrder = signature;
+    } catch { /* The roster remains usable if the local ordering hint cannot be saved. */ }
+  }
   async readRoster() {
     const app = this.app;
     try {
+      const key = [app.session.id, '', '', 'group-activity'];
+      const savedActivity = !this.groups.ready && app.cache ? new Map() : undefined;
+      if (savedActivity) this.readGroupActivity(key, savedActivity);
       const me = await this.api('/me');
       this.independentReplies = me?.capabilities?.independentReplies === 1;
       const [actors, groups] = await Promise.allSettled([
-        me?.actor?.kind === 'human' && me.capabilities?.companionHome === true ? this.api('/actors') : [],
-        this.groups.read(path => this.api(path), me),
+        this.readActors(me, !this.groups.ready),
+        this.groups.read(path => this.api(path), me, { savedActivity, publishInitial: () => { if (app.companions === this) this.publish(); } }),
       ]);
       if (app.companions !== this) return;
-      if (actors.status === 'fulfilled' && Array.isArray(actors.value)) {
-        this.actors = actors.value.filter(a => a?.kind === 'bot' && !a.disabled && chatId(a.id) && typeof a.externalId === 'string' && a.externalId && typeof a.homeDeviceId === 'string' && a.homeDeviceId && typeof a.name === 'string');
-      } else if (lostRoom(actors.reason || {})) this.actors = [];
+      if (actors.status === 'rejected' && lostRoom(actors.reason)) this.actors = [];
       this.error = actors.status !== 'fulfilled';
       if (groups.status === 'rejected') this.groupFailure(groups.reason);
       else {
@@ -174,7 +201,7 @@ export class Companions {
           if (!this.groups.directRooms.has(cached.roomId) || this.groups.personal.hidden(cached.roomId)) this.direct.delete(id);
         }
         this.publish();
-        if (actors.status === 'fulfilled') await this.readDirectPreviews();
+        await Promise.all([this.saveGroupActivity(key), actors.status === 'fulfilled' ? this.readDirectPreviews() : undefined]);
       }
     } catch (error) {
       if (app.companions !== this) return;
@@ -192,21 +219,28 @@ export class Companions {
       for (const actor of pending) {
         const id = this.openedDirectRooms.get(actor.id) || directRoomKey(this.groups.self, actor.id);
         if (!this.groups.directRooms.has(id) || this.groups.personal.hidden(id) || hosted.has(rowKey(actor.homeDeviceId, actor.externalId))) continue;
-        const head = this.groups.directRooms.get(id), previous = this.direct.get(actor.id);
-        if (head !== undefined && previous?.roomId === id && previous.head === head) { next.set(actor.id, previous); continue; }
+        const head = this.groups.directRooms.get(id), cached = this.direct.get(actor.id);
+        const previous = cached?.roomId === id ? cached : undefined;
+        const sameHead = head !== undefined && previous && previous.head === head;
+        if (sameHead && !previous.before) { next.set(actor.id, previous); continue; }
         try {
-          let before = '', preview = '', updated = 0;
-          do {
+          // A long run of system events must not hold all other previews behind this room.
+          // Continue on the next refresh, restarting at the head when new messages arrive.
+          let before = sameHead ? previous.before : '';
+          let anchor = sameHead ? previous.anchor : '';
+          let preview = '', updated = 0;
+          for (let pages = 0; pages < 2; pages++) {
             const limit = before ? 50 : 1;
             const page = await this.api('/conversations/' + id + '/messages?limit=' + limit + (before ? '&before=' + before : ''));
             if (!Array.isArray(page)) throw feedbackError('room_history_invalid');
             const message = page.find(m => m && !m.deleted && !m.threadRootId && m.origin !== 'system' && cloudMessageBody(m));
-            if (message) { preview = singleLinePreview(cloudMessageBody(message)); updated = Date.parse(message.createdAt) || 0; break; }
+            if (message) { preview = singleLinePreview(cloudMessageBody(message)); updated = Date.parse(message.createdAt) || 0; before = ''; break; }
             const last = page.length === limit ? page[limit - 1]?.seq : '';
-            if (!chatCursor(last) || (before && BigInt(last) >= BigInt(before))) break;
-            before = last;
-          } while (before);
-          next.set(actor.id, { roomId: id, head, preview, updated });
+            if (!chatCursor(last) || (before && BigInt(last) >= BigInt(before))) { before = ''; break; }
+            if (!before) anchor = last;
+            before = head === undefined && !before && previous?.anchor === last && previous.before ? previous.before : last;
+          }
+          next.set(actor.id, { roomId: id, head, before, anchor, preview, updated });
         } catch (error) {
           if (previous && !lostRoom(error)) next.set(actor.id, previous);
         }
@@ -248,7 +282,8 @@ export class Companions {
         !(room.moving && this.actors.some(a => a.id === room.actor && a.homeDeviceId === room.moving))) this.close();
     const creationHosts = [...this.app.home.peers.values()].filter(p => p.opened && this.app.available(p.id) && (p.canCreateGroup || p.canCreateBuddy))
       .map(p => ({id:p.id, bot:!!p.canCreateBuddy, group:!!p.canCreateGroup}));
-    this.app.show({ creationHosts, companions: rows, cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
+    this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
+      cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
     // The cloud directory may arrive before Device Link confirms this same buddy on its host.
     if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
