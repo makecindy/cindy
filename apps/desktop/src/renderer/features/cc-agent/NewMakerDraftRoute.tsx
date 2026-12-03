@@ -3647,6 +3647,38 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtPreferenceSaving(false);
       }
 
+      // #14669:换项目时按目标项目最近会话恢复引擎/模型/档位/速度,避免全局草稿的本地选择
+      // 被带进 SSH 项目(root + 完全访问时首轮即失败)。无历史时保持当前选择。
+      // 草稿**没有**顶层 model/effort/fastMode —— 页面从 lastByVendor 与逐模型偏好取值,
+      // 所以恢复必须走 store 的规范写入,塞进 patchDraft 不会生效。
+      const engineRestore = req.workingDir != null
+        ? projectEngineRestorePatch(
+            {
+              vendor: draft.vendor,
+              model: currentPrefs.model,
+              effort: draft.effortByModel[currentPrefs.model] ?? currentPrefs.effort,
+              fastMode: getFastModeForModel(currentPrefs.model),
+              workingDir: draft.workingDir,
+              remoteHostId: effectiveRemoteHostId,
+              deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
+              agentDeviceId: effectiveAgentDeviceId ?? null,
+            },
+            {
+              workingDir: req.workingDir,
+              remoteHostId: req.remoteHostId ?? null,
+              deviceLinkDeviceId: req.deviceId ?? null,
+              // 与 store 同口径:换设备或落到 SSH 主机时 agentDeviceId 会被清空。
+              agentDeviceId: deviceChanged || (req.remoteHostId ?? null) != null
+                ? null
+                : (effectiveAgentDeviceId ?? null),
+            },
+            [
+              ...(sessionsStore.getByFilter('active') ?? []),
+              ...(sessionsStore.getByFilter('archived') ?? []),
+              ...(sessionsStore.getByFilter('all') ?? []),
+            ],
+          )
+        : null;
       patchDraft({
         // 设备字段**必须显式带上**:store 的不变量是「改 workingDir 又不带设备字段就清设备」
         // (防本地项目被误当远程),不带就会在换项目时把设备悄悄清回本机。
@@ -3659,25 +3691,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         // 换设备 → 上一台的路径全失效;进「对话」→ 单次授权不该跨上下文延续。
         // 同机换项目时不传(store 保持原值):那些目录在这台机器上仍然有效。
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
-        // #14669:换项目时按目标项目最近会话恢复引擎/模型,避免全局草稿的本地选择
-        // 被带进 SSH 项目(root + 完全访问时首轮即失败)。无历史时保持当前选择。
-        ...(req.workingDir != null
-          ? projectEngineRestorePatch(
-              {
-                vendor: draft.vendor,
-                model: currentPrefs.model,
-                workingDir: draft.workingDir,
-                remoteHostId: effectiveRemoteHostId,
-              },
-              { workingDir: req.workingDir, remoteHostId: req.remoteHostId ?? null },
-              [
-                ...(sessionsStore.getByFilter('active') ?? []),
-                ...(sessionsStore.getByFilter('archived') ?? []),
-                ...(sessionsStore.getByFilter('all') ?? []),
-              ],
-            )
-          : null),
       });
+      if (engineRestore) {
+        patchVendorPrefs(
+          engineRestore.vendor,
+          { model: engineRestore.model, effort: engineRestore.effort },
+          { selectVendor: true },
+        );
+        setEffortForModel(engineRestore.model, engineRestore.effort);
+        setFastModeForModel(engineRestore.model, engineRestore.fastMode);
+      }
     },
     [
       effectiveDeviceLinkDeviceId,
@@ -3686,6 +3709,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draft.workingDir,
       draft.vendor,
       draft.lastByVendor,
+      draft.effortByModel,
       capabilityAgentKind,
       stripProjectRelativeMentions,
     ],

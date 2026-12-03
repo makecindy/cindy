@@ -1,8 +1,17 @@
 /**
  * #14669：新建草稿是全局单条记录，切换项目时 vendor/model 原样沿用，导致本地项目的
- * Claude 选择被带进 SSH 项目（root + 完全访问时首轮即失败）。本 helper 按目标项目
- * （workingDir + remoteHostId）最近一条项目会话恢复引擎/模型/档位/速度；无历史或
- * 目标未变时返回 null（保持当前选择）。acp 历史不恢复（插件引擎选择走独立路径）。
+ * Claude 选择被带进 SSH 项目（root + 完全访问时首轮即失败）。本 helper 按目标项目最近一条
+ * 项目会话恢复引擎/模型/档位/速度；无历史或目标未变时返回 null（保持当前选择）。
+ *
+ * 目标身份是四元组 workingDir + remoteHostId + deviceLinkDeviceId + agentDeviceId：
+ * 只比路径会让 Device Link 电脑上的项目串用同路径的本机历史，破坏 #13024 的按电脑记忆。
+ *
+ * 最近一条若是插件引擎（acp 等非内置引擎）→ 保持当前选择，**不越过它**去恢复更早的内置引擎：
+ * 那会把更早的选择误称为「上次」。插件引擎选择走独立路径。
+ *
+ * 返回的是四元组，调用方必须走 store 的规范写入（patchVendorPrefs / setEffortForModel /
+ * setFastModeForModel）——草稿没有顶层 model/effort/fastMode，页面从 lastByVendor 与
+ * 逐模型偏好取值，往顶层塞字段不会生效。
  */
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -10,6 +19,8 @@ import type { Effort } from '@/lib/userPreferences.types';
 export interface ProjectEngineHistoryRow {
   workingDir: string | null;
   remoteHostId?: string | null;
+  deviceLinkDeviceId?: string | null;
+  agentDeviceId?: string | null;
   workspaceKind?: 'project' | 'dialogue';
   agentKind: string;
   model: string;
@@ -25,23 +36,38 @@ export interface ProjectEngineRestorePatch {
   fastMode: boolean | 'ultrafast';
 }
 
+/** 项目目标的身份维度（草稿当前值与切换目标同口径）。 */
+export interface ProjectEngineTarget {
+  workingDir: string | null;
+  remoteHostId?: string | null;
+  deviceLinkDeviceId?: string | null;
+  agentDeviceId?: string | null;
+}
+
 const RESTORABLE_VENDORS: ReadonlySet<string> = new Set(['cc', 'codex', 'pi']);
 
+function targetKey(value: ProjectEngineTarget): string {
+  return [
+    value.workingDir,
+    value.remoteHostId ?? null,
+    value.deviceLinkDeviceId ?? null,
+    value.agentDeviceId ?? null,
+  ].join('\u0000');
+}
+
 export function projectEngineRestorePatch(
-  current: { vendor: MakerVendor; model: string; workingDir: string | null; remoteHostId: string | null },
-  target: { workingDir: string | null; remoteHostId: string | null },
+  current: ProjectEngineTarget & { vendor: MakerVendor; model: string; effort: Effort; fastMode: boolean | 'ultrafast' },
+  target: ProjectEngineTarget,
   history: readonly ProjectEngineHistoryRow[],
 ): ProjectEngineRestorePatch | null {
   if (target.workingDir == null) return null;
-  const targetHost = target.remoteHostId ?? null;
-  if (target.workingDir === current.workingDir && targetHost === (current.remoteHostId ?? null)) return null;
+  const wanted = targetKey(target);
+  if (wanted === targetKey(current)) return null;
   let latest: ProjectEngineHistoryRow | null = null;
   let latestMs = -Infinity;
   for (const row of history) {
     if (row.workspaceKind === 'dialogue') continue;
-    if (row.workingDir !== target.workingDir) continue;
-    if ((row.remoteHostId ?? null) !== targetHost) continue;
-    if (!RESTORABLE_VENDORS.has(row.agentKind)) continue;
+    if (targetKey(row) !== wanted) continue;
     const ms = Date.parse(row.updatedAt);
     if (!Number.isFinite(ms)) continue;
     if (ms > latestMs) {
@@ -50,7 +76,14 @@ export function projectEngineRestorePatch(
     }
   }
   if (!latest) return null;
+  if (!RESTORABLE_VENDORS.has(latest.agentKind)) return null;
   const vendor = latest.agentKind as MakerVendor;
-  if (vendor === current.vendor && latest.model === current.model) return null;
+  // 只有四元组全同才跳过：同引擎同模型但档位/速度不同仍要恢复。
+  if (
+    vendor === current.vendor
+    && latest.model === current.model
+    && latest.effort === current.effort
+    && latest.fastMode === current.fastMode
+  ) return null;
   return { vendor, model: latest.model, effort: latest.effort, fastMode: latest.fastMode };
 }

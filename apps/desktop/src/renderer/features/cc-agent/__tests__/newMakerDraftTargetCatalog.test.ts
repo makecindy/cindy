@@ -169,7 +169,7 @@ function harness(options: {
   const dlSeedKeyRef = { current: null as string | null };
   const bindings = {
     // These are target-machine POSIX paths, not local filesystem paths.
-    draft: { vendor: 'pi', workingDir: options.initialWorkingDir ?? '/remote/project' },
+    draft: { vendor: 'pi', workingDir: options.initialWorkingDir ?? '/remote/project', effortByModel: {} },
     recordRecentDeviceUsage,
     effectiveDeviceLinkDeviceId: 'sourceDeviceId' in options
       ? options.sourceDeviceId ?? undefined : options.sameDevice ? 'target-device' : 'old-device',
@@ -207,8 +207,10 @@ function harness(options: {
     setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     // #14669 的引擎恢复走真实 helper;这些用例只关心目录归属,给空历史 → 保持当前选择。
     projectEngineRestorePatch,
-    currentPrefs: { model: 'pi-default' },
+    currentPrefs: { model: 'pi-default', effort: 'medium' },
     sessionsStore: { getByFilter: () => [] },
+    getFastModeForModel: () => false,
+    patchVendorPrefs: vi.fn(), setEffortForModel: vi.fn(), setFastModeForModel: vi.fn(),
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
