@@ -150,6 +150,11 @@ function localPath(url: string, workDir: string): string {
   return path.resolve(workDir, value);
 }
 
+function isMissingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 // For missing descendants, the nearest existing ancestor must still resolve in scope.
 async function verifyUnavailablePath(source: string, root: string) {
   let entry = source;
@@ -158,7 +163,7 @@ async function verifyUnavailablePath(source: string, root: string) {
       const stat = await fs.lstat(entry);
       if (entry === source && stat.isSymbolicLink()) throw unavailable();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || entry === root) throw error;
+      if (!isMissingPath(error) || entry === root) throw error;
       entry = path.dirname(entry);
       continue;
     }
@@ -191,11 +196,23 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
     let offset = 0;
     while (offset < buffer.length) {
       const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-      if (!bytesRead) throw unavailable();
+      if (!bytesRead) break;
       offset += bytesRead;
     }
     const after = await handle.stat({ bigint: true });
-    if (after.nlink !== 1n || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw unavailable();
+    if (after.nlink === 0n || (after.nlink === 1n && after.size === 0n)) {
+      assertCurrent();
+      // A removed name may already refer to a replacement. Never treat a
+      // replacement or a changed link as an ordinary empty file.
+      const named = await fs.lstat(source, { bigint: true }).catch(error => {
+        if (isMissingPath(error)) throw new ReplyFileUnavailable();
+        throw error;
+      });
+      if (named.isFile() && named.nlink === 1n && named.dev === before.dev && named.ino === before.ino
+        && named.size === 0n && await fs.realpath(source) === real) throw new ReplyFileUnavailable();
+      throw unavailable();
+    }
+    if (offset !== buffer.length || after.nlink !== 1n || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw unavailable();
     assertCurrent();
     return buffer;
   } finally { await handle.close(); }
@@ -287,7 +304,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       unusable = stat.isDirectory() || (singleFile && stat.size === 0n);
     } catch (error) {
       // Preserve deferred missing-file failure and the shared count limit.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (!isMissingPath(error)) throw error;
       unusable = true;
     }
     assertCurrent();
@@ -303,7 +320,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     if (singleFile || symbolic) {
       try { candidate = await fs.realpath(canonicalSource); }
       catch (error) {
-        if (omitOutsideWorkingDir && singleFile && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (omitOutsideWorkingDir && singleFile && isMissingPath(error)) {
           await verifyUnavailablePath(canonicalSource, root);
           assertCurrent();
           unavailableFiles++;
@@ -341,7 +358,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
           || await fs.realpath(current.workingDir!) !== root) throw unavailable();
         const bytes = await readReplyFile(canonicalSource, root, assertCurrent).catch(async error => {
           if (!omitOutsideWorkingDir || symbolic || !realSource) throw error;
-          if (!(error instanceof ReplyFileUnavailable) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          if (!(error instanceof ReplyFileUnavailable) && !isMissingPath(error)) throw error;
           await verifyUnavailablePath(canonicalSource, root);
           assertCurrent();
           throw new ReplyFileUnavailable();

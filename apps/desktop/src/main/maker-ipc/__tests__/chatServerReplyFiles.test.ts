@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
-import { linkSync } from 'node:fs';
+import { linkSync, truncateSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -70,6 +70,32 @@ describe('group reply file delivery', () => {
       expect(await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true))
         .toMatchObject({ text: 'report', attachments: [], unavailableFiles: 1 });
     } finally { realpathSpy.mockRestore(); }
+  });
+
+  // #14954: mutate the actual file after descriptor validation, before the first read.
+  it.each(['truncate', 'unlink'])('omits a file changed during the bounded read (%s)', async mode => {
+    let checks = 0;
+    await expect(readReplyFile(pdf, work, () => {
+      if (++checks === 2) {
+        if (mode === 'truncate') truncateSync(pdf);
+        else unlinkSync(pdf);
+      }
+    })).rejects.toBeInstanceOf(ReplyFileUnavailable);
+  });
+
+  it('omits a missing child when its parent has become an ordinary file', async () => {
+    const parent = path.join(work, 'former-folder');
+    await fs.mkdir(parent);
+    const child = path.join(parent, 'note.txt');
+    await fs.writeFile(child, 'note');
+    const markdown = `[note](${pathToFileURL(child).href})`;
+    const prepare = () => prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true);
+    const pending = await prepare();
+    await fs.unlink(child);
+    await fs.rmdir(parent);
+    await fs.writeFile(parent, 'replacement');
+    await expect(pending.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable);
+    expect(await prepare()).toMatchObject({ text: 'note', attachments: [], unavailableFiles: 1 });
   });
 
   it('supports angle-bracket paths, relative and reference links without consuming images or examples', async () => {
