@@ -122,6 +122,13 @@ mountPage({
           : null,
       }),
       apply: forbid('setupMigration.apply'),
+      firstRunGuide: async () => ({
+        show: true,
+        migration: false,
+        legacyMigrated: false,
+        hasOtherDesktops: true,
+        otherDesktops: data.context?.otherDesktops ?? [],
+      }),
     },
     billing: {
       getBalance: async () => data.balance ?? {

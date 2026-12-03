@@ -11221,7 +11221,14 @@
     "confirm": "Continuar",
     "migrating": "Migrando dados, aguarde…",
     "failedTitle": "Migração incompleta",
-    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Você pode continuar usando o {{appName}} — ele tentará novamente de forma automática na próxima vez que você entrar."
+    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Você pode continuar usando o {{appName}} — ele tentará novamente de forma automática na próxima vez que você entrar.",
+    "continueUsing": "Continuar usando",
+    "stage": {
+      "db": "Migrando o banco de dados…",
+      "media": "Migrando arquivos de mídia…",
+      "dialogues": "Migrando o histórico de conversas…",
+      "browser": "Migrando a sessão do navegador…"
+    }
   },
   "splash": {
     "tips": {
@@ -24442,7 +24449,9 @@
       "mcpTokenCopy": "MCP · {{url}} · As credenciais podem ser copiadas com Chaves",
       "checklistDescriptionWithKeys": "Logins e permissões do sistema ficam no computador original; as chaves só são copiadas depois que “{{name}}” permitir. Depois de transferir, conclua o restante por esta lista.",
       "partialSections": "Parte do conteúdo daquele computador não pôde ser lida desta vez ({{sections}}). Abaixo aparece apenas o que foi lido.",
-      "skillLocalTransfer": "Transferência criptografada de “{{name}}” (confirmada lá)"
+      "skillLocalTransfer": "Transferência criptografada de “{{name}}” (confirmada lá)",
+      "expandDetails": "Mostrar detalhes",
+      "collapseDetails": "Ocultar detalhes"
     },
     "permissions": {
       "title": "Confirmar permissões dos plugins",
@@ -24452,13 +24461,15 @@
       "pluginTitle": "{{name}} · Versão {{version}}",
       "confirm_one": "Permitir e instalar {{count}} plugin",
       "confirm_other": "Permitir e instalar {{count}} plugins",
-      "confirm_many": "Permitir e instalar {{count}} plugins"
+      "confirm_many": "Permitir e instalar {{count}} plugins",
+      "skipAll": "Ignorar plugins e continuar"
     },
     "running": {
       "progress": "Transferindo: {{completed}} de {{total}} concluídos",
       "label": "Transferindo…",
       "confirm": "Escolha Permitir em “{{name}}”.",
-      "confirmCode": "Os dois computadores devem mostrar o mesmo código:"
+      "confirmCode": "Os dois computadores devem mostrar o mesmo código:",
+      "confirmRemaining": "Expira em {{time}}"
     },
     "done": {
       "summary_one": "{{count}} item transferido de “{{name}}”",
@@ -24473,7 +24484,10 @@
       "checklistDescription": "Você também encontra esta lista depois em Configurações → Geral.",
       "restartHint": "Algumas configurações entram em vigor depois que você reabrir o Cindy.",
       "finish": "Concluído",
-      "finishReload": "Concluir e recarregar"
+      "finishReload": "Concluir e recarregar",
+      "retryFailed_one": "Tentar novamente {{count}} item com falha",
+      "retryFailed_other": "Tentar novamente {{count}} itens com falha",
+      "retryFailed_many": "Tentar novamente {{count}} itens com falha"
     },
     "failure": {
       "generic": "Não foi possível transferir ({{code}})",
@@ -24594,6 +24608,14 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} item concluído",
+      "completedGroup_other": "{{count}} itens concluídos",
+      "completedGroup_many": "{{count}} itens concluídos",
+      "android-automation": {
+        "title": "Ativar a automação do Android",
+        "detail": "Configure o ADB e autorize seu dispositivo Android neste computador",
+        "action": "Ativar"
       }
     },
     "settingsGroups": {
@@ -24734,7 +24756,8 @@
     "legacy": {
       "title": "Seus dados da versão anterior já estão aqui",
       "body": "As sessões anteriores, os arquivos de mídia e os logins do navegador do Agent foram movidos para esta versão e estão prontos para uso.",
-      "note": "As chaves e credenciais de terceiros que você autorizou não são movidas com os dados. Autorize ou informe-as novamente nas Configurações."
+      "note": "As chaves e credenciais de terceiros que você autorizou não são movidas com os dados. Autorize ou informe-as novamente nas Configurações.",
+      "openSettings": "Verificar credenciais nas Configurações"
     },
     "intro": {
       "lead": "O Cindy é o assistente de IA que ajuda você a tornar realidade o que tem em mente.",
@@ -24759,7 +24782,35 @@
       "manualBody": "Se você já usou o Cindy em outro computador, o Assistente de migração pode copiar os plugins, Skills, configurações e conexões dele para este computador.",
       "done": "Migrado de “{{name}}”",
       "from": "Computador antigo",
-      "to": "Este computador"
+      "to": "Este computador",
+      "readyBody": "“{{name}}” já está configurado na sua conta. O assistente de migração pode copiar a configuração dele para este computador; as chaves só são copiadas depois que você selecionar Permitir nesse computador.",
+      "unavailableBody": "Os outros computadores da sua conta estão offline ou com a conexão remota desativada. Abra o Cindy no outro computador e verifique novamente, ou abra o assistente de migração.",
+      "startFrom": "Migrar de “{{name}}”",
+      "chooseOther": "Escolher outro computador",
+      "recheck": "Verificar novamente",
+      "finishChecklist_one": "Concluir {{count}} item restante",
+      "finishChecklist_other": "Concluir {{count}} itens restantes",
+      "finishChecklist_many": "Concluir {{count}} itens restantes",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugins",
+        "plugins_many": "{{count}} plugins",
+        "skills_one": "{{count}} Skill",
+        "skills_other": "{{count}} Skills",
+        "skills_many": "{{count}} Skills",
+        "providers_one": "{{count}} provedor",
+        "providers_other": "{{count}} provedores",
+        "providers_many": "{{count}} provedores",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCPs",
+        "mcpServers_many": "{{count}} MCPs",
+        "sshHosts_one": "{{count}} servidor SSH",
+        "sshHosts_other": "{{count}} servidores SSH",
+        "sshHosts_many": "{{count}} servidores SSH",
+        "settings_one": "{{count}} grupo de configurações",
+        "settings_other": "{{count}} grupos de configurações",
+        "settings_many": "{{count}} grupos de configurações"
+      }
     },
     "models": {
       "title": "Dê um modelo ao Cindy",
@@ -24808,6 +24859,12 @@
       "title": "Guia de introdução",
       "description": "Veja novamente como conhecer o Cindy, migrar de outro computador, conectar um modelo e trazer o que você já tem.",
       "open": "Abrir o guia"
+    },
+    "offerBanner": {
+      "ready": "“{{name}}” está pronto para migrar para este computador.",
+      "generic": "Conclua a configuração do Cindy neste computador.",
+      "migrate": "Migrar agora",
+      "open": "Abrir guia"
     }
   },
   "forwardedRequest": {

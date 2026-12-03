@@ -43,7 +43,46 @@ export default {
     },
     import: { about: 'Tasks of other AI tools grouped by tool, and agents that can become teammates', data: { context: fresh, tasks, companions } },
     finish: { about: 'Summary after the steps, with the note that skills and MCP need no import', data: { context: fresh, tasks, companions, connected: true } },
-    migration: { about: 'A returning user leads with the Migration Assistant and is not introduced to Cindy again', data: { context: { ...fresh, migration: true } } },
+    migration: {
+      about: 'A returning user sees the ready computer summary and can jump straight to reviewing its migration plan',
+      data: {
+        context: {
+          ...fresh,
+          migration: true,
+          hasOtherDesktops: true,
+          recommendedSource: {
+            deviceId: 'mbp',
+            name: 'MacBook Pro',
+            platform: 'darwin',
+            plugins: 3,
+            skills: 2,
+            providers: 1,
+            mcpServers: 1,
+            sshHosts: 2,
+            settings: 4,
+          },
+          otherDesktops: [
+            { deviceId: 'mbp', name: 'MacBook Pro', platform: 'darwin', online: true, lastSeenAt: null },
+            { deviceId: 'office', name: 'Office PC', platform: 'win32', online: false, lastSeenAt: null, unavailable: 'offline' },
+          ],
+        },
+      },
+    },
+    'migration-offline': {
+      about: 'A returning user whose other desktops are offline or remote-control-off sees their status and can check again',
+      data: {
+        context: {
+          ...fresh,
+          migration: false,
+          hasOtherDesktops: true,
+          recommendedSource: null,
+          otherDesktops: [
+            { deviceId: 'mbp', name: 'MacBook Pro', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+            { deviceId: 'office', name: 'Office PC', platform: 'win32', online: true, lastSeenAt: null, unavailable: 'remote-control-off' },
+          ],
+        },
+      },
+    },
     legacy: { about: 'Right after earlier-version data was brought over, the guide lists it first', data: { context: { ...fresh, legacyMigrated: true }, connected: true, lastRun: null } },
     walkthrough: { about: 'The whole new-user path in order: meet Cindy, leave to connect a model and come back, import tasks, finish', data: { context: fresh, tasks, companions } },
     parked: { about: 'While a step is finished on another page, a small bar offers the way back', data: { context: fresh, parked: true } },
@@ -78,6 +117,13 @@ export default {
     }
     if (ui.case === 'migration') {
       await page.getByText(await ui.t('firstRunGuide.migration.title'), { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('firstRunGuide.migration.startFrom', { name: 'MacBook Pro' }), exact: true }).waitFor();
+      assert.equal(await page.getByText(await ui.t('firstRunGuide.intro.lead'), { exact: true }).count(), 0);
+      return;
+    }
+    if (ui.case === 'migration-offline') {
+      await page.getByText(await ui.t('firstRunGuide.migration.title'), { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('firstRunGuide.migration.recheck'), exact: true }).waitFor();
       assert.equal(await page.getByText(await ui.t('firstRunGuide.intro.lead'), { exact: true }).count(), 0);
       return;
     }
