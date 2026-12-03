@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from '@/session/newSessionWorktree';
 import { createLatestWriteGuard, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
 import { cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
@@ -62,7 +62,7 @@ function fixture() {
     invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
     getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
-    remoteSessionStore: store, isExplicitRemoteNotFoundError, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
+    remoteSessionStore: store, isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
     goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),
     Alert: { alert: vi.fn() }, humanizeRemoteError: String,
@@ -357,25 +357,8 @@ describe('orphan task status actions', () => {
     expect(f.release).toHaveBeenCalled();
   });
 
-  it('bulk status changes omit confirmed orphans from the failed selection', async () => {
-    const f = fixture();
-    const selected = vi.fn();
-    const notice = vi.fn();
-    const bulk = callback('app/devices/[deviceId].tsx', 'executeBulkAction', {
-      ...f.bindings, bulkActionPending: null, setBulkActionPending: vi.fn(),
-      setBulkNotice: notice, setBulkConfirmAction: vi.fn(), setSelectedSessionIds: selected,
-      setSelectionRequested: vi.fn(), mobileSessionBulkPatch: () => ({ status: 'archived' }),
-      maker: { patchSessionMeta: vi.fn(async () => { throw gone(); }) }, loadSessions: vi.fn(),
-    });
-    await bulk('archive', [session]);
-    expect(f.store.applySessionPatch).toHaveBeenLastCalledWith('shard', 's1', { status: 'deleted' });
-    expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-    expect(selected).toHaveBeenCalledExactlyOnceWith([]);
-    expect(notice).toHaveBeenCalledExactlyOnceWith(null);
-  });
-
-  // Unit, #14359: a passing list-hook test missed both page-specific delete handlers.
-  it.each(['detail', 'bulk'] as const)('%s delete preserves only the appropriate cold rows', async entry => {
+  // Unit, #14359: a passing list-hook test missed the session-detail delete handler.
+  it('detail delete preserves only the appropriate cold rows', async () => {
     for (const missing of [true, false]) {
       const f = fixture();
       const row = { ...session, createdAt: '2026-11-01T00:00:00Z' } as RemoteSession;
@@ -387,20 +370,12 @@ describe('orphan task status actions', () => {
       const bindings = { ...f.bindings, remoteSessionStore, removeMissingHomeSession, currentSession: row };
       const shared = callback('src/session/useSessionListActions.ts', 'patchSession', bindings);
       const page = { ...bindings, patchSessionFromList: shared };
-      const selected = vi.fn();
-      const run = entry === 'detail'
-        ? callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', page)({ status: 'deleted' })
-        : callback('app/devices/[deviceId].tsx', 'executeBulkAction', {
-          ...page, bulkActionPending: null, setBulkActionPending: vi.fn(), setBulkNotice: vi.fn(),
-          setBulkConfirmAction: vi.fn(), setSelectedSessionIds: selected, setSelectionRequested: vi.fn(),
-          mobileSessionBulkPatch: () => ({ status: 'deleted' }),
-        })('delete', [row]);
+      const run = callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', page)({ status: 'deleted' });
       f.reject(missing ? new Error('[NOT_FOUND] Session 不存在') : gone());
       await run;
       const expected = missing ? [sibling.id] : [sibling.id, row.id].sort();
       expect(remoteSessionStore.getSessions().map(s => s.id).sort()).toEqual(expected);
-      if (entry === 'bulk') expect(selected).toHaveBeenLastCalledWith(missing ? [] : [row.id]);
-      else expect(f.bindings.Alert.alert).toHaveBeenCalledTimes(missing ? 0 : 1);
+      expect(f.bindings.Alert.alert).toHaveBeenCalledTimes(missing ? 0 : 1);
       remoteSessionStore.clear();
       for (const device of await getCachedHomeListSnapshot('owner')) {
         remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);

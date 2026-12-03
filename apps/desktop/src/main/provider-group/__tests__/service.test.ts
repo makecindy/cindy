@@ -159,7 +159,7 @@ function harness(options: {
     isLeaseCurrent: vi.fn(() => true),
     rearmContinue: vi.fn((): number | null => 99),
     cancelContinue: vi.fn(),
-    switchAgentLocation: vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => {
+    switchAgentLocation: vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async (_id, route) => {
       row.agentDeviceId = route.agentDeviceId;
       row.providerId = route.providerId;
     }),
@@ -688,13 +688,11 @@ describe('onTurnError (automatic switch)', () => {
       agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause },
     }));
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    // 限额按模型冷却，过载按账号短暂冷却；其他任务不会立即回到这台。
+    // 限额与过载均按模型冷却（过载为短冷却），避免单个模型容量紧张误伤同机其他可用模型。
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
       1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
     );
-    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBe(
-      cause === 'overload' ? 1_000_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS : null,
-    );
+    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
   });
 
   it('switches back to this computer with its provider when a remote member fails', async () => {
@@ -1541,6 +1539,44 @@ describe('beforeSend', () => {
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
   });
 
+  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing or removing a non-local member
+  // must immediately move existing bound tasks to another member before send, or block sending
+  // when no replacement exists or autoSwitch is off.
+  it.each(['paused', 'removed'] as const)('moves or blocks an existing task before send when its non-local member is %s', async (state) => {
+    const members = state === 'paused' ? [LOCAL, { ...MINI, paused: true }] : [LOCAL];
+    const h = harness({
+      members,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await h.service.beforeSend('s1');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+
+    // No usable replacement (local offline): must reject instead of falling through to the paused/removed member.
+    const blocked = harness({
+      members,
+      offline: ['local'],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    blocked.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    // Binding is preserved so a subsequent retry stays blocked until a replacement is available.
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(MINI.key);
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+    // autoSwitch disabled: also blocks rather than silently sending to the paused/removed member.
+    const manual = harness({
+      members,
+      autoSwitch: false,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    manual.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(manual.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(manual.deps.switchAgentLocation).not.toHaveBeenCalled();
+  });
+
   it('keeps the binding when the move fails for a reason that is not about the target, so the send reports it', async () => {
     const h = harness({ offline: ['local'] });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
@@ -2274,7 +2310,8 @@ describe('moving a task into a group on this computer from the model list (2026-
 describe('supplier process restart', () => {
   const signals = { reason: 'remote_agent_restarted' };
   // Unit regression: onTurnError used to hand back after restart probes even
-  // when an authorized group target remained. Existing restart cases had no binding.
+  // when an authorized group target remained, and used to give up after a single
+  // 'unavailable' probe while the restarted host was still warming up its providers.
   it.each(['offline', 'unavailable'] as const)('relocates a bound task after its restarted executor remains %s', async outcome => {
     const h = harness({ members: [MINI, STUDIO], row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
     h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
@@ -2283,7 +2320,53 @@ describe('supplier process restart', () => {
     expect(h.row.agentDeviceId).toBe(STUDIO.agentDeviceId);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    expect(h.probe).toHaveBeenCalledTimes(outcome === 'offline' ? PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1 : 1);
+    expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
+  });
+
+  // Unit regression (remote host restart warmup): after an app upgrade restart the
+  // remote device is online before its plugin/provider catalog finishes loading, so
+  // initial probes return 'unavailable'. Minimal input: 2x 'unavailable' then 'ok'; tier: unit.
+  it('retries transient unavailable probes after a supplier restart and resumes on the original computer', async () => {
+    const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    const reconnecting = vi.fn();
+    h.probe
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('ok');
+    await h.service.onTurnError('task', signals, 1, { reconnecting });
+    expect(h.probe).toHaveBeenCalledTimes(3);
+    expect(reconnecting).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('task', 99, expect.objectContaining({
+      attempt: 1, maxAttempts: 1, agentReconnect: { computer: '' },
+    }));
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  // Unit regression (smart-routing fallback after restart exhaustion): when a restarted
+  // remote host never recovers and no computer-group relocation applies, hand off to
+  // hooks.notHandled so smart routing (model groups) can fall back instead of stranding the turn.
+  it.each(['unbound', 'bound', 'failed relocation'] as const)('hands off after restart and group exhaustion (%s)', async mode => {
+    const h = harness({ members: mode === 'failed relocation' ? [MINI, STUDIO] : [MINI],
+      row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    if (mode !== 'unbound') h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    if (mode === 'failed relocation') {
+      h.deps.switchAgentLocation.mockImplementationOnce(async (_id, _route, options) => {
+        options?.onRelocationMutationStart?.();
+        h.deps.leaseRecovery.mockReturnValue(null);
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] the agent did not start on that computer');
+      });
+    }
+    const notHandled = vi.fn(() => true);
+    const beforeFallback = vi.fn();
+    await h.service.onTurnError('task', signals, 1, { notHandled, beforeFallback });
+    expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
+    expect(notHandled).toHaveBeenCalledExactlyOnceWith(mode === 'failed relocation' ? 99 : 1);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(mode === 'failed relocation' ? 1 : 0);
+    if (mode !== 'unbound') expect(h.bindings.get('task')?.memberKey).toBe(MINI.key);
+    expect(beforeFallback).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
   });
   it('continues on the original computer without a group binding or relocation', async () => {
     const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });

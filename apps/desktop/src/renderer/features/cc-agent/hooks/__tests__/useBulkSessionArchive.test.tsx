@@ -4,13 +4,23 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { useBulkSessionArchive } from '../useBulkSessionArchive';
+import { resetInboxClearCelebrationForTest, takeInboxClear } from '../../sidebar/inboxClearCelebration';
+import { sessionRowKey } from '../../sidebar/sessionRowKey';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import * as sessionService from '@/lib/sessionService';
+import { toast } from '@/lib/toast';
+import {
+  getOfflineInboxIntent,
+  resetOfflineInboxIntents,
+} from '@/features/device-link/offlineInboxIntentsStore';
+import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), cleanupAttachments: vi.fn(), patchLocal: vi.fn(), navigate: vi.fn(), refresh: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/sessionService', () => ({ resolveStatusWriteTarget: vi.fn(), setStatus: vi.fn() }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
-vi.mock('@/lib/worktreeRemovalWarning', () => ({ countDirtyWorktreesForRemoval: vi.fn(async () => 0) }));
+vi.mock('@/lib/worktreeRemovalWarning', () => ({
+  summarizeWorktreesForRemoval: vi.fn(async () => ({ dirtyCount: 0, gitOperationCount: 0, unverifiedCount: 0 })),
+}));
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({ archiveScheduleWarningMany: vi.fn(async () => '') }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 const session = (id: string) => ({ id, title: id, status: 'active' } as Session);
@@ -32,6 +42,7 @@ function mount(sessions = [session('selected')], runningSessionIds = new Set<str
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  resetInboxClearCelebrationForTest();
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     binding: { resolveSession: vi.fn(async () => ({ attached: false })) },
     cleanupStagedChatAttachments: mocks.cleanupAttachments.mockResolvedValue(undefined),
@@ -63,8 +74,13 @@ describe('sidebar multi-selection archive', () => {
     if (mode === 'local') expect(mocks.patchLocal).toHaveBeenCalledWith('selected', { status: 'archived', pinnedAt: null });
     else expect(mocks.patchLocal).not.toHaveBeenCalled();
     expect(result.current.selected.has('selected')).toBe(mode === 'cancel' || mode === 'failure');
-    if (mode === 'local' || mode === 'device-link') expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent');
-    else expect(mocks.navigate).not.toHaveBeenCalled();
+    if (mode === 'local' || mode === 'device-link') {
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent');
+      expect(takeInboxClear([sessionRowKey(session('selected'))])).toEqual({ status: 'success', origin: null });
+    } else {
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(takeInboxClear([sessionRowKey(session('selected'))])).toEqual({ status: 'invalid' });
+    }
   });
   it('only clears successful selection rows after a partial write failure', async () => {
     saveDraft('selected', draft); saveDraft('other', draft);
@@ -75,11 +91,45 @@ describe('sidebar multi-selection archive', () => {
     expect(getDraft('selected')).toEqual(draft); expect(getDraft('other')).toEqual(draft);
     expect(mocks.cleanupAttachments).not.toHaveBeenCalled();
   });
+  // 2026-12-03 user decision (task-inbox.md「普通任务列表的离线归档」): a selection that includes a
+  // task on an offline computer of this account archives it as an offline intent instead of refusing
+  // the whole batch. Before the change the batch stopped at actionsUnavailable and wrote nothing.
+  it('queues tasks on an offline computer and archives the rest', async () => {
+    resetOfflineInboxIntents();
+    const offline = { ...session('other'), deviceLinkDeviceId: 'peer',
+      deviceLinkConnectionStatus: 'disconnected' } as Session;
+    const { result } = mount([session('selected'), offline]);
+    await act(async () => { await result.current.archive(); });
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(sessionService.setStatus).toHaveBeenCalledTimes(1);
+    expect(sessionService.setStatus).toHaveBeenCalledWith('selected', 'archived', { kind: 'local' });
+    expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')]);
+    expect(getOfflineInboxIntent('peer', 'other')?.kind).toBe('archive');
+    // task-inbox.md: only a successfully queued disposition can count toward clearing the inbox.
+    expect(takeInboxClear([sessionRowKey(offline)])).toEqual({ status: 'success', origin: null });
+    expect(toast.success).toHaveBeenCalledWith(
+      'ccAgent.sidebar.bulkSelection.archived ccAgent.sidebar.offlineArchive.queuedMany');
+    expect(result.current.selected.size).toBe(0);
+    resetOfflineInboxIntents();
+  });
   it('leaves a running selection untouched without confirmation or writes', async () => {
     saveDraft('selected', draft);
     const { result } = mount([session('selected')], new Set(['selected']));
     await act(async () => { await result.current.archive(); });
     expect(mocks.confirm).not.toHaveBeenCalled(); expect(sessionService.setStatus).not.toHaveBeenCalled();
     expect(getDraft('selected')).toEqual(draft);
+  });
+  it('shows the Git-operation warning instead of the uncommitted-changes warning when a clean tree has an active rebase', async () => {
+    vi.mocked(summarizeWorktreesForRemoval).mockResolvedValueOnce({
+      dirtyCount: 0,
+      gitOperationCount: 1,
+      unverifiedCount: 0,
+    });
+    const { result } = mount([session('selected')]);
+    await act(async () => { await result.current.archive(); });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning'),
+    }));
+    expect(mocks.confirm.mock.calls[0][0].description).not.toContain('dirtyWorktreeWarning');
   });
 });

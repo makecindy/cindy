@@ -133,8 +133,8 @@ export function useSidebarPresentation(
   const frame = useRef<number | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
-  /** Viewport width before the last expansion — the size a collapse returns to. */
-  const preExpandViewport = useRef<number | null>(null);
+  /** Viewport width added by the last expansion — the delta a collapse retracts. */
+  const lastExpansionGrowth = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     const wasCollapsed = previous.current;
@@ -187,7 +187,11 @@ export function useSidebarPresentation(
       // 登记成新的独立基准，不按「离开就绪区间」把窗口收窄。
       const autoSettled = !ready && wasCollapsed === false && !retractOnUnready;
       if (!ready && wasCollapsed === false && resize && retractOnUnready) {
+        lastExpansionGrowth.current = null;
         void resize(0).catch(() => undefined);
+      } else if (autoSettled) {
+        // 面板被程序收起时窗口保持原宽：上一次展开的增量不再描述当前窗口，先作废。
+        lastExpansionGrowth.current = null;
       }
       // The window keeps its width, so its live rect becomes the standalone base in main:
       // persistence and the next user open must not use the forgotten expansion.
@@ -212,7 +216,10 @@ export function useSidebarPresentation(
     ownsWidth.current = !collapsed;
     const viewport = window.innerWidth;
     const requested = collapsed ? 0 : expansion.current();
-    if (!collapsed) preExpandViewport.current = viewport;
+    const expectedCollapseViewport = collapsed && lastExpansionGrowth.current !== null
+      ? viewport - lastExpansionGrowth.current
+      : null;
+    if (collapsed) lastExpansionGrowth.current = null;
     let active = true;
     let pollFrame: number | null = null;
     let growth: number | null = null;
@@ -233,6 +240,7 @@ export function useSidebarPresentation(
         return;
       }
       stopWaiting();
+      if (!collapsed) lastExpansionGrowth.current = observed > 0 ? observed : null;
       setPresentation({ collapsed, instant: observed !== 0,
         ...(!collapsed ? { expandedWidth: width + observed } : {}),
       });
@@ -256,8 +264,8 @@ export function useSidebarPresentation(
         return;
       }
       if (collapsed ? observed > 0 : observed < 0) return;
-      const expected = collapsed ? preExpandViewport.current : viewport + requested;
-      if (expected === null || expected === undefined || !atViewport(expected)) return;
+      const expected = collapsed ? expectedCollapseViewport : viewport + requested;
+      if (expected === null || !atViewport(expected)) return;
       settle(observed);
     };
     const poll = (): void => {

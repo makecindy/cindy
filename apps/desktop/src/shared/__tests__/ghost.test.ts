@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { validateGhostManifest as validateProtocolManifest, validateStoredGhostManifest as validateStoredProtocolManifest, type GhostHostUi } from '@cindy/plugin-protocol';
+import {
+  GHOST_CONNECTION_SOURCES as PROTOCOL_CONNECTION_SOURCES,
+  GHOST_RUNTIME_DEFAULT_ON_HOOKS as PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS,
+  GHOST_SECRET_SOURCES as PROTOCOL_SECRET_SOURCES,
+  GHOST_SUBSCRIBE_TOPICS as PROTOCOL_SUBSCRIBE_TOPICS,
+  validateGhostManifest as validateProtocolManifest,
+  validateStoredGhostManifest as validateStoredProtocolManifest,
+  type GhostHostUi,
+} from '@cindy/plugin-protocol';
+import { createGhostPageBridge } from '../ghostPageBridge';
 
 // 测试价值：validateGhostManifest 的主视图图标提示须在安装解析后保留，
 // 依据 plugin-security-and-authoring §6 的双解析器契约；既有 icon 用例未覆盖 preferredIcon。
@@ -89,10 +98,15 @@ import {
   GHOST_CARD_ACTION_ID_RE,
   GHOST_CINDY_DEPOSIT_QUOTA_BYTES,
   GHOST_CINDY_EMBED_MAX_TEXTS,
+  GHOST_CONNECTION_SOURCES,
   GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   GHOST_MAIN_VIEW_ICONS,
+  GHOST_RUNTIME_DEFAULT_ON_HOOKS,
+  GHOST_SECRET_SOURCES,
+  GHOST_SUBSCRIBE_TOPICS,
   changedBuiltinOauthClientSecretKeys,
   deriveGhostSessionContext,
+  toGhostSessionContextSnapshot,
   diffGhostPermissionItems,
   ghostAppContextLocale,
   ghostAppContextLanguages,
@@ -4511,6 +4525,67 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: true,
       workdir_is_read_only: false,
     });
+    // 依据：docs/host-capabilities-plan.md Phase 1 统一只读任务快照与 SSOT 校验；
+    // 最小输入：完整原始快照经 toGhostSessionContextSnapshot 转换后应一次性透出低敏感状态位；
+    // 协议枚举与 @cindy/plugin-protocol 必须零漂移；cindy.host.capabilities() 走 host-request kind:'capabilities'。tier: unit。
+    expect(
+      deriveGhostSessionContext(
+        's1',
+        null,
+        toGhostSessionContextSnapshot(
+          {
+            workingDir: '/proj',
+            remoteHostId: null,
+            workspaceKind: 'project',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            titleSource: 'user',
+            pinnedAt: null,
+            hiddenAt: null,
+            worktreePath: '/proj/.wt',
+            hasTags: true,
+            isCompanion: false,
+          },
+          { workdirIsReadOnly: false, goalActive: false },
+        ),
+      ),
+    ).toEqual({
+      session_id: 's1',
+      workdir: '/proj',
+      workdir_is_local: true,
+      workdir_is_read_only: false,
+      workspace_kind: 'project',
+      task_kind: 'chat',
+      has_tags: true,
+      title_customized: true,
+      pinned: false,
+      archived: false,
+      hidden: false,
+      has_worktree: true,
+    });
+  });
+
+  it('keeps Desktop manifest enums strictly aligned with @cindy/plugin-protocol SSOT and routes host.capabilities()', async () => {
+    expect([...GHOST_SUBSCRIBE_TOPICS]).toEqual([...PROTOCOL_SUBSCRIBE_TOPICS]);
+    expect([...GHOST_RUNTIME_DEFAULT_ON_HOOKS]).toEqual([...PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS]);
+    // Historical exemption: `login-feishu-token` was retired on Desktop (2026-07-17) while retained in
+    // plugin-protocol for legacy catalog compatibility; every active secret source must stay in sync.
+    expect(new Set(GHOST_SECRET_SOURCES)).toEqual(
+      new Set(PROTOCOL_SECRET_SOURCES.filter((source) => source !== 'login-feishu-token')),
+    );
+    expect([...GHOST_CONNECTION_SOURCES]).toEqual([...PROTOCOL_CONNECTION_SOURCES]);
+
+    const sent: unknown[] = [];
+    const bridge = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'demo' }),
+      send: async (payload) => {
+        sent.push(payload);
+        return { ok: true, protocolVersion: 1 };
+      },
+    });
+    await bridge.api.host.capabilities();
+    expect(sent).toEqual([{ type: 'host-request', kind: 'capabilities' }]);
   });
 });
 
