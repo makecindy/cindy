@@ -312,20 +312,19 @@ export class GhostSetupInteractionBridge {
 }
 
 import { createInteractionProjection } from './interactionProjection.js';
-export const { sanitizeGhostSetupSnapshotForDesktop, sanitizeBotAuthorizationMetaForRemote, sanitizeGhostSetupSnapshotForRemote, sanitizeGhostSetupRequestForRemote, projectInteractionRequestForRemote } = createInteractionProjection(supportsRemotePluginOauth);
+export const {
+  sanitizeGhostSetupSnapshotForDesktop,
+  sanitizeBotAuthorizationMetaForRemote,
+  sanitizeGhostSetupSnapshotForRemote,
+  sanitizeGhostSetupRequestForRemote,
+  projectInteractionRequestForRemote,
+  projectPendingInteractionsForRemote,
+} = createInteractionProjection(supportsRemotePluginOauth);
 
-export { projectInteractionDismissedForRemote } from './interactionProjection.js';
-
-export function projectPendingInteractionsForRemote<T extends { request: unknown }>(
-  pending: T[],
-  remote: boolean,
-): T[] {
-  if (!remote) return pending;
-  return pending.flatMap((entry) => {
-    const request = projectInteractionRequestForRemote(entry.request);
-    return request === null ? [] : [{ ...entry, request }];
-  });
-}
+export {
+  projectInteractionDismissedForRemote,
+  stripGhostGrantPreviewsForRemote,
+} from './interactionProjection.js';
 
 export function parseGhostSetupInteractionCommand(
   raw: unknown,

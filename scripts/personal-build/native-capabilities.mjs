@@ -94,6 +94,20 @@ export function preparePersonalInput(root, app, run) {
   } finally { fs.rmSync(temporary, {recursive:true,force:true}); }
 }
 
+const credentialBinary = 'cindy-macos-remote-credentials';
+const credentialBundle = 'CindyRemoteCredentials_CindyRemoteCredentials.bundle';
+export function preparePersonalCredentials(root, app, run) {
+  const pkg = path.join(root, 'packages/remote-credentials-native');
+  const scratch = path.join(pkg, '.build/personal');
+  run('xcrun', ['swift', 'build', '--package-path', pkg, '--scratch-path', scratch,
+    '--disable-automatic-resolution', '-c', 'release', '--product', credentialBinary,
+    '-Xswiftc', '-DDESKTOP_INPUT_PERSONAL']);
+  const destination = path.join(app, 'Contents/Resources/tools/remote-desktop');
+  fs.mkdirSync(destination, { recursive: true });
+  fs.copyFileSync(path.join(scratch, 'release', credentialBinary), path.join(destination, credentialBinary));
+  fs.cpSync(path.join(scratch, 'release', credentialBundle), path.join(destination, credentialBundle), { recursive: true });
+}
+
 export function prepareNativeCapabilities(root, {name = 'personal', region = 'global', runtimeApp, signingIdentity} = {}) {
   const file = receiptPath(root);
   if (fs.existsSync(file)) { nativeIdentity(root); return JSON.parse(fs.readFileSync(file)); }
@@ -144,12 +158,16 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
   run(process.execPath,[build,'extension',app,'arm64']);
   const extension = path.join(app,'Contents/PlugIns/CindyAgentActivity.appex');
   if (!fs.existsSync(extension)) throw Error('Required Live Activity widget extension was skipped');
-  if (signingIdentity) preparePersonalInput(root, app, run);
+  if (signingIdentity) {
+    preparePersonalInput(root, app, run);
+    preparePersonalCredentials(root, app, run);
+  }
   // Preserve the extension's sandbox signature; do not use --deep to re-sign it.
   run('codesign',['--force','--sign','-',app]);
   if (signingIdentity) {
     signDeveloperRuntime(app, signingIdentity);
     verifyDeveloperSignature(path.join(app,'Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input'), signingIdentity);
+    verifyDeveloperSignature(path.join(app,'Contents/Resources/tools/remote-desktop',credentialBinary), signingIdentity);
   }
   run('codesign',['--verify','--deep','--strict',app]);
   const files = {};
@@ -158,7 +176,7 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
   if (!runtimeApp) { if (signingIdentity) collect(path.join(app,'Contents/Resources/tools/remote-desktop')); collect(extension); collect(packagedResources);
   for(const f of [path.join(app,'Contents/Info.plist'),path.join(app,'Contents/Resources/cindy.icns'),path.join(app,'Contents/Resources/cindy-live-activity-silent.caf')])files[path.relative(root,f)]=digest(f);
   }
-  const report=save({state:'built',capabilities:{desktopInput:!!signingIdentity},bundleId,sdk,developerDir:env.DEVELOPER_DIR || null,files});
+  const report=save({state:'built',capabilities:{desktopInput:!!signingIdentity,remoteCredentials:!!signingIdentity},bundleId,sdk,developerDir:env.DEVELOPER_DIR || null,files});
   console.log('PERSONAL_NATIVE_CAPABILITY=live-activity:built'); return report;
 }
 
@@ -167,6 +185,8 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
 export function signDeveloperRuntime(app, identity) {
   if (!/^[A-F0-9]{40}$/.test(identity)) throw Error('A developer signing certificate is required');
   const sign = (file, preserve = false) => execFileSync('/usr/bin/codesign', ['--force', '--sign', identity,
+    ...(file === path.join(app,'Contents/Resources/tools/remote-desktop',credentialBinary)
+      ? ['--identifier', 'co.cindy.remote-credentials.development'] : []),
     ...(preserve ? ['--preserve-metadata=entitlements'] : []), file], {stdio:'inherit'});
   const walk = dir => {
     for (const e of fs.readdirSync(dir, {withFileTypes:true})) {
@@ -220,11 +240,12 @@ export function prepareStableNativeCapabilities(root, options = {}) {
   if (result.status !== 0 || !identity) throw Error('Stable personal builds require a developer signing certificate');
   const store = path.join(env.PERSONAL_STATE_DIR,'runtimes',personalBundleId(options.name || 'personal', options.region || 'global'));
   execFileSync('git',['lfs','pull','--include=apps/desktop/native/agent-island/**','--exclude='],{cwd:root,stdio:'inherit'});
-  const names = execFileSync('git',['ls-files','-z','--','apps/desktop/native/agent-island'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+  const names = execFileSync('git',['ls-files','-z','--','apps/desktop/native/agent-island',
+    'packages/remote-credentials-native/Package.swift', 'packages/remote-credentials-native/Package.resolved',
+    'packages/remote-credentials-native/Sources'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
   names.push('apps/desktop/resources/icon.icns',
     'apps/desktop/native/remote-desktop/macos-input.swift',
-    'apps/desktop/native/remote-desktop/macos-input-Info.plist',
-    'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift');
+    'apps/desktop/native/remote-desktop/macos-input-Info.plist');
   const toolchain = resolveNativeToolchain();
   const inputs = {protocol:1, platform:process.platform, arch:process.arch, node:process.versions.node,
     electronBytes:treeIdentity(path.join(root,'node_modules/electron/dist/Electron.app')),
@@ -243,7 +264,7 @@ export function prepareStableNativeCapabilities(root, options = {}) {
   const collect = dir => { for (const e of fs.readdirSync(dir,{withFileTypes:true})) {
     const f=path.join(dir,e.name); if(e.isDirectory())collect(f); else if(e.isFile())files[path.relative(root,f)]=digest(f);
   } }; collect(resources);
-  const report = {version:2,state:'built',capabilities:{desktopInput:true},bundleId:inputs.bundleId,runtime,files};
+  const report = {version:2,state:'built',capabilities:{desktopInput:true,remoteCredentials:true},bundleId:inputs.bundleId,runtime,files};
   fs.writeFileSync(file,JSON.stringify(report,null,2)+'\n');
   nativeIdentity(root); return report;
 }

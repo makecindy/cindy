@@ -59,12 +59,17 @@ import type {
   PluginMarketCounts,
   PluginMarketSortFields,
   PluginRemovalUserNotice,
+  PluginMarketSourceIdentity,
 } from '../../shared/pluginMarket.js';
 import {
   customMarketPluginId,
   customMarketReleaseId,
   DEFAULT_PLUGIN_MARKET_SORT,
+  isPluginMarketOperationId,
   isPluginMarketSort,
+  projectInstalledOperationAttribution,
+  type InstalledInstanceFacts,
+  isPluginMarketSourceId,
   marketSourceKey,
   parseCustomMarketPluginId,
   PLUGIN_MARKET_CUSTOM_ICON_PROJECTION_TOKEN_LENGTH,
@@ -164,6 +169,7 @@ import {
 } from './install.js';
 import {
   PluginMarketLedger,
+  pluginMarketLedgerRevision,
   ghostManifestDigest,
   type PluginMarketInstallationRecord,
 } from './ledger.js';
@@ -177,6 +183,12 @@ import {
 import type { DiscoveredMarketPlugin } from './sources/discover.js';
 import { checkGitPreflight, type GitPreflightResult } from './sources/preflight.js';
 import { MarketSourceManager } from './sources/index.js';
+import {
+  createMarketSourceIdOf,
+  SOURCE_ID_KEY_DIR,
+  SOURCE_ID_KEY_ID_PATTERN,
+  type MarketSourceIdOf,
+} from './sources/sourceId.js';
 import { MarketSourceStore } from './sources/store.js';
 
 const log = createLogger('plugin-market');
@@ -204,6 +216,22 @@ function throwListedPluginUnavailable(
 }
 
 class SilentUpgradeBusyError extends Error {}
+
+/**
+ * 自定义市场的实际来源已变：已装实例与这次候选的来源标识都可核实且不相等（例如同一配置被 Git 改写到另一个
+ * 仓库）。后台更新不能沿用旧来源的批准静默装入，按「等待用户确认」暂停（与权限变多同一套暂停机制），用户
+ * 显式更新时强制弹出确认并提示来源已变。
+ */
+class CustomSourceSwitchConsentRequiredError extends Error {
+  constructor() {
+    super('The marketplace source changed since the installed version and requires user confirmation');
+  }
+}
+
+/** 已装来源与候选来源都可核实且不相等。任一缺省（旧记录、无法核实的缓存）都不拦，保持既有行为。 */
+function isCustomSourceSwitch(installedSourceId: string | null, candidateSourceId: string | null): boolean {
+  return Boolean(installedSourceId && candidateSourceId && installedSourceId !== candidateSourceId);
+}
 class SilentDefaultInstallCancelledError extends Error {}
 class SilentOrganizationDefaultTakeoverSupersededError extends Error {}
 
@@ -681,10 +709,128 @@ type PendingIdleUpgradeEntry = PluginIdleUpgradeTarget & {
 );
 
 /** 自定义市场发现到的单个插件条目（快照投影的原料）。 */
+/**
+ * 远程操作证据（契约 V2.9／V2.10）。提交回调把落位结果记进 `placed`（不写账本）；整次安装成功收尾后，
+ * installReviewed 才把它补进账本——此后不再有任何步骤能让回执变成 failed，所以「读到 'self' ⇒ 该操作的回执是
+ * succeeded」。
+ */
+interface RemoteOperationEvidence {
+  operationId: string;
+  /** 发起方设备身份的本机不可逆标识。 */
+  controller: string;
+  keyId: string;
+  placed?: {
+    ledger: PluginMarketLedger;
+    /** 提交回调写下的那条记录（不含证据）。 */
+    record: PluginMarketInstallationRecord;
+    binding: NonNullable<PluginMarketInstallationRecord['remoteOperationBinding']>;
+  };
+}
+
+/**
+ * 契约 V2.9／V2.10：本次远程操作落位的那份包的证据，只记在内存里，等安装成功收尾再写。`approval` 是落位后实例
+ * 的批准令牌（每次落位新铸的修订），把证据钉在这一次安装上：同版本、同字节的另一次安装也对不上。实例未批准时不留证据。
+ */
+function stageRemoteOperationBinding(
+  evidence: RemoteOperationEvidence | null | undefined,
+  ledger: PluginMarketLedger,
+  record: PluginMarketInstallationRecord,
+  installed: InstalledGhost,
+): void {
+  if (!evidence || installed.approval?.state !== 'approved' || typeof record.rawManifestSha256 !== 'string') return;
+  evidence.placed = {
+    ledger,
+    record,
+    binding: {
+      operationId: evidence.operationId,
+      controller: evidence.controller,
+      keyId: evidence.keyId,
+      rawManifestSha256: record.rawManifestSha256,
+      approval: ghostInstallApprovalToken(installed.approval),
+    },
+  };
+}
+
+/** 同一 owner 当前密钥下的来源标识视图（见 sources/sourceId.ts）。只有同一 keyId 算出的标识才能比较。 */
+interface CustomSourceIds {
+  keyId: string | null;
+  /** 本地来源的标识只由来源指纹决定，可按当前密钥现算。 */
+  localSourceIdOf: (sourceKey: string) => string | null;
+}
+
+function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
+  return { keyId: manager.sourceKeyId(), localSourceIdOf: (sourceKey) => manager.localSourceIdOf(sourceKey) };
+}
+
+type InstalledCustomSourceProof =
+  /** 账本 sourceIdBinding 与当前记录、当前已提交批准回执及当前密钥全部对齐，可核实已装来源。 */
+  | { kind: 'verified'; sourceId: string }
+  /** 从未记录 sourceIdBinding（升级前旧账本），或与当前回执对齐的绑定因本机密钥轮换无法复算；按存量兼容处理。 */
+  | { kind: 'unverified'; localSourceId: string | null }
+  /**
+   * 账本已有 sourceIdBinding，但与当前记录或当前已提交批准回执不对齐（例如同清单原位更新提交新回执后
+   * 账本写入失败，或绑定字段损坏）。此时作为独立恢复状态处理：不投影旧来源、暂停后台与闲时自动更新，
+   * 显式恢复须重新确认并隔离旧授权与数据，直至回执重新对齐或隔离落位。
+   */
+  | { kind: 'receipt-mismatch' };
+
+function installedSourceIdFromProof(proof: InstalledCustomSourceProof): string | null {
+  if (proof.kind === 'verified') return proof.sourceId;
+  if (proof.kind === 'unverified') return proof.localSourceId;
+  return null;
+}
+
+/**
+ * 核对已装实例在当前密钥与当前已提交批准回执下的来源证明状态：
+ * - `verified`：绑定的 `sourceKey`、raw manifest 摘要与批准令牌（`approval`）均等于记录与当前已提交回执，且 `keyId` 等于当前密钥。
+ * - `receipt-mismatch`：账本已记录 `sourceIdBinding` 但字段损坏或与当前记录／当前批准回执错配；绝不降级成普通「无证明」，
+ *   避免后台或闲时自动更新沿用旧授权与私有数据。
+ * - `unverified`：升级前从未记录 `sourceIdBinding`，或有效绑定仅因本机密钥重建而无法复算（不是回执错配）；
+ *   本地来源可由记录的来源指纹现算，Git 来源按未确认处理并保持存量更新兼容。
+ */
+function installedSourceProofOf(
+  record: PluginMarketInstallationRecord,
+  sourceIds: CustomSourceIds,
+  installed: Pick<InstalledGhost, 'approval'>,
+): InstalledCustomSourceProof {
+  const localFallback = (): string | null =>
+    record.source === 'local-market' && typeof record.sourceKey === 'string' && record.sourceKey
+      ? sourceIds.localSourceIdOf(record.sourceKey)
+      : null;
+  const binding: unknown = record.sourceIdBinding;
+  if (binding !== undefined) {
+    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) {
+      return { kind: 'receipt-mismatch' };
+    }
+    const value = binding as Record<string, unknown>;
+    const currentApproval =
+      installed.approval?.state === 'approved' && installed.approval.revision
+        ? ghostInstallApprovalToken(installed.approval)
+        : null;
+    const bound = isPluginMarketSourceId(value.sourceId) &&
+      typeof value.keyId === 'string' && SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) &&
+      typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
+      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
+      typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
+    if (!bound) return { kind: 'receipt-mismatch' };
+    if (sourceIds.keyId && value.keyId === sourceIds.keyId) {
+      return { kind: 'verified', sourceId: value.sourceId as string };
+    }
+    return { kind: 'unverified', localSourceId: localFallback() };
+  }
+  return { kind: 'unverified', localSourceId: localFallback() };
+}
+
 interface CustomMarketEntry {
   config: MarketSourceConfig;
   plugin: DiscoveredMarketPlugin;
   iconKey: string | null;
+  /** 发现租约内由配置与当前缓存版本取包记录生成的来源身份（见 MarketSourceManager）。 */
+  sourceIdentity: PluginMarketSourceIdentity | null;
+  /** 同一份配置与缓存版本的不透明来源标识（展示身份生成不出时仍可能有）。 */
+  sourceId: string | null;
+  /** 同一 owner 当前密钥下的来源标识视图；已装记录的绑定只有 keyId 相同才能与候选比较。 */
+  sourceIds: CustomSourceIds;
 }
 
 interface CustomMarketDiscovery {
@@ -726,6 +872,11 @@ export interface PluginMarketSnapshotOptions {
  */
 export interface PluginMarketInstallContext {
   consent: { prompt: GhostInstallConsentPrompt; initiator: GhostInstallConsentInitiator };
+  /**
+   * Main-only：这次安装由远程管理的哪一次操作、哪个控制端（设备身份）发起（契约 V2.9）。提交成功时写进安装记录
+   * 作为操作级证据；Renderer 的 IPC 永远不传。
+   */
+  remoteOperation?: { operationId: string; controller: string };
   /** Main-only caller authority and installed approval, checked before replacement. */
   assertCurrent?: () => void;
   /** Owner/peer/cancellation only; remains valid after the package directory swap. */
@@ -746,6 +897,13 @@ function stripDirectionalControls(text: string): string {
   );
 }
 /* eslint-enable no-control-regex */
+
+async function readInstalledMarketManifestIdentityAsync(
+  dir: string,
+): Promise<InstalledMarketManifestIdentity | null> {
+  const result = await readInstalledGhostManifestSnapshotAsync(dir, GHOST_MANIFEST_MAX_BYTES);
+  return result.ok ? installedMarketManifestIdentity(result.snapshot) : null;
+}
 
 function readInstalledMarketManifestIdentity(
   dir: string,
@@ -861,9 +1019,11 @@ function isDeterministicLocalIconReadFailure(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP';
 }
 
-/** A compatibility-filtered catalog can return an older release. Never replace
- * newer installed bytes during background maintenance; explicit installs retain
- * their existing behavior, as do same-version repairs and non-SemVer releases. */
+/** A compatibility-filtered or rolled-back catalog can return an older release.
+ * Never project a same-route downgrade as an available update or overwrite an
+ * approved install on the same route with an older SemVer release; explicit
+ * source replacements (`conflict` / custom `sourceSwitch`), unapproved receipt
+ * recoveries, same-version repairs, and non-SemVer releases retain their flow. */
 function isPluginDowngrade(version: string, installed: InstalledGhost | null | undefined): boolean {
   return Boolean(installed && compareCindyVersions(version, installed.manifest.version) === -1);
 }
@@ -925,6 +1085,29 @@ function seededBuiltinYieldsToRelease(
     serverRecordMatchesSummaryRoute(plugin, record) &&
     builtinSeedYieldsToStoreVersion(plugin.ghostId, plugin.currentRelease.version),
   );
+}
+
+function validateServerInstallSource(
+  plugin: VisiblePluginSummary,
+  installed: InstalledGhost | null | undefined,
+  record: PluginMarketInstallationRecord | null,
+  mode: ServerSourceReplacementMode,
+  identity?: InstalledMarketManifestIdentity | null,
+): boolean {
+  if (!installed) return false;
+  const matchesDelivery = serverRecordMatchesDelivery(plugin, installed, record, identity);
+  const sourceChanged = !matchesDelivery && mode !== 'preserve-existing-source';
+  if (!sourceChanged && !matchesDelivery && !seededBuiltinYieldsToRelease(plugin, installed, record)) {
+    throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
+  }
+  if (
+    installed.approval.state === 'approved' &&
+    isPluginDowngrade(plugin.currentRelease.version, installed) &&
+    (!sourceChanged || seededBuiltinYieldsToRelease(plugin, installed, record))
+  ) {
+    throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+  }
+  return sourceChanged;
 }
 
 /**
@@ -1016,6 +1199,8 @@ function sameDisconnectedMarketInstallation(
 type MarketCatalog = Awaited<ReturnType<PluginMarketApi['listAll']>>;
 interface MarketSnapshotFlight {
   promise: Promise<PluginMarketSnapshot>;
+  /** 发起时的安装代次（见 installGeneration）；只读的发现读取只并入同代次的在途读取。 */
+  generation: string;
   listeners: Set<PluginMarketSnapshotOptions>;
   outcome: 'completed' | 'failed' | null;
   rateLimited: PluginMarketRateLimitEvent | null;
@@ -1105,6 +1290,142 @@ const EMPTY_LOCAL_INSTALL_SNAPSHOT: LocalInstallSnapshot = {
   manifestIdentityByStoragePart: new Map(),
 };
 
+/**
+ * 契约 V2.10：条目是由哪份本机安装快照投影出来的。远程归属只按这同一份快照核实，`installState` 与
+ * `installedOperationAttribution`／`installedOperationId` 因此来自同一次账本读取。只在 Main 内存里（WeakMap，
+ * 不上线、不进 IPC，也不改变条目本身）；复制条目的地方必须经 carryInstallSnapshot 带过去，漏带时远程按
+ * `'unattributed'` 处理（保守）。
+ */
+const itemInstallSnapshots = new WeakMap<object, LocalInstallSnapshot>();
+
+function withInstallSnapshot<T extends object>(item: T, local: LocalInstallSnapshot): T {
+  itemInstallSnapshots.set(item, local);
+  return item;
+}
+
+function carryInstallSnapshot<T extends object>(from: object, to: T): T {
+  const local = itemInstallSnapshots.get(from);
+  if (local) itemInstallSnapshots.set(to, local);
+  return to;
+}
+
+/** 完整实例身份（pluginId + ghostId + namespace，缺省 namespace 即根）。 */
+function marketInstanceKey(entry: { pluginId: string; ghostId: string; namespace?: string | null }): string {
+  return JSON.stringify([entry.pluginId, entry.ghostId, entry.namespace ?? null]);
+}
+
+/**
+ * 契约 V2.9／V2.10：这份快照里，哪些实例的当前安装记录带着由当前密钥为 `controllerTag` 算出的操作证据，且绑定的
+ * 包摘要等于记录与磁盘上的包。同时给出核实时用的那份已装实例，供出口与同一响应里的实例比对。只读快照里已有的
+ * 数据，不做磁盘读取或哈希。
+ */
+function operationEvidenceByInstance(
+  local: LocalInstallSnapshot,
+  controllerTag: string,
+  keyId: string,
+): Map<string, InstalledOperationEvidence> {
+  const evidence = new Map<string, InstalledOperationEvidence>();
+  for (const record of Object.values(local.installations)) {
+    const binding: unknown = record.remoteOperationBinding;
+    if (!record.installed || !binding || typeof binding !== 'object' || Array.isArray(binding)) continue;
+    const value = binding as Record<string, unknown>;
+    if (
+      !isPluginMarketOperationId(value.operationId) || value.controller !== controllerTag || value.keyId !== keyId ||
+      typeof record.rawManifestSha256 !== 'string' || value.rawManifestSha256 !== record.rawManifestSha256
+    ) continue;
+    const ghost = snapshotGhost(local, record);
+    const identity = ghost ? local.manifestIdentityByStoragePart.get(installedGhostStoragePart(ghost)) : null;
+    if (!identity || !verifyInstalledMarketManifest(record, identity)) continue;
+    // 证据绑定的是那一次落位：快照里的实例必须仍是那次安装（批准修订相同）。
+    if (typeof value.approval !== 'string' || value.approval !== ghostInstallApprovalToken(ghost!.approval)) continue;
+    evidence.set(marketInstanceKey(record), { operationId: value.operationId, ghost: ghost!, record });
+  }
+  return evidence;
+}
+
+/**
+ * 契约 V2.10：条目投影所用的本机快照是否早于 `liveGhosts`——某个条目对应的实例在 `liveGhosts` 里存在，但快照里
+ * 没有它，或快照里的不是同一次安装（实例键、批准令牌、版本）。纯内存比对。
+ */
+function marketPartOlderThanInstances(items: readonly PluginMarketItem[], liveGhosts: readonly InstalledGhost[]): boolean {
+  const live: LocalInstallSnapshot = {
+    ...EMPTY_LOCAL_INSTALL_SNAPSHOT,
+    ghosts: [...liveGhosts],
+    ghostsById: indexByGhostId(liveGhosts, (ghost) => ghost.manifest.id),
+  };
+  return items.some((item) => {
+    const local = itemInstallSnapshots.get(item);
+    if (!local) return false;
+    const now = snapshotGhost(live, item);
+    if (!now) return false;
+    const then = snapshotGhost(local, item);
+    if (!then) return true;
+    const a = instanceFactsOf(then), b = instanceFactsOf(now);
+    return a.storagePart !== b.storagePart || a.approval !== b.approval || a.version !== b.version;
+  });
+}
+
+/** 一条可投影为 `'self'` 的操作证据，连同核实它时用的已装实例与账本记录。 */
+interface InstalledOperationEvidence {
+  operationId: string;
+  ghost: InstalledGhost;
+  record: PluginMarketInstallationRecord;
+}
+
+/**
+ * 契约 V2.10：这条证据对应的那次安装，是否仍是出口要返回的那个实例的当前安装。两项同时成立才算：
+ * - 账本里该实例的记录仍是核实时那一份（逐字节相同）。任何安装、更新、重装（包括同一份包被别人再装一遍）、
+ *   卸载、换源都会重写记录，所以换装一定对不上。
+ * - `current`（出口此刻读到的同一实例；`'unchecked'` 只用于不经远程出口的调用）仍是核实时那次安装：同一批准
+ *   修订（每次落位都新铸）、同一版本。快照出口给的是它随后原样放进响应的那份列表里的实例；目录、推荐、
+ *   详情给的是按实例单独读到的当前实例。读不到即对不上。
+ */
+function evidenceStillCurrent(
+  evidence: InstalledOperationEvidence,
+  ledgerNow: Readonly<Record<string, PluginMarketInstallationRecord>> | null,
+  current: InstalledInstanceFacts | undefined | 'unchecked',
+): 'current' | 'changed' | 'unverifiable' {
+  // 读不到账本或读不到当前实例：无法核实，按未证实处理，但不是「换装」，不触发重读。
+  if (!ledgerNow) return 'unverifiable';
+  if (JSON.stringify(ledgerNow[pluginLedgerRecordKey(evidence.record)]) !== JSON.stringify(evidence.record)) return 'changed';
+  if (current === 'unchecked') return 'current';
+  if (!current) return 'unverifiable';
+  const verified = instanceFactsOf(evidence.ghost);
+  return current.storagePart === verified.storagePart && current.approval === verified.approval &&
+    current.version === verified.version
+    ? 'current'
+    : 'changed';
+}
+
+function instanceFactsOf(ghost: InstalledGhost): InstalledInstanceFacts {
+  return {
+    storagePart: installedGhostStoragePart(ghost),
+    approval: ghostInstallApprovalToken(ghost.approval),
+    version: ghost.manifest.version,
+  };
+}
+
+/**
+ * 契约 V2.10：这些条目里有没有可能成为 `'self'` 的——条目已装或可更新，且它投影时那份快照里，同一实例的
+ * 已装记录带着操作证据（还没比对控制端）。只看内存里的快照，不读文件；没有时整次投影不读密钥、账本或实例。
+ */
+function mayCarryOperationEvidence(items: readonly PluginMarketItem[]): boolean {
+  const bound = new Map<LocalInstallSnapshot, Set<string>>();
+  return items.some((item) => {
+    if (item.installState !== 'installed' && item.installState !== 'update-available') return false;
+    const local = itemInstallSnapshots.get(item);
+    if (!local) return false;
+    let keys = bound.get(local);
+    if (!keys) {
+      keys = new Set(Object.values(local.installations)
+        .filter((record) => record.installed && record.remoteOperationBinding !== undefined)
+        .map(marketInstanceKey));
+      bound.set(local, keys);
+    }
+    return keys.has(marketInstanceKey(item));
+  });
+}
+
 function indexByGhostId<T>(items: readonly T[], ghostId: (item: T) => string): Map<string, T[]> {
   const indexed = new Map<string, T[]>();
   for (const item of items) {
@@ -1132,8 +1453,9 @@ export class PluginMarketService {
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
   private readonly officialEngineReads = new Map<string, Promise<VisiblePluginDetail>>();
   private readonly officialEngineCapabilities = new Map<string, { digest: string; hasEngine: boolean }>();
-  private readonly catalogFlights = new Map<string, Promise<MarketCatalog>>();
-  private readonly localReadFlights = new Map<string, Promise<LocalInstallSnapshot>>();
+  /** 在途读取都记下发起时的安装代次；新请求只并入同代次的（见 installGeneration）。 */
+  private readonly catalogFlights = new Map<string, { promise: Promise<MarketCatalog>; generation: string }>();
+  private readonly localReadFlights = new Map<string, { promise: Promise<LocalInstallSnapshot>; generation: string }>();
   private readonly localRefreshContexts = new Map<string, { context: PluginMarketRefreshContext; lastUsed: number }>();
   private readonly countDeductionMaxBatches = MARKET_COUNT_DEDUCTION_MAX_BATCHES;
   private lastMaintenanceCatalog: { owner: string; fingerprint: string } | null = null;
@@ -1388,6 +1710,7 @@ export class PluginMarketService {
   ): boolean {
     const ghost = binding.ghost;
     return plugin.defaultInstall === true && binding.installState === 'installed' && binding.matchesUpdateRoute &&
+      !isPluginDowngrade(plugin.currentRelease.version, ghost) &&
       ghost?.approval.state === 'approved' && ghost.uiCapabilityApproved !== true &&
       pluginHasToolUi(ghost.manifest) && isGhostAvailableForActiveSession(plugin.ghostId) &&
       getGhostManager().readApprovedInstallOriginStrict(installedGhostPhysicalRelId(ghost)) !== 'agent-forge' &&
@@ -1409,13 +1732,29 @@ export class PluginMarketService {
       );
       const held = this.automaticUpgradeConsentHolds.get(retryKey);
       return held?.releaseKey === item.releaseId
-        ? { ...item, updateRequiresConsent: true }
+        ? carryInstallSnapshot(item, { ...item, updateRequiresConsent: true as const })
         : item;
     });
   }
 
   snapshot(options: PluginMarketSnapshotOptions = {}): Promise<PluginMarketSnapshot> {
     return this.requestSnapshot(options);
+  }
+
+  /**
+   * 契约 V2.10：已装集合或安装记录的变更代次——本进程的市场账本写入次数，加上 Ghost 互斥变更（安装、更新、卸载、
+   * 启停、批准）完成次数。两者都在变更落盘之后才前进，只读内存。
+   * 可共享的在途读取（目录、本机安装快照、只读发现快照）记下发起时的代次；之后的请求只并入同代次的在途读取，否则
+   * 自己发起。于是安装、更新、卸载成功之后发出的读取，各组成部分都不早于那次变更；没有任何变更时复用不变。
+   */
+  private installGeneration(): string {
+    let ghosts = 0;
+    try {
+      ghosts = (getGhostManager() as { installationRevision?: () => number }).installationRevision?.() ?? 0;
+    } catch {
+      ghosts = -1;
+    }
+    return `${pluginMarketLedgerRevision()}:${ghosts}`;
   }
 
   private loadCatalog(
@@ -1425,8 +1764,10 @@ export class PluginMarketService {
     enforceRateLimitCooldown = false,
   ): Promise<MarketCatalog> {
     const key = JSON.stringify([marketOwnerKey(owner), legacyCatalog]);
+    const generation = this.installGeneration();
     const existing = this.catalogFlights.get(key);
-    if (existing) return existing;
+    // 目录读取在发起时按已装集合定下要 resolve 的目标；变更之后的请求不能并入变更之前发起的那一份。
+    if (existing && existing.generation === generation) return existing.promise;
     const endpoint = getClientEndpoint('pluginApiBaseUrl');
     if (enforceRateLimitCooldown) {
       const activeUntil = this.rateLimits.getActiveCooldown(this.rateLimitOwnerKey(owner), endpoint);
@@ -1450,8 +1791,9 @@ export class PluginMarketService {
       this.recordCaughtRateLimit(owner, error, endpoint);
       throw error;
     });
-    this.catalogFlights.set(key, request);
-    const clear = () => { if (this.catalogFlights.get(key) === request) this.catalogFlights.delete(key); };
+    const flight = { promise: request, generation };
+    this.catalogFlights.set(key, flight);
+    const clear = () => { if (this.catalogFlights.get(key) === flight) this.catalogFlights.delete(key); };
     void request.then(clear, clear);
     return request;
   }
@@ -1890,8 +2232,10 @@ export class PluginMarketService {
     const owner = getActiveAppSession();
     const ownerKey = marketOwnerKey(owner);
     const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation, ...(options.legacyCatalog ? [true] : [])]);
+    const generation = this.installGeneration();
     const existing = this.snapshotFlights.get(key);
-    if (existing) {
+    // 只读的发现快照只并入同代次的在途读取；带对账的快照照旧合并（保持对账的串行与执行顺序）。
+    if (existing && (!options.discoveryOnly || existing.generation === generation)) {
       existing.listeners.add(options);
       if (existing.outcome) options.onDefaultReconciliationOutcome?.(existing.outcome);
       if (existing.rateLimited) options.onRateLimited?.(existing.rateLimited);
@@ -1931,7 +2275,7 @@ export class PluginMarketService {
     }).finally(() => {
       if (!flight.deferredStarted || flight.deferredSettled) clear();
     });
-    flight = { promise, listeners: new Set([options]), outcome: null, rateLimited: null, deferredStarted: false, deferredSettled: false };
+    flight = { promise, generation, listeners: new Set([options]), outcome: null, rateLimited: null, deferredStarted: false, deferredSettled: false };
     this.snapshotFlights.set(key, flight);
     void flight.promise.catch(clear);
     return flight.promise;
@@ -2332,7 +2676,7 @@ export class PluginMarketService {
     const customRef = parseCustomMarketPluginId(pluginId);
     if (customRef) {
       const detail = await this.customDetail(customRef, includeReadme);
-      return includeUpdates ? { ...detail, updates: [] } : detail;
+      return includeUpdates ? carryInstallSnapshot(detail, { ...detail, updates: [] }) : detail;
     }
     if (!isValidPluginResourceId(pluginId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
@@ -2370,12 +2714,13 @@ export class PluginMarketService {
         ? await this.recentUpdatesInstallSnapshot(owner, ledger, plugin)
         : this.localInstallSnapshot(ledger);
       requireSameMarketOwner(owner);
-      return {
-        ...this.toItem(plugin, local),
+      const item = this.toItem(plugin, local);
+      return carryInstallSnapshot(item, {
+        ...item,
         manifest: compatible.manifest,
         ...serverReadmeField(plugin, includeReadme),
         ...(includeUpdates ? { updates: plugin.updates ?? [] } : {}),
-      };
+      });
     });
   }
 
@@ -2566,9 +2911,15 @@ export class PluginMarketService {
   ): Promise<PluginMarketInstallResult> {
     const { assertCurrent, assertScope = assertCurrent } = context;
     assertCurrent?.();
+    // 只有远程管理发起时才异步算证据；本机路径不能在捕获 owner 之前多出一次 await。远程路径的 assertCurrent 会在
+    // 这之后立即复核 owner 与控制端。
+    const operationEvidence = context.remoteOperation
+      ? await this.remoteOperationEvidence(context.remoteOperation)
+      : null;
+    if (context.remoteOperation) assertCurrent?.();
     const customRef = parseCustomMarketPluginId(pluginId);
     if (customRef) {
-      return this.customInstall(
+      return this.finishRemoteOperation(operationEvidence, await this.customInstall(
         customRef,
         options,
         {
@@ -2582,7 +2933,8 @@ export class PluginMarketService {
         assertCurrent,
         assertScope,
         progress,
-      );
+        operationEvidence,
+      ));
     }
     if (!isValidPluginResourceId(pluginId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
@@ -2617,7 +2969,7 @@ export class PluginMarketService {
     const local = this.localInstallSnapshot(ledger, undefined, plugin.ghostId);
     const target = organizationDeliveryTarget(plugin, local, owner);
     const existing = snapshotGhost(local, target);
-    return this.installDetail(
+    return this.finishRemoteOperation(operationEvidence, await this.installDetail(
       plugin,
       {
         consent: {
@@ -2639,11 +2991,38 @@ export class PluginMarketService {
             ? 'user-requested-source-change'
             : 'preserve-existing-source',
         ...(progress ? { progress } : {}),
+        ...(operationEvidence ? { remoteOperation: operationEvidence } : {}),
       },
       owner,
       ledger,
       local,
-    );
+    ));
+  }
+
+  /**
+   * 契约 V2.10：远程操作的安装已成功收尾（此后回执只会是 succeeded），把提交回调记下的证据补进它写下的那条记录。
+   * 记录在此期间被任何写入改过、或已带证据，就放弃（读成 'unattributed'，安全方向）。这里的任何失败都只记日志：
+   * 包已落位、安装已成功，不能因为补证据失败把回执改成 failed。进程在落位后、补证据前退出时同样没有证据。
+   */
+  private async finishRemoteOperation<T>(evidence: RemoteOperationEvidence | null, result: T): Promise<T> {
+    const placed = evidence?.placed;
+    if (!placed) return result;
+    try {
+      const attached = await this.withCapturedLedgerMutation(placed.ledger,
+        () => placed.ledger.attachRemoteOperationBinding(placed.record, placed.binding));
+      // 补写是一次账本写入，安装代次随之前进：之后的读取不会并入补写之前开始的在途读取（见 installGeneration）。
+      if (!attached) {
+        log.info('remote operation evidence not recorded: the installation changed before the operation finished', {
+          ghostId: placed.record.ghostId,
+        });
+      }
+    } catch (error) {
+      log.warn('remote operation evidence was not recorded', {
+        ghostId: placed.record.ghostId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return result;
   }
 
   async uninstall(pluginId: string, confirmed?: ConfirmedGhostUninstall): Promise<{ ok: true }> {
@@ -2820,20 +3199,24 @@ export class PluginMarketService {
         if (!plugin) {
           throwIpcError('NOT_FOUND', 'The Plugin is no longer listed by this marketplace');
         }
-        return {
-          ...this.customToItem(
-            {
-              config: discovered.config,
+        const item = this.customToItem(
+          {
+            config: discovered.config,
+            plugin,
+            sourceIdentity: discovered.sourceIdentity,
+            sourceId: discovered.sourceId,
+            sourceIds: customSourceIdsOf(manager),
+            iconKey: await customMarketIconKey(
+              owner,
+              discovered.config,
               plugin,
-              iconKey: await customMarketIconKey(
-                owner,
-                discovered.config,
-                plugin,
-                iconProjectionGeneration,
-              ),
-            },
-            this.localInstallSnapshot(this.ledgerForOwner(owner)),
-          ),
+              iconProjectionGeneration,
+            ),
+          },
+          this.localInstallSnapshot(this.ledgerForOwner(owner)),
+        );
+        return carryInstallSnapshot(item, {
+          ...item,
           manifest: plugin.manifest,
           // 在发现租约内读完：plugin.dir 是 Git 源的缓存版本目录，租约外可能被清理。
           ...(includeReadme
@@ -2843,7 +3226,7 @@ export class PluginMarketService {
                   : null,
               }
             : {}),
-        };
+        });
       });
     });
   }
@@ -2866,6 +3249,8 @@ export class PluginMarketService {
     assertCurrent?: () => void,
     assertScope = assertCurrent,
     progress?: PluginInstallProgress,
+    /** 远程管理发起时的操作证据（契约 V2.9）；其它路径不传，落位后的记录里就没有。 */
+    operationEvidence?: RemoteOperationEvidence | null,
   ): Promise<PluginMarketInstallResult> {
     const automatic = consent.mode === 'automatic';
     const automaticTrigger: PluginIdleUpgradeTrigger = options.automaticTrigger ?? 'background';
@@ -2917,6 +3302,30 @@ export class PluginMarketService {
         if (existing && !matchesSelectedRoute && options.allowSourceReplacement !== true) {
           throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
         }
+        // 同一路由（同一配置）下实际来源是否已变或存在来源证明回执错配：已装实例的证明取自安装记录并核对当前实例回执，
+        // 候选取自这份打包所用的缓存版本。回执明确错配时不得沿用旧信任，后台／闲时必须暂停，显式恢复须重新确认并隔离旧数据。
+        const installedProofAtReview = matchesSelectedRoute && currentRecord && existing
+          ? installedSourceProofOf(currentRecord, customSourceIdsOf(manager), existing)
+          : null;
+        const installedSourceIdAtReview = installedProofAtReview
+          ? installedSourceIdFromProof(installedProofAtReview)
+          : null;
+        const sourceSwitch =
+          installedProofAtReview?.kind === 'receipt-mismatch' ||
+          isCustomSourceSwitch(installedSourceIdAtReview, discovered.sourceId);
+        if (automatic && sourceSwitch) throw new CustomSourceSwitchConsentRequiredError();
+        // 「这次是否换源」只在这里判定一次：显式跨路由替换（服务端 ↔ 自定义、自定义 A ↔ B，要求 allowSourceReplacement）
+        // 与同一路由下实际来源变化都算。它同时决定确认内容（按首装展示完整权限并提示数据隔离）、授予范围与运行时归档；
+        // 提交锁内的判定必须与它一致，否则拒绝。
+        const replacesSource = Boolean(existing && (!matchesSelectedRoute || sourceSwitch));
+        if (
+          existing &&
+          !replacesSource &&
+          existing.approval.state === 'approved' &&
+          isPluginDowngrade(plugin.version, existing)
+        ) {
+          throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+        }
         const assertCustomApprovalStateUnchanged = (installedNow: InstalledGhost | null): void => {
           if (!installedNow) return;
           if (options.expectedInstalledApproval === undefined) {
@@ -2948,6 +3357,15 @@ export class PluginMarketService {
           sourceKey,
           reviewInstalledIdentity,
           sourceType: discovered.config.source.type,
+          // 与 sourceKey 同出这份打包所用的来源配置和缓存版本（仓库取该版本的实际取包记录）；
+          // 不在确认前按市场名重读（可能已被同名来源替换）。beforeCommit 复核 sourceKey，来源被换即
+          // 拒绝，所以确认展示的就是随后安装的来源。
+          sourceIdentity: discovered.sourceIdentity,
+          // 同一份配置与缓存版本的来源标识；落位后与这份包的 raw manifest 摘要、算出它的密钥标识一起写进账本。
+          sourceId: discovered.sourceId,
+          sourceIdKeyId: manager.sourceKeyId(),
+          sourceSwitch,
+          replacesSource,
           assertCustomApprovalStateUnchanged,
         };
       });
@@ -2961,6 +3379,11 @@ export class PluginMarketService {
           sourceKey,
           reviewInstalledIdentity,
           sourceType,
+          sourceIdentity,
+          sourceId,
+          sourceIdKeyId,
+          sourceSwitch,
+          replacesSource,
           assertCustomApprovalStateUnchanged,
         } = packedAttempt;
         // 来源只决定后台更新路由，不是 ghostId 的永久所有权。只有详情页明确
@@ -2974,7 +3397,16 @@ export class PluginMarketService {
           'rejection' in packed.inspected
             ? { mode: 'unprompted' }
             : await obtainGhostInstallConsent(
-                consent.mode === 'prompt' ? { ...consent, trust: packed.inspected.trust.level } : consent,
+                consent.mode === 'prompt'
+                  ? {
+                      ...consent,
+                      trust: packed.inspected.trust.level,
+                      originSource: sourceIdentity ?? undefined,
+                      // 换源必须显式确认：即使权限没有变多也弹出确认，并提示来源与已安装时不同。旧实例的批准随旧来源
+                      // 归档、不继承，所以按首装展示新来源的完整权限，并按同一份事实授予（契约 V2.4b）。
+                      ...(replacesSource ? { force: true, freshGrant: true, originSourceChanged: true as const } : {}),
+                    }
+                  : consent,
                 installedGhostMatchingMarketPluginNow(plugin),
                 packed.inspected.manifest,
                 packed.inspected.packageSha256,
@@ -3030,6 +3462,14 @@ export class PluginMarketService {
             if (current && !reviewInstalledIdentity && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin manifest is unreadable');
             }
+            if (
+              current &&
+              !replacesSource &&
+              current.approval.state === 'approved' &&
+              isPluginDowngrade(plugin.version, current)
+            ) {
+              throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+            }
             // raw manifest 摘要不含 Host receipt；内容未变但批准态变化也必须拒绝。
             assertCustomApprovalStateUnchanged(current ?? null);
             const record = ledger.installationForPlugin(plugin);
@@ -3039,7 +3479,29 @@ export class PluginMarketService {
             if (current && !routeStillMatches && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin source changed');
             }
-            sourceChanged = Boolean(current && !routeStillMatches);
+            // 提交前再按现读的安装记录与当前实例回执核对实际来源与回执错配状态：后台／闲时路径一律暂停；
+            // 显式路径只放行确认时已按换源／隔离恢复提示并授予的操作，禁止把锁内新发现的错配降级成原位继承。
+            const installedProofAtCommit = routeStillMatches && record && current
+              ? installedSourceProofOf(record, customSourceIdsOf(manager), current)
+              : null;
+            const actualSourceSwitch = Boolean(
+              installedProofAtCommit &&
+              (installedProofAtCommit.kind === 'receipt-mismatch' ||
+                isCustomSourceSwitch(installedSourceIdFromProof(installedProofAtCommit), sourceId)),
+            );
+            if (actualSourceSwitch && (automatic || !sourceSwitch)) {
+              if (automatic) throw new CustomSourceSwitchConsentRequiredError();
+              throwIpcError('PRECONDITION_FAILED', 'The installed Plugin came from another source');
+            }
+
+            // 换源事务（运行时的空闲检查、旧账号与数据隔离归档）：路由换了，或同一路由下这里核实到的实际换源
+            // （用户已在确认里看到）。旧记录没有绑定、候选无法核实或密钥换过时 actualSourceSwitch 为 false，
+            // 按同源更新保留数据。
+            sourceChanged = Boolean(current && (!routeStillMatches || actualSourceSwitch));
+            // 确认时与提交时的换源判定必须一致：确认按哪种方式展示、授予，提交就按哪种方式归档或原位更新。
+            if (sourceChanged !== replacesSource) {
+              throwIpcError('PRECONDITION_FAILED', 'The installed Plugin source changed during the update');
+            }
           },
           expectedInstalledApproval: options.expectedInstalledApproval,
           assertCurrent: assertScope,
@@ -3060,6 +3522,32 @@ export class PluginMarketService {
             );
             if (existing && !routeStillMatches && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin source changed');
+            }
+            const currentInLock = installedGhostMatchingMarketPluginNow(plugin);
+            if (Boolean(currentInLock) !== Boolean(existing)) {
+              throwIpcError(
+                'PRECONDITION_FAILED',
+                currentInLock
+                  ? 'A local Plugin appeared with this Plugin ID during the install'
+                  : 'Plugin was uninstalled while the install was packaging',
+              );
+            }
+            assertCustomApprovalStateUnchanged(currentInLock ?? null);
+            const installedProofInLock = routeStillMatches && record && currentInLock
+              ? installedSourceProofOf(record, customSourceIdsOf(manager), currentInLock)
+              : null;
+            const actualSourceSwitchInLock = Boolean(
+              installedProofInLock &&
+              (installedProofInLock.kind === 'receipt-mismatch' ||
+                isCustomSourceSwitch(installedSourceIdFromProof(installedProofInLock), sourceId)),
+            );
+            if (actualSourceSwitchInLock && (automatic || !sourceSwitch)) {
+              if (automatic) throw new CustomSourceSwitchConsentRequiredError();
+              throwIpcError('PRECONDITION_FAILED', 'The installed Plugin came from another source');
+            }
+            const sourceChangedInLock = Boolean(currentInLock && (!routeStillMatches || actualSourceSwitchInLock));
+            if (sourceChangedInLock !== replacesSource) {
+              throwIpcError('PRECONDITION_FAILED', 'The installed Plugin source changed during the update');
             }
             if (existing && record?.installed && !routeStillMatches) {
               replacedRouteWasSuppressed = this.detachMarketRouteForReplacement(
@@ -3102,7 +3590,7 @@ export class PluginMarketService {
             // 不应把成功安装误报成失败或漏写来源。
             const manifestDigest = evidence.legacyManifestDigest;
             await this.withCapturedLedgerMutation(ledger, () => {
-              ledger.upsertInstallation({
+              const record: PluginMarketInstallationRecord = {
                 pluginId,
                 ghostId: plugin.ghostId,
                 releaseId,
@@ -3121,7 +3609,25 @@ export class PluginMarketService {
                 // 安装返回的本地化 ghost.manifest；包被替换后不会被当成同源更新。
                 manifestDigest,
                 rawManifestSha256: evidence.rawManifestSha256,
-              });
+                // 这份包取自的来源标识（打包所在租约里的同一份配置与缓存版本）。显式安装、后台自动更新、
+                // 换源都经这里整条重写，标识随新包更新；绑定 sourceKey、raw 摘要与本次已提交安装回执批准令牌。
+                ...(sourceId && sourceIdKeyId
+                  ? {
+                      sourceIdBinding: {
+                        sourceId,
+                        sourceKey,
+                        rawManifestSha256: evidence.rawManifestSha256,
+                        keyId: sourceIdKeyId,
+                        ...(_installed.approval?.state === 'approved'
+                          ? { approval: ghostInstallApprovalToken(_installed.approval) }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              };
+              ledger.upsertInstallation(record);
+              // 契约 V2.10：操作证据等整次安装成功收尾再写（见 installReviewed）。
+              stageRemoteOperationBinding(operationEvidence, ledger, record, _installed);
             });
             replacedRoute = null;
           },
@@ -3213,7 +3719,7 @@ export class PluginMarketService {
   ): Promise<CustomMarketDiscovery> {
     try {
       const manager = this.sourceManagerForOwner(owner);
-      await manager.forEachDiscoveredSource(async ({ config, result }) => {
+      await manager.forEachDiscoveredSource(async ({ config, result, sourceIdentity, sourceId }) => {
         if (!result.ok) {
           progress.unavailableSourceNames.add(config.name);
           progress.settledSourceNames.add(config.name);
@@ -3234,6 +3740,9 @@ export class PluginMarketService {
           sourceEntries.push({
             config,
             plugin,
+            sourceIdentity,
+            sourceId,
+            sourceIds: customSourceIdsOf(manager),
             iconKey: await customMarketIconKey(owner, config, plugin, iconProjectionGeneration),
           });
         }
@@ -3286,15 +3795,30 @@ export class PluginMarketService {
     // conflict 是「不能作为自动更新」的内部投影，不是不可安装；
     // Renderer 会把它呈现为用户显式的「替换」操作。
     const conflict = Boolean(ghost && !matchesUpdateRoute);
+    const iconKey = entry.iconKey;
+    const { sourceIdentity } = entry;
+    // 已装实例的来源：取自这份安装记录（落位时写下的来源标识），只在该实例确由本条目的 pluginId 装入、
+    // 磁盘上的包仍是记录里那份且批准回执一致时给出。它只说明来自哪里；回执过期后的核实用 installedOperationId（契约 V2.9）。
+    const installedSourceProof = ghost && record?.installed && record.pluginId === pluginId && identity &&
+      verifyInstalledMarketManifest(record, identity)
+      ? installedSourceProofOf(record, entry.sourceIds, ghost)
+      : null;
+    const installedSourceId = installedSourceProof ? installedSourceIdFromProof(installedSourceProof) : null;
+    // 同一路由下候选的实际来源与已装的不同（两边都可核实），或已有来源证明与当前已提交批准回执明确错配：
+    // 不作为可静默套用的后台／闲时更新，标成等待用户确认。即使市场仍发布同一 releaseId，也投影为
+    // update-available + updateRequiresConsent，避免详情页按 installed 禁用恢复入口。
+    const sourceSwitch = matchesUpdateRoute && (
+      installedSourceProof?.kind === 'receipt-mismatch' ||
+      isCustomSourceSwitch(installedSourceId, entry.sourceId)
+    );
     const installState: PluginMarketItem['installState'] = conflict
       ? 'conflict'
       : !matchesUpdateRoute
         ? 'not-installed'
-        : record?.releaseId === releaseId
+        : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
-    const iconKey = entry.iconKey;
-    return {
+    return withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
       namespace: null,
@@ -3321,7 +3845,11 @@ export class PluginMarketService {
       enabled: matchesUpdateRoute ? (ghost?.enabled ?? null) : null,
       sourceType: config.source.type === 'git' ? 'git-market' : 'local-market',
       sourceMarketName: config.name,
-    };
+      // 远程控制端发起安装时记下它，回执过期后按它核对仍是同一个来源。
+      ...(sourceIdentity ? { sourceIdentity } : {}),
+      ...(installedSourceId ? { installedSourceId } : {}),
+      ...(installState === 'update-available' && sourceSwitch ? { updateRequiresConsent: true as const } : {}),
+    }, local);
   }
 
   /**
@@ -3352,6 +3880,7 @@ export class PluginMarketService {
     return new MarketSourceManager({
       store: this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')),
       cloneRoot: ownerScopedUserDataPath('plugin-market', 'sources'),
+      sourceIdOf: createMarketSourceIdOf(ownerScopedUserDataPath('plugin-market', SOURCE_ID_KEY_DIR)),
     });
   }
 
@@ -3379,6 +3908,8 @@ export class PluginMarketService {
       acquireMutation?: boolean;
       /** Display-only progress of a user-started install; background installs pass none. */
       progress?: PluginInstallProgress;
+      /** 远程管理发起时的操作证据（契约 V2.9）。 */
+      remoteOperation?: RemoteOperationEvidence;
     },
     owner = captureMarketOwner(),
     ledger = this.ledgerForOwner(owner),
@@ -3437,14 +3968,9 @@ export class PluginMarketService {
         'Organization default Plugin takeover target presence changed',
       );
     }
-    if (
-      existing &&
-      sourceReplacementMode === 'preserve-existing-source' &&
-      !serverRecordMatchesDelivery(plugin, existing, currentRecord, snapshotManifestIdentity(local, existing)) &&
-      !seededBuiltinYieldsToRelease(plugin, existing, currentRecord)
-    ) {
-      throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
-    }
+    validateServerInstallSource(
+      plugin, existing, currentRecord, sourceReplacementMode, snapshotManifestIdentity(local, existing),
+    );
     // 更新必须用发起时的 receipt token 绑定当前受体；首装没有既有 token。
     if (existing) {
       if (options.expectedInstalledApproval === undefined) {
@@ -3498,14 +4024,38 @@ export class PluginMarketService {
           throwIpcError('GHOST_FILE_INVALID', 'Downloaded Plugin package identity changed');
         }
       }
+      // 「这次是否换源」在确认前判定一次（与提交锁内 commitDownloadedPackage 的判定同一条件）：显式替换或组织默认
+      // 接管且当前装着的不是这条记录送达的那份时，提交会归档旧实例、不继承旧批准。用户确认的路径据此按首装展示新来源
+      // 的完整权限并提示数据隔离；提交锁内的判定必须一致，否则拒绝。
+      const consentInstalled = installedGhostMatchingMarketPluginNow(plugin);
+      const reviewSourceChanged = options.consent.mode === 'prompt'
+        ? Boolean(
+            consentInstalled &&
+            (sourceReplacementMode === 'user-requested-source-change' ||
+              sourceReplacementMode === 'organization-default-takeover') &&
+            !serverRecordMatchesDelivery(
+              plugin,
+              consentInstalled,
+              serverInstallation(ledger, plugin),
+              await readInstalledMarketManifestIdentityAsync(consentInstalled.dir),
+            ),
+          )
+        : undefined;
+      requireSameMarketOwner(owner);
       // 权限以真实包为准:下载检查后、任何安装锁之外求确认。检查失败的包会在装入
       // 出口重新解析时被拒,不为它弹确认。
       const consent: GhostInstallConsentDecision =
         'rejection' in inspected
           ? { mode: 'unprompted' }
           : await obtainGhostInstallConsent(
-              options.consent.mode === 'prompt' ? { ...options.consent, trust: inspected.trust.level } : options.consent,
-              installedGhostMatchingMarketPluginNow(plugin),
+              options.consent.mode === 'prompt'
+                ? {
+                    ...options.consent,
+                    trust: inspected.trust.level,
+                    ...(reviewSourceChanged ? { force: true, freshGrant: true, originSourceChanged: true as const } : {}),
+                  }
+                : options.consent,
+              consentInstalled,
               inspected.manifest,
               inspected.packageSha256,
             );
@@ -3534,6 +4084,8 @@ export class PluginMarketService {
             ...(reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
             expectedInstalled: options.expectedInstalled,
             verifiedServerRoot,
+            ...(options.remoteOperation ? { remoteOperation: options.remoteOperation } : {}),
+            ...(reviewSourceChanged !== undefined ? { reviewSourceChanged } : {}),
             ...(options.expectedInstalledApproval !== undefined
               ? { expectedInstalledApproval: options.expectedInstalledApproval }
               : {}),
@@ -3589,6 +4141,9 @@ export class PluginMarketService {
       assertCurrent?: () => void;
       expectedInstalled: boolean;
       verifiedServerRoot?: string;
+      remoteOperation?: RemoteOperationEvidence;
+      /** 用户确认时判定的「是否换源」；给出时提交锁内的判定必须与之一致。 */
+      reviewSourceChanged?: boolean;
     },
     owner: ActiveAppSession,
     ledger: PluginMarketLedger,
@@ -3612,14 +4167,9 @@ export class PluginMarketService {
             : 'Plugin was uninstalled while the update was downloading',
         );
       }
-      if (
-        installedNow &&
-        options.sourceReplacementMode === 'preserve-existing-source' &&
-        !serverRecordMatchesDelivery(plugin, installedNow, currentRecordNow) &&
-        !seededBuiltinYieldsToRelease(plugin, installedNow, currentRecordNow)
-      ) {
-        throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
-      }
+      const sourceChanged = validateServerInstallSource(
+        plugin, installedNow, currentRecordNow, options.sourceReplacementMode,
+      );
       if (installedNow) {
         if (options.expectedInstalledApproval === undefined) {
           throwIpcError(
@@ -3644,12 +4194,9 @@ export class PluginMarketService {
       requireSameMarketOwner(owner);
       // 退订按发起时的账号记账；落位后的账本写入可能发生在切号之后，不能再现读身份。
       const resubscribeSubject = options.explicitInstall ? defaultInstallSubject(owner) : null;
-      const sourceChanged = Boolean(
-        installedNow &&
-        (options.sourceReplacementMode === 'user-requested-source-change' ||
-          options.sourceReplacementMode === 'organization-default-takeover') &&
-        !serverRecordMatchesDelivery(plugin, installedNow, currentRecordNow),
-      );
+      if (options.reviewSourceChanged !== undefined && sourceChanged !== options.reviewSourceChanged) {
+        throwIpcError('PRECONDITION_FAILED', 'The installed Plugin source changed during the update');
+      }
       const simulatorMigration = installedNow?.manifest.id === LEGACY_SIMULATOR_ID && isSimulatorMigrationTarget(plugin);
       if (simulatorMigration && (!currentRecordNow || sourceChanged)) {
         throwIpcError('PRECONDITION_FAILED', 'Simulator migration requires its original market source');
@@ -3719,6 +4266,8 @@ export class PluginMarketService {
               legacyManifestDigest: evidence.legacyManifestDigest,
               legacyManifestDigests: [],
             }), ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
+            // 契约 V2.10：操作证据等整次安装成功收尾再写（见 installReviewed）；迁移与普通提交都先写不含证据的记录。
+            stageRemoteOperationBinding(options.remoteOperation, ledger, next, _committed);
             if (simulatorMigration) {
               if (!currentRecordNow || !ledger.migrateSimulatorInstallation(currentRecordNow, next)) {
                 throwIpcError('PRECONDITION_FAILED', 'Simulator market route changed during migration');
@@ -3745,6 +4294,110 @@ export class PluginMarketService {
         throw error;
       });
       return installed;
+    });
+  }
+
+  /** 当前 owner 的来源标识计算器（密钥已异步备好）。 */
+  private async preparedSourceIds(): Promise<MarketSourceIdOf> {
+    const sourceIds = createMarketSourceIdOf(ownerScopedUserDataPath('plugin-market', SOURCE_ID_KEY_DIR));
+    await sourceIds.prepare?.();
+    return sourceIds;
+  }
+
+  /**
+   * 远程管理发起的安装要留的操作证据（契约 V2.9）。操作号不合 PLUGIN_MARKET_OPERATION_ID_PATTERN、或密钥不可用时
+   * 不留证据（照常安装，控制端届时按未确认处理）。原始设备身份只用于算本机标识，不写盘、不记日志。
+   */
+  private async remoteOperationEvidence(
+    remoteOperation: PluginMarketInstallContext['remoteOperation'],
+  ): Promise<RemoteOperationEvidence | null> {
+    if (!remoteOperation || !isPluginMarketOperationId(remoteOperation.operationId)) return null;
+    const sourceIds = await this.preparedSourceIds();
+    const controller = sourceIds.controllerTag?.(remoteOperation.controller) ?? null;
+    const keyId = sourceIds.keyId();
+    return controller && keyId ? { operationId: remoteOperation.operationId, controller, keyId } : null;
+  }
+
+  /**
+   * 远程管理响应专用（契约 V2.9／V2.10）：按请求方给条目定「当前安装归属」。
+   * - 只按条目自己投影时用的那份本机快照核实（见 itemInstallSnapshots），与 `installState` 同出一次账本读取。
+   * - 记录里的操作证据由当前密钥为这个控制端算出、绑定的包摘要等于记录与磁盘上的包、且属于同一实例时，才是
+   *   `'self'` 候选；其余已装条目一律 `'unattributed'`（不说明是谁）。
+   * - 候选在最后一个 await 之后同步复核（evidenceStillCurrent）：账本记录仍是那一份，且当前实例仍是那次安装。
+   *   当前实例的来源由出口决定：返回 `ghosts[]` 的快照出口给 `live.ghosts`（整份列表，出口本来就要读、读一次、
+   *   原样放进响应）；目录、推荐、详情给 `live.instance`，只对本控制端的 `'self'` 候选按实例读取，没有候选时
+   *   零额外读取。对不上即降为 `'unattributed'` 并调用 `live.onChanged`，由出口决定是否整次重读。
+   *   宁可不给「打开」，也不把一次安装的凭据配给另一次安装。
+   * - 出口统一经 projectInstalledOperationAttribution，传入条目上已有的两个字段先去掉。本机界面不经过这里。
+   */
+  async withInstalledOperationIds<T extends PluginMarketItem>(
+    items: readonly T[],
+    controller: string,
+    live?: {
+      ghosts?(): readonly InstalledGhost[];
+      instance?(instanceKey: string): InstalledInstanceFacts | undefined;
+      onChanged?(): void;
+    },
+  ): Promise<T[]> {
+    let tag: string | null = null;
+    let keyId: string | null = null;
+    let ledger: PluginMarketLedger | null = null;
+    // 没有任何条目带操作证据时（空页、未安装、本机装的、旧记录）不读密钥文件，整次投影零额外读取。
+    if (controller && mayCarryOperationEvidence(items) && canCaptureMarketOwner()) {
+      try {
+        const owner = captureMarketOwner();
+        const sourceIds = await this.preparedSourceIds();
+        requireSameMarketOwner(owner);
+        tag = sourceIds.controllerTag?.(controller) ?? null;
+        keyId = sourceIds.keyId();
+        ledger = this.ledgerForOwner(owner);
+      } catch {
+        // 换号或密钥不可用：不给任何 'self'（下面一律 'unattributed'），是否整次作废由出口的 current() 决定。
+        tag = keyId = null;
+        ledger = null;
+      }
+    }
+    // 以下全部同步：响应里的实例、账本复核与归属出自同一时刻。快照出口的整份列表在这里读（它本来就要读），
+    // 其它出口只对候选按实例读。
+    const liveGhosts = live?.ghosts?.();
+    // 快照出口：市场部分可能来自一次更早开始、被共享的在途读取（比如装完立刻读，市场部分却在提交之前读的）。
+    // 只要某个条目对应的实例在这份列表里是新出现的或已不是那次安装，就请出口整次重读一次。只在内存里比对，
+    // 不新增任何读取；列表里没有的实例（被移除、或按账号门禁不可见）不算。
+    if (liveGhosts && live?.onChanged && marketPartOlderThanInstances(items, liveGhosts)) live.onChanged();
+    const instances = new Map<string, InstalledInstanceFacts | undefined>();
+    const currentInstance = (part: string): InstalledInstanceFacts | undefined | 'unchecked' => {
+      if (!live) return 'unchecked';
+      if (liveGhosts) {
+        const ghost = liveGhosts.find((candidate) => installedGhostStoragePart(candidate) === part);
+        return ghost ? instanceFactsOf(ghost) : undefined;
+      }
+      if (!instances.has(part)) instances.set(part, live.instance?.(part));
+      return instances.get(part);
+    };
+    const evidenceBySnapshot = new Map<LocalInstallSnapshot, Map<string, InstalledOperationEvidence>>();
+    let ledgerNow: Readonly<Record<string, PluginMarketInstallationRecord>> | null | undefined;
+    return items.map((item) => {
+      const local = itemInstallSnapshots.get(item);
+      let operationId: string | undefined;
+      if (local && tag && keyId && ledger) {
+        let evidence = evidenceBySnapshot.get(local);
+        if (!evidence) {
+          evidence = operationEvidenceByInstance(local, tag, keyId);
+          evidenceBySnapshot.set(local, evidence);
+        }
+        const candidate = evidence.get(marketInstanceKey(item));
+        if (candidate) {
+          if (ledgerNow === undefined) {
+            // 读不到账本就无法复核，按未证实处理（不让整次读取失败）。
+            try { ledgerNow = ledger.read().installations; } catch { ledgerNow = null; }
+          }
+          const verdict = evidenceStillCurrent(candidate, ledgerNow, currentInstance(installedGhostStoragePart(candidate.ghost)));
+          if (verdict === 'current') operationId = candidate.operationId;
+          // 只有确有换装的证据才让出口重读；读不到（注册表答不了、账本不可读）直接按未证实给出，不重复读取。
+          else if (verdict === 'changed') live?.onChanged?.();
+        }
+      }
+      return projectInstalledOperationAttribution(item, operationId);
     });
   }
 
@@ -3799,9 +4452,11 @@ export class PluginMarketService {
       ? 'conflict'
       : !matchesUpdateRoute
         ? 'not-installed'
-        : record?.releaseId === plugin.currentRelease.id && !needsSourceRecovery && !seedYield
+        : isPluginDowngrade(plugin.currentRelease.version, ghost)
           ? 'installed'
-          : 'update-available';
+          : record?.releaseId === plugin.currentRelease.id && !needsSourceRecovery && !seedYield
+            ? 'installed'
+            : 'update-available';
     const projectedTarget = matchesUpdateRoute && !hasDeliveryNamespace(target) &&
       target.scope !== 'organization' && ghost && hasDeliveryNamespace(ghost) && ghost.namespace === null
       ? { ...target, namespace: null }
@@ -3818,7 +4473,7 @@ export class PluginMarketService {
       ? getGhostManager().approvedInstallEvidence(installedGhostPhysicalRelId(ghost))
       : null;
     const author = plugin.displayAuthor === undefined ? plugin.author : plugin.displayAuthor;
-    return {
+    return withInstallSnapshot({
       ...(plugin.usageStatistics ? { usageStatistics: plugin.usageStatistics } : {}),
       ...(plugin.downloadStatistics ? { downloadStatistics: plugin.downloadStatistics } : {}),
       ...(plugin.sortValue === undefined ? {} : { sortValue: plugin.sortValue }),
@@ -3845,7 +4500,7 @@ export class PluginMarketService {
       enabled: matchesUpdateRoute ? (ghost?.enabled ?? null) : null,
       sourceType: 'server',
       sourceMarketName: null,
-    };
+    }, local);
   }
 
   /**
@@ -5030,6 +5685,8 @@ export class PluginMarketService {
     const installed = snapshotGhost(local, projected);
     if (
       projected.installState !== 'update-available' ||
+      // 实际来源已变（见 customToItem）：等用户显式确认换源，后台不尝试。
+      projected.updateRequiresConsent === true ||
       isPluginDowngrade(entry.plugin.version, installed) ||
       installed?.approval.state !== 'approved' ||
       this.shouldDeferAutomaticUpgrade(retryKey, releaseKey) ||
@@ -5089,6 +5746,16 @@ export class PluginMarketService {
       this.idleUpgradeCoordinator?.resolve(retryKey);
       return 'updated';
     } catch (error) {
+      if (error instanceof CustomSourceSwitchConsentRequiredError) {
+        this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
+        this.idleUpgradeCoordinator?.resolve(retryKey);
+        log.info('automatic custom Plugin update awaits user confirmation of a source change', {
+          pluginId: projected.pluginId,
+          market: entry.config.name,
+          releaseId: releaseKey,
+        });
+        return 'skipped';
+      }
       if (isGhostInstallConsentRequiredError(error)) {
         this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, contentKey);
         this.idleUpgradeCoordinator?.resolve(retryKey);
@@ -5186,7 +5853,14 @@ export class PluginMarketService {
               (candidate) => candidate.ghostId === entry.ghostId,
             );
             if (!plugin) return null;
-            return { config: discovered.config, plugin, iconKey: null };
+            return {
+              config: discovered.config,
+              plugin,
+              iconKey: null,
+              sourceIdentity: discovered.sourceIdentity,
+              sourceId: discovered.sourceId,
+              sourceIds: customSourceIdsOf(manager),
+            };
           });
         } catch {
           found = null;
@@ -5210,14 +5884,16 @@ export class PluginMarketService {
   private readLocalInstallSnapshot(owner: ActiveAppSession, fresh = false): Promise<LocalInstallSnapshot> {
     const ownerKey = marketOwnerKey(owner);
     const key = ownerKey + (fresh ? ':fresh' : ':reuse');
+    const generation = this.installGeneration();
     const pending = this.localReadFlights.get(key);
-    if (pending) return pending;
-    const flight = this.localInstallSnapshotAsync(owner, this.ledgerForOwner(owner), this.localRefreshContext(owner, fresh))
+    if (pending && pending.generation === generation) return pending.promise;
+    const promise = this.localInstallSnapshotAsync(owner, this.ledgerForOwner(owner), this.localRefreshContext(owner, fresh))
       .finally(() => {
         if (this.localReadFlights.get(key) === flight) this.localReadFlights.delete(key);
       });
+    const flight = { promise, generation };
     this.localReadFlights.set(key, flight);
-    return flight;
+    return promise;
   }
 
   /** Keep one read-only installation view per owner so pagination reuses the same scan. */

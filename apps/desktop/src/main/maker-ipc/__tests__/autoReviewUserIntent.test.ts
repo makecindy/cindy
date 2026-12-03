@@ -205,6 +205,42 @@ describe('restored Auto authorization', () => {
     expect(restoreAutoReviewUserIntent([user('Publish now.'), user('[UI_ACTION_TRIGGER] do not publish')]))
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});
   });
+
+  // PR #14735 review / unit: bare IM/hook plain-text replies (JSON scalars, JSON objects/arrays, or
+  // literal envelope-like JSON) matching the Host autoReviewUserText receipt must never wipe prior
+  // owner authorization or restrictions in live, persisted-replay, or review projection paths,
+  // while genuine structured attachment/array envelopes and non-string primitives still fail closed.
+  it.each(['1', 'true', 'false', 'null', '"1"', '{"ok":true}', '[1,2]', '{"text":"x","images":[{"url":"u"}]}'])(
+    'preserves prior owner intent across verbatim JSON-like reply %j',
+    (reply) => {
+      expect(readAutoReviewUserText(reply, reply)).toBe(reply);
+      expect(readAutoReviewUserText(reply, 'other')).toBeNull();
+      expect(readAutoReviewUserText(1)).toBeNull();
+      expect(readAutoReviewUserText(true)).toBeNull();
+      expect(readAutoReviewUserText(null)).toBeNull();
+      expect(readAutoReviewUserText('  {"text":"1","images":[{"url":"x"}]}')).toBeNull();
+      expect(readAutoReviewUserText('  [{"type":"image"}]')).toBeNull();
+
+      const prior = { clientId: 'u1', role: 'user', createdAt: 1, content: '帮我给 Ricky 发消息，不要发群里',
+        agentMeta: { autoReviewUserText: '帮我给 Ricky 发消息，不要发群里', delivery: 'turn' } };
+      const persistedRow = { clientId: 'u2', role: 'user', createdAt: 2, content: reply,
+        agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
+      const expected = {
+        earlierUserMessages: ['帮我给 Ricky 发消息，不要发群里'],
+        currentUserMessage: reply,
+      };
+      expect(restoreAutoReviewUserIntent([prior], { clientId: 'u2', content: reply, authoredText: reply })).toEqual(expected);
+      expect(restoreAutoReviewUserIntent([prior, persistedRow], { clientId: 'u2', content: { text: reply }, authoredText: reply })).toEqual(expected);
+      expect(restoreAutoReviewUserIntent([prior, persistedRow])).toEqual(expected);
+      expect(createAutoReviewIntentProjection().review([prior, persistedRow])).toEqual(expected);
+
+      // Genuine structured attachment envelope still resets earlier authorization.
+      const attachmentRow = { clientId: 'u3', role: 'user', createdAt: 3,
+        content: { text: reply, images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
+        agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
+      expect(restoreAutoReviewUserIntent([prior, attachmentRow], { clientId: 'u3', content: attachmentRow.content, authoredText: reply })).toBe(reply);
+    },
+  );
   it('restores the writing-test → new search → natural authorization sequence without assistant claims', async () => {
     const exercise = 'Only for this writing test, use no tools and modify no data.';
     const search = 'Now search for the latest portable chargers.';

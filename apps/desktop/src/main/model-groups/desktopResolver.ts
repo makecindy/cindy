@@ -5,11 +5,13 @@
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind } from '../../shared/modelGroups.js';
+import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
@@ -22,10 +24,19 @@ import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
-import { readProviderGroup } from '../provider-group/store.js';
+import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
-import { readDeviceProviderCatalog, readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
+  listPluginEnginePoolSources,
+  onPluginEngineAccountsChanged,
+  probeLocalPluginEngineCandidateAvailable,
+  readSessionBoundPluginEngineAccount,
+  warmPluginEnginePoolAccounts,
+} from '../plugin-engine-accounts/runtime.js';
+import {
+  isSubscriptionPoolAccountCooling,
   listSubscriptionPoolSources,
   readSessionBoundSubscriptionAccount,
   onSubscriptionAccountsChanged,
@@ -50,6 +61,17 @@ const QUOTA_COLD_WAIT_MS = 400;
 const QUOTA_STALE_OK_MS = 5 * 60_000;
 const INNER_GROUP_TTL_MS = 60_000;
 const innerGroups = new Map<string, { at: number; value: Promise<ModelGroupInnerQuota | null> }>();
+
+function clearInnerGroupCache(providerId?: string): void {
+  if (!providerId) {
+    innerGroups.clear();
+    return;
+  }
+  const needle = `\u0000${providerId}\u0000`;
+  for (const key of innerGroups.keys()) {
+    if (key.includes(needle)) innerGroups.delete(key);
+  }
+}
 
 const autoUsageProfileStore = createAutoUsageProfileStore({
   scope: () => activeOwnerScopeKey(),
@@ -120,7 +142,10 @@ function accountDisplayLabel(label: string, index: number): string {
   return label || (t('providerGroup.member.accountFallback' as never, { index: index + 1 } as never) as string);
 }
 
-function readLocalAccounts(views: readonly ProviderView[]): ReadonlyMap<string, readonly SourceCatalogAccount[]> {
+function readLocalAccounts(
+  views: readonly ProviderView[],
+  pluginEngines?: readonly PluginEngineView[],
+): ReadonlyMap<string, readonly SourceCatalogAccount[]> {
   const map = new Map<string, readonly SourceCatalogAccount[]>();
   for (const view of views) {
     if (!view.connected || view.suspended || view.removed || view.subscriptionPoolAlias) continue;
@@ -132,10 +157,22 @@ function readLocalAccounts(views: readonly ProviderView[]): ReadonlyMap<string, 
       label: accountDisplayLabel(item.label, index),
     })));
   }
+  for (const engine of pluginEngines ?? []) {
+    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.accounts?.methods.length) continue;
+    const raw = listPluginEnginePoolSources(engine.providerId);
+    if (!raw) continue;
+    map.set(engine.providerId, raw.map((item, index) => ({
+      ...item,
+      label: accountDisplayLabel(item.label, index),
+    })));
+  }
   return map;
 }
 
-async function warmLocalAccounts(views: readonly ProviderView[]): Promise<void> {
+async function warmLocalAccounts(
+  views: readonly ProviderView[],
+  pluginEngines?: readonly PluginEngineView[],
+): Promise<void> {
   const coldIds = views
     .filter((view) => view.connected && !view.suspended && !view.removed && !view.subscriptionPoolAlias
       && (isSubscriptionProvider(view.id) || !!view.subscriptionPool || !!view.subscriptionAccountPool))
@@ -145,11 +182,19 @@ async function warmLocalAccounts(views: readonly ProviderView[]): Promise<void> 
       return list.some((item) => !item.paused && !item.apiConnectionId && (!item.accountKey || !item.label));
     })
     .map((view) => view.id);
-  if (coldIds.length === 0) return;
-  await Promise.all(coldIds.map((providerId) => {
+  const coldPluginIds = (pluginEngines ?? [])
+    .filter((engine) => !engine.suspended && engine.availability.state !== 'unavailable' && !!engine.accounts?.methods.length)
+    .filter((engine) => {
+      const list = listPluginEnginePoolSources(engine.providerId);
+      if (!list || list.length < 2) return false;
+      return list.some((item) => !item.paused && (!item.accountKey || !item.label));
+    })
+    .map((engine) => engine.providerId);
+  if (coldIds.length === 0 && coldPluginIds.length === 0) return;
+  const warmOne = (run: () => Promise<unknown>) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
-    const warm = readSubscriptionPool(providerId).then(() => {
+    const warm = run().then(() => {
       if (settled) desktopModelGroupRuntime.refreshLocalAccounts();
     }, () => undefined);
     return Promise.race([
@@ -159,10 +204,26 @@ async function warmLocalAccounts(views: readonly ProviderView[]): Promise<void> 
       settled = true;
       clearTimeout(timer);
     });
-  }));
+  };
+  await Promise.all([
+    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
+    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
+  ]);
 }
 
-function readLocalAccountFact(providerId: string, accountId: string, model: string, agent: AgentKind): ModelGroupLocalAccountFact | null {
+function readLocalAccountFact(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null {
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    const list = listPluginEnginePoolSources(providerId, model);
+    if (!list) return null;
+    const index = list.findIndex((item) => item.id === accountId);
+    if (index < 0) return null;
+    const item = list[index];
+    return {
+      available: item.usable,
+      label: accountDisplayLabel(item.label, index),
+      running: item.running,
+    };
+  }
   const list = listSubscriptionPoolSources(providerId);
   if (!list) return null;
   const index = list.findIndex((item) => item.id === accountId);
@@ -171,7 +232,8 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
   const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model.replace(/^chatgpt\//, ''));
   return {
     available: item.usable && modelOk
-      && (!item.apiConnectionId || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
+      && !isSubscriptionPoolAccountCooling(providerId, accountId, model)
+      && (!item.apiConnectionId || agent === 'acp' || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
@@ -199,7 +261,15 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
           return { limited: false, urgency: facts.urgency ?? null, fiveHourTight: fiveHourTightFor(facts), headroom: facts.headroom ?? null };
         })
         .catch(() => null);
-      innerGroups.set(key, { at: Date.now(), value });
+      const entryRecord = { at: Date.now(), value };
+      innerGroups.set(key, entryRecord);
+      // Do not pin unavailable/null inner-group results for 60s: concurrent calls share
+      // the in-flight probe, then evict once settled so provider recovery is seen immediately.
+      void value.then((resolved) => {
+        if ((!resolved || resolved.limited) && innerGroups.get(key) === entryRecord) {
+          innerGroups.delete(key);
+        }
+      });
       for (const [entry, item] of innerGroups) {
         if (Date.now() - item.at >= INNER_GROUP_TTL_MS || (entry !== key && entry.startsWith(`${prefix}\u0000`))) innerGroups.delete(entry);
       }
@@ -207,8 +277,10 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     })();
   }
   const view = desktopModelGroupRuntime.localProviderView(source.providerId);
-  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2) return Promise.resolve(null);
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent }).then((summary) => summary && {
+  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
+    return Promise.resolve(null);
+  }
+  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,
@@ -232,8 +304,26 @@ function ensurePluginEnginesSubscription(): void {
   pluginEnginesIpc.onPluginEnginesChanged?.(() => {
     desktopModelGroupRuntime.refreshLocalPluginEngines();
   });
+  onProviderGroupChanged((providerId) => {
+    clearInnerGroupCache(providerId);
+  });
   onSubscriptionAccountsChanged(() => {
+    clearInnerGroupCache();
     desktopModelGroupRuntime.refreshLocalAccounts();
+  });
+  onPluginEngineAccountsChanged(() => {
+    desktopModelGroupRuntime.refreshLocalAccounts();
+  });
+  onProviderShareReceivedChanged((changed) => {
+    if (!changed) return;
+    clearInnerGroupCache();
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+  });
+  onReceivedShareCatalogChanged(() => {
+    clearInnerGroupCache();
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
 }
 
@@ -249,14 +339,20 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     ensurePluginEnginesSubscription();
     return getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
   },
-  localAccounts: (views) => readLocalAccounts(views),
-  warmLocalAccounts: (views) => warmLocalAccounts(views),
+  localAccounts: (views, pluginEngines) => readLocalAccounts(views, pluginEngines),
+  warmLocalAccounts: (views, pluginEngines) => warmLocalAccounts(views, pluginEngines),
   // For a flat member, the individual account health is checked by localAccount.
   // A standalone key has no account slot, so check its own connection directly.
   localCandidateAvailable: (view, agent) => !!view.subscriptionAccountPool
     || !isOpenAiGroupAccountUnavailable(view.id, agent) || !!readProviderGroup(view.id),
   localAccount: readLocalAccountFact,
-  taskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+  localPluginEngineAvailable: (providerId, model, accountId, options) =>
+    probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
+  taskAccount: (sessionId, providerId) => (
+    pluginEngineKeyFromProviderId(providerId)
+      ? readSessionBoundPluginEngineAccount(sessionId, providerId)
+      : readSessionBoundSubscriptionAccount(sessionId, providerId)
+  ),
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViews(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
@@ -269,7 +365,11 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
   runningSessions: () => runningSessions(),
   onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
-  onDispose: () => autoUsageProfileStore.dispose(),
+  onCatalogInvalidated: () => clearInnerGroupCache(),
+  onDispose: () => {
+    clearInnerGroupCache();
+    autoUsageProfileStore.dispose();
+  },
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),

@@ -120,6 +120,22 @@
         "wordmark": "Cindy 字標",
         "mark": "Cindy 符號"
       }
+    },
+    "readingScale": {
+      "title": "閱讀字號",
+      "options": {
+        "xs": "特小",
+        "sm": "小",
+        "md": "預設",
+        "lg": "大",
+        "xl": "特大"
+      },
+      "preview": "我整理好了這次討論的重點，方便你稍後閱讀。",
+      "saveFailed": "無法儲存此外觀設定。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友善狀態色",
+      "saveFailed": "無法儲存此外觀設定。"
     }
   },
   "language": {
@@ -137,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

@@ -17,7 +17,8 @@ import { remoteProjectsStore, useRemoteUnreadScheduleRows } from '@/features/dev
 const following = vi.hoisted(() => new Set<Session>());
 const mockNavigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }) }));
+const owner = vi.hoisted(() => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => owner }));
 vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
 vi.mock('@/features/cc-agent/GithubAccountCard', () => ({ GithubAccountCard: () => null }));
@@ -26,9 +27,9 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
   scheduleFocusPath: (scheduleId: string) => `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`,
 }));
 vi.mock('../SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }: {
-  entries: { session: Session }[]; onAction: (id: string, action: 'complete') => unknown;
-}) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
+vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxActions, onAction }: {
+  entries: { session: Session }[]; hideInboxActions?: boolean; onAction: (id: string, action: 'complete') => unknown;
+}) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId} data-hide-inbox-actions={String(Boolean(hideInboxActions))}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
   onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
 vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { origin: { x: number; y: number } }) =>
   <div data-testid="confetti" data-origin={`${origin.x},${origin.y}`} /> }));
@@ -40,15 +41,70 @@ import {
   resetSilencedSessionDoneStoreForTests,
   scheduleClearSilencedRun,
 } from '@/lib/silencedSessionDoneStore';
-import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
+import {
+  INBOX_DISPOSITION_TTL_MS,
+  markInboxDisposition,
+  resetInboxClearCelebrationForTest,
+  settleInboxDisposition,
+} from '../inboxClearCelebration';
+import { sessionRowKey } from '../sessionRowKey';
+import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
+import { useInboxWorkingTask } from '../useInboxWorkingTask';
 import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarGrouping';
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
 beforeEach(() => following.clear());
+// #14665 (unit): the strip-only test cannot observe the asynchronous gap on Inbox re-entry.
+it('retains the dismissed worktree group until a successful snapshot changes it or the owner changes', async () => {
+  const paused = ['one', 'two'].map((id) => ({
+    id, generation: '1', name: id, path: id, state: 'paused' as const, failures: 1, reason: 'storage' as const,
+  }));
+  let rows = paused;
+  const list = vi.fn(async () => rows);
+  const off = vi.fn();
+  const subscribe = vi.fn(() => off);
+  vi.stubGlobal('electronAPI', { worktreeRecycle: { list }, onWorktreeChanged: subscribe });
+  try {
+    const hook = renderHook(({ enabled }) => useEnvironmentHealthAlerts({ enabled, localSessions: [] }), {
+      initialProps: { enabled: true },
+    });
+    const alerts = () => hook.result.current.alerts;
+    const dismiss = () => act(() => hook.result.current.onDismiss(alerts()[0].fingerprint));
+    const refresh = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(alerts()).toHaveLength(1));
+    dismiss();
+    hook.rerender({ enabled: false });
+    expect(off).toHaveBeenCalledOnce();
+    await refresh();
+    expect(list).toHaveBeenCalledTimes(1);
+    let resolveList!: (value: typeof paused) => void;
+    list.mockImplementationOnce(() => new Promise((resolve) => { resolveList = resolve; }));
+    hook.rerender({ enabled: true });
+    expect(alerts()).toHaveLength(0);
+    await act(async () => resolveList([...paused].reverse()));
+    expect(alerts()).toHaveLength(0);
+    rows = [];
+    await refresh();
+    rows = paused;
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    dismiss();
+    rows = paused.map((row) => ({ ...row, generation: '2' }));
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    dismiss();
+    owner.dataOwnerGeneration++;
+    await act(async () => hook.rerender({ enabled: true }));
+    expect(alerts()).toHaveLength(1);
+  } finally {
+    owner.dataOwnerGeneration = 1;
+    vi.unstubAllGlobals();
+  }
+});
 afterEach(() => {
   cleanup();
   clearRemoteSessionActivity();
@@ -120,6 +176,20 @@ it('moves a remote task to Working immediately after sending, before its first h
   act(() => applyRemoteSessionActivity('studio', { sessionId: task.id, phase: 'completed', attention: true }));
   expect(pending.contains(screen.getByTestId('row'))).toBe(true);
   act(() => clearSessionStarting(task.id));
+});
+
+it('guards actions in a window without a sidebar while a remote task starts', () => {
+  const session = { id: 'remote-header-send', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const header = renderHook(() => useInboxWorkingTask(session, true, false));
+  expect(header.result.current).toBe(false);
+  try {
+    act(() => markSessionStarting(session.id, 'new-input'));
+    expect(header.result.current).toBe(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: true }));
+    expect(header.result.current).toBe(false);
+  } finally {
+    act(() => clearSessionStarting(session.id));
+  }
 });
 
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {
@@ -603,32 +673,134 @@ describe('clearing Pending', () => {
     expect(screen.queryByTestId('confetti')).toBeNull();
   });
 
-  it('stays quiet when a background move removed an earlier Pending task', async () => {
+  it('celebrates when an earlier Pending task moved in the background before the last task is completed', async () => {
     const a = task('a');
     const b = task('b');
     const props = base([a, b], async () => 'handled' as const);
     const view = render(<TaskInbox {...props} />);
     const backgroundContext = { ...props.priorityContext, runningSessionIds: new Set(['a']) };
     view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} />);
+    fireEvent.pointerDown(document.body, { clientX: 90, clientY: 180 });
     fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
     await act(async () => {});
     view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} sessions={[a, { ...b, status: 'archived' }]} />);
-    expect(screen.queryByTestId('confetti')).toBeNull();
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('90,180');
   });
 
-  it('celebrates after both Pending tasks are explicitly handled', async () => {
+  it('stays quiet when a background departure happens in the same clearing transition', async () => {
     const a = task('a');
     const b = task('b');
     const props = base([a, b], async () => 'handled' as const);
     const view = render(<TaskInbox {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
-    await act(async () => {});
-    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, b]} />);
-    expect(screen.queryByTestId('confetti')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
     await act(async () => {});
-    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, { ...b, status: 'archived' }]} />);
-    expect(screen.queryByTestId('confetti')).not.toBeNull();
+    view.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ ...props.priorityContext, runningSessionIds: new Set(['a']) }}
+        sessions={[a, { ...b, status: 'archived' }]}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates after both Pending tasks are explicitly handled more than 30s apart', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+      const a = task('a');
+      const b = task('b');
+      const props = base([a, b], async () => 'handled' as const);
+      const view = render(<TaskInbox {...props} />);
+      fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+      await act(async () => {});
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, b]} />);
+      expect(screen.queryByTestId('confetti')).toBeNull();
+
+      vi.advanceTimersByTime(INBOX_DISPOSITION_TTL_MS + 10_000);
+      fireEvent.pointerDown(document.body, { clientX: 75, clientY: 145 });
+      fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
+      await act(async () => {});
+      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, { ...b, status: 'archived' }]} />);
+      expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('75,145');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('celebrates external shortcut/header completions and stays quiet on hide-scope changes or active search', async () => {
+    const a = task('a');
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} celebrationScope="owner:local:hide=true" />);
+    // External keyboard completion (e.g. Cmd+E or SessionContentHeader) marks & settles directly.
+    fireEvent.keyDown(document.body, { key: 'e', metaKey: true });
+    const rowKey = sessionRowKey(a);
+    const attempt = markInboxDisposition(rowKey);
+    await act(async () => {
+      settleInboxDisposition(rowKey, attempt, true);
+    });
+    view.rerender(<TaskInbox {...props} celebrationScope="owner:local:hide=true" sessions={[{ ...a, status: 'archived' }]} />);
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
+
+    // Toggling a hide option (changing celebrationScope) that empties Pending must stay quiet.
+    cleanup();
+    const hidden = render(<TaskInbox {...base([task('h')])} celebrationScope="owner:local:hide=false" />);
+    hidden.rerender(<TaskInbox {...base([])} celebrationScope="owner:local:hide=true" />);
+    expect(hidden.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
+    expect(screen.queryByTestId('confetti')).toBeNull();
+
+    // Clearing while sidebar search overlay covers the inbox must stay quiet.
+    cleanup();
+    const searching = render(<TaskInbox {...base([a])} searchActive />);
+    const searchAttempt = markInboxDisposition(rowKey);
+    await act(async () => {
+      settleInboxDisposition(rowKey, searchAttempt, true);
+    });
+    searching.rerender(<TaskInbox {...base([{ ...a, status: 'archived' }])} searchActive />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates from the pinned Send button origin when a keyboard or mouse reply empties Pending', async () => {
+    const a = task('a');
+    const rowKey = sessionRowKey(a);
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} />);
+
+    // User submits with Enter: window keydown clears lastInputOrigin, but pinned sendOrigin survives.
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    const attempt = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    // Optimistic running moves the task from Pending -> Working before IPC resolves.
+    view.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
+
+    // Even if user moves pointer or presses another key before sendMessage resolves, origin stays on Send button.
+    fireEvent.pointerDown(document.body, { clientX: 50, clientY: 60 });
+    await act(async () => {
+      settleInboxDisposition(rowKey, attempt, true);
+    });
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('812,694');
+    view.unmount();
+
+    // Failed reply does not celebrate when the task later leaves in the background.
+    const failedView = render(<TaskInbox {...props} />);
+    const failed = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    await act(async () => {
+      settleInboxDisposition(rowKey, failed, false);
+    });
+    failedView.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
   });
 });
 
@@ -841,4 +1013,73 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
   expect(idsIn(working)).toEqual(['local:s-kept']);
   act(() => scheduleClearSilencedRun('run-kept', 2000));
   expect(idsIn(pending)).toEqual(['local:s-kept']);
+});
+
+// Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+// Working-section tasks (running or quiet active-automation follow-up) suppress both
+// Done and Snooze via hideInboxActions=true and register in inboxWorkingRegistry so
+// header/shortcut handlers stay aligned; Pending/Snoozed/Handled keep hideInboxActions=false.
+it('hides inbox actions and tracks working row keys only for tasks in the Working section', () => {
+  const pendingTask = { id: 'p', title: 'Pending', status: 'active' } as Session;
+  const runningTask = { id: 'r', title: 'Running', status: 'active' } as Session;
+  const followingTask = { id: 'f', title: 'Following', status: 'active' } as Session;
+  const snoozedTask = {
+    id: 's',
+    title: 'Snoozed',
+    status: 'active',
+    snoozedAt: new Date(1000).toISOString(),
+    snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+  } as Session;
+  const archivedTask = { id: 'a', title: 'Archived', status: 'archived' } as Session;
+  following.add(followingTask);
+
+  const renderInbox = (sessions: Session[]) => (
+    <TaskInbox
+      sessions={sessions}
+      priorityContext={{ runningSessionIds: new Set(['r']), attentionSessionIds: new Set() }}
+      activeSessionId={undefined}
+      runningSessionIds={new Set(['r'])}
+      attachedSessionIds={new Set()}
+      notifications={new Set()}
+      selectedSessionIds={new Set()}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />
+  );
+  const visibleSessions = [pendingTask, snoozedTask, archivedTask];
+  const view = render(renderInbox([...visibleSessions, runningTask, followingTask]));
+
+  const hiddenFlag = (section: string, id: string) => {
+    const row = Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).find((node) => node.textContent?.startsWith(id));
+    return row?.getAttribute('data-hide-inbox-actions');
+  };
+
+  expect(hiddenFlag('inbox', 'p')).toBe('false');
+  expect(hiddenFlag('working', 'r')).toBe('true');
+  expect(hiddenFlag('working', 'f')).toBe('true');
+  expect(hiddenFlag('snoozed', 's')).toBe('false');
+  expect(hiddenFlag('archived', 'a')).toBe('false');
+
+  expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBe(true);
+  expect(getInboxWorkingRow(sessionRowKey(followingTask))).toBe(true);
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
+  expect(getInboxWorkingRow(sessionRowKey(snoozedTask))).toBe(false);
+
+  const followingHeader = renderHook(() => useInboxWorkingTask(followingTask, true, false));
+  const runningHeader = renderHook(() => useInboxWorkingTask(runningTask, true, true));
+
+  view.rerender(renderInbox(visibleSessions));
+  expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBeNull();
+  expect(getInboxWorkingRow(sessionRowKey(followingTask))).toBeNull();
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
+  expect(followingHeader.result.current).toBe(true);
+  expect(runningHeader.result.current).toBe(true);
+
+  view.unmount();
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBeNull();
 });

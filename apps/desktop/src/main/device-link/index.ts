@@ -6,6 +6,7 @@ import { isShareAvailabilityRead, projectShareAvailabilityRead } from './provide
 import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -156,6 +157,7 @@ import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
+  clearControllerPlatformsExcept,
   getControllerPlatform,
   getControllerApp,
   isDesktopPlatform,
@@ -220,6 +222,7 @@ import {
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
+  notifyReceivedShareCatalogChanged,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
@@ -242,7 +245,7 @@ import { rejoinRemovedDevice, type AgentNetRejoinOutcome } from './deviceRejoin.
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { currentRelayFrameAuth } from './selfHostedRelayFrameAuth.js';
 import { installAgentNetMediaRouting } from './agentNetMedia.js';
-import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes } from './agentNetSharing.js';
+import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, wakeAgentNetSharing } from './agentNetSharing.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
@@ -784,6 +787,7 @@ const CONTROLLER_CAPABILITIES = [
   // 供应商分享：受邀者连分享者电脑时声明，分享者只接受声明了它的控制端。
   PROVIDER_SHARE_RELAY_CAPABILITY,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  GITHUB_PLUGIN_ORIGIN_CAPABILITY,
 ] as const;
 
 const presenceOnlineByDevice = new Map<string, boolean>();
@@ -888,6 +892,24 @@ let sshAccessController: SshAccessController | null = null;
 function setControllerDisplayNameAndFollow(deviceId: string, name: string): void {
   setControllerDisplayName(deviceId, name);
   sshAccessController?.peerRenamed(deviceId);
+}
+
+export function noteControllerDisplayName(
+  deviceId: string,
+  name: unknown,
+  reported: { selfName?: unknown },
+): void {
+  applyControllerDisplayNamePresence({
+    deviceId,
+    name,
+    ...reported,
+    freshness: controllerDisplayNameFreshness,
+    normalizeName: normalizeCachedDeviceName,
+    setDisplayName: setControllerDisplayNameAndFollow,
+    setFallbackDisplayName: setControllerFallbackDisplayName,
+    rememberName: (id, displayName) => { void rememberLastKnownDeviceName(id, displayName); },
+    forgetName: (id) => { void forgetLastKnownDeviceName(id); },
+  });
 }
 
 /** The account's device ids for the SSH access membership check; a partial (one-leg) answer proves nothing. */
@@ -1031,13 +1053,24 @@ let taskActivityShareChanged: (() => void) | null = null;
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {
   installAgentNetMediaRouting();
   // 「保持电脑唤醒」按持久化偏好在启动时应用(与登录 / relay 无关,幂等)。
-  const initialKeepAwake = readDeviceLinkSettings().keepAwake;
+  const initialSettings = readDeviceLinkSettings();
+  const initialKeepAwake = initialSettings.keepAwake;
   keepAwakeController.apply(initialKeepAwake);
   appliedKeepAwake = initialKeepAwake;
 
   if (client) {
     log.warn('initDeviceLinkService called twice, ignoring');
     return;
+  }
+
+  const selfDeviceId = authManager.getDeviceId();
+  const rememberedSelfName = initialSettings.lastKnownDeviceNames[selfDeviceId];
+  if (rememberedSelfName) {
+    seedControllerDisplayNamesFromCache(
+      { [selfDeviceId]: rememberedSelfName },
+      controllerDisplayNameFreshness,
+      setControllerDisplayNameAndFollow,
+    );
   }
 
   notificationActivity = sessionId => options.taskActivity?.getLocalTaskActivitySnapshots().find(row => row.sessionId === sessionId);
@@ -1100,9 +1133,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     unsubscribeTaskActivity?.();
     taskActivityPublisher.dispose();
   });
-  remoteCredentialHost.currentToken = () => {
-    const membership = authManager.getCurrentUserId(), token = authManager.getAccessToken();
-    return membership && token ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId(), token } : null;
+  remoteCredentialHost.currentIdentity = () => {
+    const membership = authManager.getCurrentUserId();
+    return membership ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId() } : null;
   };
   const accountToken = async (): Promise<string | null> => {
     const token = authManager.getAccessToken();
@@ -1560,7 +1593,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       for (const id of presenceRemoteDesktopByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceRemoteDesktopByDevice.delete(id);
       resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
       resetControllerPresenceFreshness(controllerPresenceFreshness);
-      clearControllerPlatforms();
+      clearControllerPlatformsExcept(id => client?.connectionFor(id) !== client || hasOfflineDirectPath(id));
       presenceNameByDevice.clear();
     }
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status, directDataDeviceIds: getDirectDataDeviceIds() });
@@ -1672,23 +1705,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // (review P2)。翻转判据统一为「观察到进入某状态(含从未知)即触发一次」。
     if (!available && wasAvailable !== false) responsivenessTracker?.clearDevice(snap.deviceId);
     setControllerPlatform(snap.deviceId, snap.platform, snap.app);
-    applyControllerDisplayNamePresence({
-      deviceId: snap.deviceId,
-      name: snap.deviceName,
-      ...(Object.prototype.hasOwnProperty.call(snap, 'selfName')
-        ? { selfName: snap.selfName }
-        : {}),
-      freshness: controllerDisplayNameFreshness,
-      normalizeName: normalizeCachedDeviceName,
-      setDisplayName: setControllerDisplayNameAndFollow,
-      setFallbackDisplayName: setControllerFallbackDisplayName,
-      rememberName: (deviceId, name) => {
-        void rememberLastKnownDeviceName(deviceId, name);
-      },
-      forgetName: (deviceId) => {
-        void forgetLastKnownDeviceName(deviceId);
-      },
-    });
+    noteControllerDisplayName(snap.deviceId, snap.deviceName,
+      Object.prototype.hasOwnProperty.call(snap, 'selfName') ? { selfName: snap.selfName } : {});
     presenceNameByDevice.set(snap.deviceId, snap.selfName || snap.deviceName);
     broadcast(DEVICE_LINK_PUSH.PRESENCE_CHANGED, directOnline ? { ...snap, online: true, remoteControlEnabled: available } : snap);
     // 被控端兜底:对等控制端下线 → 清掉它在本机的订阅 registry(防僵尸订阅持续 sendPush)。
@@ -1847,7 +1865,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (typeof p?.channel === 'string' && !isDeviceRevoked(env.src)) notifyRemotePushChannel(env.src, p.channel, p.payload);
     if (sharePeer && p?.channel === 'maker:provider:changed') {
       if (!activeShareHost) return;
-      broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: `share:${sharePeer.shareId}`, channel: p.channel, payload: {} });
+      const shareDeviceId = `share:${sharePeer.shareId}`;
+      broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
+      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;
@@ -2055,6 +2075,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         sshAccessTarget?.networkChanged();
         // Agent-Net 主连接与分享连接自己探测（Device Link 的探测在那条连接里由本机回答，到不了中转）。关着时不做任何事。
         agentNetNetworkChanged();
+        wakeAgentNetSharing();
         wakeLinkedProviderShares('network-changed');
       }, { readProxy: readSystemProxy });
       // 可靠帧可能在 ownership 接管前到达(那时非持有者,重建被 shouldAbort 挡掉):
@@ -2386,6 +2407,7 @@ onAgentNetRelayChange(() => {
   const becameReady = !lastAgentNetRelayConnected && connected;
   lastAgentNetRelayConnected = connected;
   if (becameReady && !linkTornDown && arbiter?.isOwner() && authManager.getAuthState().isAuthenticated) {
+    wakeAgentNetSharing();
     wakeLinkedProviderShares('agent-net-ready');
   }
 });
@@ -2445,6 +2467,7 @@ export function handleDeviceLinkSystemResume(): void {
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system resume: rebuilding device-link connection immediately');
   client.restartConnections('system-resume');
+  wakeAgentNetSharing();
   wakeLinkedProviderShares('system-resume');
 }
 
@@ -2999,6 +3022,16 @@ function assertRemoteControlTargetEnabledAfterReopen(deviceId: string): void {
  */
 export function getSelfDeviceId(): string | null {
   return client?.getSelfDeviceId() ?? null;
+}
+
+/**
+ * The display name is seeded at startup and updated by directory, presence and rename.
+ * Group projection reads it without touching the settings file.
+ */
+export function getLocalDeviceDisplayName(): string {
+  const id = getSelfDeviceId() ?? authManager.getDeviceId();
+  const known = getControllerDisplayName(id);
+  return (known && known !== id ? known : '') || deviceName();
 }
 
 /**

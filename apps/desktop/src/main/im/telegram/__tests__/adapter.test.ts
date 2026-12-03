@@ -305,6 +305,15 @@ describe('Telegram group history access scope', () => {
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: 'weird', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ triggerMessageId: '' });
+    // Headless Host (supportsChannelTools: false) omits bot transport but still records owner scope for handoffs.
+    const hostPersonal = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, { supportsChannelTools: false });
+    const hostScope = hostPersonal.channelToolScopeFor?.({
+      contextId: 'bot-1', senderId: '123', messageId: '123|9', chatId: '123', text: '发飞书给 Ricky',
+    } as never);
+    expect(hostScope).toEqual({
+      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct', requesterIsOwner: true, companion: false,
+    });
+    expect(hostScope && 'im' in hostScope).toBe(false);
   });
 });
 

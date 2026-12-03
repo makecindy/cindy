@@ -303,7 +303,7 @@ Claude Code 适配层 `toSdkModelString` 会按目录窗口自动追加 `[1m]`�
 ## 当前限制与后续工作
 
 - 仅本插件创建的本地普通任务；不支持选择既有任务、远端任务或 Bot（setHidden 同样只作用于自有本地任务）；自有普通任务可通过 startTeam 成为 Orca Lead。
-- 已支持通过 `setModel` 修改任务模型；尚未开放其它配置修改/归档任务、队列暂停、事件订阅、逐输入费用与用量。usage 明确返回 unavailable。
+- 已支持通过 `setModel` 修改任务模型、`archive` 归档自有任务、队列控制（见 `plugin-queue-control.md`）与事件订阅（见 `plugin-event-subscriptions.md`）；逐输入费用与用量仍明确返回 `unavailable`。
 - 回执已经持久化，但完整的重启后终态补账、无输入别名的自动续跑归属尚未闭环。缺少原生证据时返回 reconciling，不重放请求、不报告成功；目前不应作为无人值守正式评测的完成依据。
 - 一旦 Session INSERT 已开始、创建进程中断或回执撤回失败，结果仍可能不明：保留回执，重放只读取已存在任务，不补建，可能返回 TASK_NOT_FOUND。旧孤立回执没有本次失败证据，不自动修复；已删除任务不复活、已撤销任务及旧 key 不接管。此限制与创建前明确失败后的显式重试不同。
 - 无推理档位的模型以空 effort 表示；显式提供不支持的档位仍拒绝。

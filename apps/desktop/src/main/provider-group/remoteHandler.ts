@@ -217,7 +217,7 @@ export async function handleProviderGroupRemote(
         )
         : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
       // Old controllers cannot identify the affected model: never turn their report into a week-long account ban.
-      const model = request.cause === 'usage-limit' ? request.model : undefined;
+      const model = request.cause === 'usage-limit' || request.cause === 'overload' ? request.model : undefined;
       scope.router.markCooling(request.providerId, request.memberKey,
         model ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), model);
       return {};

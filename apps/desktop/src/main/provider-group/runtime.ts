@@ -53,7 +53,7 @@ const log = createLogger('provider-group');
 interface OwnerRuntime {
   owner: string;
   directory: ProviderGroupDirectory;
-  router: ProviderGroupRouter;
+  router: ReturnType<typeof createProviderGroupRouter>;
   externalLoad: ProviderGroupExternalLoad;
   applicationLoad: ReturnType<typeof createLocalAgentLoadRegistry>;
   accountsChanged(deviceId: string, providerId?: SubscriptionProvider, change?: unknown): void;
@@ -305,6 +305,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
     peekCodexUsage: (member) => mergeCodexUsage(codexUsage.peek(member), codexLimits.peek(member)),
     readShareQuota: (member) => shareQuota.read(member),
     invalidateUsage: (scope) => {
+      if (!scope?.preservePending) router.invalidatePreviewSchedules(scope);
       if (!scope?.preservePending) for (const key of poolScheduling.keys())
         if (providerGroupUsageMatches(key, scope)) poolScheduling.delete(key);
       if (!scope?.preservePending) {
@@ -379,6 +380,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
     isTurnRunning: (sessionId) => applicationLoad.isTurnRunning(sessionId) || isTurnRunning(sessionId),
     externalRunning: (providerId, memberKey) => externalLoad.running(providerId, memberKey),
     externalPending: (providerId, memberKey) => externalLoad.pending(providerId, memberKey),
+    externalResident: (providerId, memberKey) => externalLoad.idleRelays(providerId, memberKey),
     coolingStore: {
       read: readProviderGroupCooling,
       // 换账号后旧账号那份还在路上的写入不落进新账号的文件。

@@ -91,29 +91,27 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
     }
   });
 
-  it("renders the display menu as the same setting rows and submenus as iOS", () => {
+  it("renders the display menu as the same native setting rows and submenus as iOS", () => {
     const actions = buildHomeDisplayPullDownActions(displayInput);
     const sections = buildPullDownMenuSections(actions);
-    // 首行直接切换模式，其余设置保留与 iOS 一致的分组和子菜单。
-    expect(sections.map((section) => section.title)).toEqual([undefined, undefined, undefined, undefined]);
-    const rows = sections.flatMap((section) => section.rows);
-    expect(rows).toEqual(actions.flatMap((group) => group.subactions ?? []));
-    expect(rows.map((action) => [action.id, action.subtitle, !!action.subactions?.length])).toEqual([
-      ["taskListMode.inbox", undefined, false],
-      ["group", "devices.list.menu.groupProject", true],
-      ["sort", "devices.list.menu.sortBy.priority", true],
-      ["projectOrder", "devices.list.menu.projectOrder.custom", true],
-      ["status", "devices.list.menu.status.archived", true],
-      ["filter", "devices.list.menu.summaryNone", true],
-      ["view", "devices.list.menu.view.list", true],
-      ["taskInfo", "devices.list.menu.taskInfo.time", true],
-      ["teammates", "", true],
+    expect(sections.map((section) => section.rows.map((row) => row.id))).toEqual([
+      ["taskListMode.inbox"],
+      ["group", "sort"],
+      ["status", "filter", "hide"],
+      ["view", "taskInfo"],
     ]);
     const sort = resolvePullDownSubmenu(actions, ["sort"]);
-    expect(sort?.subactions?.map((action) => [action.id, action.state])).toEqual([
-      ["sort.priority", "on"],
-      ["sort.recency", "off"],
-      ["sort.created", "off"],
+    expect(buildPullDownMenuSections(sort?.subactions ?? []).map((sec) => [
+      sec.title,
+      sec.rows.map((row) => [row.id, row.state]),
+    ])).toEqual([
+      ["devices.list.menu.sortHeading", [["sort.priority", "on"], ["sort.recency", "off"], ["sort.created", "off"]]],
+      ["devices.list.menu.projectOrderHeading", [["projectOrder.activity", "off"], ["projectOrder.custom", "on"]]],
+    ]);
+    const filter = resolvePullDownSubmenu(actions, ["filter"]);
+    expect(buildPullDownMenuSections(filter?.subactions ?? []).map((sec) => sec.rows.map((row) => row.id))).toEqual([
+      ["filter.projects", "filter.teammates", "filter.vendor", "filter.lastActivity"],
+      ["filter.reset"],
     ]);
     const projects = resolvePullDownSubmenu(actions, ["filter", "filter.projects"]);
     expect(buildPullDownMenuSections(projects?.subactions ?? []).map((section) => section.rows.map((row) => row.id)))

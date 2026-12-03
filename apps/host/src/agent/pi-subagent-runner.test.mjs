@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,8 +98,16 @@ test('the runner is ready once, loses its IPC channel before loading, and stops 
       fs.mkdirSync(controlHome, { recursive: true });
       // Measure Windows known-folder creation with the same isolated environment,
       // without running Node, tsx, or our runner in the control home.
-      const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$null'], {
-        cwd: controlRoot, env: fixtureRunnerEnv(controlRoot), windowsHide: true, encoding: 'utf8', timeout: 5_000,
+      // This is a filesystem control, not the watchdog's best-effort 5 s probe:
+      // eight isolated cold starts on four CPUs take 8-9 s. Await completion without
+      // blocking the test loop; 30 s bounds a stuck shell while retaining the sample.
+      const result = await new Promise(resolve => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$null'], {
+          cwd: controlRoot, env: fixtureRunnerEnv(controlRoot), windowsHide: true, encoding: 'utf8', timeout: 30_000,
+        }, (error, stdout, stderr) => resolve({
+          error: error ?? undefined, status: error ? error.code : 0,
+          signal: error?.signal ?? null, stdout, stderr,
+        }));
       });
       controlRun = { status: result.status, signal: result.signal,
         error: result.error ? { code: result.error.code, message: result.error.message } : null,

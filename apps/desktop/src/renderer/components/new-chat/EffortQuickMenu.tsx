@@ -36,21 +36,30 @@ export function EffortQuickMenu({
   efforts,
   effort,
   recommended = null,
+  recommendedLabel,
   labelOf,
   onEffortChange,
   speed,
+  hint = null,
   disabled = false,
+  externalDragPos = null,
   className,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高;不足两档时不画拉杆。 */
   efforts: readonly Effort[];
   effort: Effort | null;
   recommended?: Effort | null;
+  /** 覆盖推荐档位后缀文案（例如自定义智能路由展示「路由默认」）。 */
+  recommendedLabel?: string;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => WriteResult;
   /** null = 不支持调速,整行不画。 */
   speed: EffortQuickMenuSpeed | null;
+  /** 可选底部轻量说明（例如自定义智能路由提示「只对当前任务生效，路由默认不变」）。 */
+  hint?: string | null;
   disabled?: boolean;
+  /** 外部手势驱动的连续坐标(0..efforts.length-1),透传给内部拉杆同步预览。 */
+  externalDragPos?: number | null;
   /** 外层尺寸类;缺省是小浮层自己的固定宽度。 */
   className?: string;
 }) {
@@ -110,7 +119,7 @@ export function EffortQuickMenu({
                 <span className="truncate">{labelOf(labelEffort)}</span>
                 {recommended === labelEffort && (
                   <span className="shrink-0 font-normal text-[var(--text-tertiary)]">
-                    · {t('newChat.modelSelector.unified.recommended')}
+                    · {recommendedLabel ?? t('newChat.modelSelector.unified.recommended')}
                   </span>
                 )}
               </span>
@@ -124,6 +133,7 @@ export function EffortQuickMenu({
             labelOf={labelOf}
             showBubble={false}
             endLabels="always"
+            externalDragPos={externalDragPos}
             onPreviewChange={setPreview}
             onChange={(next) => {
               const pending = { base: effort, next };
@@ -160,6 +170,17 @@ export function EffortQuickMenu({
             }}
           />
         </div>
+      )}
+      {hint && (
+        <p
+          data-effort-quick-hint
+          className={cn(
+            'text-11 leading-[1.4] text-[var(--text-tertiary)]',
+            (showSlider || speed) && 'mt-2 border-t border-[var(--model-dropdown-border)] pt-2',
+          )}
+        >
+          {hint}
+        </p>
       )}
     </div>
   );
