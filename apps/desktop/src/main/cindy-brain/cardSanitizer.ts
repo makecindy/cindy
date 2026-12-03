@@ -158,8 +158,16 @@ function modelSelectValue(raw: string): string {
   try {
     const value: unknown = JSON.parse(raw);
     if (!isGhostCardModelSelection(value)) return '';
-    const { agentKind, providerId, model, effort, fastMode, agentDeviceId } = value;
-    return JSON.stringify({ agentKind, providerId, model, effort, fastMode, ...(agentDeviceId ? { agentDeviceId } : {}) });
+    const { agentKind, providerId, model, effort, fastMode, agentDeviceId, modelGroup } = value;
+    return JSON.stringify({
+      agentKind,
+      providerId,
+      model,
+      effort,
+      fastMode,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
+    });
   } catch {
     return '';
   }

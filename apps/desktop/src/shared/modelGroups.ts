@@ -4,6 +4,7 @@
  * 产品规则见 docs/product-rules/model-groups.md。
  */
 
+import { clampEffortToSupported, nearestSupportedEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
@@ -48,14 +49,21 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 
-export type ModelGroupDeferredChoice = { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+export type ModelGroupDeferredChoice = {
+  effort?: string;
+  taskEffort?: true;
+  fastMode?: boolean | 'ultrafast';
+  location?: { agentDeviceId: string | null };
+};
 
 export interface ModelGroupBindSessionRequest {
   sessionId: string;
   selection: ModelGroupSelection;
   route?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
-  /** Keep the task’s own reasoning effort for later turns on this route. */
-  taskEffort?: true;
+  /** true = 记住本任务手动指定的推理强度；false = 显式清除旧的任务级覆盖，恢复路由默认；缺省 = 同路由沿用。 */
+  taskEffort?: boolean;
+  /** 用户在本任务中手动选定的目标推理强度（跨源切到不支持该档的模型后，再切回支持模型时仍能恢复）。 */
+  taskEffortLevel?: string;
   /** Existing task picker. Send only when the host advertises support. */
   deferSelection?: ModelGroupDeferredChoice;
 }
@@ -83,6 +91,12 @@ export interface ModelGroupSessionBindingView {
   autoSwitch: boolean;
   /** 命中待生效的切换意图而非当前已落库行。 */
   pendingSwitch?: boolean;
+  /** 本任务是否覆盖了路由默认的思考强度。 */
+  taskEffort?: true;
+  /** 用户在本任务中手动选定的目标思考强度。 */
+  taskEffortLevel?: string;
+  /** 延迟切换待生效时，用户暂存的目标思考强度。 */
+  deferredEffort?: string;
 }
 
 /** 供应商提示缓存默认有效期：未知供应商统一按 5 分钟(model-groups.md §7.1)。 */
@@ -202,6 +216,10 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   lessBusy: 'expiring',
   paygFallback: 'order',
   paygReserve: 'standby',
+  secondaryFallback: 'order',
+  secondaryReserve: 'standby',
+  tierFallback: 'order',
+  tierReserve: 'standby',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -233,6 +251,24 @@ export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResul
 
 export type ModelGroupAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 
+/**
+ * 「自动」选法下的优先级档位(2026-12-03 用户裁决)：主力 → 备用 → 兜底。
+ * 未显式指定时按来源类型自动归类：订阅与插件引擎为主力，企业 BYOK 与分享等读不到额度的非按量来源为备用，个人按量 API Key / Cindy AI 为兜底；
+ * 用户可以在路由详情里逐个来源调整，改回默认时删除覆盖字段。
+ */
+export const MODEL_GROUP_TIERS = ['primary', 'secondary', 'fallback'] as const;
+export type ModelGroupTier = (typeof MODEL_GROUP_TIERS)[number];
+
+export function modelGroupTier(value: unknown): ModelGroupTier | undefined {
+  return value === 'primary' || value === 'secondary' || value === 'fallback' ? value : undefined;
+}
+
+export function modelGroupTierRank(tier: ModelGroupTier): number {
+  if (tier === 'primary') return 0;
+  if (tier === 'secondary') return 1;
+  return 2;
+}
+
 /** 一个已连接的模型：与新任务选择器选中一行时得到的组合相同。 */
 export interface ModelGroupCandidate {
   agentKind: ModelGroupAgentKind;
@@ -250,6 +286,11 @@ export interface ModelGroupCandidate {
   /** 「按权重」时这个来源的权重，1–1000；不设为 1。别的选法下保留不用。 */
   weight?: number;
   /**
+   * 「自动」选法下用户为这个来源显式设定的优先级档位(primary / secondary / fallback)；省略 = 按来源类型自动归类。
+   * 其他选法下保留不用。
+   */
+  tier?: ModelGroupTier;
+  /**
    * 这个来源自己的推理强度(2026-11-29 用户裁决：每个来源可单独配)。不设 = 跟随路由。
    * 生效顺序见 modelGroupEffortChain：任务自己选的 → 来源的 → 路由的；选中的模型不支持某一档就看下一档，都不支持时按模型默认档。
    */
@@ -263,9 +304,10 @@ export interface ModelGroupCandidate {
   merged?: { id: string; model: string };
   /**
    * 只在选路时带、不存盘、不发给别的设备：这一条是引用合并的供应商的那一行展开出来的一个真实成员(expandMergedSources)。
-   * key = 它属于哪一行；strategy = 那条合并的供应商自己的选法(同一行的几个成员之间按它挑)；weight = 那一行在外层「按权重」时的权重。
+   * key = 它属于哪一行；strategy = 那条合并的供应商自己的选法(同一行的几个成员之间按它挑)；weight = 那一行在外层「按权重」时的权重；
+   * tier = 那一行在外层「自动」时的显式优先级档位(省略时沿用行内胜出成员的实际档位)。
    */
-  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number };
+  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier };
 }
 
 /**
@@ -325,6 +367,8 @@ export interface ModelGroupSource {
   off?: boolean;
   /** 「按权重」时的权重，1–1000；不设为 1。 */
   weight?: number;
+  /** 「自动」选法下用户为这个成员显式设定的优先级档位(primary / secondary / fallback)；省略 = 按来源类型自动归类。 */
+  tier?: ModelGroupTier;
   /**
    * 只在与其他成员同名的模型上参与(2026-11-29 用户裁决)：别家的插件引擎(如 Antigravity)里也有这一家的模型(Claude、GPT)时，
    * 自动算作这一家合并路由的一个来源，但只管那几个模型——它自己别的模型(Gemini)不进这条路由，它在选择器与设置里照旧单列。
@@ -464,17 +508,19 @@ export type ModelGroupTraceState = 'picked' | 'standby' | 'skipped';
 /**
  * picked：expiring / order / rotate / cheapest / drain / headroom / weighted 对应选法(cheapestFree = 还有订阅配额，不另外花钱；
  * drainNext = 上一个用完或用不了，换到了它；usageHabit = 自动模式下结合本机平时用量优先选它；autoBalance = 自动模式下按余量与均衡分担；
- * lessBusy = 自动模式下其他来源正在跑任务，先用空闲的它；paygFallback = 订阅与共享不可用，按量付费来源兜底)；
+ * lessBusy = 自动模式下其他来源正在跑任务，先用空闲的它；secondaryFallback = 主力层级暂不可用或偏紧，改用备用层级；
+ * paygFallback = 订阅与备用不可用，按量付费来源兜底；tierFallback = 主力与备用不可用，改用兜底层级)；
  * only = 只有它能用；soonest = 全都用完了，选最早恢复的。
- * standby：这次没轮到；paygReserve = 按量付费来源，订阅与共享不可用时再兜底。
+ * standby：这次没轮到；secondaryReserve = 备用层级，主力可用时暂不使用；paygReserve = 按量付费来源，前序不可用时兜底；
+ * tierReserve = 兜底层级，前序不可用时再使用。
  * skipped：off = 已停用；unavailable = 没连接或模型已不可选；limited = 额度用完；
  * tight = 5 小时额度快满、离重置还早；noVision = 消息里有图片而它看不了图。
  */
 export type ModelGroupTraceWhy =
   | 'expiring' | 'order' | 'rotate' | 'cheapest' | 'cheapestFree' | 'only' | 'soonest'
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
-  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'paygFallback'
-  | 'standby' | 'paygReserve'
+  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback'
+  | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
   | 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
 
 export interface ModelGroupTraceQuota {
@@ -645,6 +691,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     if (!accountId) return null;
   }
   const weight = modelGroupWeight(value.weight);
+  const tier = modelGroupTier(value.tier);
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   const mergedRaw = value.merged && typeof value.merged === 'object' ? value.merged as Record<string, unknown> : null;
   const mergedId = mergedRaw ? text(mergedRaw.id, MODEL_GROUP_LIMITS.id) : '';
@@ -656,6 +703,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     ...(mergedId && mergedModel ? { merged: { id: mergedId, model: mergedModel } } : {}),
     ...(value.off === true ? { off: true } : {}),
     ...(weight !== 1 ? { weight } : {}),
+    ...(tier ? { tier } : {}),
     ...(effort ? { effort } : {}),
   };
 }
@@ -687,6 +735,30 @@ export function modelGroupEffortChain(
     route.parent ? context?.effort : undefined,
   ];
   return chain.filter((value, index): value is string => !!value && chain.indexOf(value) === index);
+}
+
+/**
+ * 为候选模型解析最终推理强度（2026-12-02 用户裁决）：
+ * - 当任务带有用户手动指定的 `taskEffort` 时，先精确匹配目标模型支持档；若目标模型不支持该精确档名，
+ *   按强弱序就近钳位（先做跨厂商等价映射如 xhigh ↔ max / minimal → low，再向下钳位至最高兼容档），
+ *   保住用户意图而不跳回路由默认；仅当目标模型完全不支持思考档位（supportedEfforts 为空）时返回 undefined。
+ * - 未设置 `taskEffort` 时沿用 `modelGroupEffortChain`（来源 → 路由 → 合并路由行内所选）精确匹配。
+ */
+export function resolveModelGroupCandidateEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+  supportedEfforts: readonly string[],
+  context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
+): string | undefined {
+  if (supportedEfforts.length === 0) return undefined;
+  if (context?.taskEffort && context.effort) {
+    if (supportedEfforts.includes(context.effort)) return context.effort;
+    const clamped = nearestSupportedEffort(context.effort, supportedEfforts)
+      ?? clampEffortToSupported(context.effort, supportedEfforts);
+    if (clamped) return clamped;
+  }
+  return modelGroupEffortChain(route, candidate, context)
+    .find((value) => supportedEfforts.includes(value));
 }
 
 /** 权重：1–1000 的整数；没设、格式不对按 1，超出范围的收到边界。 */
@@ -809,12 +881,14 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
     if (seen.has(key)) return [];
     seen.add(key);
     const weight = modelGroupWeight(entry.weight);
+    const tier = modelGroupTier(entry.tier);
     return [{
       providerId,
       ...(location ? { agentDeviceId: location } : {}),
       ...(account ? { accountId: account } : {}),
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
+      ...(tier ? { tier } : {}),
       ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);
@@ -1028,6 +1102,7 @@ export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGr
     const via = {
       key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
       ...(row.weight !== undefined ? { weight: row.weight } : {}),
+      ...(row.tier !== undefined ? { tier: row.tier } : {}),
     };
     for (const member of child.candidates) {
       const { merged: _nested, via: _via, ...plain } = member;

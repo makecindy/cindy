@@ -1135,6 +1135,44 @@ describe('translateErrorNotification', () => {
     expect(classified.reason).toBeUndefined();
   });
 
+  it('classifies Codex premature SSE close as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    const error = {
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    };
+    expect(classifyCodexError(error)).toMatchObject({
+      reason: 'upstream-stream-interrupted',
+      isCapacityError: false,
+      usageLimit: false,
+    });
+    translateErrorNotification(
+      { threadId: 't-sse', turnId: 'turn-sse', willRetry: false, error },
+      q,
+      makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error',
+      data: expect.objectContaining({
+        message: error.message,
+        reason: 'upstream-stream-interrupted',
+        isTerminal: true,
+        willRetry: false,
+      }),
+    })]);
+    // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
+    expect(classifyCodexError({
+      message: 'Reconnecting... 1/5 (stream disconnected before completion: stream closed before response.completed)',
+    }).reason).toBeUndefined();
+    const with502 = classifyCodexError({
+      message: error.message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } as never,
+    });
+    expect(with502.errorStatus).toBe(502);
+    expect(with502.reason).toBeUndefined();
+  });
+
   // #11032: native gateway status must survive the real notification translator;
   // details may contain credentials/user content and are never forwarded (unit).
   it.each(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'] as const)(
@@ -1378,6 +1416,39 @@ describe('translateErrorNotification', () => {
     // 容量文案里没有 401/429 信号, 既有推断必须保持不变(不得被新字段带偏)。
     expect(events[0].data).not.toHaveProperty('errorStatus');
     expect(events[0].data).not.toHaveProperty('usageLimit');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：translateErrorNotification 在 willRetry=true 且携带 serverOverloaded 时首轮保持 UI 静默，但记录结构化日志并回调 onCapacityRetry 通知看门狗收紧超时。
+  // - Bug／规则依据：Codex 重试首轮若未走 Reconnecting... N/M 文案，旧实现仅丢弃并丢失 codexErrorInfo 日志，导致看门狗退回 120s 死等。
+  // - 现有覆盖缺口：相邻用例只验证不走 takeOver 且 UI 静默，未验证结构化日志字段与 onCapacityRetry 通知。
+  // - 最小失败输入：willRetry=true、codexErrorInfo='serverOverloaded'、message='Selected model is at capacity.'。
+  // - tier：unit；纯内存转译调用，毫秒级完成。
+  it('willRetry=true 的容量过载错误首轮保持静默同时通知 onCapacityRetry 并记录 codexErrorInfo 与 reason', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const warn = vi.fn();
+    const onCapacityRetry = vi.fn();
+    const ctx = makeCtx(rt);
+    translateErrorNotification(
+      makeParams({
+        willRetry: true,
+        message: 'Selected model is at capacity. Please try a different model.',
+        codexErrorInfo: 'serverOverloaded',
+      }),
+      q,
+      { ...ctx, log: { ...ctx.log, warn }, onCapacityRetry },
+    );
+    const events = await collect(q);
+    expect(events).toHaveLength(0);
+    expect(onCapacityRetry).toHaveBeenCalledWith({ turnId: 'turn-a' });
+    expect(warn).toHaveBeenCalledWith(
+      'codex error (will retry)',
+      expect.objectContaining({
+        codexErrorInfo: 'serverOverloaded',
+        reason: 'upstream-overload',
+      }),
+    );
   });
 
   it('对象形态的 codexErrorInfo 取单键作为 tag，且不误判成过载', async () => {

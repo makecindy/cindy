@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost.js';
-import { classifyGhostVisibility, classifyInstalledGhostVisibility } from '../ghostVisibility.desktop.js';
+import {
+  classifyGhostTargetVisibility,
+  classifyGhostVisibility,
+  classifyInstalledGhostVisibility,
+} from '../ghostVisibility.desktop.js';
 
 function ghost(id: string, namespace?: string | null, enabled = true): InstalledGhost {
   return {
@@ -263,4 +267,58 @@ describe('classifyGhostVisibility namespace', () => {
         .toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
     },
   );
+
+  // 测试价值
+  // - 生产入口与可观察结果：classifyGhostTargetVisibility（maker-ipc/register.ts validateTarget 生产入口）；
+  //   精确实例键（_ns__acme__helper / _root__helper）只走 findInstalledInstance 复核，0 次 listGhosts()，
+  //   且保持 GHOST_ASLEEP / GHOST_DISABLED_IN_WORKDIR / GHOST_RETIRED / GHOST_NOT_FOUND 与裸名 GHOST_AMBIGUOUS 一致。
+  // - Bug/规则依据：GLOBAL-96ZM-N6GP 中 callGhostTool -> ensureReady -> validateTarget 每次退化全量 list() 扫描。
+  // - 现有覆盖缺口：既有用例未覆盖 setup target 验证精确实例键快路径与裸名回退分支。
+  // - 最小失败输入：1 个带存储键的命名空间/根插件实例 + 统计 listGhosts() 调用次数。
+  // - tier：unit（纯内存依赖注入）；实测耗时：<50ms。
+  it('revalidates exact storage-key setup targets without listGhosts() while keeping error parity and bare-name fallback', () => {
+    const rootCanonical = { ...ghost('helper', null), dir: '/tmp/_ns/_root/helper' };
+    const listGhosts = vi.fn(() => [rootCanonical, enterprise]);
+    const findInstalledInstance = vi.fn((key: string) =>
+      key === '_ns__acme__helper' ? enterprise : key === '_root__helper' ? rootCanonical : undefined,
+    );
+    const targetDeps = {
+      listGhosts,
+      findInstalledInstance,
+      isAvailableForActiveSession: () => true,
+      isDisabledForWorkdir: () => false,
+    };
+
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', enterprise, null, targetDeps))
+      .toMatchObject({ ok: true, ghost: enterprise });
+    expect(classifyGhostTargetVisibility('_root__helper', rootCanonical, null, targetDeps))
+      .toMatchObject({ ok: true, ghost: rootCanonical });
+    expect(listGhosts).not.toHaveBeenCalled();
+
+    // Error parity on exact storage-key fast path: asleep, workdir-disabled, retired, replaced/missing.
+    const asleep = ghost('helper', 'acme', false);
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', asleep, null, {
+      ...targetDeps,
+      findInstalledInstance: () => asleep,
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_ASLEEP' });
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', enterprise, '/proj', {
+      ...targetDeps,
+      isDisabledForWorkdir: (id, wd) => id === '_ns__acme__helper' && wd === '/proj',
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
+    const retired = { ...enterprise, retirement: { id: 'r1', eligible: true, unread: false } };
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', retired, null, {
+      ...targetDeps,
+      findInstalledInstance: () => retired,
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_RETIRED' });
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', enterprise, null, {
+      ...targetDeps,
+      isAvailableForActiveSession: () => false,
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    expect(listGhosts).not.toHaveBeenCalled();
+
+    // Bare ghostId still resolves via classifyGhostVisibility (preserving ambiguity checks).
+    expect(classifyGhostTargetVisibility('helper', null, null, targetDeps))
+      .toMatchObject({ ok: false, errorCode: 'GHOST_AMBIGUOUS' });
+    expect(listGhosts).toHaveBeenCalledTimes(1);
+  });
 });

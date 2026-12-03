@@ -726,6 +726,25 @@ describe('active runtime summary projection', () => {
     ]);
   });
 
+  // Wire contract: only a same-account opted-in Lead receives the optional display
+  // metadata for requested session rows; legacy/scoped summaries remain unchanged.
+  it('preserves Worker source metadata only for requested rows in same-account summaries', () => {
+    const workerModelIdentity = { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai', modelGroupRouteName: 'Route' };
+    const result = { format: 'active-sessions-v2', sessions: rows.map(row => ({ ...row, workerModelIdentity })) };
+    const options = [{ summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['session-0'] }];
+    const invoke = (sameAccount: boolean, args: unknown[]) =>
+      __testing.projectInvokeResultForTunnel('maker:list-active', result, false, args, sameAccount);
+    expect(invoke(true, options)).toEqual({ format: 'active-sessions-v2', sessions: [
+      { sessionId: 'session-0', isTurnRunning: true, workerModelIdentity },
+      { sessionId: 'session-1', isTurnRunning: false },
+    ] });
+    for (const [sameAccount, args] of [[false, options], [true, [{ summary: true, snapshotVersion: 2 }]]] as const) {
+      expect(invoke(sameAccount, [...args])).toEqual({ format: 'active-sessions-v2', sessions: [
+        { sessionId: 'session-0', isTurnRunning: true }, { sessionId: 'session-1', isTurnRunning: false },
+      ] });
+    }
+  });
+
   it.each([[], [null], [{ summary: false }], [{ summary: 'true' }]])(
     'preserves the complete response for legacy or non-opt-in callers (%j)', (...args) => {
       expect(__testing.projectInvokeResultForTunnel('maker:list-active', rows, false, args))

@@ -13,6 +13,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
+import { newSessionAttachment } from './fixtures/newSession';
 
 const recoveryStorage = vi.hoisted(() => new Map<string, string>());
 const persistCancelledDraft = vi.hoisted(() => vi.fn(async () => {}));
@@ -50,11 +51,13 @@ vi.mock('expo-crypto', () => ({
 import {
   completeNewSessionDurableEdit,
   findNewSessionEditDraft,
+  findFailedCreationForEditor,
   appendNewSessionEditComposer,
   dismissNewSessionCreation,
   dismissRecoveredPrecreatedSession,
   drainStashedNewSessionDraft,
   getNewSessionCreationTask,
+  cancelPendingAttachmentCreation,
   hasPendingHostDialogueCreation,
   prepareNewSessionCreationForEdit,
   retryNewSessionCreation,
@@ -181,6 +184,77 @@ async function flushPipeline(): Promise<void> {
 }
 
 describe('newSessionCreation pipeline', () => {
+  // P1-3: the phone renders the first picture before any host create. A late file
+  // result after leaving the conversation, changing account or target must not enqueue.
+  it.each(['complete', 'retry', 'leave', 'account', 'target'] as const)(
+    'owns the visible first attachment through %s', async outcome => {
+      const maker = makeMaker();
+      const sessionId = `upload-${outcome}`;
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      let activeTarget = true;
+      params.isCurrentOwner = () => activeTarget;
+      let finish!: () => void;
+      const gate = new Promise<void>(resolve => { finish = resolve; });
+      const preview = buildOutboxItem({ sessionId, clientId: 'first-photo', text: DRAFT.firstMessage,
+        readyAttachments: [], permissionModeAtSend: 'ask',
+        claimedUploads: [{ localId: 'photo', kind: 'image', previewUri: 'file:///picker.jpg', failed: false }] });
+      const photo = newSessionAttachment({ name: 'picker.jpg', path: 'cindy-peer-attach://retained-photo', mimeType: 'image/jpeg' });
+      let attempts = 0;
+      const entry = { preview, createRequest: { written: false, cancelled: false }, releaseEditor: vi.fn(), prepare: async () => {
+        await gate;
+        if (++attempts === 1 && outcome === 'retry') throw new Error('upload interrupted');
+        return { ...params, attachments: [photo] };
+      } };
+      startNewSessionCreation({ ...params, attachmentEntry: entry });
+      expect(getNewSessionCreationTask(sessionId)).toMatchObject({ status: 'running',
+        attachmentPreview: { text: DRAFT.firstMessage, slotMeta: [{ previewUri: 'file:///picker.jpg' }] } });
+      expect(maker.createSession).not.toHaveBeenCalled();
+      if (outcome === 'leave') cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      if (outcome === 'account') setMobileAuthOwner('another-account');
+      if (outcome === 'target') activeTarget = false;
+      finish();
+      await flushPipeline();
+      if (outcome === 'retry') {
+        expect(getNewSessionCreationTask(sessionId)?.error).toBe('upload interrupted');
+        retryNewSessionCreation(sessionId);
+        retryNewSessionCreation(sessionId);
+        await flushPipeline();
+      }
+      const delivered = outcome === 'complete' || outcome === 'retry';
+      expect(maker.createSession).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        const message = maker.input.enqueue.mock.calls[0]![1];
+        expect(message).toMatchObject({ clientId: 'first-photo', files: [photo] });
+        expect(JSON.parse(message.persistedContent)).toMatchObject({ images: [{ url: photo.path, originalName: photo.name }] });
+      }
+    });
+
+  // P1-3 / unit: uploading-only cancellation misses a create waiting on the wire, and a lost
+  // receipt after leaving must never spawn another task. Only a proven host task gets the first message.
+  it.each(['queued', 'written-missing', 'written-accepted'] as const)(
+    'reconciles a create after the user leaves while it is %s', async outcome => {
+      const sessionId = `leave-${outcome}`;
+      const createRequest = { written: outcome !== 'queued', cancelled: false };
+      let loseReply!: (error: Error) => void;
+      const pendingCreate = new Promise<never>((_, reject) => { loseReply = reject; });
+      const maker = makeMaker({ createSession: vi.fn(() => pendingCreate) });
+      if (outcome === 'written-accepted') maker.getSession.mockResolvedValue({ id: sessionId, workingDir: '/repo' });
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      startNewSessionCreation({ ...params, attachmentEntry: {
+        preview: recoveryOutboxRecord(sessionId).item, createRequest, releaseEditor: vi.fn(), prepare: async () => params,
+      } });
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      expect(createRequest.cancelled).toBe(true);
+      loseReply(new Error('INVOKE_TIMEOUT'));
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(outcome === 'written-accepted' ? 1 : 0);
+      expect(getNewSessionCreationTask(sessionId)).toBeNull();
+    });
+
   // Unit: a durable handoff must wake delivery on completion, without scanning on UI-only progress.
   it('publishes creation progress to the screen and completion to the outbox', async () => {
     const params = makeParams('wake-first', makeMaker());
@@ -803,6 +877,8 @@ describe('newSessionCreation pipeline', () => {
     startNewSessionCreation(makeParams('s1', maker));
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's1');
     expect(row?.pendingLocalCreation).toBe(true);
+    expect(row?.creationPreviewOnly).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's1')).toBe(false);
     expect(row?.workingDir).toBe('/repo');
     expect(row?.title).toBe('hello world');
     const projection = remoteSessionStore.getInputProjection('s1');
@@ -827,7 +903,10 @@ describe('newSessionCreation pipeline', () => {
     expect(shouldBlockSessionSync('s2')).toBe(false);
     // fresh getSession 失败(makeMaker 默认抛 NOT_FOUND)时权威覆盖没发生,管线
     // 收口前必须主动清 pendingLocalCreation 禁发标(codex P2)。
-    expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.pendingLocalCreation).toBe(false);
+    const confirmed = remoteSessionStore.getSessions().find((s) => s.id === 's2');
+    expect(confirmed?.pendingLocalCreation).toBe(false);
+    expect(confirmed?.creationPreviewOnly).not.toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's2')).toBe(true);
     // 没拿到权威行时乐观行仍须标明是普通任务,任务入口才不会在管线收口后切成「正在读取任务」。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.source).toBeNull();
     // 入队成功只解禁,标题预览要等到权威标题离开哨兵才让位。
@@ -1166,6 +1245,9 @@ describe('newSessionCreation pipeline', () => {
     const task = getNewSessionCreationTask('s4');
     expect(task?.status).toBe('create-failed');
     expect(shouldBlockSessionSync('s4')).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's4')).toBe(false);
+    expect(findFailedCreationForEditor('dev-1', task?.draft.workingDir)?.sessionId).toBe('s4');
+    expect(findFailedCreationForEditor('other-device')).toBeUndefined();
     // 重试(同 id 幂等):这次放行。
     maker.createSession.mockImplementation(async (opts: { id?: string }) => ({ sessionId: opts.id }));
     retryNewSessionCreation('s4');
@@ -1186,6 +1268,7 @@ describe('newSessionCreation pipeline', () => {
     expect(remoteSessionStore.getInputProjection('s5').pendingQueue).toHaveLength(0);
     // 会话已建成:同步不再被挡(会话页可正常拉权威数据)。
     expect(shouldBlockSessionSync('s5')).toBe(false);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's5')).toBe(true);
     // 禁发标同步清除:用户要用 composer 重发回填草稿,不能被 pendingLocalCreation
     // 卡到 load 成功才解禁(codex P2)。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's5')?.pendingLocalCreation).toBe(false);

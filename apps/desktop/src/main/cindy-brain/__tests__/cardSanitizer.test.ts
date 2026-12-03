@@ -435,7 +435,11 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
     const remote = { ...route, agentDeviceId: 'share:abc' };
     expect(ok(`<button data-ghost-action="pick" data-ghost-model-select="${enc(remote)}">x</button>`))
       .toBe(`<button data-ghost-action="pick" data-ghost-model-select="${enc(remote)}" type="button">x</button>`);
-    for (const bad of ['{bad', enc({ ...route, extra: 1 }), enc({ ...route, agentDeviceId: 'local' }), enc({ ...route, agentDeviceId: '' })]) {
+    // 智能路由(modelGroup)须随 data-ghost-model-select 原样保留，否则重开卡片下拉框无法高亮已选模型组。
+    const grouped = { ...route, modelGroup: 'pr-follow-group' };
+    expect(ok(`<button data-ghost-action="pick" data-ghost-model-select="${enc(grouped)}">x</button>`))
+      .toBe(`<button data-ghost-action="pick" data-ghost-model-select="${enc(grouped)}" type="button">x</button>`);
+    for (const bad of ['{bad', enc({ ...route, extra: 1 }), enc({ ...route, agentDeviceId: 'local' }), enc({ ...route, agentDeviceId: '' }), enc({ ...route, modelGroup: '' }), enc({ ...route, modelGroup: 'x'.repeat(129) })]) {
       expect(ok(`<button data-ghost-action="a" data-ghost-model-select="${bad}">x</button>`))
         .toBe('<button data-ghost-action="a" data-ghost-model-select="" type="button">x</button>');
     }

@@ -258,11 +258,22 @@ export type PreRunHookRunStatus = 'passed' | 'skipped' | 'failed' | 'timed_out' 
 /** 前置检查对本轮任务的最终判定。 */
 export type PreRunHookDecision = 'run' | 'skip' | 'block';
 
+export interface PluginAutomationHostCheck {
+  reason: 'HOST_VERIFIED' | 'HOST_NOT_SELECTED' | 'HOST_MISMATCH' | 'HOST_UNAVAILABLE' | 'HOST_LEASE_DENIED'
+    | 'HOST_EXECUTION_TARGET_INVALID' | 'HOST_CONTEXT_CHANGED';
+  attemptedDeviceId?: string;
+  selectedDeviceName?: string | null;
+  /** This check ran without a hook script. */
+  hostOnly?: true;
+}
+
 /**
  * 单轮前置检查的结构化结果。它独立于 agent 的 resultText：检查可能在创建 session
  * 之前就失败，也可能通过后继续得到正常的 agent 结果。
  */
 export interface PreRunHookRunResult {
+  /** Structured details from this run's plugin automation host check. */
+  automationHost?: PluginAutomationHostCheck;
   /** Explicit successful check, including a healthy no-work skip. Optional for old hooks. */
   checkSucceeded?: true;
   /** Transient auto-retrying precheck failure suppressed within its grace window (born read, no notify/bump). */

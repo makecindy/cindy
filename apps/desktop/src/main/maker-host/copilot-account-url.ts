@@ -1,33 +1,47 @@
-import { copilotModelsUrl, PROVIDER_MODEL_CATALOG, providerPresetModelRecord } from '@cindy/model-providers';
+import { copilotModelsUrl, PROVIDER_MODEL_CATALOG, type RoutingDescriptor } from '@cindy/model-providers';
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
-const copilotResponsesHeaders = providerPresetModelRecord('github-copilot', 'gpt-6.1-sol', 'openai-responses')
-  ?.execution.pi.headers;
+// These public client defaults belong to the Copilot connection across inference APIs.
+const copilotInferenceHeaders = PROVIDER_MODEL_CATALOG.providers['github-copilot']
+  ?.find(row => row.execution.pi.headers && Object.keys(row.execution.pi.headers).length)?.execution.pi.headers;
 
 /** Fill only missing inference headers on the official account API. */
-export function withCopilotResponsesHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
-  if (!copilotModelsUrl(upstream) || !copilotResponsesHeaders) return headers;
+export function withCopilotInferenceHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
+  if (!copilotModelsUrl(upstream) || !copilotInferenceHeaders) return headers;
   const existing = new Set(Object.keys(headers).map(name => name.toLowerCase()));
   return {
     ...headers,
-    ...Object.fromEntries(Object.entries(copilotResponsesHeaders).filter(([name]) => !existing.has(name.toLowerCase()))),
+    ...Object.fromEntries(Object.entries(copilotInferenceHeaders).filter(([name]) => !existing.has(name.toLowerCase()))),
   };
 }
 
 /** Preserve the transparent route, including its path and payload. */
 export function withCopilotForwardHeaders(
   decision: RoutingDecision | null,
-  oauthResponses: boolean,
+  eligible: boolean,
   ctx: RequestTransformCtx,
 ): RoutingDecision | null {
-  if (!oauthResponses || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
-  if (!copilotModelsUrl(decision.upstreamOverride) || !copilotResponsesHeaders) return decision;
+  if (!eligible || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
+  if (!copilotModelsUrl(decision.upstreamOverride) || !copilotInferenceHeaders) return decision;
   const existing = new Set([
     ...Object.keys(ctx.headers), ...Object.keys(decision.headerOverride ?? {}), ...(decision.headerDelete ?? []),
   ].map(name => name.toLowerCase()));
-  const defaults = Object.entries(copilotResponsesHeaders).filter(([name]) => !existing.has(name.toLowerCase()));
+  const defaults = Object.entries(copilotInferenceHeaders).filter(([name]) => !existing.has(name.toLowerCase()));
   if (defaults.length === 0) return decision;
   return { ...decision, headerOverride: { ...decision.headerOverride, ...Object.fromEntries(defaults) } };
+}
+
+// OAuth Pi requests go through the loopback proxy, including provider-pinned children.
+// Apply account defaults only after the real upstream and the inference path are known.
+export function withCopilotModelForwardHeaders(
+  decision: RoutingDecision | null,
+  routing: RoutingDescriptor | null | undefined,
+  ctx: RequestTransformCtx,
+): RoutingDecision | null {
+  const path = (decision?.pathOverride ?? ctx.url).split('?', 1)[0];
+  const inference = /^\/(?:v1\/)?responses\/?$/.test(path) ||
+    (routing?.catalogPresetId === 'github-copilot' && /^\/(?:v1\/messages|(?:v1\/)?chat\/completions)\/?$/.test(path));
+  return withCopilotForwardHeaders(decision, routing?.authStrategy === 'oauth-token' && inference, ctx);
 }
 
 /** Discovery has its own path and client identity, independent of inference API. */

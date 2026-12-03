@@ -1,3 +1,4 @@
+import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 /**
  * 模型组统一请求处理器(纯 Node，零 Electron 依赖，Desktop 与 Node Host 共用，见 architecture-invariants §5)。
@@ -146,7 +147,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
-      const result = await ports.runtime().resolver.resolve(request);
+      const runtime = ports.runtime();
+      let result = await runtime.resolver.resolve(request);
+      if (result.outcome === 'missing') {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+        result = await runtime.resolver.resolve(request);
+      }
       if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
       return remote ? modelGroupResolveResultForRemote(result) : result;
     },
@@ -178,6 +184,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
             throwIpcError('NOT_FOUND', 'Active task not found');
           }
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
+            await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: true });
+            assertCurrent();
+          }
+          if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');
           }
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
@@ -204,7 +214,27 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
-        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, value.taskEffort === true ? { taskEffort: true } : {})) {
+        const bindOptions = typeof value.taskEffort === 'boolean'
+          ? {
+              taskEffort: value.taskEffort,
+              ...(value.taskEffort && typeof value.taskEffortLevel === 'string'
+                ? { taskEffortLevel: value.taskEffortLevel }
+                : {}),
+            }
+          : {};
+        // A same-engine ACP picker writes its concrete model before binding.
+        // Retire a previously staged route only after verifying that model on
+        // the owning host; a deferred cross-engine/location pick still uses
+        // the pending registry, and must not lose its intent here.
+        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
+          ? await ports.readSessionTarget(sessionId) : null;
+        assertCurrent();
+        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
+          if (current?.status === 'active' && current.model === model &&
+              isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+            await ports.cancelDeferredRouteChoice?.(sessionId);
+            assertCurrent();
+          }
           ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         }
         if (!agentDeviceId && ports.pinLocalSource) {
@@ -234,6 +264,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       return projectModelGroupSessionBinding({
         binding: applied ? { ...applied, at: 0 } : entry,
         deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
+        deferredEffort: saved?.choice.kind === 'route' ? saved.choice.options.effort : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
         pending,

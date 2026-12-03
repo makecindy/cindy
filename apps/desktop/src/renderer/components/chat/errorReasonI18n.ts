@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
+  isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
@@ -24,6 +25,7 @@ import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError
  */
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
+  'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
   'empty-response': 'logic.errors.emptyResponse',
   'turn-failed': 'logic.errors.turnFailed',
   'silent-stop-exhausted': 'logic.errors.silentStopExhausted',
@@ -42,6 +44,8 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   // Persisted error rows and the live reason both lack a reliable retirement
   // cause, so use copy that does not claim a location or authentication cause.
   'app-server-force-retired': 'chat.errorBanner.codexAppServerRetired',
+  // The bridge can close for reasons unrelated to the provider; avoid attributing a cause.
+  bridge_stream_closed: 'chat.errorBanner.replyFailed',
   // 压缩风暴分两条:有切模型证据的才点名切模型。共用一条会让没切过模型(或已切回)
   // 的用户看到「请切回原模型」这种无从执行的指令 —— 这里的文案会覆盖 maker-core
   // 合成的 message,所以 reason 选错等于用户唯一看到的那句话就是错的。
@@ -102,6 +106,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isAcpAccountVerificationRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.verificationRequired';
+  }
+  if (isAcpAccountLicenseRequiredError(message, reason)) {
+    return 'chat.subscriptionAccountError.licenseRequired';
   }
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }
