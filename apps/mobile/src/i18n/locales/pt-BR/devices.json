@@ -1099,7 +1099,8 @@
     "bots": "Bots de mensagens",
     "botsNote": "Após a importação, estes bots são parados em {{source}} e o amigo assume o controle deles.",
     "sourceDisabled": "Já desativado",
-    "botOwner": "ID do proprietário {{id}}"
+    "botOwner": "ID do proprietário {{id}}",
+    "loading": "Verificando Agents instalados…"
   },
   "glance": {
     "open": "Visão geral de {{name}}",

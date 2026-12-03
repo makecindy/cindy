@@ -955,6 +955,178 @@ describe('collectMenubarInputs', () => {
 
     expect(collected.tasks.map((entry) => entry.sessionId)).toEqual(ordinaryIds.slice(0, 30));
   });
+
+  // 2026-12-03 回归：
+  // - 生产入口与结果：readRemoteSubscriptions + collectMenubarInputs 保留菜单栏去重展示，同时在
+  //   collected.routing 中保留去重前的远端订阅读数和完整的账号池健康/冷却状态（含暂停、登出、受限）。
+  // - 回归依据：menubar distinctRemoteSubscriptions 会剔除与本机同账号的远端已满额来源，
+  //   subscriptionPoolSources 会丢弃暂停账号与 status/coolingScopes，导致智能路由误判远端可用。
+  // - 最小输入：本机 100% 满额 Claude + 远端同账号 100% 满额 Claude + 远端全暂停/带冷却账号池；tier: unit。
+  it('preserves pre-deduplication remote readings and full remote pool health in routing metadata without changing menubar tubes', async () => {
+    const resetSec = Math.floor((NOW + 4 * 3_600_000) / 1000);
+    const fullClaude = {
+      updatedAt: NOW,
+      fiveHour: { utilization: 98, resetsAt: resetSec },
+      sevenDay: { utilization: 100, resetsAt: resetSec },
+      scoped: [],
+      rateLimitStatus: 'rejected',
+      representativeClaim: 'five_hour',
+      accountFingerprint: 'same-claude-fp',
+    };
+    const remotePool: SubscriptionPoolView = {
+      providerId: 'anthropic',
+      kind: 'anthropic',
+      configured: true,
+      strategy: 'expiring',
+      accounts: [
+        {
+          id: 'default',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: '/remote/.claude',
+          status: 'limited',
+          running: 0,
+          identity: 'same@example.test',
+          accountKey: 'fp-same',
+          coolingScopes: JSON.parse(JSON.stringify({
+            'claude:fable': NOW + 3_600_000,
+            '__proto__': NOW + 3_600_000,
+            constructor: NOW + 3_600_000,
+            bad: -1,
+            'model:huge': 1e20,
+            [`model:${'x'.repeat(260)}`]: NOW + 3_600_000,
+            ...Object.fromEntries(Array.from({ length: 70 }, (_, idx) => [`model:m-${idx}`, NOW + 3_600_000])),
+          })) as Record<string, number>,
+          usage: { claude: fullClaude as never },
+        },
+        {
+          id: 'paused-slot',
+          paused: true,
+          limit: 4,
+          weight: 1,
+          directory: '/remote/.claude-2',
+          status: 'ready',
+          running: 0,
+          identity: 'paused@example.test',
+        },
+        {
+          id: 'signed-out-slot',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: '/remote/.claude-3',
+          status: 'signed-out',
+          running: 0,
+        },
+      ],
+    };
+    const remoteRead = await readRemoteSubscriptions(
+      remoteDeps(async () => ({ ok: true, result: remotePool }), [], 'anthropic'),
+    );
+    expect(remoteRead.pools).toHaveLength(1);
+    const firstPoolAccount = remoteRead.pools![0]!.accounts[0]!;
+    expect(remoteRead.pools![0]).toMatchObject({
+      deviceId: 'peer',
+      providerId: 'anthropic',
+      accounts: [
+        { id: 'default', paused: false, status: 'limited', windows: [
+          expect.objectContaining({ kind: 'session', usedPercent: 100, resetsAtMs: resetSec * 1000 }),
+          expect.objectContaining({ kind: 'week', usedPercent: 100 }),
+        ] },
+        { id: 'paused-slot', paused: true, status: 'ready', windows: [] },
+        { id: 'signed-out-slot', paused: false, status: 'signed-out', windows: [] },
+      ],
+    });
+    expect(firstPoolAccount.coolingScopes?.['claude:fable']).toBe(NOW + 3_600_000);
+    expect(Object.keys(firstPoolAccount.coolingScopes ?? {})).toHaveLength(64);
+    expect(Object.prototype.hasOwnProperty.call(firstPoolAccount.coolingScopes, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(firstPoolAccount.coolingScopes, 'constructor')).toBe(false);
+    expect(firstPoolAccount.coolingScopes).not.toHaveProperty('bad');
+    expect(firstPoolAccount.coolingScopes).not.toHaveProperty('model:huge');
+
+    // Backward compatibility: older host omitting coolingScopes & custom remote subscriptionPool without providerWeeklyQuotaSource.
+    const customRemotePool: SubscriptionPoolView = {
+      providerId: 'custom-sub-pool',
+      kind: 'openai',
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'default',
+        paused: false,
+        limit: 4,
+        weight: 1,
+        directory: '/remote/.codex',
+        status: 'ready',
+        running: 0,
+      }],
+    };
+    const customRemoteRead = await readRemoteSubscriptions({
+      nowMs: NOW,
+      listDevices: async () => ({
+        devices: [{
+          deviceId: 'peer',
+          name: 'Peer',
+          platform: 'darwin',
+          online: true,
+          lastSeenAt: new Date(NOW).toISOString(),
+          busy: false,
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          appVersion: '1.0.0',
+        }],
+      }),
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true,
+            result: {
+              providers: [{
+                id: 'custom-sub-pool',
+                name: 'Custom Sub Pool',
+                source: 'user',
+                connected: true,
+                remoteInvocationEnabled: true,
+                subscriptionPool: 'openai',
+                agents: ['codex'],
+                models: { codex: [{ id: 'gpt-6', name: 'GPT-6' }] },
+              }],
+            },
+          };
+        }
+        if (channel === 'maker:subscription-accounts') return { ok: true, result: customRemotePool };
+        return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } };
+      },
+    });
+    expect(customRemoteRead.pools).toEqual([{
+      deviceId: 'peer',
+      providerId: 'custom-sub-pool',
+      accounts: [{ id: 'default', paused: false, status: 'ready', windows: [] }],
+    }]);
+
+    const localProvider = provider({
+      id: 'anthropic',
+      name: 'Anthropic',
+      subscriptionAccountPool: 'anthropic',
+      auth: { method: 'oauth', native: 'claude' },
+    });
+    const localPool: SubscriptionPoolView = {
+      ...remotePool,
+      accounts: [remotePool.accounts[0]!],
+    };
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [localProvider],
+      readSubscriptionPool: async () => localPool,
+      readRemoteSubscriptions: async () => remoteRead.sources,
+      readRemoteRoutingPools: async () => remoteRead.pools ?? [],
+    }));
+    // Menubar still deduplicates the identical remote account to a single tube.
+    expect(collected.sources.filter(source => source.kind === 'subscription')).toHaveLength(1);
+    // Routing snapshot retains BOTH the local and remote readings plus both pools.
+    expect(collected.routing?.subscriptions.some(source => source.device?.id === 'peer' && source.providerId === 'anthropic')).toBe(true);
+    expect(collected.routing?.pools.find(pool => pool.deviceId === 'peer' && pool.providerId === 'anthropic')?.accounts).toHaveLength(3);
+  });
 });
 
 describe('distinctRemoteSubscriptions', () => {
