@@ -476,9 +476,12 @@ function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
   const rows: RegisteredProjectRow[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
-    const { path, lastUsedAt } = item as { path?: unknown; lastUsedAt?: unknown };
+    const { path, lastUsedAt, exists } = item as { path?: unknown; lastUsedAt?: unknown; exists?: unknown };
     if (typeof path !== "string" || !path.trim()) continue;
     if (typeof lastUsedAt !== "string") continue;
+    // 电脑上目录已经没了(登记目录只有显式移除才退出,删掉的目录还留着):
+    // 选它就是给 Agent 一个不存在的 cwd,创建时必失败。桌面那边同样只留 exists !== false 的行。
+    if (exists === false) continue;
     rows.push({ path, lastUsedAt });
   }
   return rows;

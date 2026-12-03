@@ -694,11 +694,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       deviceId: selectedDeviceId,
       projectAliases,
       registered: registeredProjects.rows,
+      // 会话列表还没到时(冷启动只有旧快照),冷启动缓存里的项目顶上;登记目录先到了
+      // 也不把缓存整份丢掉(上游口径是「没有活的会话行才用缓存」)。
+      cached: cachedWorkspaces ?? undefined,
     }),
-    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows],
+    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
   );
   // 完整项目清单不被快捷项的 6 条上限截断;快捷选择另取前 6 条。
-  const recentWorkspaces = projectOptions.length ? projectOptions : cachedWorkspaces ?? projectOptions;
+  const recentWorkspaces = projectOptions;
   const workspaceQuickPicks = recentWorkspaces.slice(0, 6);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,

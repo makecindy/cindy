@@ -550,6 +550,9 @@ export interface RegisteredProjectRow {
  * 就没有这个项目了,新建页选不到它(#13362)。被控端登记的项目目录与任务归档无关,
  * 合并后这个项目仍能被选中新建任务。
  *
+ * 会话列表还没到时(冷启动只有旧快照)用 `cached` 顶上:上游口径是「没有活的会话行
+ * 才用缓存」,登记目录到了不等于缓存里的项目就该消失。
+ *
  * 完整清单不受快捷项的条数上限约束(快捷选择由调用方另取前几条)。
  */
 export function buildNewSessionProjectOptions(input: {
@@ -557,14 +560,17 @@ export function buildNewSessionProjectOptions(input: {
   deviceId?: string;
   projectAliases?: ProjectAliasDisplayIndex;
   registered?: readonly RegisteredProjectRow[];
+  /** 冷启动缓存里的最近项目(上一次打开新建页时的快照)。 */
+  cached?: readonly RecentWorkspaceOption[];
 }): RecentWorkspaceOption[] {
-  const byPath = new Map<string, RecentWorkspaceOption>();
-  for (const option of buildRecentWorkspaceOptions(
+  const sessionOptions = buildRecentWorkspaceOptions(
     input.sessions,
     input.deviceId,
     Number.POSITIVE_INFINITY,
     input.projectAliases,
-  )) {
+  );
+  const byPath = new Map<string, RecentWorkspaceOption>();
+  for (const option of sessionOptions) {
     byPath.set(normalizeProjectOrderPath(option.workingDir), { ...option });
   }
   for (const row of input.registered ?? []) {
@@ -588,6 +594,15 @@ export function buildNewSessionProjectOptions(input: {
       sessionCount: 0,
       lastActivityAt,
     });
+  }
+  // 会话列表还没到时(冷启动只有旧快照),冷启动缓存里的项目继续留着:上游口径是
+  // 「没有活的会话行才用缓存」,登记目录先到不等于缓存里的项目就该消失。
+  if (!sessionOptions.length) {
+    for (const option of input.cached ?? []) {
+      const key = normalizeProjectOrderPath(option.workingDir);
+      if (byPath.has(key)) continue;
+      byPath.set(key, { ...option });
+    }
   }
   return [...byPath.values()]
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir));

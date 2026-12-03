@@ -2110,6 +2110,32 @@ describe('new session model', () => {
     expect(buildNewSessionProjectOptions({ sessions: [], registered })).toHaveLength(8);
   });
 
+  it('keeps the cold-start projects while the session list has not arrived yet (Codex P1)', () => {
+    // 冷启动只有旧快照,会话列表还没到;登记目录先到了。缓存里的项目不能被挤掉:
+    // 上游口径是「没有活的会话行才用缓存」,登记目录到了不等于缓存里的项目就该消失。
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      registered: [{ path: '/repo/other', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+      cached: [{ workingDir: '/repo/app', title: 'app', sessionCount: 2, lastActivityAt: '2026-01-01T00:01:00.000Z' }],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/other', '/repo/app']);
+  });
+
+  it('drops the cold-start projects once the live session rows arrive (Codex P1)', () => {
+    // 会话行到了就以活的为准,缓存整份作废(上游原有口径,这里只是没被登记目录改掉)。
+    const options = buildNewSessionProjectOptions({
+      sessions: [remoteSession('app', {
+        workingDir: '/repo/app',
+        deviceLinkDeviceId: 'mac-a',
+        userSendAt: '2026-01-01T00:09:00.000Z',
+      })],
+      cached: [{ workingDir: '/repo/old', title: 'old', sessionCount: 1, lastActivityAt: '2026-01-01T00:01:00.000Z' }],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/app']);
+  });
+
   it('skips a teammate workspace among the registered projects (#13362)', () => {
     // 队友工作区只从队友进入,不进项目选择器(与上面会话推导那条路同一个谓词);
     // 被控端登记表里还留着有活跃任务的队友工作区。

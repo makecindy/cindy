@@ -399,6 +399,18 @@ describe('new task page reads the host project catalog', () => {
     expect(page.settled).toBe(true);
   });
 
+  it('drops the registered projects whose directory is gone on the computer', async () => {
+    // 登记目录只有显式移除才退出,删掉的目录还留着(exists: false)。
+    // 选它就是给 Agent 一个不存在的 cwd,创建时必失败 —— 别让它进项目清单。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/gone', lastUsedAt: '2026-09-01T00:00:00Z', exists: false },
+      { path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.rows).toEqual([{ path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
   it('leaves the session-derived projects in place when the host cannot answer', async () => {
     // 老被控端没有这个 channel:读失败不能把新建页的项目清单清空,也不能反复重试。
     const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
