@@ -60,15 +60,38 @@ export function needsDatabaseTests(files, entrypoints = new Set()) {
     || /^apps\/desktop\/src\/main\/__tests__\/(?:.*Migration|schemaDriftRepair|betterSqliteFactory|.*LocalSessions|codexHistoryPromptInit|orcaStaleIndexCleanup)\.test\.ts$/.test(file));
 }
 
-export function detectDatabaseChanges({ eventName, event = {}, head, root = ROOT, git = execFileSync }) {
+function databaseComparisonBase({ eventName, event = {}, head }) {
   const base = eventName === 'pull_request' ? event.pull_request?.base?.sha
     : eventName === 'merge_group' ? event.merge_group?.base_sha
       : eventName === 'push' ? event.before : undefined;
   // Manual runs and new branches have no trustworthy comparison; never skip their DB gate.
-  if (!base || /^0+$/.test(base)) return { required: true, reason: 'No event base; run all database regressions' };
+  if (!base || /^0+$/.test(base)) return undefined;
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head ?? '')) {
     throw new Error('Database CI requires complete event base/head commit SHAs');
   }
+  return base;
+}
+
+// This gate compares two trees, not their ancestry. A shallow checkout only needs
+// the exact event base; fetching all branches/tags can exhaust the Windows job.
+export function prepareDatabaseComparison({ eventName, event = {}, head, root = ROOT, git = execFileSync }) {
+  const base = databaseComparisonBase({ eventName, event, head });
+  if (!base) return;
+  const options = { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+  // Never try to repair a wrong/missing checked-out head by fetching another ref.
+  git('git', ['cat-file', '-e', `${head}^{commit}`], options);
+  try {
+    git('git', ['cat-file', '-e', `${base}^{commit}`], options);
+  } catch {
+    git('git', ['fetch', '--no-tags', '--no-recurse-submodules', '--depth=1', 'origin', base], options);
+    // Failed/unavailable event evidence must block the gate, never select "unrelated".
+    git('git', ['cat-file', '-e', `${base}^{commit}`], options);
+  }
+}
+
+export function detectDatabaseChanges({ eventName, event = {}, head, root = ROOT, git = execFileSync }) {
+  const base = databaseComparisonBase({ eventName, event, head });
+  if (!base) return { required: true, reason: 'No event base; run all database regressions' };
   // No rename detection: a move out of localDb must still report the deleted DB path.
   // NUL separators also preserve spaces/newlines instead of silently splitting filenames.
   const output = git('git', ['diff', '--name-only', '--no-renames', '-z', base, head, '--'], {
@@ -165,10 +188,12 @@ export function runDatabaseTests(root = ROOT, changedFiles) {
 
 function main() {
   const mode = process.argv[2];
-  if (!['detect', 'run'].includes(mode)) throw new Error('Usage: node scripts/ci-database-tests.mjs detect|run');
+  if (!['prepare', 'detect', 'run'].includes(mode)) throw new Error('Usage: node scripts/ci-database-tests.mjs prepare|detect|run');
   const event = process.env.GITHUB_EVENT_PATH
     ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
-  const result = detectDatabaseChanges({ eventName: process.env.GITHUB_EVENT_NAME, event, head: process.env.GITHUB_SHA });
+  const comparison = { eventName: process.env.GITHUB_EVENT_NAME, event, head: process.env.GITHUB_SHA };
+  if (mode === 'prepare') return prepareDatabaseComparison(comparison);
+  const result = detectDatabaseChanges(comparison);
   if (mode === 'run') return runDatabaseTests(ROOT, result.files);
   console.log(`Database CI required=${result.required}: ${result.reason}`);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${result.required}\n`);

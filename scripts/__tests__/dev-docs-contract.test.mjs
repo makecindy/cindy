@@ -384,7 +384,12 @@ test("client CI keeps the complete sharded unit gate on Windows", () => {
 	// Database safety gate: Linux skips the bundled sqlite-vec replay. Keep the
 	// conditional real-upgrade job on a supported runner behind the required check.
 	assert.match(runnerChecks, /^          lfs: true$/m);
-	assert.match(runnerChecks, /^          fetch-depth: 0$/m);
+	// Shallow checkout must prepare the exact event base before path selection;
+	// missing evidence must not silently skip the real migration safety gate.
+	assert.match(runnerChecks, /^          fetch-depth: 1$/m);
+	const prepareDatabase = runnerChecks.indexOf("run: node scripts/ci-database-tests.mjs prepare");
+	const detectDatabase = runnerChecks.indexOf("run: node scripts/ci-database-tests.mjs detect");
+	assert.ok(prepareDatabase >= 0 && prepareDatabase < detectDatabase);
 	assert.match(runnerChecks, /^        id: database-changes\n        run: node scripts\/ci-database-tests\.mjs detect$/m);
 	assert.match(runnerChecks, /^        if: steps\.database-changes\.outputs\.required == 'true'\n        run: node scripts\/ci-database-tests\.mjs run$/m);
 	assert.doesNotMatch(runnerChecks, /continue-on-error:/);

@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import manifest, {
   desktopUnitWorkerCount,
   desktopUnitPool,
@@ -67,6 +67,7 @@ import {
 	databaseTestRuns,
 	detectDatabaseChanges,
 	needsDatabaseTests,
+	prepareDatabaseComparison,
 	requireDatabasePlatform,
 } from "../ci-database-tests.mjs";
 
@@ -258,13 +259,18 @@ test("database CI compares each event base to the checked-out head and preserves
 
 test("database CI runs conservatively without a base and fails on unusable Git evidence", () => {
 	for (const [eventName, event] of [["workflow_dispatch", {}], ["pull_request", {}], ["push", { before: "0".repeat(40) }]]) {
+		prepareDatabaseComparison({ eventName, event, git() { assert.fail("must not fetch an absent base"); } });
 		assert.equal(detectDatabaseChanges({ eventName, event, git() { assert.fail("must not compare an absent base"); } }).required, true);
 	}
+	assert.throws(() => prepareDatabaseComparison({ eventName: "push", event: { before: "bad" }, head: "b".repeat(40), git() { assert.fail("invalid SHA must not reach Git"); } }), /complete event base\/head/);
 	assert.throws(() => detectDatabaseChanges({ eventName: "push", event: { before: "bad" }, head: "b".repeat(40) }), /complete event base\/head/);
 	assert.throws(() => detectDatabaseChanges({ eventName: "push", event: { before: "a".repeat(40) }, head: "b".repeat(40), git() { throw new Error("missing commit"); } }), /missing commit/);
 });
 
-test("database CI detects a real rename out of the DB tree and writes the Actions output", () => {
+// Runner-tier regression for the timed-out Windows checkout: the existing real
+// rename fixture had a full history, so it could not detect a missing shallow
+// event base. Keep one tiny local Git fixture; no network or product database.
+test("database CI prepares a shallow event base, preserves DB removals and writes the Actions output", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-db-ci-git-"));
 	try {
 		const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -279,10 +285,34 @@ test("database CI detects a real rename out of the DB tree and writes the Action
 		fs.renameSync(oldFile, path.join(root, "renamed.ts"));
 		git("add", "--all");
 		commit();
-		const result = detectDatabaseChanges({ root, eventName: "push", event: { before: base }, head: git("rev-parse", "HEAD") });
+		// A push can contain several commits: depth=2 is not a reliable event base.
+		fs.writeFileSync(path.join(root, "README.md"), "later unrelated change\n");
+		git("add", ".");
+		commit();
+		const head = git("rev-parse", "HEAD");
+		const shallow = path.join(root, "shallow");
+		git("clone", "--quiet", "--depth=1", "--no-tags", pathToFileURL(root).href, shallow);
+		const comparison = { root: shallow, eventName: "push", event: { before: base }, head };
+		assert.throws(() => detectDatabaseChanges(comparison), /bad object/);
+		prepareDatabaseComparison(comparison);
+		const result = detectDatabaseChanges(comparison);
 		assert.equal(result.required, true);
 		assert.ok(result.files.includes("apps/desktop/src/main/localDb/example.ts"));
 		assert.ok(result.files.includes("renamed.ts"));
+		assert.deepEqual(result.files, detectDatabaseChanges({ ...comparison, root }).files);
+		assert.equal(git("-C", shallow, "rev-parse", "--is-shallow-repository"), "true");
+		// An existing base is reused even if the remote is now unavailable. PR and
+		// merge-queue events must select the same exact base, not HEAD's parent.
+		git("-C", shallow, "remote", "set-url", "origin", path.join(root, "missing-remote"));
+		for (const [eventName, event] of [
+			["pull_request", { pull_request: { base: { sha: base } } }],
+			["merge_group", { merge_group: { base_sha: base } }],
+		]) {
+			prepareDatabaseComparison({ ...comparison, eventName, event });
+			assert.deepEqual(detectDatabaseChanges({ ...comparison, eventName, event }).files, result.files);
+		}
+		assert.throws(() => prepareDatabaseComparison({ ...comparison, event: { before: "c".repeat(40) } }), /Command failed/);
+		assert.throws(() => prepareDatabaseComparison({ ...comparison, head: "c".repeat(40) }), /Command failed/);
 		const eventFile = path.join(root, "event.json");
 		const outputFile = path.join(root, "output.txt");
 		fs.writeFileSync(eventFile, "{}");
