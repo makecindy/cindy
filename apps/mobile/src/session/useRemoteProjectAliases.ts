@@ -88,7 +88,7 @@ export function useRemoteProjectAliasesState(
       try {
         do {
           dirty.delete(id);
-          let aliases: RemoteProjectAliasIndex;
+          let aliases: RemoteProjectAliasIndex | undefined;
           try {
             aliases = parseHostProjectAliases(
               id,
@@ -111,20 +111,28 @@ export function useRemoteProjectAliasesState(
                 );
                 return;
               }
-              // 重试用完仍失败:把这台设备记成「读完了但没有别名」,否则 settled 永远
+              // 重试用完仍失败:设备已有快照时保留它(别用空清单盖掉上一次的好
+              // 结果),只有从没读成功过的设备才记成空清单 —— 否则 settled 永远
               // 是 false,搜索空态会一直挂着加载态。
-              aliases = EMPTY;
+              aliases = undefined;
             }
           }
           if (!valid()) return;
           if (dirty.has(id)) continue;
           attempts.delete(id);
-          setState((previous) => ({
-            owner: accountGeneration,
-            devices: new Map(
-              previous.owner === accountGeneration ? previous.devices : [],
-            ).set(id, aliases),
-          }));
+          setState((previous) => {
+            const base =
+              previous.owner === accountGeneration
+                ? previous.devices
+                : undefined;
+            return {
+              owner: accountGeneration,
+              devices: new Map(base ?? []).set(
+                id,
+                aliases ?? base?.get(id) ?? EMPTY,
+              ),
+            };
+          });
         } while (dirty.has(id));
       } finally {
         pending.delete(id);

@@ -172,6 +172,12 @@ function SettledProbe({ ids = ['a'] }: { ids?: string[] }) {
   settledView = useRemoteProjectAliasesState(ids).settled;
   return null;
 }
+function SnapshotProbe({ ids = ['a'] }: { ids?: string[] }) {
+  const state = useRemoteProjectAliasesState(ids);
+  view = state.aliases;
+  settledView = state.settled;
+  return null;
+}
 it('reports unsettled until every reachable device has been read once', async () => {
   let resolve!: (rows: unknown) => void;
   h.invoke.mockImplementationOnce(
@@ -198,5 +204,19 @@ it('settles after the retry budget is exhausted instead of pending forever', asy
   await act(async () => {
     await vi.runAllTimersAsync();
   });
+  expect(settledView).toBe(true);
+});
+it('keeps the last good alias snapshot when the retry budget runs out after a success', async () => {
+  await act(async () => root.render(createElement(SnapshotProbe)));
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
+  expect(settledView).toBe(true);
+  // 之后一次后台刷新连续失败:重试预算用完也不能用空清单盖掉上一次的好结果,
+  // 否则项目名会退回、只按别名命中的搜索会报「没有结果」(Codex P2)。
+  h.invoke.mockRejectedValue(new Error('timeout'));
+  await act(async () => {
+    h.push?.('a');
+    await vi.runAllTimersAsync();
+  });
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
   expect(settledView).toBe(true);
 });
