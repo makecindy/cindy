@@ -2651,7 +2651,7 @@ describe('cindy_helper groups progressive tools', () => {
       ) as { items: Array<{ key: string }> };
       expect(groupHistoryDialogue.items.map(i => i.key)).toContain('groups.messages');
 
-      for (const query of ['群历史', '回复话题', '生成话题', '群聊消息搜索', '搜群', '群消息']) {
+      for (const query of ['群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
