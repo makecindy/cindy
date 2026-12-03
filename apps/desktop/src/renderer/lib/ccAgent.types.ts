@@ -380,6 +380,9 @@ export interface CcMeta {
 export type AgentMeta = CcMeta;
 
 export interface Session {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageHoverText?: string | null;
+  pluginPageActivityPhase?: import('@cindy/plugin-protocol').PluginPageActivityPhase;
   tags?: import('@cindy/maker-shared').TaskTag[];
   id: string;
   userId: string;

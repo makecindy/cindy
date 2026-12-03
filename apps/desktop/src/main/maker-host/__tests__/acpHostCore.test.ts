@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
@@ -12,6 +15,10 @@ import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
 } from '../mcp-tool-approval-policy.js';
+import {
+  createPluginEngineContextWatermarkStore,
+  resetPluginEngineContextWatermarkStoreForTests,
+} from '../pluginEngineBriefingState.js';
 
 // 测试价值
 // - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
@@ -188,9 +195,73 @@ describe('plugin engine turn tracking', () => {
       expect(capturedDeps).toHaveLength(3);
       expect(capturedDeps[2].reviewAutoPermissionAction).toBe(reviewer);
       expect(capturedDeps[2].getMcpToolApprovalEvidence).toBeUndefined();
+      expect(capturedDeps[2].contextWatermarkStore).toBeDefined();
     } finally {
       listSpy.mockRestore();
       onChangeSpy.mockRestore();
+    }
+  });
+
+  // 回归：ACP 压缩水位与待重注标记需跨冷恢复持久化，短会话低水位不刷盘、高水位/压缩翻转时原子落盘，损坏文件容错
+  it('persists ACP compaction watermarks across reload while gating disk flushes on milestones', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermarks-'));
+    const file = path.join(dir, 'plugin-engine-briefing-watermarks.json');
+    try {
+      resetPluginEngineContextWatermarkStoreForTests();
+      const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
+
+      // Below threshold (< 25k): kept in memory, not flushed until >= 25k or pending flip.
+      store.write('sess-short', { peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      expect(store.read('sess-short')).toEqual({ peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-short')).toBeUndefined();
+
+      // Milestone >= 25k and compaction pending flag persist across process reload.
+      store.write('sess-long', { peakContextTokens: 510_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
+
+      // Clearing pending flag persists immediately too.
+      store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+
+      // Corrupt JSON on disk recovers cleanly without throwing.
+      writeFileSync(file, '{corrupt json', 'utf8');
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-long')).toBeUndefined();
+      store.write('sess-recovered', { peakContextTokens: 60_000, contextWindow: 200_000, briefingRefreshPending: false });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-recovered')).toEqual({ peakContextTokens: 60_000, contextWindow: 200_000, briefingRefreshPending: false });
+
+      store.delete?.('sess-recovered');
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-recovered')).toBeUndefined();
+    } finally {
+      resetPluginEngineContextWatermarkStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries the same pending watermark after a failed atomic write', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermark-retry-'));
+    const blocker = path.join(dir, 'blocked');
+    const file = path.join(blocker, 'watermarks.json');
+    try {
+      writeFileSync(blocker, 'not a directory');
+      resetPluginEngineContextWatermarkStoreForTests();
+      const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
+      const pending = { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true };
+      store.write('sess', pending);
+      rmSync(blocker);
+      mkdirSync(blocker);
+      store.write('sess', pending);
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess')).toEqual(pending);
+    } finally {
+      resetPluginEngineContextWatermarkStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

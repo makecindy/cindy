@@ -30,16 +30,20 @@ describe('mobile message media thumbnail wiring', () => {
     expect(seed).toBeLessThan(pendingItems.indexOf('return buildPendingSendItems('));
   });
 
-  it('captures remote and settling queue identities before building their visible rows, without requesting pixels', () => {
+  it('captures remote, settling, and unsent queue identities before building visible rows, without requesting pixels', () => {
     const pendingItems = screenSource.slice(
       screenSource.indexOf('const livePendingSendClientIds = useMemo('),
       screenSource.indexOf('const messageListItems = useMemo('),
     );
-    expect(pendingItems).toContain('for (const item of [...settlingItemsForRender, ...inputProjection.pendingQueue])');
+    expect(pendingItems).toContain('for (const item of [...settlingItemsForRender, ...inputProjection.pendingQueue,');
+    expect(pendingItems).toContain('...(inputProjection.unsentInputs ?? []).map(({ item }) => item)]) {');
     const capture = pendingItems.indexOf('rememberSentAttachmentPreviews(item.clientId, item.files ?? [], () => null)');
     expect(capture).toBeGreaterThan(-1);
     expect(capture).toBeLessThan(pendingItems.indexOf('return buildPendingSendItems('));
     expect(pendingItems).toContain('...settlingItemsForRender, ...inputProjection.pendingQueue, ...outboxDisplayItems,');
+    expect(pendingItems.slice(0, pendingItems.indexOf('const pendingSendGroupKeys'))).toContain(
+      '...(inputProjection.unsentInputs ?? []).map(({ item }) => item)',
+    );
     const pruning = pendingItems.indexOf('pruneSentMessageImagePreviews(sentImagePreviewsRef.current, sessionId, livePendingSendClientIds, liveImagePreviewClientIdsRef.current)');
     expect(pruning).toBeGreaterThan(-1);
     expect(pruning).toBeLessThan(capture);

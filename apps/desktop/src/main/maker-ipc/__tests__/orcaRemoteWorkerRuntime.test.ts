@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
 import type { AgentInputProjection } from '../../../shared/agentInputQueue.js';
 import type { OrcaRemotePendingReport } from '../../../shared/orcaRemoteWorker.js';
 
@@ -29,6 +30,7 @@ interface FakeHistoryMessage {
 
 interface FakeDevice {
   agentKind?: string;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   offline: boolean;
   running: boolean;
   receipts: Record<string, string>;
@@ -62,7 +64,7 @@ function setup(device: Partial<FakeDevice> = {}) {
       case 'maker:list-active':
         return {
           format: 'active-sessions-v2',
-          sessions: [{ sessionId: 'remote-1', isTurnRunning: state.running }],
+          sessions: [{ sessionId: 'remote-1', isTurnRunning: state.running, workerModelIdentity: state.modelIdentity }],
         };
       case 'local-db:sessions:get':
         return {
@@ -420,10 +422,33 @@ describe('orca remote worker runtime', () => {
     await started;
     try {
       await h.runtime.pollNow();
-      expect(h.invoke).toHaveBeenCalledWith('mac-mini', 'maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
+      expect(h.invoke).toHaveBeenCalledWith('mac-mini', 'maker:list-active', [{ summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['remote-1'] }]);
       expect(h.deps.readLeadReportReceipt).not.toHaveBeenCalled();
     } finally { release(); await report; h.runtime.stop(); }
   });
+  // Production entry: pollNow -> modelIdentity/worker change. Existing status/dispatch tests
+  // had no identity update case. An idle Worker can detach a route or be served by a legacy
+  // device; the next existing poll must clear the star without an extra request. Unit tier.
+  it('refreshes an idle remotely executed Worker model identity on the existing poll', async () => {
+    const h = setup({ modelIdentity: { agentKind: 'codex', model: 'gpt-5', effort: 'high',
+      providerId: 'openai', modelGroupRouteName: 'Research route' } });
+    await h.runtime.pollNow();
+    expect(h.runtime.modelIdentity('proxy-1')).toMatchObject({ modelGroupRouteName: 'Research route' });
+    vi.mocked(h.deps.onWorkerStateChanged).mockClear();
+    h.state.modelIdentity = { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai' };
+    h.invoke.mockClear();
+    await h.runtime.pollNow();
+    expect(h.runtime.modelIdentity('proxy-1')).not.toHaveProperty('modelGroupRouteName');
+    expect(h.deps.onWorkerStateChanged).toHaveBeenCalledWith('lead-1');
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith('mac-mini', 'maker:list-active', [
+      { summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['remote-1'] },
+    ]);
+    h.state.modelIdentity = undefined;
+    await h.runtime.pollNow();
+    expect(h.runtime.modelIdentity('proxy-1')).toBeUndefined();
+    h.runtime.stop();
+  });
+
   it('enqueues a Lead message on the execution device with the device task’s own settings', async () => {
     const { runtime, state } = setup();
     await expect(

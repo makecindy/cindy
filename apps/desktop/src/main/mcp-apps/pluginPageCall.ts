@@ -11,6 +11,8 @@ export interface PluginPageCall {
   instance: string;
   revision: string;
   sessionId: string | null;
+  /** Provider-owned page Session, with no live Agent or filesystem authority. */
+  pluginSession?: true;
   clientId: string;
   tool: string;
   /** Tool visibility checked at dispatch: pages use `app` (default); answer components

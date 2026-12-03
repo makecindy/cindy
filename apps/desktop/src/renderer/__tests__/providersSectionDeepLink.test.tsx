@@ -147,8 +147,13 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
 // The share management sub-page is a boundary here: which provider it opens for and where its
 // 「返回」 lands are this page's state; the page itself has its own tests (ProviderShareManagePage.test.tsx).
 vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
-  ProviderShareManagePage: (props: { providerId: string; providerName: string; onBack: () => void }) =>
-    React.createElement('div', { 'data-testid': 'share-manage-stub', 'data-provider': props.providerId },
+  ProviderShareManagePage: (props: { providerId: string; providerName: string; deviceId?: string; deviceName?: string; onBack: () => void }) =>
+    React.createElement('div', {
+      'data-testid': 'share-manage-stub',
+      'data-provider': props.providerId,
+      ...(props.deviceId ? { 'data-device': props.deviceId } : {}),
+      ...(props.deviceName ? { 'data-device-name': props.deviceName } : {}),
+    },
       React.createElement('span', null, props.providerName),
       React.createElement('button', { type: 'button', onClick: props.onBack }, 'back to providers')),
 }));
@@ -1701,12 +1706,11 @@ it('lists a shared plugin provider under my shared providers instead of the ordi
 });
 
 // 2026-11-27 user report: the Antigravity plugin on my other computer (XDMacS) was shared out, yet it
-// stayed at the top instead of under 「我分享的供应商」. The previous fix above only classified this
-// computer's engines: rows of another computer's engines were never classified, and that computer's
-// shares were not even read when it offered no ordinary provider. unit/jsdom: real ProvidersSection;
-// the other computer answers through device-link / remote-manage stand-ins. Minimal failing input:
-// one computer offering only a shared engine; it returns to the ordinary list once nobody uses the share.
-it('lists my other computer’s shared plugin provider under my shared providers', async () => {
+// stayed at the top instead of under 「我分享的供应商」, and opening it offered no 「远程与分享」 management
+// entry. unit/jsdom: real ProvidersSection; the other computer answers through device-link / remote-manage
+// stand-ins. Minimal failing input: one computer offering only a shared engine; verifies rail grouping,
+// remote share management navigation and return, and returning to the ordinary list once nobody uses the share.
+it('lists my other computer’s shared plugin provider under my shared providers and opens its remote share management', async () => {
   resetProviderShareStoreForTests();
   resetPluginEnginesStoreForTests();
   providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
@@ -1718,12 +1722,17 @@ it('lists my other computer’s shared plugin provider under my shared providers
     remoteUse: { supported: true, enabled: true, shareSupported: true },
   };
   let remoteSharedIds = [agy.providerId];
+  const remoteManageCalls: unknown[] = [];
   Object.assign(window.electronAPI, {
     deviceLink: {
       invoke: vi.fn(async (_deviceId: string, channel: string) => {
         if (channel === 'maker:list-plugin-engines') return [agy];
         throw new Error(`offline ${channel}`);
       }),
+      onPresenceChanged: () => () => undefined,
+      onControlTargetChanged: () => () => undefined,
+      onStatusChanged: () => () => undefined,
+      onRemotePush: () => () => undefined,
     },
     providerShare: {
       command: vi.fn(async (cmd: { action: string }) => {
@@ -1735,10 +1744,15 @@ it('lists my other computer’s shared plugin provider under my shared providers
       onOwnedChanged: () => () => undefined,
     },
     providerGroup: {
-      command: vi.fn(async (cmd: { action: string; deviceId?: string; request?: { command?: { action: string } } }) =>
-        cmd.action === 'remote-manage' && cmd.deviceId === 'mac-b' && cmd.request?.command?.action === 'shared-provider-ids'
-          ? { ready: true, providerIds: remoteSharedIds }
-          : {}),
+      command: vi.fn(async (cmd: { action: string; deviceId?: string; request?: { command?: { action: string } } }) => {
+        if (cmd.action === 'remote-manage' && cmd.deviceId === 'mac-b') {
+          remoteManageCalls.push(cmd);
+          if (cmd.request?.command?.action === 'shared-provider-ids') {
+            return { ready: true, providerIds: remoteSharedIds };
+          }
+        }
+        return {};
+      }),
       onChanged: vi.fn(() => () => undefined),
     },
   });
@@ -1754,6 +1768,25 @@ it('lists my other computer’s shared plugin provider under my shared providers
     await waitFor(() => expect(within(owned).queryAllByTestId('own-remote-plugin-engine-row')
       .map(row => row.getAttribute('data-listed-source'))).toEqual([`mac-b:${agy.providerId}`]));
     expect(rows()).toHaveLength(1);
+
+    fireEvent.click(within(owned).getByTestId('own-remote-plugin-engine-row'));
+    const detail = await screen.findByTestId('own-remote-plugin-engine-detail');
+    expect(within(detail).getByText('XDMacS')).toBeTruthy();
+    fireEvent.click(within(detail).getByTestId('provider-share-entry'));
+
+    const sharePage = await screen.findByTestId('share-manage-stub');
+    expect(sharePage.getAttribute('data-provider')).toBe(agy.providerId);
+    expect(sharePage.getAttribute('data-device')).toBe('mac-b');
+    expect(sharePage.getAttribute('data-device-name')).toBe('XDMacS');
+    expect(within(sharePage).getByText('Antigravity')).toBeTruthy();
+    expect(remoteManageCalls).toContainEqual(expect.objectContaining({
+      action: 'remote-manage',
+      deviceId: 'mac-b',
+      request: expect.objectContaining({ action: 'manage-share', command: { action: 'shared-provider-ids' } }),
+    }));
+    fireEvent.click(within(sharePage).getByRole('button', { name: 'back to providers' }));
+    expect(screen.queryByTestId('share-manage-stub')).toBeNull();
+    expect(await screen.findByTestId('own-remote-plugin-engine-detail')).toBeTruthy();
 
     // Nobody uses the share any more: the next read of that computer puts it back in the ordinary list.
     remoteSharedIds = [];

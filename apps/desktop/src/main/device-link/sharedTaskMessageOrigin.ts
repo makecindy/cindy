@@ -155,8 +155,9 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
 export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return projection;
   const record = projection as Record<string, unknown>;
-  let changed = false;
+  let changed = 'unsentInputs' in record;
   const next: Record<string, unknown> = { ...record };
+  delete next.unsentInputs;
   if (Array.isArray(record.pendingQueue)) {
     const pendingQueue = record.pendingQueue.map((item: unknown) =>
       redactQueueItemForSharedGuest(item),

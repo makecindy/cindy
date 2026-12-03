@@ -230,3 +230,15 @@ describe('Linux desktop input', () => {
     expect(test.insertText).not.toHaveBeenCalled();
   });
 });
+
+it('converts scaled Electron display bounds to X11 pixel bounds for RandR', async () => {
+  const { x11PhysicalBounds } = await import('../linuxInput');
+  const displays = [
+    { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 960, y: 0, width: 1920, height: 1080 } },
+  ];
+  expect(x11PhysicalBounds(displays, '2')).toEqual({ x: 1920, y: 0, width: 3840, height: 2160 });
+  expect(() =>
+    x11PhysicalBounds([displays[0], { ...displays[1], scaleFactor: 1 }], '2'),
+  ).toThrow('DESKTOP_INPUT_UNSUPPORTED');
+});

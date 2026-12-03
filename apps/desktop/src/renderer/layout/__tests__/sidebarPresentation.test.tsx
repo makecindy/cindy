@@ -181,6 +181,36 @@ it('a late rejection from a superseded request leaves the active listener armed'
   expect(result.current).toEqual({ collapsed: true, instant: true });
 });
 
+// 测试价值:
+// - 生产入口与可观察结果: useSidebarPresentation；验证打开侧栏后用户把窗口拖宽，再收起时
+//   Wayland 抢先落地的 viewport（当前宽 - 展开增量）能在 IPC 回包前立刻解冻。
+// - Bug／规则依据: 侧栏收起改按展开增量回退而非回退到展开前固定宽。
+// - 现有覆盖缺口: 此前未覆盖打开期间手动调宽后的早到 close viewport 解冻预测。
+// - 最小失败输入: 1000 → 1800(+800) → 用户拖宽到 2000 → 关闭，viewport 在回包前落到 1200。
+// - tier: unit（jsdom hook 单测）。
+it('unfreezes on an early close viewport after the user resized while expanded', async () => {
+  const resolvers: ((delta: number) => void)[] = [];
+  window.electronAPI = { windowSidebarExpansion: vi.fn(
+    () => new Promise<number>((done) => { resolvers.push(done); }),
+  ) } as never;
+  const { result, rerender } = renderHook(({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } });
+  rerender({ collapsed: false });
+  window.innerWidth = 1800;
+  await act(async () => { resolvers[0](800); });
+  expect(result.current.collapsed).toBe(false);
+  // User manually widens the native window before collapsing.
+  window.innerWidth = 2000;
+  rerender({ collapsed: true });
+  expect(result.current.frozenWidth).toBe(800);
+  // Close retracts only the 800px expansion (2000 → 1200) before the IPC reply returns.
+  window.innerWidth = 1200;
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: true, instant: true });
+  await act(async () => { resolvers[1](-800); });
+  expect(result.current.collapsed).toBe(true);
+});
+
 // Bug: leaving the chat route retracts the expansion; returning must expand again
 // instead of adopting the shrunken window (repeated navigation narrowed it 1800 → 1399 → 998).
 it('re-expands when returning to a sidebar route after it was retracted', async () => {

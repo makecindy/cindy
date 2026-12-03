@@ -139,6 +139,8 @@ export interface CompanionTransferTarget {
   isSelf?: boolean;
   /** Selectable target where the companion's project rules and automations do not run. */
   outdated?: boolean;
+  /** A V2 buddy with project automations can run them here without desktop notifications. */
+  projectAutomationNotice?: true;
 }
 
 /**

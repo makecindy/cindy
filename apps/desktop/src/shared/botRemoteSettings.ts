@@ -70,6 +70,9 @@ export const BOT_SETTINGS_OPS = [
   'channels.im.resetLane',
   'channels.im.listAdoptable',
   'channels.im.adopt',
+  'channels.im.personalDiscord.status',
+  'channels.im.personalDiscord.listChannels',
+  'channels.im.personalDiscord.setChannelAccess',
   'channels.wechat.get',
   'channels.wechat.setCompanion',
   'channels.wechat.unbind',
@@ -91,6 +94,9 @@ export const BOT_SETTINGS_HOST_OPS: readonly BotSettingsOp[] = [
   'voice.models',
   'voice.voices',
   'channels.im.listAdoptable',
+  'channels.im.personalDiscord.status',
+  'channels.im.personalDiscord.listChannels',
+  'channels.im.personalDiscord.setChannelAccess',
 ];
 
 export interface BotSettingsCaps {

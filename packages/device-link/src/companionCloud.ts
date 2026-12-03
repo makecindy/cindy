@@ -36,8 +36,8 @@ export const COMPANION_LIVE_VERSION = 1;
 
 /**
  * 在主力电脑上读取伙伴可以换到的电脑（只读，主力电脑视角：发起方自己也在其中）。
- * 入参无；返回 `CompanionCloudRemoteTarget[]`。版本 4 起，Cindy 太旧、接不住 V2 伙伴的电脑也列出，
- * 带 `outdated: true`（新版发起方提示旧版运行方式）；旧发起方可以忽略这个字段。
+ * 入参 `[botId?]`；返回 `CompanionCloudRemoteTarget[]`。接不住 V2 项目的电脑带 `outdated: true`。
+ * 提供 botId 时，支持项目计划的云端选项可带确认提示标记。旧端可以忽略该入参和标记。
  */
 export const COMPANION_CLOUD_TARGETS_CHANNEL = 'maker:companion-cloud:targets';
 /**
@@ -77,6 +77,8 @@ export interface CompanionCloudRemoteTarget {
   online: boolean;
   /** Selectable target where the companion's project rules and automations do not run. */
   outdated?: boolean;
+  /** The V2 buddy has project schedules and this cloud target cannot send desktop notifications. */
+  projectAutomationNotice?: true;
 }
 
 export interface CompanionOversizedSkill {
@@ -113,10 +115,11 @@ export function parseCompanionCloudRemoteTargets(value: unknown): CompanionCloud
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!item || typeof item !== 'object') return [];
-    const { deviceId, name, online, outdated } = item as Record<string, unknown>;
+    const { deviceId, name, online, outdated, projectAutomationNotice } = item as Record<string, unknown>;
     if (typeof deviceId !== 'string' || !deviceId || deviceId.length > 200) return [];
     return [{ deviceId, name: typeof name === 'string' ? name.slice(0, 200) : '', online: online === true,
-      ...(outdated === true ? { outdated: true } : {}) }];
+      ...(outdated === true ? { outdated: true } : {}),
+      ...(projectAutomationNotice === true ? { projectAutomationNotice: true as const } : {}) }];
   });
 }
 

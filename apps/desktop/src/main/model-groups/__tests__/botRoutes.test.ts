@@ -124,4 +124,19 @@ describe('model groups in a companion model chain', () => {
     // Unrelated groups do not re-pick this companion.
     expect(botModelGroupsSignature(chain, { routes: [group, { ...night, id: 'other' }] })).toBe(before);
   });
+
+  // §3.3 and §6.2, PR #14167 (unit): the persisted selection stays the same when only
+  // the referenced combined provider changes. A flat-route signature would skip repicking.
+  it('changes the companion routing key when the referenced provider changes strategy', () => {
+    const chain = [plain('z', { modelGroup: 'g' })];
+    const candidate = group.candidates[0]!;
+    const parent = { id: 'combined', name: 'Combined', model: candidate.model };
+    const child = { ...group, id: 'child', parent, strategy: 'order' as const };
+    const before: ModelGroupsConfig = {
+      sourceRoutes: [{ ...parent, strategy: 'order', sources: [{ providerId: candidate.providerId }] }],
+      routes: [{ ...group, candidates: [{ ...candidate, merged: { id: parent.id, model: parent.model } }] }, child],
+    };
+    expect(botModelGroupsSignature(chain, { ...before, routes: [before.routes[0]!, { ...child, strategy: 'rotate' }] }))
+      .not.toBe(botModelGroupsSignature(chain, before));
+  });
 });

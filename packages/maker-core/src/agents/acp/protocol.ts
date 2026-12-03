@@ -9,6 +9,8 @@
  * agent (DSH, Gemini, ...) or about plugins.
  */
 
+import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
+
 export const ACP_PROTOCOL_VERSION = 1;
 
 /** JSON-RPC error codes defined by ACP v1 on top of the JSON-RPC 2.0 reserved range. */
@@ -195,6 +197,29 @@ export interface AcpPromptUsageReceipt {
   usage: AcpTurnUsage;
   usageModel: string;
   usagePrice?: AcpReferencePrice;
+}
+
+/**
+ * Display-only generation timing emitted alongside `acp/prompt_end` so message-level
+ * `turnUsageDetails` can render post-turn tok/s and the speed curve without altering
+ * the pure token counts in `usage`.
+ */
+export interface AcpTurnTiming {
+  durationMs?: number;
+  turnDurationMs?: number;
+  generationTrace?: GenerationTrace;
+}
+
+/**
+ * Optional Cindy extension (`usage_update._meta.cindy.requestUsage`): per-LLM-request
+ * output reported mid-turn by a plugin engine that can observe individual model calls.
+ * Display/speed calibration only; billing and usage ledgers continue to settle on
+ * `PromptResponse.usage`.
+ */
+export interface AcpCindyRequestUsage {
+  outputTokens: number;
+  thoughtTokens?: number;
+  durationMs?: number;
 }
 
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
@@ -423,11 +448,48 @@ export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
   const cacheReadTokens = tokenCount(usage.cachedReadTokens) ?? 0;
   const cacheCreationTokens = tokenCount(usage.cachedWriteTokens) ?? 0;
   const cached = cacheReadTokens + cacheCreationTokens;
-  const inputIncludesCache = cached > 0 && tokenCount(usage.totalTokens) === input + outputTokens;
+  const thoughtTokens = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens) ?? 0;
+  const totalTokens = tokenCount(usage.totalTokens);
+  const inputIncludesCache =
+    cached > 0 &&
+    totalTokens !== null &&
+    (totalTokens === input + outputTokens ||
+      (thoughtTokens > 0 && totalTokens === input + outputTokens + thoughtTokens));
   return {
     inputTokens: inputIncludesCache ? Math.max(0, input - cached) : input,
     outputTokens,
     cacheReadTokens,
     cacheCreationTokens,
+  };
+}
+
+/**
+ * Reasoning/thinking token share of a `session/prompt` result (`PromptResponse.usage.thoughtTokens`),
+ * kept separate from `AcpTurnUsage` so existing ledger shapes stay unchanged while the speed meter
+ * calibrates thinking summaries against real counts.
+ */
+export function normalizeTurnThoughtTokens(raw: unknown): number | undefined {
+  const usage = asRecord(asRecord(raw).usage);
+  const thought = tokenCount(usage.thoughtTokens);
+  if (thought === null) return undefined;
+  const output = tokenCount(usage.outputTokens);
+  return output !== null ? Math.min(output, thought) : thought;
+}
+
+/** Reads optional `usage_update._meta.cindy.requestUsage` emitted by compatible ACP plugins. */
+export function readAcpCindyRequestUsage(update: unknown): AcpCindyRequestUsage | null {
+  const raw = asRecord(asRecord(asRecord(asRecord(update)._meta).cindy).requestUsage);
+  const output = tokenCount(raw.outputTokens);
+  if (output === null || output <= 0) return null;
+  const outputTokens = Math.floor(output);
+  if (outputTokens <= 0) return null;
+  const thought = tokenCount(raw.thoughtTokens);
+  const duration = typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs > 0
+    ? raw.durationMs
+    : undefined;
+  return {
+    outputTokens,
+    ...(thought !== null ? { thoughtTokens: Math.min(outputTokens, Math.floor(thought)) } : {}),
+    ...(duration !== undefined ? { durationMs: duration } : {}),
   };
 }

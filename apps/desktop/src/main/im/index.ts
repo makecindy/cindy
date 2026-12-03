@@ -89,7 +89,8 @@ import { desktopFeishuAdapterPorts } from './feishu/adapter';
 import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
 import { setControlProjectCatalogSource } from './shared/controlProjects';
 import { loadImProjectCatalog } from '../hook-control/projectCatalog';
-import { wireDiscordOrchestrator } from './discord';
+import { wireDiscordOrchestrator } from './discord/index.desktop';
+import { DISCORD_ORCHESTRATOR_CONFIG } from './discord';
 import { wireTelegramOrchestrator } from './telegram/index.desktop.js';
 import { TELEGRAM_ORCHESTRATOR_CONFIG as TELEGRAM_CONFIG } from './telegram/index.js';
 import { bindDesktopImRuntime } from './shared/runtimePorts.desktop.js';
@@ -112,6 +113,7 @@ import {
   configureBotImPersonalAdoption,
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
+import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -155,6 +157,7 @@ export function registerBotImConnectionIpc(): void {
   registerBotImConnectionRuntimeIpc();
   registerBotImPersonalAdoptionIpc();
   registerPersonalChannelIpc();
+  registerBotImFeishuRegistrationIpc();
 }
 export {
   registerTelegramBotConfigIpc,
@@ -211,14 +214,6 @@ function broadcastToAllWindows(channel: string, payload: unknown): void {
   }
 }
 
-// Discord P1 DM 渠道与 Feishu 共享同一套产品默认值。
-const DISCORD_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
-
 const DINGTALK_CONFIG: ImOrchestratorConfig = {
   agentKind: IM_DEFAULT_SETTINGS.agentKind,
   defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
@@ -271,7 +266,7 @@ export function startImOrchestrators(): void {
     adapterPorts: desktopFeishuAdapterPorts,
     companionBotId: personalCompanion('feishu'),
   });
-  wireDiscordOrchestrator(discordIm, DISCORD_CONFIG, { companionBotId: personalCompanion('discord') });
+  wireDiscordOrchestrator(discordIm, DISCORD_ORCHESTRATOR_CONFIG, { companionBotId: personalCompanion('discord') });
   wireTelegramOrchestrator(telegramIm, TELEGRAM_CONFIG, { companionBotId: personalCompanion('telegram') });
   wireDingTalkOrchestrator(dingtalkIm, DINGTALK_CONFIG, { companionBotId: personalCompanion('dingtalk') });
   wireWechatOrchestrator(wechatIm, WECHAT_CONFIG);
@@ -352,7 +347,7 @@ export function startImOrchestrators(): void {
           read: () => readBotImConnection(record.id)?.discordChannelAccess ?? { channels: [] },
         },
       });
-      const orchestrator = wireDiscordOrchestrator(im, DISCORD_CONFIG, {
+      const orchestrator = wireDiscordOrchestrator(im, DISCORD_ORCHESTRATOR_CONFIG, {
         instanceKey: `discord#${record.id}`,
         companionBotId: record.botId,
         sessionAuthIpc: false,

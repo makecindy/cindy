@@ -2,6 +2,14 @@
 import { existsSync, realpathSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
+import {
+  isValidPluginStoragePart,
+  parsePluginStoragePart,
+  PLUGIN_NS_INSTALL_ROOT,
+  PLUGIN_ROOT_INSTALL_DIR,
+  type PluginLogicalIdentity,
+} from '../../shared/pluginIdentity.js';
+
 interface ParsedSingleFileHookCommand {
   prefix: string;
   scriptPath: string;
@@ -68,6 +76,14 @@ function parseSingleFileHookCommand(command: string): ParsedSingleFileHookComman
 
 /** Per-process link folder through which Claude Code sees Cindy-managed Skills (maker-core prepareManagedSkillPlugins). */
 const MANAGED_SKILL_LINK_SEGMENT = /^cindy-claude-skills-/;
+const SHELL_TOKEN_RE = process.platform === 'win32'
+  ? /"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g
+  : /"([^"]*)"|'((?:[^']|'\\'')*)'|([^\s;&|<>()]+)/g;
+
+function shellTokenPath(doubled?: string, single?: string, bare?: string): string {
+  if (single !== undefined && process.platform !== 'win32') return single.replace(/'\\''/g, "'");
+  return doubled ?? single ?? bare ?? '';
+}
 
 /**
  * An approved plugin snapshot is revision-specific. The sibling projection
@@ -126,8 +142,8 @@ export function stabilizeManagedSkillLinks(
   readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
 ): string {
   // A bare word ends at whitespace or a shell operator, so `…/gate.mjs&&exit 0` keeps `&&exit` out of the path.
-  return command.replace(/"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g, (token, doubled?: string, single?: string, bare?: string) => {
-    const value = doubled ?? single ?? bare ?? '';
+  return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
+    const value = shellTokenPath(doubled, single, bare);
     const segments = value.split(/[\\/]/);
     const at = segments.findIndex((segment) => MANAGED_SKILL_LINK_SEGMENT.test(segment));
     // <link folder>/<plugin>/skills/<skill>/...: the <skill> entry is the link to the real Skill directory.
@@ -154,6 +170,133 @@ export function stabilizeManagedSkillLinks(
   });
 }
 
+interface PluginSkillProjectionRef {
+  ownerKey: string;
+  skillName: string;
+  identity: PluginLogicalIdentity;
+  rest: string[];
+}
+
+function isAbsoluteHookPath(value: string): boolean {
+  return path.isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+function extractSkillsRootOwnerKey(skillsRoot: string): string | null {
+  const segments = skillsRoot.split(/[\\/]/).filter(Boolean);
+  if (segments.length < 5) return null;
+  const tail = segments.slice(-5);
+  if (
+    tail[0] !== 'owners' ||
+    !tail[1] ||
+    tail[2] !== 'ghost-install-state' ||
+    tail[3] !== 'agent-skills' ||
+    tail[4] !== 'skills'
+  ) {
+    return null;
+  }
+  return tail[1];
+}
+
+export interface PluginSkillProjectionRemapTarget {
+  /** Active owner's plugin skill projection directory (`<approvalStateRoot>/agent-skills/skills`). */
+  skillsRoot: string;
+  /**
+   * Look up the physical projection `storagePart` (`instanceKey`) for the unique active,
+   * approved, enabled, namespace-confirmed plugin in the active owner's registry matching
+   * `identity`. Return `null` when unavailable, ambiguous, unconfirmed/pending, or absent.
+   */
+  resolveStoragePart: (identity: PluginLogicalIdentity) => string | null;
+}
+
+/**
+ * Parse a projection storage key ONLY when it explicitly encodes its logical namespace
+ * (`_root__<ghostId>` or `_ns__<namespace>__<ghostId>`).
+ *
+ * A bare `<ghostId>` is rejected because legacy in-place namespace-confirmed organization
+ * plugins (and migrated simulators) keep bare physical keys, so a missing bare path from
+ * another instance cannot prove its logical identity.
+ */
+function parseExplicitPluginStoragePart(storagePart: string): PluginLogicalIdentity | null {
+  if (
+    !storagePart.startsWith(`${PLUGIN_ROOT_INSTALL_DIR}__`) &&
+    !storagePart.startsWith(`${PLUGIN_NS_INSTALL_ROOT}__`)
+  ) {
+    return null;
+  }
+  return parsePluginStoragePart(storagePart);
+}
+
+function extractPluginSkillProjectionRef(filePath: string): PluginSkillProjectionRef | null {
+  if (!isAbsoluteHookPath(filePath)) return null;
+  const rawSegments = filePath.split(/[\\/]/);
+  if (rawSegments.includes('..')) return null;
+  const at = rawSegments.lastIndexOf('agent-skills');
+  if (
+    at < 3 ||
+    rawSegments[at - 3] !== 'owners' ||
+    !rawSegments[at - 2] ||
+    rawSegments[at - 1] !== 'ghost-install-state' ||
+    rawSegments[at + 1] !== 'skills'
+  ) {
+    return null;
+  }
+  const linkName = rawSegments[at + 2];
+  const rest = rawSegments.slice(at + 3);
+  if (!linkName || rest.length === 0 || rest.some((segment) => !segment || segment === '.' || segment === '..')) {
+    return null;
+  }
+  const sep = linkName.lastIndexOf('--');
+  if (sep <= 0 || sep + 2 >= linkName.length) return null;
+  const storagePart = linkName.slice(0, sep);
+  const skillName = linkName.slice(sep + 2);
+  if (skillName === '.' || skillName === '..') return null;
+  const identity = parseExplicitPluginStoragePart(storagePart);
+  if (!identity) return null;
+  return { ownerKey: rawSegments[at - 2], skillName, identity, rest };
+}
+
+/**
+ * Remap a missing plugin-skill projection path whose source key explicitly encodes its
+ * logical identity (`_root__<id>--<skill>` or `_ns__<ns>__<id>--<skill>`) to the current
+ * instance's installed projection entry for the exact same owner and registry-confirmed
+ * logical plugin identity.
+ *
+ * Never touches existing paths, never infers a target plugin's namespace from directory
+ * names alone, never guesses the namespace of a missing bare `<id>--<skill>` source path,
+ * never crosses owner directories or plugin namespaces, and fails closed when identity
+ * cannot be confirmed or the target plugin skill is absent.
+ */
+export function remapMissingPluginSkillProjection(
+  command: string,
+  target?: PluginSkillProjectionRemapTarget,
+  exists: (filePath: string) => boolean = existsSync,
+  pathApi: Pick<typeof path, 'join'> = path,
+): string {
+  const root = target?.skillsRoot.trim();
+  if (!target || !root || !command.includes('agent-skills')) return command;
+  const currentOwnerKey = extractSkillsRootOwnerKey(root);
+  if (!currentOwnerKey) return command;
+  const resolvedCache = new Map<string, string | null>();
+  const resolveConfirmedStoragePart = (identity: PluginLogicalIdentity): string | null => {
+    const cacheKey = `${identity.namespace === null ? 'root' : `ns:${identity.namespace}`}\0${identity.ghostId}`;
+    if (resolvedCache.has(cacheKey)) return resolvedCache.get(cacheKey) ?? null;
+    const raw = target.resolveStoragePart(identity);
+    const storagePart = raw && isValidPluginStoragePart(raw) ? raw : null;
+    resolvedCache.set(cacheKey, storagePart);
+    return storagePart;
+  };
+  return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
+    const value = shellTokenPath(doubled, single, bare);
+    if (!value || exists(value)) return token;
+    const ref = extractPluginSkillProjectionRef(value);
+    if (!ref || ref.ownerKey !== currentOwnerKey) return token;
+    const storagePart = resolveConfirmedStoragePart(ref.identity);
+    if (!storagePart) return token;
+    const candidate = pathApi.join(root, `${storagePart}--${ref.skillName}`, ...ref.rest);
+    return exists(candidate) ? shellQuotePath(candidate) : token;
+  });
+}
+
 /**
  * Make a supported single-file hook command independent from its execution cwd.
  * Arbitrary shell commands (for example `pnpm check`) intentionally stay cwd-relative.
@@ -163,8 +306,13 @@ export function stabilizeHookCommand(
   workingDir?: string,
   exists: (filePath: string) => boolean = existsSync,
   realpath: (filePath: string) => string = realpathSync,
+  pluginSkillProjection?: PluginSkillProjectionRemapTarget,
+  readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
 ): string {
-  command = stabilizeManagedSkillLinks(command, realpath, exists);
+  command = stabilizeManagedSkillLinks(command, realpath, exists, readdir);
+  if (pluginSkillProjection) {
+    command = remapMissingPluginSkillProjection(command, pluginSkillProjection, exists);
+  }
   const parsed = parseSingleFileHookCommand(command);
   if (!parsed) return command;
   const extension = path.extname(parsed.scriptPath).toLowerCase();

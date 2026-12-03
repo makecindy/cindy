@@ -1,4 +1,9 @@
-import { activeScheduleFailures } from '@cindy/maker-shared/schedule-model';
+import {
+  activeScheduleFailures,
+  isScheduleFailureSupersededBySession,
+  isScheduleModelOverloaded,
+  type ScheduleSessionProgress,
+} from '@cindy/maker-shared/schedule-model';
 import type { ScheduleSidebarIndexRun } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import {
   AUXILIARY_MODEL_SETTINGS_PATH,
@@ -40,9 +45,10 @@ export interface PrAuthAlertSummary {
     affectedPrCount: number;
   };
   gitlab?: {
-    reason: 'glab-missing' | 'glab-not-logged-in';
+    reason: 'glab-not-logged-in';
     affectedPrCount: number;
     host?: string;
+    hosts?: readonly string[];
   };
 }
 
@@ -65,12 +71,17 @@ export interface AuxiliaryHealthInput {
   auxiliaryRef?: string;
 }
 
+export interface EnvironmentHealthSessionInput extends ScheduleSessionProgress {
+  id: string;
+}
+
 export interface EnvironmentHealthInputs {
   providers?: readonly ProviderAuthHealthInput[];
   prAuth?: PrAuthAlertSummary;
   auxiliaryHealth?: AuxiliaryModelHealth | null;
   auxiliaryRoutes?: readonly AuxiliaryHealthInput[];
   scheduleRuns?: readonly ScheduleSidebarIndexRun[];
+  scheduleSessions?: readonly EnvironmentHealthSessionInput[];
   scheduleFocusPath?: (scheduleId: string) => string;
   worktreeRecycles?: readonly WorktreeRecycleStatus[];
 }
@@ -108,8 +119,9 @@ function formatNamePreview(names: readonly string[], maxVisible = 2): string {
 
 /**
  * Pure aggregator for Desktop Inbox environment-level health alerts.
- * Only surfaces persistent, user-actionable blockers; transient network/rate-limit
- * errors are intentionally excluded to preserve zero-noise calm.
+ * Only surfaces persistent, user-actionable blockers; transient network/rate-limit/
+ * model-overload errors and superseded auto-resume failures are intentionally excluded
+ * to preserve zero-noise calm.
  */
 export function buildEnvironmentHealthAlerts(
   inputs: EnvironmentHealthInputs,
@@ -178,18 +190,20 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 3. GitLab connection missing or expired while active MR references exist (plugin-first flow).
+  // 3. Configured GitLab connection expired (401) while active MR references exist.
+  // Unconfigured GitLab hosts are not escalated here because self-hosted MR URLs are an open set.
   const glAuth = inputs.prAuth?.gitlab;
   if (glAuth && glAuth.affectedPrCount > 0) {
+    const rawHosts = glAuth.hosts?.length ? glAuth.hosts : glAuth.host ? [glAuth.host] : [];
+    const expiredHosts = [
+      ...new Set(rawHosts.map((host) => host.trim().toLowerCase()).filter(Boolean)),
+    ].sort();
     alerts.push({
       id: 'gitlab-auth',
       kind: 'gitlab-auth',
       severity: 'warning',
-      fingerprint: `gitlab-auth:${glAuth.reason}:${glAuth.host ?? ''}:${glAuth.affectedPrCount}`,
-      titleKey:
-        glAuth.reason === 'glab-missing'
-          ? 'ccAgent.sidebar.inbox.health.gitlabMissingTitle'
-          : 'ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle',
+      fingerprint: `gitlab-auth:${glAuth.reason}:${expiredHosts.join(',')}`,
+      titleKey: 'ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle',
       descriptionKey: 'ccAgent.sidebar.inbox.health.prAffectedDesc',
       descriptionParams: { count: glAuth.affectedPrCount },
       actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.configureGitlab',
@@ -236,12 +250,18 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 5. Active automations blocked / failing (exclude transient rate limits, app-restart interruptions, and recovered runs).
+  // 5. Active automations blocked / failing (exclude transient rate limits, 24h quiet
+  // transient prechecks, upstream model overloads, app-restart interruptions, execution
+  // failures superseded by newer clean session progress, and recovered runs).
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
     const activeFailureIds = activeScheduleFailures(
       scheduleRuns.map((run) => ({ ...run, id: run.runId })),
     );
+    const scheduleSessionById =
+      inputs.scheduleSessions && inputs.scheduleSessions.length > 0
+        ? new Map(inputs.scheduleSessions.map((session) => [session.id, session]))
+        : null;
     const brokenBySchedule = new Map<string, ScheduleSidebarIndexRun>();
     for (const run of scheduleRuns) {
       if (run.scheduleStatus !== 'active') continue;
@@ -249,6 +269,21 @@ export function buildEnvironmentHealthAlerts(
       if (!activeFailureIds.has(run.runId)) continue;
       if (run.status === 'interrupted') continue;
       if (run.failureKind === 'rate-limit') continue;
+      if (run.preRunTransientQuiet === true) continue;
+      if (
+        (!run.failureKind || run.failureKind === 'execution') &&
+        !run.preRunBlocked &&
+        isScheduleModelOverloaded(run.errorMsg)
+      ) {
+        continue;
+      }
+      if (
+        run.sessionId &&
+        scheduleSessionById &&
+        isScheduleFailureSupersededBySession(run, scheduleSessionById.get(run.sessionId))
+      ) {
+        continue;
+      }
       const existing = brokenBySchedule.get(run.scheduleId);
       const firedAt = run.firedAt ?? 0;
       const existingFiredAt = existing?.firedAt ?? -1;

@@ -59,8 +59,9 @@ vi.mock('../worktree/resourceLock', async (original) => ({
 }));
 import {
   releaseObsoleteRecoverySnapshots, startWorktreeRecycleMaintenance,
-  stopWorktreeRecycleMaintenance, WorktreeRecycleMaintenance,
+  stopWorktreeRecycleMaintenance, WORKTREE_RECYCLE_STARTUP_DELAY_MS, WorktreeRecycleMaintenance,
 } from '../worktree/recycleMaintenance';
+import { isLowPriorityGitScope } from '../worktree/gitPriority';
 import { notifyWorktreeRecycleOpportunity, notifyWorktreeRecycleRecordChanged } from '../worktree/recycleEvents';
 import { worktreeResourceId } from '../worktree/resourceLock';
 
@@ -342,10 +343,11 @@ describe('durable worktree maintenance', () => {
   it('returns during the startup grace without scanning and coalesces repeated starts and events', async () => {
     const onReady = vi.fn(async () => {});
     maintenance.options.onReady = onReady;
+    expect(WORKTREE_RECYCLE_STARTUP_DELAY_MS).toBe(60_000);
     expect(startWorktreeRecycleMaintenance(maintenance.options)).toBeUndefined();
     notifyWorktreeRecycleOpportunity(state.records[0].meta.path);
     startWorktreeRecycleMaintenance(maintenance.options);
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(WORKTREE_RECYCLE_STARTUP_DELAY_MS - 1);
     expect(onReady).not.toHaveBeenCalled();
     expect(watch).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
@@ -419,17 +421,65 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
+  it('grants one physical-removal retry for removing records paused by ASAR ENOTEMPTY', async () => {
+    state.records = [{
+      ...record(),
+      phase: 'removing',
+      reason: 'ENOTEMPTY',
+      attempts: 3,
+      snapshot: { head: 'h', tree: 't', indexTree: 'i', commit: 'c', ref: 'refs/cindy/worktree-recovery/id/1', indexHash: 'x', untracked: true },
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 500 },
+    }];
+    closeAndRecycle.mockImplementation(async () => {
+      const [current] = state.records;
+      state.records = [{ ...current, reason: 'ENOTEMPTY', retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 0 } }];
+    });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', 'archived');
+    expect(state.records[0].asarRmRetry).toBe(true);
+
+    maintenance.stop();
+    maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+  });
   it('keeps a pause the user chose or a newer client recorded', async () => {
     state.records = [
       { ...record('kept'), reason: 'user-kept', retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 } },
       { ...record('identity'), reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
-      { ...record('conflict'), reason: 'unmerged-conflict', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('conflict'), reason: 'unmerged-conflict', conflictSnapshotRetry: true, retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
       { ...record('submodule'), reason: 'submodule-unsupported', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('pending-enotempty'), phase: 'pending', reason: 'ENOTEMPTY', snapshot: { head: 'h', tree: 't', indexTree: 'i', commit: 'c', ref: 'refs/cindy/worktree-recovery/id/2', indexHash: 'x', untracked: true }, retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 0 } },
     ];
-    state.rows = ['kept', 'identity', 'conflict', 'submodule'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+    state.rows = ['kept', 'identity', 'conflict', 'submodule', 'pending-enotempty'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
     await maintenance.start();
     expect(write).not.toHaveBeenCalled();
     expect(closeAndRecycle).not.toHaveBeenCalled();
+  });
+  it('unpauses a historical unmerged-conflict pause once on startup and does not loop if it pauses again', async () => {
+    state.records = [{
+      ...record('legacy-conflict'),
+      reason: 'unmerged-conflict',
+      attempts: 1,
+      retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+    }];
+    state.rows = [{ id: 'legacy-conflict', status: 'archived', source: 'desktop', currentDatabase: true }];
+    closeAndRecycle.mockImplementation(async () => {
+      state.records = [{
+        ...state.records[0],
+        reason: 'unmerged-conflict',
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      }];
+    });
+
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('legacy-conflict', 'archived');
+    expect(state.records[0].conflictSnapshotRetry).toBe(true);
+
+    maintenance.stop();
+    maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
   it('unpauses a historical directory-replaced record once when only stat.dev drifted across reboot', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dev-drift-'));
@@ -768,5 +818,15 @@ describe('durable worktree maintenance', () => {
     state.records.push(record('second')); state.rows.push({ ...state.rows[0], id: 'second' });
     closeAndRecycle.mockImplementationOnce(async () => { ready = false; });
     await maintenance.start(); expect(closeAndRecycle).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('runs background recycle passes inside the low-priority Git scope', async () => {
+    let observedLowPriority = false;
+    closeAndRecycle.mockImplementation(async () => {
+      observedLowPriority = isLowPriorityGitScope();
+    });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
+    expect(observedLowPriority).toBe(true);
   });
 });

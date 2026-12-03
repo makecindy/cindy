@@ -96,13 +96,18 @@ it('shows worktree waiting inside the open goal dialog and clears it when creati
         try { await pending; } finally { setStartedAt(undefined); }
       }}
       creationProgress={startedAt === undefined ? undefined : (
-        <WorktreeCreatingOverlay branchName="cindy/goal" startedAt={startedAt} />
+        <WorktreeCreatingOverlay
+          branchName="cindy/goal"
+          startedAt={startedAt}
+          progress={{ phase: 'cloning', percent: 36, filesDone: 360, filesTotal: 1000, bytesText: '29.7/95.9 GiB' }}
+        />
       )} />;
   }
   render(<Harness />);
   fireEvent.click(screen.getByRole('button', { name: 'goal.newGoalDialog.start' }));
   const dialog = within(screen.getByRole('alertdialog'));
   expect(dialog.getByRole('status')).toBeTruthy();
+  expect(dialog.getByText(/36% · 29\.7\/95\.9 GiB/)).toBeTruthy();
   expect(dialog.queryByText('newChat.worktreeCreatingOverlay.elapsed')).toBeNull();
   act(() => { vi.advanceTimersByTime(4_000); });
   expect(dialog.getByText('newChat.worktreeCreatingOverlay.elapsed')).toBeTruthy();

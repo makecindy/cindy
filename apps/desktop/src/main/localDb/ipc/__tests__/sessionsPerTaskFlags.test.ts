@@ -84,6 +84,7 @@ function createDb(): void {
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
     CREATE TABLE task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE session_task_tags(session_id TEXT,tag_id TEXT);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
@@ -91,6 +92,7 @@ function createDb(): void {
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -162,8 +164,9 @@ function createDb(): void {
       ('visible', 'Visible', 'active', 'desktop', 1, 30),
       ('plugin-visible', 'Plugin visible', 'active', 'plugin', 1, 20),
       ('background', 'Background', 'active', 'plugin', 1, 10),
+      ('background-archived', 'Archived background', 'archived', 'plugin', 1, 8),
       ('deleted-bg', 'Deleted', 'deleted', 'plugin', 1, 5);
-    UPDATE sessions SET hidden_at = 7 WHERE id IN ('background', 'deleted-bg');
+    UPDATE sessions SET hidden_at = 7 WHERE id IN ('background', 'background-archived', 'deleted-bg');
   `);
   h.sqlite = sqlite;
   h.db = drizzle(sqlite, { schema: { messages, sessions } });
@@ -228,6 +231,19 @@ describe('plugin background tasks in the local task list', () => {
     expect(h.notifyAgentIslandSessionPatch).not.toHaveBeenCalled();
     expect(isSessionHiddenSync('background')).toBe(false);
     expect(await list()).toEqual(['background', 'visible', 'plugin-visible']);
+  });
+
+  // Unit regression (PR #14408): revealing a hidden archived task must set includeArchived so
+  // renderer refreshes the loaded archived bucket instead of treating it as an active creation.
+  it('marks includeArchived when revealing an archived background task', async () => {
+    expect(await setSessionHidden({ sessionId: 'background-archived', hidden: false, now: 600 })).toBe(true);
+    expect(readRow('background-archived')).toEqual({ hidden_at: null, updated_at: 600 });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'background-archived',
+      patch: { hiddenAt: null, updatedAt: new Date(600).toISOString() },
+    });
+    expect(h.emitSessionCreated).toHaveBeenCalledWith('background-archived', { includeArchived: true });
+    expect(await list('archived')).toEqual(['background-archived']);
   });
 
   it('never touches deleted tasks and runs the caller check before writing', async () => {

@@ -519,7 +519,9 @@ export class RelayUdpPath {
         ? (this.unackedSince !== null && now - this.unackedSince >= SLOW_RETRY_AFTER_MS ? REGISTER_SLOW_RETRY_MS : REGISTER_RETRY_MS)
         : KEEPALIVE_MS;
       if (now - this.registeredAt >= regInterval) this.register();
-      if (this.provenAddress && now - this.ackedAt < KEEPALIVE_MS && this.probeStartedAt === null) this.startProbe(now);
+      // 冷却时长（15s/30s/60s/120s）恰好是 KEEPALIVE_MS（15s）的整数倍，轻微计时器抖动会让 ackedAt 略超 15s；
+      // 只要地址已认定且最近一次确认仍在中继保活有效期内（ACK_FRESH_MS），冷却一到就立即发起无感满尺寸探测。
+      if (this.provenAddress && now - this.ackedAt < ACK_FRESH_MS && this.probeStartedAt === null) this.startProbe(now);
       return;
     }
     if (this.suspendedUntil > Number.NEGATIVE_INFINITY && this.registeredAt < this.suspendedUntil) {

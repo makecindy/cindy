@@ -366,6 +366,7 @@ const defaultApi: any = new Proxy(async () => null, {
               result = {
                 version: 1,
                 communityPublication: true,
+                installFile: !uiPage?.ctx.case.startsWith('file-unavailable'),
                 ghosts,
                 ...(!query.has('old-projects') ? { projects: projectInventories.get(_device) } : {}),
                 market: {

@@ -66,6 +66,18 @@ export async function openSession<T = void>(input: {
   const db = getDbClient().drizzle;
   const id = input.id ?? randomUUID();
   const now = input.now ?? Date.now();
+  const persist = async (row: OpenedSessionRow) => {
+    input.onPersistenceStarted?.();
+    let value: T;
+    if (commit) value = await commit(row, assertCurrent);
+    else { await db.insert(sessions).values(row).run(); value = undefined as T; }
+    assertCurrent();
+    return { row, value };
+  };
+  if (input.source === 'plugin-page') {
+    const mapped = sessionCreateToRow(id, { title: input.body.title, workspaceKind: 'dialogue', model: '' }, now);
+    return persist({ ...mapped, model: '', source: input.source, agentKind: '', listMessageCount: 0 });
+  }
   if (!admitModel) throw new Error('任务模型服务尚未就绪，请稍后重试');
   // Remote model admission belongs to the execution host. Preserve the existing remote path.
   // Agent 在另一台电脑运行的任务同理：模型与来源来自那台，由那台启动时按它的目录校验。
@@ -93,10 +105,5 @@ export async function openSession<T = void>(input: {
   if (!mapped.model) throw new Error('任务模型不可用，请重新选择');
   const row = { ...mapped, model: mapped.model, ...(input.source ? { source: input.source } : {}),
     ...(input.hiddenAt !== undefined ? { hiddenAt: input.hiddenAt } : {}) };
-  input.onPersistenceStarted?.();
-  let value: T;
-  if (commit) value = await commit(row, assertCurrent);
-  else { await db.insert(sessions).values(row).run(); value = undefined as T; }
-  assertCurrent();
-  return { row, value };
+  return persist(row);
 }

@@ -129,6 +129,22 @@ describe('reply before user echo', () => {
   }
   afterEach(() => { remoteSessionStore.clear(); vi.useRealTimers(); });
 
+  // P3-3 (#14058), unit: a host-retained failed head replaces the local
+  // outbox/settling copies and stays above the next committed user turn.
+  it('keeps one unsent row at its original place after the following turn is delivered', () => {
+    const old = queued('old', 'Keep the original body');
+    push(row('new', 'user', 2));
+    push(row('new-reply', 'assistant', 3));
+    const pending = build({
+      settling: [old],
+      outbox: [outboxItem('old', { historyConfirmation: 'unconfirmed' })],
+      unsent: [{ item: old, generation: 'retained-generation', receivedAt: Date.UTC(2026, 6, 30, 0, 0, 1) }],
+    });
+    expect(pending).toEqual([expect.objectContaining({ clientId: 'old', phase: 'failed',
+      text: 'Keep the original body', unsentGeneration: 'retained-generation' })]);
+    expect(render(pending, []).map(({ key }) => key)).toEqual(['message-old', 'message-new', 'message-new-reply']);
+  });
+
   it.each([false, true])('leaves unreserved busy sends to authoritative history (separate renders: %s)', (separateRenders) => {
     push(row('current', 'user', 0));
     push(row('current-reply', 'assistant', 1));
@@ -642,6 +658,21 @@ describe('pending bubble source labels', () => {
       expect(JSON.stringify(item)).not.toContain('regenerate image 42');
     }
     expect(items[1].source?.label).toBe('由自动化「巡检」发送');
+  });
+
+  // Unit: cindy_exec background-command wakeups should never surface as a
+  // 「系统指令」 pending bubble on mobile, and visible rows keep contiguous queueIndex.
+  it('omits remote-exec background wakeups from queue and settling while keeping contiguous queueIndex', () => {
+    const bgQueued = queued('remote-exec-bg:batch-1', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`);
+    const bgSettling = queued('remote-exec-bg:batch-0', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_0 exited.`);
+    const items = build({
+      settling: [bgSettling],
+      queue: [bgQueued, queued('user-1', '继续检查'), queued('user-2', '补一下测试')],
+    });
+    expect(items.map((item) => ({ clientId: item.clientId, queueIndex: item.queueIndex }))).toEqual([
+      { clientId: 'user-1', queueIndex: 1 },
+      { clientId: 'user-2', queueIndex: 2 },
+    ]);
   });
 
   it('keeps local outbox rows unlabeled', () => {

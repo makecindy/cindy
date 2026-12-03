@@ -143,14 +143,14 @@ export function createOverrideSettingsFile<T>(options: {
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
 
   /**
-   * 当前文件身份;文件不存在/不可 stat 时 null(与"无文件"同态)。只比 mtime 不够:
-   * 文件系统的 mtime 有刻度(Linux 常见 4ms),刻度内的替换或改写 mtime 不变。
+   * 当前文件身份;文件不存在时 null,其它 stat 错误返回独立哨兵避免与"无文件"混淆。
+   * 只比 mtime 不够:文件系统的 mtime 有刻度(Linux 常见 4ms),刻度内的替换或改写 mtime 不变。
    */
   function statFileIdentity(): string | null {
     try {
       return fileIdentity(fs.statSync(options.filePath(), { bigint: true }));
-    } catch {
-      return null;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : 'error';
     }
   }
 
@@ -268,6 +268,7 @@ export function createOverrideSettingsFile<T>(options: {
         readStatus,
       };
       cached = state;
+      cachedFileIdentity = null;
       cachedResolvedPath = file;
       cachedScopeKey = options.scopeKey?.();
       lastIdentityCheckAt = Date.now();
@@ -369,6 +370,13 @@ export function createOverrideSettingsFile<T>(options: {
         if (Object.hasOwn(nextOverrides, key)) nextOverrides[key] = next[key];
       }
     }
+    if (
+      cached?.readStatus !== 'unreadable' &&
+      !(Object.keys(nextOverrides).length === 0 && cached?.readStatus === 'readable') &&
+      isEqual(nextOverrides, currentOverrides)
+    ) {
+      return;
+    }
     writeOverrides(nextOverrides);
   }
 
@@ -391,7 +399,7 @@ export function createOverrideSettingsFile<T>(options: {
             `${options.label} settings scope changed while waiting for the write lock`,
           );
         }
-        invalidate();
+        refreshLockedState();
         writePatch(patch, writeOptions);
       },
     );
@@ -416,7 +424,7 @@ export function createOverrideSettingsFile<T>(options: {
             `${options.label} settings scope changed while waiting for the write lock`,
           );
         }
-        invalidate();
+        refreshLockedState();
         const current = readWritableState();
         const patch = updater(current);
         if (patch === null) return current.value;
@@ -541,6 +549,30 @@ export function createOverrideSettingsFile<T>(options: {
     lastIdentityCheckAt = null;
   }
 
+  /**
+   * 锁内校验缓存与磁盘身份：仅当路径/scope 未变、上次已成功读出有效文件且磁盘身份（含 ctime/mode）
+   * 与当前可读性均未变时复用缓存，避免无外部修改时重复读盘并刷 loaded 日志；
+   * 缺失、不可读、权限撤销或身份变化时仍强制失效重读。
+   */
+  function refreshLockedState(): void {
+    invalidateIfPathChanged();
+    if (!cached || cached.readStatus !== 'readable' || cachedFileIdentity === null || cachedFileIdentity === 'error') {
+      invalidate();
+      return;
+    }
+    const currentIdentity = statFileIdentity();
+    lastIdentityCheckAt = Date.now();
+    if (currentIdentity !== cachedFileIdentity) {
+      invalidate();
+      return;
+    }
+    try {
+      fs.accessSync(options.filePath(), fs.constants.R_OK);
+    } catch {
+      invalidate();
+    }
+  }
+
   function invalidateIfPathChanged(): void {
     const currentPath = options.filePath();
     if (cachedResolvedPath === null || (cachedResolvedPath === currentPath && cachedScopeKey === options.scopeKey?.())) return;
@@ -649,8 +681,9 @@ export function portableOverrideSettings<T>(
 
 function fileIdentity(stat: fs.BigIntStats): string {
   // Windows file IDs are 64-bit; number-valued Stats can round distinct IDs to
-  // one value, so keep the bigint form.
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+  // one value, so keep the bigint form. Include ctimeNs and mode so metadata/
+  // permission changes (e.g. revoking read permission) invalidate the cache.
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.mode}`;
 }
 
 function pathDirname(filePath: string): string {
@@ -687,12 +720,12 @@ function sortObjectKeys(value: unknown): unknown {
     return value.map(sortObjectKeys);
   }
   if (isLoggableObject(value)) {
-    return Object.keys(value)
-      .sort()
-      .reduce<Record<string, unknown>>((acc, key) => {
-        acc[key] = sortObjectKeys(value[key]);
-        return acc;
-      }, {});
+    // Null-prototype accumulator preserves own '__proto__' keys instead of mutating Object.prototype.
+    const acc = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value).sort()) {
+      acc[key] = sortObjectKeys(value[key]);
+    }
+    return acc;
   }
   return value;
 }

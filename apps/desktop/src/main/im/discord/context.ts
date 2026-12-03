@@ -14,7 +14,7 @@ const empty = '[正文/附件为空或不可读；历史内容需要应用 MESSA
 const line = (m: DiscordHistoryMessage) => `[${displayName(m.author.name)}${m.author.bot ? ' (bot)' : ''}] ${channelHistoryTime(m.timestamp)} id:${m.id} ${neutralize(truncateChannelHistory(m.text || (m.contentUnavailable ? empty : '')))}${m.attachments.map(a => ` [附件: ${displayName(a.name)}]`).join('')}`;
 
 /** Reuse the owner-scoped history window and acceptance cursor. */
-export function createDiscordContext(im: DiscordIM, connectionKey = 'personal') {
+export function createDiscordContext(im: DiscordIM, connectionKey = 'personal', historyMediaToolsAvailable = true) {
   const cursors = new Map<string, number>();
   let cacheOwner = '';
   return async (event: IMMessageEvent) => {
@@ -51,7 +51,8 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal') 
         fileNames: event.attachments.map(a => displayName(a.originalName)), sentAt: Date.now() }, DEFAULT_GROUP_WINDOW_RETENTION);
       tools.assertCurrent();
       window = await assembleGroupWindowContext({ provider, chatId: event.senderId, threadId: '', cursors,
-        cursorKey: `${provider}:${event.senderId}`, triggerMessageId: nativeId, neutralize, log });
+        cursorKey: `${provider}:${event.senderId}`, triggerMessageId: nativeId, neutralize, log,
+        historyMediaToolsAvailable });
       tools.assertCurrent();
       const unread = new Set(window.messageIds);
       messages.splice(0, messages.length, ...messages.filter(m => unread.has(m.id)));

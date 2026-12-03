@@ -284,6 +284,7 @@ export interface RecoveryCallbackPorts {
   getCoordinator(): {
     clearError(sessionId: string): void;
     hasPendingQueuedWork(sessionId: string): boolean;
+    hasInFlightPreSendAutoResume?(sessionId: string): boolean;
     getInputAbortSignal(sessionId: string): AbortSignal;
     skippedOversizedInputClientId?(sessionId: string, claim: ClaimedOversizedInput): string | undefined;
   } | null;
@@ -296,7 +297,12 @@ export function contextRecoveryRebuilt(
 ): void {
   // overflow 终态已先走 coordinator onTurnEvent('error')，会留下 active-turn
   // recovery 和错误横幅。重放绕开 coordinator，随后的 done 会被 recovery 吃掉。
-  ports.getCoordinator()?.clearError(sessionId);
+  // 发送前重建若由在途 auto-resume 触发（例如订阅账号切换的 native-session-recovery），
+  // 不能调用 clearError，否则会清除该续跑自身的 pendingAutoResumeRecoveries 与 attemptToken。
+  const coordinator = ports.getCoordinator();
+  if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
+    coordinator?.clearError(sessionId);
+  }
   // 新原生上下文没看过任何环境说明:下一轮整体重发(重放路径不经 send 事务)。
   ports.resetWireNotes(sessionId);
 }

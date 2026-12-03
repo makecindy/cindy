@@ -4,10 +4,26 @@ import { alibabaSystemVoices } from './alibabaSpeechVoices.js';
 import { normalizeSpeechVoiceId, type SpeechVoice } from './voiceConversation.js';
 
 export const CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
+export const CINDY_REALTIME_PRO_MODEL_ID = 'cindy/realtime-pro';
 export const CINDY_TRANSCRIPTION_MODEL_ID = 'cindy/transcription';
+
+export function isCindyRealtimeAlias(modelId: string): boolean {
+  return modelId === CINDY_REALTIME_MODEL_ID || modelId === CINDY_REALTIME_PRO_MODEL_ID;
+}
 export const COMPATIBLE_REALTIME_PROTOCOLS = ['openai-realtime', 'qwen-audio-realtime'] as const;
 const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime'] as const;
 export type RealtimeProtocol = (typeof REALTIME_PROTOCOLS)[number];
+/** OpenAI Realtime GA native `audio.output.speed` bounds (0.25–1.5). */
+export const OPENAI_REALTIME_SPEED_RANGE = { min: 0.25, max: 1.5 } as const;
+/** Slightly brisk default output speed for OpenAI Realtime conversational calls. */
+export const DEFAULT_OPENAI_REALTIME_SPEED = 1.1;
+
+export function realtimeSpeedRange(
+  protocol: RealtimeProtocol,
+): { readonly min: number; readonly max: number } | null {
+  return protocol === 'openai-realtime' ? OPENAI_REALTIME_SPEED_RANGE : null;
+}
+
 export type RealtimeVoiceSelection = {
   mode: 'realtime';
   providerId: string;
@@ -15,6 +31,8 @@ export type RealtimeVoiceSelection = {
   modelId: string;
   voice: string;
   protocol: RealtimeProtocol;
+  /** Optional OpenAI Realtime native `audio.output.speed` (0.25–1.5). */
+  speed?: number;
 };
 export type RealtimeVoiceModel = {
   id: string;
@@ -34,7 +52,9 @@ export type RealtimeVoiceEvent =
   | { type: 'realtime-interrupt'; throughResponse: number }
   | { type: 'realtime-thinking' }
   | { type: 'realtime-input-start'; itemId: string }
-  | { type: 'realtime-utterance'; itemId: string; text: string; question: boolean };
+  | { type: 'realtime-utterance'; itemId: string; text: string; question: boolean }
+  | { type: 'realtime-reconnecting'; attempt: number; maxAttempts: number }
+  | { type: 'realtime-reconnected' };
 
 export function normalizeRealtimeVoiceSelection(
   value: unknown,
@@ -45,6 +65,19 @@ export function normalizeRealtimeVoiceSelection(
     typeof s === 'string' && !!s.trim() && s.length <= 256;
   const voice = normalizeSpeechVoiceId(v.voice);
   const gateway = v.providerId === 'xd';
+  const speed = v.speed;
+  const speedRange = REALTIME_PROTOCOLS.includes(v.protocol!)
+    ? realtimeSpeedRange(v.protocol!)
+    : null;
+  if (
+    speed !== undefined &&
+    (!speedRange ||
+      typeof speed !== 'number' ||
+      !Number.isFinite(speed) ||
+      speed < speedRange.min ||
+      speed > speedRange.max)
+  )
+    return;
   if (
     v.mode !== 'realtime' ||
     !bounded(v.providerId) ||
@@ -63,6 +96,7 @@ export function normalizeRealtimeVoiceSelection(
     modelId: v.modelId.trim(),
     voice,
     protocol: v.protocol!,
+    ...(speed !== undefined ? { speed: Math.round(speed * 100) / 100 } : {}),
   };
 }
 

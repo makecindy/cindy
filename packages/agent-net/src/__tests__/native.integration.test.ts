@@ -32,6 +32,18 @@ const library = process.env.CINDY_AGENT_NET_NATIVE_LIBRARY;
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
 
+/** Compare large buffers via Buffer.equals instead of Vitest's per-byte deep equal, which blocks the event loop for seconds on 1 MiB payloads. */
+function expectBytesEqual(actual: Uint8Array, expected: Uint8Array) {
+  const actualBuf = Buffer.isBuffer(actual) ? actual : Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength);
+  const expectedBuf = Buffer.isBuffer(expected) ? expected : Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength);
+  if (!actualBuf.equals(expectedBuf)) {
+    expect(actualBuf.length).toBe(expectedBuf.length);
+    const mismatch = actualBuf.findIndex((byte, index) => byte !== expectedBuf[index]);
+    expect({ mismatch, actual: actualBuf[mismatch], expected: expectedBuf[mismatch] }).toEqual({ mismatch: -1 });
+  }
+  expect(actualBuf.length).toBe(expectedBuf.length);
+}
+
 // Real C ABI + HTTP integration: downloading the entire video before yielding
 // a player URL regressed V1 seeking/startup. Existing block tests never opened
 // the production loopback player or checked that unopened bytes stay unread.
@@ -75,7 +87,7 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
   // Block 1 remains cached after the tail read, block 2 does not. A mostly
   // cached range must not regress its progress when network bytes start again.
   const mixed = await fetch(stream.url, { headers: { range: `bytes=${block + 1}-${2 * block}` } });
-  expect(Buffer.from(await mixed.arrayBuffer())).toEqual(plain.subarray(block + 1, 2 * block + 1));
+  expectBytesEqual(Buffer.from(await mixed.arrayBuffer()), plain.subarray(block + 1, 2 * block + 1));
   expect((await fetch(stream.url, { headers: { range: 'bytes=999999999-' } })).status).toBe(416);
   await host.request('DELETE', '/devices/' + identity.deviceId);
   // Block 0 has been evicted from the two-block cache. Revocation cannot yield new bytes.
@@ -84,7 +96,7 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
     return denied.arrayBuffer();
   })()).rejects.toThrow();
   await vi.waitFor(() => expect(stream.isOpen()).toBe(false), { interval: 5 });
-});
+}, 20_000);
 
 class NativePeer {
   private next = 0;
@@ -165,11 +177,11 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
     for (const connection of poll.connections) for (const chunk of connection.data) nativeData.push(Buffer.from(chunk.data, 'base64url'));
     return Buffer.concat(nativeData).length >= payload.length;
   });
-  expect(Buffer.concat(nativeData)).toEqual(payload);
+  expectBytesEqual(Buffer.concat(nativeData), payload);
   const stream = await native.call({ op: 'openStream', id: nativeId });
   expect(await native.call({ op: 'write', id: nativeId, stream, data: payload.toString('base64url') })).toBe(payload.length);
   await until(async () => { await native.call({ op: 'poll' }); return Buffer.concat(output).length >= payload.length; });
-  expect(Buffer.concat(output)).toEqual(payload);
+  expectBytesEqual(Buffer.concat(output), payload);
 
   // 2026-11-22, core v2-1 (docs/agent-net-session-plan.md section 7 items 1, 3, 5) through both drivers. The native engine opens a
   // stream on one of the eight levels and abandons it right after writing: Node reads exactly what went out before, then its end.
@@ -404,7 +416,7 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     payload.length, async (offset, size) => payload.subarray(offset, offset + size), { binding });
   expect(nativeUpload.sha256).toBe(createHash('sha256').update(payload).digest('hex'));
   const opened = await openEncryptedMedia(hostApi, nativeUpload.id, nativeUpload.headerSha256, undefined, 'application/octet-stream', { binding });
-  expect(Buffer.from(await opened.arrayBuffer())).toEqual(payload);
+  expectBytesEqual(Buffer.from(await opened.arrayBuffer()), payload);
   const nodeUpload = await uploadEncryptedMedia(hostApi, member.deviceId, member.transportKey,
     payload.length, async (offset, size) => payload.subarray(offset, offset + size), { binding });
   const rangeStart = 1024 * 1024 - 7, rangeEnd = 1024 * 1024 + 23;
@@ -651,7 +663,8 @@ it.skipIf(!library)('keeps progressing and queued native HTTP requests alive bey
   const result = await Promise.all([firstBody, secondBody]).catch(cause => {
     throw new Error('NATIVE_HTTP_PROGRESS: ' + JSON.stringify(events), { cause });
   });
-  for (const bytes of result) expect(Buffer.from(bytes)).toEqual(Buffer.alloc(size, 74));
+  const expected = Buffer.alloc(size, 74);
+  for (const bytes of result) expectBytesEqual(Buffer.from(bytes), expected);
   hold = true;
   const controller = new AbortController();
   const abandoned = await fetch(stream.url, { signal: controller.signal, headers: { range: 'bytes=0-0' } });

@@ -15,12 +15,15 @@
  * - 最小失败输入：`/directory` 抛 `{ status: 401, code: 'DEVICE_REVOKED' }`，本机有未过期名单——修复前直接打开、不重新加入；
  *   账号设备列表里没有这台手机——修复前照样打开，同账号的电脑在 Agent-Net 上都拦它，手机干等。
  */
+import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const alert = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({ Alert: { alert } }));
 
+import { DeviceLinkClient } from '@cindy/device-link';
 import { ApiError } from '@/api/client';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import {
   MobileDeviceRejoinError,
@@ -30,6 +33,8 @@ import {
   registerMobileDeviceRejoin,
   rejoinMobileDeviceForAgentNet,
   rejoinRemovedMobileDevice,
+  restartMobileConnectionAfterRejoin,
+  retryMobileAgentNetAfterRefusal,
   runMobileDeviceRejoin,
   type MobileDeviceRejoinPorts,
   type MobileDeviceRejoinResult,
@@ -164,11 +169,77 @@ it('rejoins Agent-Net from the switch through the banner’s handler, one attemp
   const dispose = registerMobileDeviceRejoin(handler);
   try {
     const first = rejoinMobileDeviceForAgentNet();
-    // The switch still reads off, so the handler is told Agent-Net is involved.
-    expect(handler).toHaveBeenCalledWith({ agentNet: true });
+    // The switch still reads off, so the handler is told Agent-Net is involved. No `reconnect`: the new switch value rebuilds
+    // the whole connection right after, so rebuilding the running one here would only add a connection.
+    expect(handler).toHaveBeenCalledWith({ agentNet: true, reconnect: false });
     await expect(rejoinMobileDeviceForAgentNet()).rejects.toThrow('DEVICE_REJOIN_BUSY');
     finish();
     await expect(first).resolves.toEqual({ agentNet: 'rejoined' });
   } finally { dispose(); }
   await expect(rejoinMobileDeviceForAgentNet()).rejects.toThrow('DEVICE_REJOIN_UNAVAILABLE');
+});
+
+/** 测试价值（被拒后的「重新加入 Agent-Net」，2026-11-30）
+ * - 生产入口与可观察结果：开关下按钮调用的 retryMobileAgentNetAfterRefusal（经 DeviceLinkProvider 注册的处理函数）、
+ *   rejoinRemovedMobileDevice 交给 restartConnection 的「Agent-Net 已接回」，以及 restartMobileConnectionAfterRejoin 对真实
+ *   DeviceLinkClient 的动作：被拒后正走 Device Link 的主连接重建一次，下一次建连才会打开 Agent-Net；手机诊断日志记下结果。
+ * - 依据：2026-11-30 现场与用户要求「被拒要能正常显示，能重试，并且重试能成功」。
+ * - 现有覆盖缺口：已有用例只覆盖被 4410 停掉的连接（start() 能拉起）；被拒时主连接在线跑在 Device Link 上，start() 什么都
+ *   不做，清掉被拒以后它仍停在 Device Link，重试等于没做。
+ * - 最小失败输入：一条已在线的连接 + 重新加入成功——修复前只调 start()，不会再建一次连接（createWebSocket 只调用一次）。
+ * - tier：unit，真实 DeviceLinkClient + 内存 WebSocket，无网络、无计时等待。 */
+it('retries Agent-Net after a refusal: rejoins, then rebuilds the running connection only once Agent-Net took the phone back', async () => {
+  const logged: unknown[][] = [];
+  setMobileDebugSink((_level, _scope, args) => { logged.push(args); });
+  const handler = vi.fn(async (_options?: { agentNet?: boolean; reconnect?: boolean }) => ({ agentNet: 'rejoined' as const }));
+  const dispose = registerMobileDeviceRejoin(handler);
+  try {
+    await expect(retryMobileAgentNetAfterRefusal()).resolves.toEqual({ agentNet: 'rejoined' });
+    expect(handler).toHaveBeenCalledExactlyOnceWith({ agentNet: true, reconnect: true });
+    expect(logged).toContainEqual(['agent-net rejoin after refusal', { agentNet: 'rejoined' }]);
+  } finally { dispose(); setMobileDebugSink(undefined); }
+
+  // The handler learns whether Agent-Net took the phone back; an old relay that keeps refusing leaves the connection alone.
+  for (const [name, refuse, rejoined] of [['rejoined', false, true], ['relay keeps refusing', true, false]] as const) {
+    const restarts: boolean[] = [];
+    const fake = ports({ restartConnection: (value) => { restarts.push(value); },
+      ...(refuse ? { rejoinAgentNet: async () => { throw revocationKept(); } } : {}) });
+    await rejoinRemovedMobileDevice(fake.value);
+    expect(restarts, name).toEqual([rejoined]);
+  }
+});
+
+it.each([
+  { name: 'running on Device Link after a refusal, Agent-Net took it back', remove: false, reconnect: true, connections: 2 },
+  { name: 'stopped by 4410 (the banner’s 「重新加入」)', remove: true, reconnect: false, connections: 2 },
+  // Turning the switch on: the new switch value rebuilds the whole connection anyway.
+  { name: 'running, switch being turned on', remove: false, reconnect: false, connections: 1 },
+])('brings the main connection back after 「重新加入」: $name', async ({ remove, reconnect, connections }) => {
+  const sockets: EventEmitter[] = [];
+  const client = new DeviceLinkClient({
+    getWsUrl: () => 'wss://relay.example.test', getToken: async () => 'unit-marker',
+    getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    createWebSocket: () => {
+      const socket: EventEmitter = Object.assign(new EventEmitter(), { bufferedAmount: 0, send() {},
+        close: (code = 1000) => { socket.emit('close', code, ''); } });
+      sockets.push(socket);
+      return socket as never;
+    },
+  });
+  try {
+    client.start();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), { interval: 1 });
+    sockets[0].emit('open');
+    sockets[0].emit('message', JSON.stringify({ v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1,
+      deviceId: 'phone', userId: 'unit-owner', capabilities: [] } }));
+    await vi.waitFor(() => expect(client.getStatus()).toBe('online'), { interval: 1 });
+    if (remove) {
+      sockets[0].emit('close', 4410, 'device removed');
+      expect(client.getStatus()).toBe('stopped');
+    }
+    restartMobileConnectionAfterRejoin(client, reconnect);
+    if (connections > 1) await vi.waitFor(() => expect(sockets).toHaveLength(connections), { interval: 1 });
+    else { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); expect(sockets).toHaveLength(1); expect(client.getStatus()).toBe('online'); }
+  } finally { client.stop(); }
 });

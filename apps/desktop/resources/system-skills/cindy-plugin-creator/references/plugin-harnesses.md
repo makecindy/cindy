@@ -250,6 +250,25 @@ worker 只返回账号可显示的快照，例如：
 可单独提供窗口或余额，也可两者都提供。标签应能区分套餐、模型组和周期。账号用量按需读取，
 请把凭据留在 worker，避免把快照写入引擎列表。任务本身的上下文占用继续由 ACP `usage_update` 上报。
 
+### 上报单次模型请求输出（生成速度更准确，可选）
+
+Cindy 默认会根据 `agent_message_chunk`、`agent_thought_chunk`、工具暂停区间与 `session/prompt` 返回的 `usage`（含可选 `thoughtTokens`）计算插件引擎的实时 `tok/s` 与轮次速度曲线，普通插件无需额外改动。
+
+如果你的入口能在多步工具回合中途拿到单次模型请求的真实输出 token，可以在每次请求结束时的 `usage_update` 通知里附带 `_meta.cindy.requestUsage`（也可省略 `used`/`size` 单独发送一条 `usage_update`）：
+
+```json
+{
+  "sessionUpdate": "usage_update",
+  "_meta": {
+    "cindy": {
+      "requestUsage": { "outputTokens": 420, "thoughtTokens": 180, "durationMs": 3200 }
+    }
+  }
+}
+```
+
+`outputTokens` 为该次模型请求的输出 token（正整数，含思考），`thoughtTokens` 与 `durationMs` 可选。该扩展仅用于展示生成速度与请求刻度，不参与费用或账本统计；旧版 Cindy 会忽略 `_meta`。
+
 ### 多个账号
 
 外部 Agent 能把登录与会话历史放进指定目录时（类似 Claude 的 `CLAUDE_CONFIG_DIR`、Codex 的 `CODEX_HOME`），可以让用户在 Cindy 里
@@ -318,3 +337,10 @@ button.addEventListener('click', async () => {
 4. **配置／模型探测必须响应取消并回收子进程**：用临时会话探测模型列表与 `efforts` 时，必须给探测加硬超时与并发上限，桥接取消或插件停用时立即中止探测子进程，并在升级 CLI 后回收旧安装目录。
 5. **外部 CLI 的工具数量上限**：部分外部 CLI 对所有 MCP 暴露的总工具数有共享上限，超限时可能丢弃后续工具；确保你的入口不额外膨胀冗余工具，并让 Cindy 的插件网关与 Orca 发现入口保持可用。
 6. **环境变量**：插件入口默认沿用基础环境和已有代理兼容；需要完整的 Proxy、证书或 CLI 环境时，声明 `node.inheritEnv: true`，按 [§4.12](plugin-node-worker.md#继承宿主环境) 全量继承执行宿主已有的环境。它不额外加载用户终端 shell 配置。CLI 专有路径或配置仍可通过插件设置提供，不假定宿主已持有所需变量。
+
+### 子代理对话
+
+Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
+`subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
+`session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
+同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。

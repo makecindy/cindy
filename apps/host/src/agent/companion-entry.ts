@@ -1,16 +1,24 @@
 /** Owner-scoped Chat Server identity and the remote roster for Host-local copies. */
 import { and, eq, isNull } from 'drizzle-orm';
-import type { RemoteCollectionItem } from '@cindy/device-link';
-import type { RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
+import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResourceBlock } from '@cindy/device-link';
+import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/companion-cloud/types.js';
+import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
+import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { createMainI18n } from '../../../desktop/src/main/i18n.js';
+import { resolveSystemLocale } from '../../../desktop/src/shared/locale.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMATES_REMOTE_COLLECTION_ID,
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
 import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
+import { botDeleteAction, botDeleteResponse, createBoundBotResourceActions } from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 interface ChatMe {
   actor: { id: string };
@@ -71,17 +79,57 @@ function omitConversationActivity<T extends RemoteCollectionItem>(item: T): T {
   return { ...item, display };
 }
 
+const AUTOMATION_PREVIEW_LIMIT = 20;
+const projectAutomationI18n = createMainI18n(() => []);
+const automationIssueLabels: Record<CompanionAutomationRestoreIssue, string> = {
+  'agent-location': 'logic.errors.scheduleRemoteAgentLocationUnsupported',
+  'bound-model-selection': 'logic.errors.scheduleBoundModelSelectionUnsupported',
+  configuration: 'bots.cloud.projectSchedules.configuration',
+};
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+  });
+}
+
 export function createHostCompanionEntry(ports: {
   request<T>(path: string, signal: AbortSignal): Promise<T>;
   selfDeviceId(): string | null;
   profileHoldGeneration(): number;
   profileHeld(): boolean;
+  projectAutomationRestoreIssues?(botId: string): Readonly<Record<string, CompanionAutomationRestoreIssue>> | undefined;
   now?(): number;
+  deleteCompanion?(botId: string, actorId: string, name: string, assertAccess: () => void): Promise<{ cleanupPending: boolean }>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
-  readRegistry(maxAgeMs?: number): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
+  readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
   setIdentityBlocked(blocked: boolean): void;
   invalidate(): void;
+  invokeSettingsAction(context: RemoteResourceHostContext, request: RemoteActionInvokeRequest, assertAccess: () => void): Promise<RemoteActionInvokeResponse>;
   dispose(): void;
 } {
   let disposed = false;
@@ -114,6 +162,13 @@ export function createHostCompanionEntry(ports: {
       throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
   }
 
+  const actions = createBoundBotResourceActions({
+    owner: activeOwnerScopeKey,
+    assertOwner(owner) {
+      if (readScope().owner !== owner) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+    },
+  });
+
   const isBlocked = (scope: ReadScope) => !!blockedScope && sameScope(blockedScope, scope);
 
   function readHomes(scope: ReadScope & { self: string }, maxAgeMs = HOME_SNAPSHOT_TTL_MS): HomeRead {
@@ -125,7 +180,7 @@ export function createHostCompanionEntry(ports: {
     const abort = new AbortController();
     const entry: HomeRead = { scope, abort, revision, startedAt, expiresAt: null, result: Promise.resolve().then(async () => {
       assertCurrent(entry);
-      const me = await ports.request<ChatMe>('/me', abort.signal);
+      const me = await raceWithAbort(ports.request<ChatMe>('/me', abort.signal), abort.signal);
       assertCurrent(entry);
       if (!me || typeof me.actor?.id !== 'string' || !me.actor.id)
         throw new RemoteResourceRegistryError('INTERNAL', 'Companion identity is unavailable');
@@ -134,7 +189,7 @@ export function createHostCompanionEntry(ports: {
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
         companionStore: enabled && me.capabilities?.companionStore === 1 };
       if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
-      const actors = await ports.request<CompanionRuntimeActor[]>('/actors', abort.signal);
+      const actors = await raceWithAbort(ports.request<CompanionRuntimeActor[]>('/actors', abort.signal), abort.signal);
       assertCurrent(entry);
       if (!Array.isArray(actors)) throw new RemoteResourceRegistryError('INTERNAL', 'Companion actors are unavailable');
       const homes = companionSnapshot({ enabled: true, selfDeviceId: scope.self, humanActorId: me.actor.id, actors });
@@ -155,7 +210,7 @@ export function createHostCompanionEntry(ports: {
     return entry;
   }
 
-  async function localSources(): Promise<BotRemoteResourceSource[]> {
+  async function localSources(): Promise<Array<BotRemoteResourceSource & { actorId: string }>> {
     const scope = readScope();
     if (!scope.self) { invalidate(); return []; }
     if (isBlocked(scope)) return [];
@@ -178,16 +233,54 @@ export function createHostCompanionEntry(ports: {
       // cloud actor remains visible through the controllers' existing cloud fallback.
       if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
       return [{
-        id: profile.id, name: actor.name, description: profile.description,
+        id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
         avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
         status: profile.status, canonicalSessionId: canonical.get(profile.id),
         lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
         needsAttention: false, hiddenAt: profile.hiddenAt, pinnedAt: profile.pinnedAt,
         activityAt: profile.updatedAt, currentVersion: profile.currentVersion, updatedAt: profile.updatedAt,
-      } satisfies BotRemoteResourceSource];
+      } satisfies BotRemoteResourceSource & { actorId: string }];
     }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
+  async function projectAutomationBlock(
+    botId: string, scope: ReadScope, locale: string | undefined,
+  ): Promise<RemoteResourceBlock | undefined> {
+    const issues = ports.projectAutomationRestoreIssues?.(botId);
+    if (!issues || !await readTeammateProjectMode(botId)) return;
+    const workingDir = teammateWorkspaceDir(ownerScopedUserDataPath(), botId);
+    const rows = await scope.db.client.drizzle.select({
+      id: schedules.projectConfigId, name: schedules.name, status: schedules.status,
+    }).from(schedules).where(and(eq(schedules.source, 'project'), eq(schedules.workingDir, workingDir)))
+      .orderBy(schedules.name, schedules.id).limit(AUTOMATION_PREVIEW_LIMIT + 1);
+    const language = resolveSystemLocale(locale);
+    const t = (key: string) => projectAutomationI18n.t(key, language);
+    const prefix = 'bots.cloud.projectSchedules';
+    const notes = [t('bots.cloud.projectDesktopNotificationUnavailable')];
+    const reasons = Object.values(issues);
+    if (reasons.length) {
+      const summary = t(`${prefix}.skipped`).replace('{{count}}', String(reasons.length));
+      notes.push([summary, ...[...new Set(reasons)].map(reason => t(automationIssueLabels[reason]))].join('\n'));
+    }
+    const preview = rows.slice(0, AUTOMATION_PREVIEW_LIMIT)
+      .filter(row => !Object.hasOwn(issues, COMPANION_AUTOMATION_PREFIX + row.id))
+      .map(row => ({
+        name: row.name.replace(/\s+/g, ' ').trim().slice(0, 120),
+        status: t(`scheduler.presentation.status.${row.status}`),
+      }));
+    const format = (nameFor: (name: string) => string) => {
+      const lines = preview.map(row => `• ${nameFor(row.name)} · ${row.status}`);
+      if (rows.length > AUTOMATION_PREVIEW_LIMIT) lines.push(t(`${prefix}.more`));
+      return [...notes, lines.length ? lines.join('\n') : t(`${prefix}.empty`)].join('\n\n');
+    };
+    return {
+      id: 'project-automations', primitive: 'markdown', title: t(`${prefix}.title`),
+      // CommonMark permits an escaped ASCII punctuation character to display literally.
+      fallbackMarkdown: format(name => name.replace(/[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/g, '\\$&')),
+      data: { plainText: format(name => name) },
+    };
+  }
+
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
     // The read-only roster's 60-second cache cannot authorize a write.
     const scope = readScope();
@@ -211,17 +304,61 @@ export function createHostCompanionEntry(ports: {
         .map(source => omitConversationActivity(botRemoteCollectionItemFromSource(source)));
       return { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, revision: items.map(item => item.revision).join('|'), items };
     },
-    async get(_context, request) {
+    async get(context, request) {
+      const scope = readScope();
+      const version = revision;
       const source = (await localSources()).find(row => row.id === request.ref.id);
       if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
-      return omitConversationActivity(botRemoteResourceFromSource(source));
+      const resource = omitConversationActivity(botRemoteResourceFromSource(source));
+      const block = request.client.primitives.includes('markdown')
+        ? await projectAutomationBlock(source.id, scope, request.client.locale) : undefined;
+      if (version !== revision || !sameScope(scope, readScope()))
+        throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+      if (block) resource.blocks = [...resource.blocks ?? [], block];
+      const remove = ports.deleteCompanion;
+      if (!remove || scope.held || !request.client.primitives.includes('action')) return resource;
+
+      const action = botDeleteAction('delete');
+      resource.revision += `:${source.actorId}`;
+      resource.actions = [action];
+      resource.blocks = [...resource.blocks ?? [], {
+        id: 'delete', primitive: 'action', fallbackMarkdown: action.label.fallback, data: { actionId: action.id },
+      }];
+      const assertScope = () => {
+        if (!sameScope(scope, readScope())) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+      };
+      return actions.bind(context, resource, async () => {
+        assertScope();
+        const [profile] = await scope.db.client.drizzle.select({ status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
+          .from(botProfiles).where(eq(botProfiles.id, source.id)).limit(1);
+        assertScope();
+        if (!profile || profile.hiddenAt != null || profile.status === 'archived' || profile.status === 'deleting') {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
+        }
+      }, async (request, assertAccess) => {
+        const input = request.input ?? {};
+        if (Object.keys(input).length !== 1 || input.confirmName !== source.name)
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'The full buddy name is required');
+        const receipt = await remove(source.id, source.actorId, source.name, () => {
+          assertScope();
+          assertAccess();
+        });
+        return botDeleteResponse(source.id, receipt.cleanupPending);
+      });
+    },
+    async invokeSettingsAction(context, request, assertAccess) {
+      const result = await actions.invoke(context, request, assertAccess);
+      if (!result) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
+      return result;
     },
     verifyLocalHome,
-    async readRegistry(maxAgeMs) {
+    async readRegistry(maxAgeMs, signal) {
+      signal?.throwIfAborted();
       const scope = readScope();
       if (!scope.self || scope.held || isBlocked(scope)) return null;
       const entry = readHomes({ ...scope, self: scope.self }, maxAgeMs);
-      const snapshot = await entry.result;
+      const snapshot = await raceWithAbort(entry.result, signal);
+      signal?.throwIfAborted();
       assertCurrent(entry);
       return { ...snapshot, assertCurrent: () => assertCurrent(entry),
         ageMs: () => now() - entry.startedAt,

@@ -58,6 +58,8 @@ describe('getRemoteClaudeEnv', () => {
       ANTHROPIC_API_KEY: 'sk-xd-gateway-key',
       ANTHROPIC_BASE_URL: TEST_XD_GATEWAY_BASE_URL,
       ENABLE_TOOL_SEARCH: 'true',
+      // 远端同样按网关模型跑,计划工具要靠宿主 opt-in 才出现(#11024)。
+      CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
       DISABLE_TELEMETRY: '1',
     });
   });

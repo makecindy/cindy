@@ -88,6 +88,7 @@ import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
 import { loadImProjectCatalog, registerImProjectDirectory } from './projectCatalog.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
 import { patchSessionMetaInDb, restoreArchivedSessionForSend } from '../localDb/ipc/sessions.js';
+import { isTaskBusyForArchive } from '../task-management/service.js';
 import {
   dialogueWorkspaceRootDir,
   dialogueWorkspaceRoots,
@@ -209,6 +210,19 @@ function requireNeutralProvider(payload: unknown): NeutralHookProvider {
 
 function providerDisplayName(provider: NeutralHookProvider): string {
   return NEUTRAL_PROVIDER_DISPLAY_NAMES[provider];
+}
+
+/** Read-only channel list for new-computer setup hints and checklist completion. */
+export function readConfiguredOfficialImChannelsForSetup(): string[] {
+  if (!hookControlAvailable() || !store) return [];
+  const cfg = store.get();
+  const channels: string[] = [];
+  if (cfg.enabled) channels.push('slack');
+  if (cfg.telegramEnabled) channels.push('telegram');
+  if (cfg.feishuEnabled) channels.push('feishu');
+  if (cfg.discordEnabled) channels.push('discord');
+  if (cfg.xEnabled) channels.push('x');
+  return channels;
 }
 
 /** Host assembly only: reuse the existing native instance, without creating a connection. */
@@ -795,7 +809,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // patchSessionMetaInDb 路径(落库 + sessions:patched 广播, sidebar 即时移出)
       restoreArchivedSession: restoreArchivedSessionForSend,
       archiveSessionRow: async (sessionId) => {
-        await patchSessionMetaInDb(sessionId, { status: 'archived' });
+        await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
+          isBusyForArchive: isTaskBusyForArchive,
+        });
       },
       // 交互卡按钮回流的配对出口(interaction.decision -> 挂起决策 resolve)
       resolveInteraction: resolveHookInteraction,

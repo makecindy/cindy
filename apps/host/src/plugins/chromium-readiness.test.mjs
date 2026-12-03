@@ -54,7 +54,7 @@ test('distinguishes missing system libraries from AppArmor sandbox failure witho
   assert.deepEqual(missing, {
     available: false, code: 'CHROMIUM_SYSTEM_LIBRARIES_MISSING',
     missingLibraries: ['libasound.so.2', 'libgbm.so.1'],
-    message: 'Chromium is missing system libraries: libasound.so.2, libgbm.so.1.',
+    message: 'Chromium is missing system libraries: libasound.so.2, libgbm.so.1. Restart the Host after fixing it.',
   });
   const sandbox = await createHostChromiumProbe(base, {
     launch, linux: true, missingLibraries: async () => [], appArmorRestrictsUserns: async () => true,

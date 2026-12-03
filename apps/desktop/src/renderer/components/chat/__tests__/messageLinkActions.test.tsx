@@ -48,6 +48,19 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// #14110: the composer tests mock Markdown. Exercise the final DOM, including inline formatting.
+it('retains line breaks and different paragraph gaps in human group prose', () => {
+  const { container } = render(<MarkdownRenderer workingDir="" allowPrivilegedLinks={false}
+    preserveGroupMessageLines content={'一、甲\n二、乙 docs/report.md\n见附件\n\n三、丙\n\n\n**四、丁**\n\n- docs/a.md\n  docs/b.md\n  - nested'} />);
+  expect(container.querySelector('li')?.querySelectorAll('br')).toHaveLength(1);
+  const paragraphs = container.querySelectorAll('p');
+  expect(paragraphs[0].querySelectorAll('br')).toHaveLength(2);
+  expect(paragraphs[0].lastChild?.textContent).toBe('见附件');
+  expect(paragraphs[1].style.marginTop).toBe('1lh');
+  expect(paragraphs[2].style.marginTop).toBe('2lh');
+  expect(paragraphs[2].querySelector('strong')?.textContent).toBe('四、丁');
+});
+
 describe('message link entry points', () => {
   it('uses the same preference and Shift override for assistant Markdown URLs', async () => {
     render(

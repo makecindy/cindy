@@ -17,7 +17,7 @@
  * 独立模块实例(secondWindow),两者只共享 localStorage。
  */
 
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { pluginEngineSessionCreateFields, remotePluginEngineChoices, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
@@ -2213,6 +2213,159 @@ describe('Bot default model write-through', () => {
   });
 });
 
+// #14211, unit: the real renderer deletion must invalidate the persisted default, not just
+// its Main mirror. Existing write-through tests never delete a source. Minimal failure:
+// successful deletion of the current Pi source A, followed by same-model source B.
+// Uses only in-memory localStorage/IPC; no model requests or user profile writes.
+describe('confirmed provider deletion default recovery', () => {
+  afterEach(() => { vi.stubGlobal('window', testWindow); });
+  async function setup() {
+    const store = await loadModule();
+    const owner = await import('@/contexts/dataOwnerGeneration');
+    owner.setDataOwnerGeneration('deletion-owner', 10);
+    store.setNewMakerDraftOwner('deletion-owner');
+    store.patchVendorPrefs('pi', { model: 'test-shared-model', providerId: 'test-source-a' });
+    store.switchVendor('pi');
+    const remove = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('window', { ...testWindow, electronAPI: { maker: { deleteCustomProvider: remove } } });
+    const { deleteCustomProvider } = await import('@/lib/customProviders');
+    return { store, owner, remove, deleteCustomProvider,
+      scope: { dataOwnerId: 'deletion-owner', ownerGeneration: 10 } };
+  }
+
+  it('persists pending reselection across reload and explicitly setting B restores the application default', async () => {
+    const { store, deleteCustomProvider, scope } = await setup();
+    secondWindow.setNewMakerDraftOwner(scope.dataOwnerId);
+    await deleteCustomProvider('test-source-a', scope);
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().lastByVendor.pi).toMatchObject({ providerId: 'test-source-a', modelSelectionPending: true });
+    expect(store.getPersistedVendorModel('pi')).toBe('');
+    expect(store.appDefaultModelRouteForDraft(store.getDraft())).toBeUndefined();
+    // An unrelated stale window write must not resurrect the deleted default.
+    secondWindow.patchDraft({ workingDir: 'E:/test-project' });
+    expect(secondWindow.getDraft().lastByVendor.pi.modelSelectionPending).toBe(true);
+    expect(store.applyAppDefaultModelSelection({ requestId: 'reselect-default', expectedRoute: null,
+      route: { harness: 'pi', model: 'test-shared-model', providerId: 'test-source-b', effort: 'high', fastMode: false },
+      ownerStamp: scope, expiresAt: Date.now() + 5000 })).toBe(true);
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().lastByVendor.pi.providerId).toBe('test-source-b');
+    expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBeUndefined();
+    expect(store.appDefaultModelRouteForDraft(store.getDraft())?.providerId).toBe('test-source-b');
+  });
+
+  it('keeps deletion fail-closed in memory and reports a storage failure after Main has deleted the source', async () => {
+    const { store, deleteCustomProvider, scope, remove } = await setup();
+    const write = vi.spyOn(memStorage, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+    try {
+      await expect(deleteCustomProvider('test-source-a', scope)).rejects.toThrow('storage unavailable');
+      expect(remove).toHaveBeenCalledOnce();
+      expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBe(true);
+      expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toBeUndefined();
+    } finally { write.mockRestore(); }
+  });
+
+  it.each(['effort', 'fast'] as const)('retains concurrent %s tuning and still invalidates the deleted source', async tuning => {
+    const { store, remove, deleteCustomProvider, scope } = await setup();
+    let finish!: (result: { ok: true }) => void;
+    remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const deletion = deleteCustomProvider('test-source-a', scope);
+    if (tuning === 'effort') store.patchVendorPrefs('pi', { effort: 'low' });
+    else store.setFastModeForModel('test-shared-model', true);
+    finish({ ok: true });
+    await deletion;
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    const draft = store.getDraft();
+    expect(draft.lastByVendor.pi.modelSelectionPending).toBe(true);
+    if (tuning === 'effort') expect(draft.lastByVendor.pi.effort).toBe('low');
+    else expect(draft.fastModeByModel['test-shared-model']).toBe(true);
+    expect(store.appDefaultModelRouteForDraft(draft)).toBeUndefined();
+  });
+
+  // Review #14633: the existing storage-failure case stops before the next edit.
+  // A successful deletion + failed write + ordinary edit must stay blocked (unit).
+  it.each(['project', 'fast', 'worktree', 'storage-event'] as const)(
+    'retains failed-write deletion invalidation after %s and persists it when storage recovers', async edit => {
+      const { store, deleteCustomProvider, scope } = await setup();
+      const write = vi.spyOn(memStorage, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+      try {
+        await expect(deleteCustomProvider('test-source-a', scope)).rejects.toThrow('storage unavailable');
+        if (edit === 'project') store.patchDraft({ workingDir: 'E:/test-project' });
+        if (edit === 'fast') store.setFastModeForModel('test-shared-model', true);
+        if (edit === 'worktree') store.setWorktreePreference(false);
+        if (edit === 'storage-event') onStorage?.({ key: `${store.__STORAGE_KEY}:${scope.dataOwnerId}` } as StorageEvent);
+        expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBe(true);
+        expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toBeUndefined();
+        expect(store.getPersistedVendorModel('pi')).toBe('');
+      } finally { write.mockRestore(); }
+      store.patchDraft({ workingDir: 'E:/recovered-project' });
+      store.__reloadForTest();
+      store.setNewMakerDraftOwner(scope.dataOwnerId);
+      expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBe(true);
+      expect(store.getPersistedVendorModel('pi')).toBe('');
+    },
+  );
+
+  it.each(['picker', 'application-default', 'other-window', 'owner-generation'] as const)(
+    'does not retain failed-write invalidation over a new %s choice', async choice => {
+      const { store, owner, deleteCustomProvider, scope } = await setup();
+      const write = vi.spyOn(memStorage, 'setItem').mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+      await expect(deleteCustomProvider('test-source-a', scope)).rejects.toThrow('storage unavailable');
+      write.mockRestore();
+      if (choice === 'picker') store.patchVendorPrefs('pi', { providerId: 'test-source-b' });
+      if (choice === 'application-default') {
+        // Explicitly recreating/reselecting the same identity must also clear the guard.
+        expect(store.applyAppDefaultModelSelection({ requestId: 'reselect-default', expectedRoute: null,
+          route: { harness: 'pi', model: 'test-shared-model', providerId: 'test-source-a', effort: 'high', fastMode: false },
+          ownerStamp: scope, expiresAt: Date.now() + 5000 })).toBe(true);
+      }
+      if (choice === 'other-window') {
+        const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
+        const saved = JSON.parse(memStorage.getItem(key)!);
+        saved.lastByVendor.pi.providerId = 'test-source-b';
+        memStorage.setItem(key, JSON.stringify(saved));
+      }
+      if (choice === 'owner-generation') owner.setDataOwnerGeneration(scope.dataOwnerId, 11);
+      store.patchDraft({ workingDir: 'E:/new-choice-project' });
+      expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBeUndefined();
+      expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())?.providerId)
+        .toBe(choice === 'application-default' || choice === 'owner-generation' ? 'test-source-a' : 'test-source-b');
+    },
+  );
+
+  it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window', 'remote'] as const)(
+    'does not overwrite defaults after %s', async scenario => {
+      const { store, owner, remove, deleteCustomProvider, scope } = await setup();
+      let finish!: (result: { ok: true }) => void;
+      remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+      if (scenario === 'failure') remove.mockRejectedValue(new Error('delete failed'));
+      if (scenario === 'confirmation') remove.mockResolvedValue({ ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 });
+      if (scenario === 'remote') store.patchDraft({ remoteModelChoice: {
+        deviceId: 'test-remote', vendor: 'pi', model: 'test-shared-model', providerId: 'test-source-a', effort: 'high', fastMode: false,
+      } });
+      const result = deleteCustomProvider('test-source-a', scope);
+      if (scenario === 'owner') { owner.setDataOwnerGeneration('other-owner', 11); store.setNewMakerDraftOwner('other-owner'); }
+      if (scenario === 'generation') owner.setDataOwnerGeneration(scope.dataOwnerId, 11);
+      if (scenario === 'selection') store.patchVendorPrefs('pi', { providerId: 'test-source-b' });
+      if (scenario === 'other-window') {
+        const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
+        const record = JSON.parse(memStorage.getItem(key)!);
+        record.lastByVendor.pi.providerId = 'test-source-b';
+        memStorage.setItem(key, JSON.stringify(record));
+      }
+      if (!['failure', 'confirmation'].includes(scenario)) finish({ ok: true });
+      if (scenario === 'failure') await expect(result).rejects.toThrow('delete failed');
+      else await result;
+      expect(store.getDraftForOwnerPreferenceSync(owner.getDataOwnerGeneration().dataOwnerId)?.lastByVendor.pi.modelSelectionPending).toBeUndefined();
+      if (scenario === 'selection' || scenario === 'other-window') {
+        expect(store.getDraftForOwnerPreferenceSync(scope.dataOwnerId)?.lastByVendor.pi.providerId).toBe('test-source-b');
+      }
+    },
+  );
+});
+
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。
 describe('newMakerDraft agent computer', () => {
   // Standard: editing a controlled computer's project must preserve the owner's local model default.
@@ -2317,8 +2470,10 @@ it('persists the default, carries explicit permissions across harnesses, isolate
   m.setNewMakerDraftOwner('permission-owner');
   expect(m.getDraft().newChatDefaultPermissionMode).toBe('bypassPermissions');
   expect(m.getDraft().permissionMode).toBe('acceptEdits');
+  expect(m.getDraftPermissionPreference(m.getDraft())).toBe('bypassPermissions');
   m.setNewChatDefaultPermissionMode(null);
   expect(m.getDraft().newChatDefaultPermissionMode).toBeNull();
+  expect(m.getDraftPermissionPreference(m.getDraft())).toBe('acceptEdits');
   expect(m.getDraft().lastByVendor.cc.permissionMode).toBe('acceptEdits');
 });
 
@@ -2453,6 +2608,7 @@ describe('applyPluginEngineDraftRoute', () => {
       pluginEngine: { providerId: 'acp-plugin:old:eng', modelId: 'default', permissionMode: 'acceptEdits' },
       pluginModel: { pluginId: 'g1', modelId: 'm1' },
       modelGroup: { type: 'route', id: 'grp-1' },
+      sourcePinned: false,
       agentDeviceId: 'desk-2',
       agentDeviceName: 'Office Mac',
     });
@@ -2476,6 +2632,7 @@ describe('applyPluginEngineDraftRoute', () => {
     });
     expect(draft.pluginModel).toBeNull();
     expect(draft.modelGroup).toBeNull();
+    expect(draft.sourcePinned).toBe(true);
     expect(draft.agentDeviceId).toBeNull();
     expect(draft.agentDeviceName).toBeNull();
     expect(draft.lastByVendor.cc).toMatchObject({
@@ -2486,5 +2643,108 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(false);
     expect(draftStore.applyPluginEngineDraftRoute({ providerId: 'anthropic', modelId: 'claude-opus-5' })).toBe(false);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：newMakerDraft 的跨窗口 rebase（patchDraft / rebaseDraftFromStorage）与 storage 事件同步，
+//   保证 pluginEngine / modelGroup / pluginModel / sourcePinned 作为整体一致同步，不发生跨窗口拼装错配，且字段顺序稳定不制造虚假重绘。
+// - 规则/Bug 依据：2026-12-03 排查草稿串台时发现 StoredDefaultTuplePreference 漏掉 pluginEngine/modelGroup/
+//   sourcePinned/pluginModel，窗口 A 改目录等无关写入会带着旧 modelGroup 覆盖窗口 B 刚切好的插件引擎。
+// - 现有覆盖缺口：此前跨窗口测试仅覆盖 vendor / lastByVendor / permissionMode，未覆盖 pluginEngine、modelGroup、pluginModel 与 sourcePinned。
+// - 最小失败输入：窗口 A 存着 built-in modelGroup（或 stale null/true），窗口 B 切到 pluginEngine / pluginModel 后，
+//   窗口 A 做无关 patchDraft({ workingDir })、无条件清空互斥选择、接收 storage 事件与重复 rebaseDraftFromStorage。
+// - tier：unit（双模块实例 + 内存 localStorage）。
+describe('cross-window tuple sync for exclusive model selections', () => {
+  it('keeps pluginEngine, modelGroup, pluginModel, and sourcePinned atomic across windows without spurious churn', async () => {
+    const winA = await loadModule();
+    winA.patchDraft({
+      modelGroup: { type: 'route', id: 'src:anthropic-fable' },
+      pluginEngine: null,
+      pluginModel: null,
+      sourcePinned: false,
+    });
+
+    secondWindow.__reloadForTest();
+    secondWindow.patchDraft({
+      pluginEngine: {
+        providerId: 'acp-plugin:agy:agy',
+        modelId: 'gemini-4-neon',
+        permissionMode: 'ask',
+        effort: 'high',
+      },
+      modelGroup: null,
+      pluginModel: null,
+      sourcePinned: true,
+    });
+
+    // storage 事件尚未到达窗口 A 时，窗口 A 修改无关字段 workingDir 必须先采用存储里的插件引擎与清空后的 modelGroup，
+    // 绝不能把窗口 A 内存里的旧 src:anthropic-fable 复活写回存储。
+    winA.patchDraft({ workingDir: '/tmp/proj-a' });
+    expect(winA.getDraft().workingDir).toBe('/tmp/proj-a');
+    expect(winA.getDraft().pluginEngine).toEqual({
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-4-neon',
+      permissionMode: 'ask',
+      effort: 'high',
+    });
+    expect(winA.getDraft().modelGroup).toBeNull();
+    expect(winA.getDraft().sourcePinned).toBe(true);
+
+    // 同一份快照再次 rebaseDraftFromStorage 不因 permissionMode/effort 键序错位制造无意义通知。
+    const listener = vi.fn();
+    const unsub = winA.subscribeDraft(listener);
+    winA.rebaseDraftFromStorage();
+    expect(listener).not.toHaveBeenCalled();
+    unsub();
+
+    // 窗口 B 附挂归属该插件引擎的合并路由并通过 storage 事件同步，窗口 A 原子更新 modelGroup 与 sourcePinned。
+    secondWindow.patchDraft({
+      modelGroup: { type: 'route', id: 'src:agy-neon' },
+      sourcePinned: false,
+    });
+    const updatedPayload = memStorage.getItem(winA.__STORAGE_KEY);
+    onStorage?.({
+      key: winA.__STORAGE_KEY,
+      newValue: updatedPayload,
+      storageArea: memStorage,
+    } as unknown as StorageEvent);
+
+    expect(winA.getDraft().pluginEngine).toEqual({
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-4-neon',
+      permissionMode: 'ask',
+      effort: 'high',
+    });
+    expect(winA.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:agy-neon' });
+    expect(winA.getDraft().sourcePinned).toBe(false);
+
+    // 窗口 B 切到非空 pluginModel（清空 pluginEngine/modelGroup），窗口 A 无关写入先 rebase 后完整同步 pluginModel。
+    secondWindow.patchDraft({
+      pluginModel: { pluginId: 'router-plugin', modelId: 'auto' },
+      pluginEngine: null,
+      modelGroup: null,
+      sourcePinned: false,
+    });
+    winA.patchDraft({ workingDir: '/tmp/proj-b' });
+    expect(winA.getDraft().pluginModel).toEqual({ pluginId: 'router-plugin', modelId: 'auto' });
+    expect(winA.getDraft().pluginEngine).toBeNull();
+    expect(winA.getDraft().modelGroup).toBeNull();
+
+    // 窗口 A 已是 { null, null, null, true }，窗口 B 切到 pluginEngine 后，窗口 A 显式点内置模型（无条件清空 + switchVendor）
+    // 不得被窗口 B 的 pluginEngine 劫持。
+    winA.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+    secondWindow.__reloadForTest();
+    secondWindow.patchDraft({
+      pluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', effort: 'high' },
+      modelGroup: null,
+      sourcePinned: false,
+    });
+    winA.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+    winA.switchVendor('codex', { userSelected: true });
+    expect(winA.getDraft().vendor).toBe('codex');
+    expect(winA.getDraft().pluginEngine).toBeNull();
+    expect(winA.getDraft().modelGroup).toBeNull();
+    expect(winA.getDraft().sourcePinned).toBe(true);
   });
 });

@@ -45,7 +45,13 @@ async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_0
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) throw new Error(`Host control request failed (${response.status})`);
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null);
+    const code = failure && typeof failure.error === 'string' ? failure.error : null;
+    throw new Error(code
+      ? `Host control request failed (${response.status}): ${code}`
+      : `Host control request failed (${response.status})`);
+  }
   return response.json();
 }
 
@@ -97,4 +103,10 @@ export async function requestHostFeishu(profile, action, input) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}
+
+export async function requestHostDiscord(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/discord', { action, ...input }, 45_000);
 }

@@ -154,7 +154,7 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
     readSessionRuntimeProfiles: async () => ({ effective: { agentKind: 'codex', model: 'old', effort: null, fastMode: false } }),
     readUsableAgentDeviceProviders: remote, getDesktopProviderService: local, assertModelRouteUsable: local,
     agentSwitchDeps: {},
-    updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    keepSessionTaskChoice: async () => {},
   };
   const run = createSessionControlRuntimeWriter(ports as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
   const request = { targetSessionId: 'task', expectedGeneration: getSessionRuntimeControlSnapshot('task').generation,
@@ -699,6 +699,7 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
     maker: { getSession: () => undefined }, sessions: {}, eq: vi.fn(),
     createPluginTaskStore: () => ({ get: async () => ({ payload: '{}' }) }),
     readCollaborationSettings: () => ({ workerHardLimit: 4 }),
+    workerCapacitySnapshot: (limit: { workerHardLimit: number }) => ({ ...limit, occupiedSlots: 0, remainingSlots: limit.workerHardLimit }),
     inputCoordinator: {
       ensureQueueRestored: async () => {
         if (state === 'error') throw Error('queue unavailable');

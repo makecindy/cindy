@@ -22,6 +22,7 @@ import {
   sanitizeQueuedMessageForPersistence,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
+import type { QueuedAttachmentReceipt } from '../maker-ipc/queuedAttachmentOwnership.js';
 
 const log = createLogger('agent-input-queue-snapshots');
 
@@ -31,8 +32,43 @@ const SNAPSHOT_COUNT_QUERY_BATCH_SIZE = 200;
 
 /** Main-only queue metadata; never a message or part of a remote projection. */
 export interface AgentInputQueueSnapshotState {
-  items: AgentInputQueuedMessage[];
+  items: AgentInputQueueSnapshotItem[];
   orcaReportsStopped: boolean;
+}
+export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
+  unsentGeneration?: string;
+  ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
+};
+
+/** A wrapper keeps old runtimes from loading a retained message into their
+ * runnable queue. The row and the pending -> unsent move share one snapshot. */
+const UNSENT_INPUT_TYPE = 'unsent-input';
+const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
+function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
+  return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
+    if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
+    return entry.kind === 'cache' && entry.url.startsWith('xdt-image://')
+      || entry.kind === 'media' && entry.url.startsWith('cindy-media://blobs/')
+        && typeof entry.refId === 'string' && /^[a-f\d-]{36}$/i.test(entry.refId);
+  }) : [];
+}
+
+function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefined {
+  if (!value || typeof value !== 'object') return;
+  if ('type' in value && value.type === UNSENT_INPUT_TYPE && Object.keys(value).length === 3) {
+    const { generation, item } = value as { generation?: unknown; item?: unknown };
+    if (typeof generation === 'string' && generation.length > 0 && generation.length <= 64
+      && isRestorableQueuedMessage(item)) return { ...withoutSnapshotMetadata(item), unsentGeneration: generation };
+    return;
+  }
+  return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
+}
+
+function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
+  // Only the tagged record can give an old queued item an unsent generation.
+  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value)) return value;
+  const { unsentGeneration: _ignored, ownedAttachmentReceipts: _untrusted, ...item } = value;
+  return item;
 }
 // Keep the existing array format: older readers ignore this non-message record
 // while retaining every real queued item. No schema or wire migration is needed.
@@ -174,7 +210,7 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
 
 /** Queue ownership and terminal history share the existing durable clientId namespace. */
 export async function readInputDeliveryReceipts(
-  sessionId: string, clientIds: string[], options: { readOnly?: boolean } = {},
+  sessionId: string, clientIds: string[], options: { readOnly?: boolean; supportsUnsentInputs?: boolean } = {},
 ): Promise<InputDeliveryReceipt[]> {
   const owner = queueOwner();
   // Retrying a failed cancellation must precede observing absence or advancing a snapshot.
@@ -193,8 +229,17 @@ export async function readInputDeliveryReceipts(
     throw new Error('Input delivery snapshot unavailable');
   }
   // Match restoration's per-entry validation without rewriting the durable snapshot.
-  const pending = new Set(raw.filter(isRestorableQueuedMessage).flatMap((item) =>
-    [item.clientId, ...(Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string') : [])]));
+  const pending = new Set<string>();
+  const unsent = new Set<string>();
+  for (const value of raw) {
+    const item = readSnapshotItem(value);
+    if (!item) continue;
+    const ids = item.unsentGeneration ? unsent : pending;
+    ids.add(item.clientId);
+    if (Array.isArray(item.mergedDeliveryClientIds)) {
+      for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') ids.add(id);
+    }
+  }
   const rows = await owner.client.drizzle.select({
     clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt,
     // /clear hides history without deleting rows. Read the boundary with the row
@@ -211,12 +256,14 @@ export async function readInputDeliveryReceipts(
       clientId,
       state: row
         ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed' : 'accepted'
-        : pending.has(clientId) ? 'pending' : 'unknown',
+        : pending.has(clientId) ? 'pending'
+          : unsent.has(clientId) ? options.supportsUnsentInputs ? 'pending' : 'removed'
+            : 'unknown',
     };
   });
 }
 
-function stripInlineBase64(items: AgentInputQueuedMessage[]): AgentInputQueuedMessage[] {
+function stripInlineBase64(items: AgentInputQueueSnapshotItem[]): AgentInputQueueSnapshotItem[] {
   return items.map((item) => {
     let changed = false;
     const files = item.files?.map((f) => {
@@ -242,7 +289,7 @@ function stripInlineBase64(items: AgentInputQueuedMessage[]): AgentInputQueuedMe
  */
 export function saveAgentInputQueueSnapshot(
   sessionId: string,
-  items: AgentInputQueuedMessage[],
+  items: AgentInputQueueSnapshotItem[],
   orcaReportsStopped = false,
 ): Promise<void> {
   return chainWrite(sessionId, 'snapshot', async (owner) => {
@@ -254,10 +301,17 @@ export function saveAgentInputQueueSnapshot(
           .where(eq(agentInputQueueSnapshots.sessionId, sessionId));
         return;
       }
-      const persistableItems = items.map(sanitizeQueuedMessageForPersistence);
-      const encode = (rows: AgentInputQueuedMessage[]) => JSON.stringify(
-        orcaReportsStopped ? [...rows, ORCA_REPORT_STOP] : rows,
-      );
+      const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
+      const encode = (rows: AgentInputQueueSnapshotItem[]) => {
+        const records = rows.flatMap((row) => {
+          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, ...item } = row;
+          return [
+            generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
+            ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
+          ];
+        });
+        return JSON.stringify(orcaReportsStopped ? [...records, ORCA_REPORT_STOP] : records);
+      };
       let payload = encode(persistableItems);
       if (payload.length > MAX_PAYLOAD_BYTES) {
         payload = encode(stripInlineBase64(persistableItems));
@@ -474,9 +528,24 @@ export async function loadAgentInputQueueSnapshotState(
     return { items: [], orcaReportsStopped: false };
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
-  const validItems = parsed.filter(isRestorableQueuedMessage);
-  const items = validItems.map(sanitizeQueuedMessageForPersistence);
-  const malformedCount = parsed.filter(item => !isRestorableQueuedMessage(item) && !isOrcaReportStopSnapshotMarker(item)).length;
+  const attachmentReceipts = new Map<string, QueuedAttachmentReceipt[]>();
+  let attachmentMarkers = 0;
+  for (const value of parsed) {
+    if (value?.type !== ATTACHMENT_RECEIPTS_TYPE || typeof value.clientId !== 'string'
+      || Object.keys(value).length !== 3 || !Array.isArray(value.receipts)) continue;
+    attachmentMarkers++;
+    attachmentReceipts.set(value.clientId, readAttachmentReceipts(value.receipts));
+  }
+  const validItems = parsed.flatMap(value => {
+    const item = readSnapshotItem(value);
+    return item ? [item] : [];
+  });
+  const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
+  const items = sanitized.map(item => {
+    const receipts = attachmentReceipts.get(item.clientId);
+    return receipts?.length ? { ...item, ownedAttachmentReceipts: receipts } : item;
+  });
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - parsed.filter(isOrcaReportStopSnapshotMarker).length;
   if (malformedCount > 0) {
     log.warn('dropped malformed rows from queue snapshot', {
       sessionId,
@@ -484,7 +553,7 @@ export async function loadAgentInputQueueSnapshotState(
       dropped: malformedCount,
     });
   }
-  if (items.some((item, index) => item !== validItems[index])) {
+  if (sanitized.some((item, index) => item !== validItems[index])) {
     log.warn('stripped trusted session reference bodies from legacy queue snapshot', {
       sessionId,
       items: items.length,
