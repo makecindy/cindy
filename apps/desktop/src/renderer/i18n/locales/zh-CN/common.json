@@ -17922,6 +17922,7 @@
       "botSentNamed": "由伙伴「{{name}}」发送",
       "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的话题里发送",
       "groupRequestSent": "来自群「{{group}}」· {{name}}",
+      "groupViewChat": "查看群聊",
       "orcaFromLead": "来自 Lead 的消息",
       "orcaFromWorker": "来自 Worker 的消息",
       "orcaFromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",

@@ -17995,6 +17995,7 @@
       "botSentNamed": "Dikirim oleh rekan “{{name}}”",
       "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
       "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+      "groupViewChat": "Lihat obrolan grup",
       "orcaFromLead": "Pesan dari Lead",
       "orcaFromWorker": "Pesan dari Worker",
       "orcaFromWorkerBatch": "Laporan sistem: {{count}} hasil Worker",

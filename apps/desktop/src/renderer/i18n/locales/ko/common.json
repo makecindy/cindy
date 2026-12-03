@@ -17922,6 +17922,7 @@
       "botSentNamed": "동반자 \"{{name}}\"에서 보냄",
       "groupThreadSent": "\"{{name}}\" 님이 그룹 채팅 \"{{group}}\"의 스레드에서 보냄",
       "groupRequestSent": "그룹 \"{{group}}\"에서 · {{name}}",
+      "groupViewChat": "그룹 채팅 보기",
       "orcaFromLead": "Lead에서 온 메시지",
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",

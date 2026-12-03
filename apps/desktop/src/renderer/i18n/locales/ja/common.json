@@ -17922,6 +17922,7 @@
       "botSentNamed": "仲間「{{name}}」から送信",
       "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
       "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+      "groupViewChat": "グループチャットを表示",
       "orcaFromLead": "Lead からのメッセージ",
       "orcaFromWorker": "Worker からのメッセージ",
       "orcaFromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
