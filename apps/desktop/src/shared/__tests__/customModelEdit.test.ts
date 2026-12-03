@@ -63,6 +63,33 @@ describe('applyCustomModelEdit', () => {
     expect(value.runtimes.pi!.models[0]!.mode).toBeUndefined();
     expect(value.runtimes.pi!.models[0]!.modalities).toBeUndefined();
   });
+  it('declares, defaults and clears canonical reasoning efforts', () => {
+    const value = config();
+    expect(applyCustomModelEdit(value, 'pi', 'm', {
+      kind: 'reasoning-efforts',
+      efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
+    })).toBe(true);
+    expect(value.runtimes.pi!.models[0]).toMatchObject({
+      reasoning: true,
+      reasoningEfforts: ['low', 'high', 'max'],
+      reasoningDefaultEffort: 'high',
+    });
+    // A default outside the declared list heals to the first tier instead of being stored.
+    applyCustomModelEdit(value, 'pi', 'm', {
+      kind: 'reasoning-efforts',
+      efforts: ['low', 'high'],
+      defaultEffort: 'max',
+    });
+    expect(value.runtimes.pi!.models[0]!.reasoningDefaultEffort).toBe('low');
+    // Empty means "do not send an effort"; the model falls back to the supplier default.
+    expect(applyCustomModelEdit(value, 'pi', 'm', {
+      kind: 'reasoning-efforts',
+      efforts: [],
+      defaultEffort: null,
+    })).toBe(true);
+    expect(value.runtimes.pi!.models[0]).toEqual({ id: 'm', name: 'M', api: 'openai-completions', piApi: 'openai-completions' });
+  });
   it('changes nothing for a missing model or an unknown API', () => {
     const value = config();
     const before = JSON.stringify(value);

@@ -38,6 +38,7 @@ import { MODEL_PROTOCOL_LABEL, MODEL_PROTOCOL_OPTIONS } from '@/lib/modelProtoco
 import { toast } from '@/lib/toast';
 import { Tip } from '@/components/ui/tooltip';
 import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
 import { ClaudeMark } from '@/components/icons/ClaudeMark';
 import { CodexMark } from '@/components/icons/CodexMark';
 import { PiMark } from '@/components/icons/PiMark';
@@ -83,6 +84,7 @@ import type {
   CatalogModel,
   Effort,
   PiModelApi,
+  PiReasoningEffort,
   ProviderView,
 } from '@cindy/model-providers';
 
@@ -108,6 +110,12 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
 
 /** 抽屉里的档位顺序 = 目录枚举顺序（弱到强）。ultra 只在模型真的提供时出现。 */
 const EFFORT_ORDER = EFFORT_VALUES;
+
+/**
+ * 自定义模型可声明的档位。只列三个引擎都接受的规范档位；minimal / ultra 的
+ * 引擎差异留给目录自动能力，不写进用户声明，避免同一个模型换引擎后档位失效。
+ */
+const DECLARABLE_EFFORTS: readonly PiReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
  * K / M 缩写在真实数据里是**歧义的**:contextWindow 同时存在 1,000,000、1,050,000、
@@ -309,6 +317,85 @@ export function ModelAdvancedDrawer({
   const ctx = useModelContextLimit(open ? contextTarget : null);
   const imageInputOverride = useModelImageInputOverride(open ? contextTarget : null);
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
+  /**
+   * 自定义模型原先没有声明推理能力的入口：没有目录/实报档位时，默认推理强度和选择器
+   * 胶囊一起消失，用户只能接受供应商默认。这里让用户自己勾选模型实际支持的档位，
+   * 写回 provider runtime 配置；全部不勾选 = 不向该模型发送推理强度。
+   */
+  const explicitReasoning = primaryModel?.userModelConfig?.reasoning === true;
+  const declaredReasoningEfforts = useMemo<PiReasoningEffort[]>(() => {
+    const configured = explicitReasoning
+      ? primaryModel?.userModelConfig?.reasoningEfforts
+      : primaryModel?.userModelConfig?.reasoning === false
+        ? []
+        : primaryModel?.efforts;
+    return DECLARABLE_EFFORTS.filter((effort) => configured?.includes(effort));
+  }, [explicitReasoning, primaryModel]);
+  const declaredReasoningDefaultCandidate = explicitReasoning
+    ? primaryModel?.userModelConfig?.reasoningDefaultEffort
+    : primaryModel?.defaultEffort;
+  const declaredReasoningDefault =
+    declaredReasoningDefaultCandidate && DECLARABLE_EFFORTS.includes(declaredReasoningDefaultCandidate as PiReasoningEffort)
+      ? declaredReasoningDefaultCandidate as PiReasoningEffort
+      : undefined;
+  const [reasoningDraft, setReasoningDraft] = useState<PiReasoningEffort[]>([]);
+  const [reasoningDefault, setReasoningDefault] = useState<PiReasoningEffort | null>(null);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
+  const declaredReasoningKey = declaredReasoningEfforts.join(',');
+  useEffect(() => {
+    if (!open) return;
+    setReasoningDraft([...declaredReasoningEfforts]);
+    setReasoningDefault(
+      declaredReasoningDefault && declaredReasoningEfforts.includes(declaredReasoningDefault)
+        ? declaredReasoningDefault
+        : declaredReasoningEfforts[0] ?? null,
+    );
+  }, [open, primaryModel?.id, declaredReasoningKey, declaredReasoningDefault]);
+  const toggleReasoningEffort = (effort: PiReasoningEffort, enabled: boolean) => {
+    const next = DECLARABLE_EFFORTS.filter((value) =>
+      value === effort ? enabled : reasoningDraft.includes(value));
+    setReasoningDraft([...next]);
+    setReasoningDefault((previous) => previous && next.includes(previous) ? previous : next[0] ?? null);
+  };
+  const savedReasoningDefault =
+    declaredReasoningDefault && declaredReasoningEfforts.includes(declaredReasoningDefault)
+      ? declaredReasoningDefault
+      : declaredReasoningEfforts[0] ?? null;
+  const reasoningDirty =
+    reasoningDraft.join(',') !== declaredReasoningEfforts.join(',') ||
+    reasoningDefault !== savedReasoningDefault ||
+    (!explicitReasoning && reasoningDraft.length > 0);
+  const saveReasoningEfforts = async () => {
+    if (!row || !canEditProtocol || reasoningSaving) return;
+    const efforts = [...reasoningDraft];
+    const defaultEffort =
+      reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null;
+    const edit: CustomModelEdit = { kind: 'reasoning-efforts', efforts, defaultEffort };
+    setReasoningSaving(true);
+    try {
+      if (source) {
+        for (const agent of chatAgents) {
+          const model = row.byAgent[agent];
+          if (!model) continue;
+          if (!await source.editModel(provider, agent, model.id, edit)) throw new Error('save failed');
+        }
+      } else {
+        // One config snapshot for every engine: saving them one by one would let the
+        // later whole-runtime write undo the earlier one.
+        const config = providerViewToCustomProviderConfig(provider);
+        for (const agent of chatAgents) {
+          const model = row.byAgent[agent];
+          if (!model) continue;
+          if (!applyCustomModelEdit(config, agent, model.id, edit)) throw new Error('save failed');
+        }
+        if (!(await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok) throw new Error('save failed');
+      }
+    } catch {
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+    } finally {
+      setReasoningSaving(false);
+    }
+  };
   const imageAgents = canEditProtocol
     ? provider.agents.filter(agent => provider.routing?.[agent]?.imageApi === 'openai-images')
     : [];
@@ -1197,6 +1284,54 @@ export function ModelAdvancedDrawer({
                       />
                     </Row>
                   </Section>
+
+                  {canEditProtocol && conversational && (
+                    <Section
+                      title={t('settings.providers.custom.fields.modelReasoningEfforts')}
+                    >
+                      <div className="flex flex-col gap-1">
+                        {DECLARABLE_EFFORTS.map((effort) => (
+                          <Row key={effort} label={t(`effortLevels.${effort}`)}>
+                            <Checkbox
+                              checked={reasoningDraft.includes(effort)}
+                              onChange={(event) => toggleReasoningEffort(effort, event.currentTarget.checked)}
+                              disabled={reasoningSaving || paymentRequired || !selectionAvailable}
+                              aria-label={t(`effortLevels.${effort}`)}
+                            />
+                          </Row>
+                        ))}
+                        <Row label={t('settings.providers.custom.fields.modelReasoningDefault')}>
+                          <Select
+                            label={t('settings.providers.custom.fields.modelReasoningDefault')}
+                            size="compact"
+                            width="sm"
+                            value={reasoningDefault ?? ''}
+                            disabled={reasoningSaving || !reasoningDraft.length || paymentRequired || !selectionAvailable}
+                            onValueChange={(value) => setReasoningDefault(value as PiReasoningEffort)}
+                            options={reasoningDraft.map((effort) => ({
+                              value: effort,
+                              label: t(`effortLevels.${effort}`),
+                            }))}
+                          />
+                        </Row>
+                        <p className="mt-1 text-12 leading-relaxed text-[var(--text-tertiary)]">
+                          {t('settings.providers.custom.fields.modelSupportsReasoningHelp')}
+                        </p>
+                        <div className="flex justify-end pt-1">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            compact
+                            loading={reasoningSaving}
+                            disabled={!reasoningDirty || paymentRequired || !selectionAvailable}
+                            onClick={() => void saveReasoningEfforts()}
+                          >
+                            {t('settings.providers.custom.save')}
+                          </Button>
+                        </div>
+                      </div>
+                    </Section>
+                  )}
 
                   {provider.id !== 'xd' && !isOrganizationManagedProvider(provider) && !paymentRequired && priceRow ? (
                     <ModelPriceOverrideDialog provider={provider} row={priceRow} open={open} onOpenChange={onOpenChange}

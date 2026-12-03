@@ -466,6 +466,41 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
+  it('lets a custom model without catalog tiers declare its reasoning efforts', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{ id: 'private-chat', name: 'Private' }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const primary = source.models.pi![0]!;
+      expect(primary.efforts).toEqual([]);
+      render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.high' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelReasoningDefault' }), { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name: 'effortLevels.max' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(config.runtimes.pi!.models[0]).toMatchObject({
+        reasoning: true,
+        reasoningEfforts: ['high', 'max'],
+        reasoningDefaultEffort: 'max',
+      });
+      const active = buildUserProvider(config).models.pi![0]!;
+      expect(active.efforts).toEqual(['high', 'max']);
+      expect(active.defaultEffort).toBe('max');
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
   it('rejects ordinary managed GGUF edits above the backend maximum', async () => {
     const previous = window.electronAPI;
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {

@@ -202,6 +202,12 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
             media: z.enum(['image', 'video']),
             value: z.enum(['default', 'generate', 'edit']),
           }),
+        z
+          .strictObject({
+            kind: z.literal('reasoning-efforts'),
+            efforts: z.array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])).max(16),
+            defaultEffort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']).nullable(),
+          }),
       ]),
     }),
   z.strictObject({ op: z.literal('cli-scan'), ownerGeneration }),

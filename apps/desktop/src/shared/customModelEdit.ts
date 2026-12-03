@@ -1,9 +1,11 @@
 import {
+  PI_REASONING_EFFORTS,
   providerBaseUrlForApi,
   providerWireProtocolForApi,
   type AgentKind,
   type CustomProviderConfig,
   type PiModelApi,
+  type PiReasoningEffort,
 } from '@cindy/model-providers';
 
 /** One per-model edit from the model panel of a custom provider. */
@@ -15,7 +17,13 @@ export type CustomModelEdit =
       /** The value names a catalog interface profile (or `auto`) rather than an API. */
       profile: boolean;
     }
-  | { kind: 'capability'; media: 'image' | 'video'; value: 'default' | 'generate' | 'edit' };
+  | { kind: 'capability'; media: 'image' | 'video'; value: 'default' | 'generate' | 'edit' }
+  /**
+   * The user declares which canonical efforts this custom model accepts. An empty list
+   * clears the declaration, so Cindy stops sending an effort and the model falls back
+   * to whatever the supplier does by default.
+   */
+  | { kind: 'reasoning-efforts'; efforts: PiReasoningEffort[]; defaultEffort: PiReasoningEffort | null };
 
 /**
  * Applies the edit to a saved custom provider config in place. Returns false when the
@@ -30,6 +38,23 @@ export function applyCustomModelEdit(
   const runtime = config.runtimes[agent];
   const model = runtime?.models.find((item) => item.id === modelId);
   if (!runtime || !model) return false;
+  if (edit.kind === 'reasoning-efforts') {
+    if (!edit.efforts.length) {
+      delete model.reasoning;
+      delete model.reasoningEfforts;
+      delete model.reasoningDefaultEffort;
+      return true;
+    }
+    const efforts = [...new Set(edit.efforts)];
+    if (efforts.some((effort) => !PI_REASONING_EFFORTS.includes(effort))) return false;
+    model.reasoning = true;
+    model.reasoningEfforts = efforts;
+    model.reasoningDefaultEffort =
+      edit.defaultEffort && efforts.includes(edit.defaultEffort)
+        ? edit.defaultEffort
+        : efforts[0]!;
+    return true;
+  }
   if (edit.kind === 'capability') {
     if (edit.value === 'default') {
       delete model.mode;
