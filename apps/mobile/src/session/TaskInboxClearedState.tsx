@@ -23,12 +23,15 @@ export function TaskInboxClearedState({ moodId, entryPlayed }: { moodId: string;
   const { mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const mood = INBOX_CLEARED_MOODS.find((item) => item.id === moodId) ?? INBOX_CLEARED_MOODS[0];
-  const [firstEntry] = useState(() => !entryPlayed?.current);
+  const reduced = useReduceMotionEnabled();
+  const [entryTheme, setEntryTheme] = useState(() => !entryPlayed?.current && reduced === false ? mode : null);
+  const animate = entryTheme === mode && reduced === false;
   useLayoutEffect(() => {
     if (entryPlayed) entryPlayed.current = true;
   }, [entryPlayed]);
-  const reduced = useReduceMotionEnabled();
-  const animate = firstEntry && reduced === false;
+  useLayoutEffect(() => {
+    if (!animate) setEntryTheme(null);
+  }, [animate]);
   const art = inboxArt[mood.id][mode];
   return (
     <View style={styles.container} testID={`home.inboxCleared.${mood.id}`}>

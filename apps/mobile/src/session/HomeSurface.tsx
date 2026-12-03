@@ -4230,21 +4230,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useEffect(() => subscribeInboxDispositions(() => setInboxDispositionRevision(value => value + 1)), []);
   useLayoutEffect(() => {
     const scopeChanged = lastInboxCelebrationScopeRef.current !== inboxCelebrationScope;
-    if (scopeChanged || !inboxCelebrationEligible) {
-      lastInboxCelebrationScopeRef.current = inboxCelebrationScope;
-      lastInboxPendingKeysRef.current = inboxPendingKeys;
-      inboxDeparturesRef.current.clear();
-      if (scopeChanged) setInboxCelebration(null);
-      return;
-    }
     const previousKeys = lastInboxPendingKeysRef.current;
+    lastInboxPendingKeysRef.current = inboxPendingKeys;
     if (inboxPendingKeys.length > 0 && previousKeys.length === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the RPC settles.
       entryPlayed.current = false;
       setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    lastInboxPendingKeysRef.current = inboxPendingKeys;
+    if (scopeChanged || !inboxCelebrationEligible) {
+      lastInboxCelebrationScopeRef.current = inboxCelebrationScope;
+      inboxDeparturesRef.current.clear();
+      if (scopeChanged) setInboxCelebration(null);
+      return;
+    }
     const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
     if (clear?.status !== 'success') return;
     const launch = (origin: InboxClearOrigin) => {

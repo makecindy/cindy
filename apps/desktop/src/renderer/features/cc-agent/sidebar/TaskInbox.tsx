@@ -237,21 +237,20 @@ export function TaskInbox({
   }, []);
   useLayoutEffect(() => {
     const scopeChanged = lastCelebrationScope.current !== effectiveCelebrationScope;
-    if (scopeChanged || !celebrationEligible) {
-      lastCelebrationScope.current = effectiveCelebrationScope;
-      lastPendingKeys.current = pendingKeys;
-      departures.current.clear();
-      if (scopeChanged) setCelebration(null);
-      return;
-    }
     const previousKeys = lastPendingKeys.current;
+    lastPendingKeys.current = pendingKeys;
     if (pendingKeys.length > 0 && previousKeys.length === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the write settles.
       entryPlayed.current = false;
       setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    lastPendingKeys.current = pendingKeys;
+    if (scopeChanged || !celebrationEligible) {
+      lastCelebrationScope.current = effectiveCelebrationScope;
+      departures.current.clear();
+      if (scopeChanged) setCelebration(null);
+      return;
+    }
     const clear = observeInboxClear(departures.current, previousKeys, pendingKeys);
     if (clear?.status !== 'success') return;
     let origin = clear.origin;

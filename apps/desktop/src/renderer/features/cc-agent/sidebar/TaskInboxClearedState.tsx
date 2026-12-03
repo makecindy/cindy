@@ -11,12 +11,15 @@ export function TaskInboxClearedState({ moodId, entryPlayed }: { moodId: string;
   const { t } = useTranslation();
   const mood = INBOX_CLEARED_MOODS.find(item => item.id === moodId) ?? INBOX_CLEARED_MOODS[0];
   const mode = useIsDarkMode() ? 'dark' : 'light';
-  const [firstEntry] = useState(() => !entryPlayed?.current);
+  const reduced = useReducedMotion();
+  const [entryTheme, setEntryTheme] = useState(() => !entryPlayed?.current && !reduced ? mode : null);
+  const animate = entryTheme === mode && !reduced;
   useLayoutEffect(() => {
     if (entryPlayed) entryPlayed.current = true;
   }, [entryPlayed]);
-  const reduced = useReducedMotion();
-  const animate = firstEntry && !reduced;
+  useLayoutEffect(() => {
+    if (!animate) setEntryTheme(null);
+  }, [animate]);
   const asset = (variant: 'entry' | 'still') =>
     new URL(`../../../../../../../packages/maker-shared/inbox-art/${mood.id}-${mode}-${variant}.webp`, import.meta.url).href;
   return (

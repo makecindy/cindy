@@ -28,6 +28,7 @@ import { INBOX_CLEARED_MOODS, TaskInboxClearedState, randomClearedMood } from '@
 
 const mocks = vi.hoisted(() => ({
   reduceMotion: false as boolean | null,
+  themeMode: 'light' as 'light' | 'dark',
   windowWidth: 402,
   fullWindowOverlayProps: [] as Array<Record<string, unknown>>,
   timingCallback: null as ((finished?: boolean) => void) | null,
@@ -93,7 +94,7 @@ vi.mock('@/theme', async () => {
   const tokens = await vi.importActual<typeof import('@/theme/tokens')>('@/theme/tokens');
   return {
     ...tokens,
-    useTheme: () => ({ colors: tokens.lightColors, mode: 'light' }),
+    useTheme: () => ({ colors: tokens.lightColors, mode: mocks.themeMode }),
     useThemedStyles: <T,>(factory: (c: typeof tokens.lightColors) => T) => factory(tokens.lightColors),
   };
 });
@@ -102,10 +103,12 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock('expo-image', () => ({ Image: () => null }));
+vi.mock('expo-image', () => ({
+  Image: ({ source }: { source: number }) => createElement('span', { 'data-inbox-art': source }),
+}));
 vi.mock('@/session/inboxArt', () => ({
   inboxArt: Object.fromEntries(['coffee', 'sun', 'moon', 'sprout', 'armchair', 'music'].map(id => [
-    id, { light: { entry: 1, still: 2 } },
+    id, { light: { entry: 1, still: 2 }, dark: { entry: 3, still: 4 } },
   ])),
 }));
 
@@ -322,6 +325,7 @@ describe('ConfettiBurst and TaskInboxClearedState', () => {
 
   beforeEach(() => {
     mocks.reduceMotion = false;
+    mocks.themeMode = 'light';
     mocks.windowWidth = 402;
     mocks.fullWindowOverlayProps = [];
     mocks.timingCallback = null;
@@ -367,6 +371,21 @@ describe('ConfettiBurst and TaskInboxClearedState', () => {
     expect(wide).toHaveLength(108);
     expect(phone[0].driftX).toBeLessThan(0);
     expect(createConfettiParticles(20, 402, () => 0.5)[0].driftX).toBeGreaterThan(0);
+  });
+
+  it('keeps the played inbox artwork still when switching themes and reopening', () => {
+    const entryPlayed = { current: false };
+    const renderCleared = () => {
+      act(() => root.render(createElement(TaskInboxClearedState, { moodId: 'coffee', entryPlayed })));
+      return host.querySelector('[data-inbox-art]')?.getAttribute('data-inbox-art');
+    };
+    expect(renderCleared()).toBe('1');
+    mocks.themeMode = 'dark';
+    expect(renderCleared()).toBe('4');
+    mocks.themeMode = 'light';
+    expect(renderCleared()).toBe('2');
+    act(() => root.render(null));
+    expect(renderCleared()).toBe('2');
   });
 
   it('renders all six cleared encouragement moods with localized copy', () => {
