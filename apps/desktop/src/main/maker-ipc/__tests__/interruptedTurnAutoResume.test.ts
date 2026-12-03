@@ -1067,6 +1067,55 @@ describe('InterruptedTurnAutoResumeGuard', () => {
       true,
     ],
     [
+      'ACP 上游瞬时 NOT_FOUND (code 404): Requested entity was not found 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 上游瞬时 NOT_FOUND 附带 errorStatus 404 同样放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 普通 404（非 Requested entity was not found）不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): Model not found' },
+      false,
+    ],
+    [
+      'ACP 404 带 model_not_found sdkError 不自动续跑',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        sdkError: 'model_not_found',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      '非 acp-request-failed 即使文案含 NOT_FOUND (code 404) 也不放行',
+      {
+        errorStatus: 404,
+        message: 'NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      'ACP 非 404 的 4xx（如 400）即使文案含 NOT_FOUND 也不放行',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
       'ACP 权限拒绝不自动续跑',
       { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): User denied permission' },
       false,

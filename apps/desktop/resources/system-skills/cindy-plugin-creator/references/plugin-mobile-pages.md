@@ -29,5 +29,5 @@
 - 页面需自行完成触屏布局、Light/Dark 与草稿保存，不依赖桌面 localStorage 同步、Node、
   悬停或 Electron 桥。当前页面供片要求自包含的脚本/样式资源；模块动态加载须实际验收，
   不能只添加 mobile 字段就宣称已经完成移动适配。
-- 打开普通任务使用 `cindy://sessions/<sessionId>` 链接，由手机 Host 确认并导航；
+- 移动端页面打开普通任务使用 `cindy://sessions/<sessionId>` 链接（由手机 Host 确认并导航；桌面聊天卡片与 MCP Apps 则使用单数 `cindy://session/<sessionId>`）；
   此链接不赋予插件读取或控制该任务的权限。新建/继续/查询任务遵循 tasks 原有归属、版本与回执契约。

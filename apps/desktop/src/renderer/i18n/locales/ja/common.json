@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
+    "DEVICE_LINK_NOT_CONNECTED": "リモート接続の準備ができていません。ネットワークを確認してから再試行してください。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "この SSH タスクでは Harness を切り替えられません。現在の Harness のモデルを選ぶか、必要な Harness で新しい SSH タスクを作成してください。",
@@ -9559,8 +9560,8 @@
         "subscribeStartTask": "新しいタスクのモデルを選べます",
         "subscribeStartTaskDetail": "新しいタスクでこのプラグインのモデルを選ぶと、最初のメッセージを読んで、接続済みのモデルから 1 つ選びます。この処理は最初のメッセージを送る前に一度だけ実行されます。",
         "card": "メッセージカードを描画",
-        "cardExternalLink": "カード内で外部リンクを宣言でき、確認後にブラウザで開きます",
-        "cardExternalLinkDetail": "カード内のリンクをクリックすると確認ダイアログが表示され、承認後にシステムブラウザで開きます。http/https アドレスのみ許可されます。",
+        "cardExternalLink": "カード内の外部リンクを選ぶと、ブラウザで直接開きます",
+        "cardExternalLinkDetail": "カード内のリンクをクリックすると、URL をシステムブラウザで直接開きます。http/https アドレスのみ許可されます。",
         "notify": "システム通知を表示可能(画面上部に出る控えめな通知)",
         "notifyDetail": "通知の内容はこのプラグインが提供し、通知にはその名前が表示されます。自動的に消え、操作を妨げることはありません。",
         "badge": "プラグイン入口に未読マークを点灯できます",
@@ -13485,6 +13486,7 @@
         "settings": {
           "assistantComputer": "実行するコンピュータ",
           "chooseComputer": "コンピュータを選択",
+          "thisComputer": "このパソコン",
           "notifications": {
             "title": "メッセージ通知",
             "all": "すべてのメッセージ",

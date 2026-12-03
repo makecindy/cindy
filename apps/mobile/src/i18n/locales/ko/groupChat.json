@@ -574,6 +574,7 @@
   "groupSettings": {
     "assistantComputer": "실행할 컴퓨터",
     "chooseComputer": "컴퓨터 선택",
+    "thisComputer": "이 컴퓨터",
     "tabSettings": "설정",
     "youAreOwner": "내가 그룹 소유자",
     "youAreAdmin": "내가 관리자",

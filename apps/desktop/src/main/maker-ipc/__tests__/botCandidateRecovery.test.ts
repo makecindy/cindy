@@ -4,7 +4,10 @@ import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
   modelGroupFailureScope,
 } from '../botCandidateRecovery';
-import { InterruptedTurnAutoResumeGuard, isInterruptedTurnError, isContinuationOnlyAutoResumeReason } from '../interruptedTurnAutoResume';
+import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON, InterruptedTurnAutoResumeGuard, isInterruptedTurnError,
+  isContinuationOnlyAutoResumeReason,
+} from '../interruptedTurnAutoResume';
 import {
   ACCOUNT_SWITCH_RESUME_DELAY_MS,
   createInterruptedTurnAutoResumeHooks,
@@ -437,12 +440,35 @@ it.each([
   [{ reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' }, true],
   [{ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' }, true],
   [{ reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' }, true],
+  [{ reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): Resource not found' }, false],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
 ] as const)('classifies plugin engine failure %j for companion candidate fallback = %s', async (signals, expected) => {
   expect(isBotCandidateUnavailable(signals)).toBe(expected);
   const h = harness();
   expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(expected);
+});
+
+// 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks.onResumableTurnError 接管 ACP 中断时交给 coordinator 的
+// autoResumePending.reason（决定 CONTINUE-only），以及当前 Session 是否拿到跨 unexpected close 的续跑 lease。
+// Bug 依据：2026-12-03 个人版实机故障——Antigravity 上游瞬时 404 已排期续跑，但 ACP 报错后没有成对 done，
+// 250ms terminal-error drain 关掉 Session 时 reason 仍是 acp-request-failed，续跑被 teardown 撤掉、错误落成「回复未完成」。
+// 现有覆盖缺口：上方用例只测这类错误“可以续跑”，没测续跑能否跨过随后的 drain close。
+// 最小失败输入与 tier：unit，下表第一行的 404 信号；503 这行守住普通 acp-request-failed 仍克隆重发、不跟重建走。
+it.each([
+  ['the Antigravity upstream transient 404',
+    { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' },
+    ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON, 1],
+  ['an ACP gateway 503',
+    { reason: 'acp-request-failed', errorStatus: 503, message: 'ACP session/prompt failed (-32603): 503 Service Unavailable' },
+    'acp-request-failed', undefined],
+] as const)('records %s so its resume follows the drain close only when CONTINUE-only', (_label, signals, reason, lease) => {
+  const h = harness(false);
+  expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({ reason, error: signals.message });
+  expect(isContinuationOnlyAutoResumeReason(reason)).toBe(lease !== undefined);
+  expect(h.rebuildLeases.get(h.liveSession)).toBe(lease);
 });
 
 // model-groups.md §4.1 (2026-11-24): a model-group task retries a transient failure on the same source twice, then
@@ -498,6 +524,7 @@ describe('model group failure handling', () => {
     ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
+    ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],
     ['Pi giving up after its own retries', { reason: 'pi-gateway-drop' }, 'model'],
     ['Pi certificate verification failed after native retries', { reason: 'tls-certificate-error' }, 'connection'],
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
@@ -507,6 +534,8 @@ describe('model group failure handling', () => {
     ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, null],
     ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, null],
     ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
+    ['a transient ACP upstream entity-not-found 404 without status', { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
+    ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a local permission denial', { sdkError: 'permission_error' }, null],
     ['a provider permission denial', { sdkError: 'permission_error', errorStatus: 403 }, 'model'],
     ['a malformed request', { reason: 'turn-failed', errorStatus: 422 }, null],

@@ -574,6 +574,7 @@
   "groupSettings": {
     "assistantComputer": "执行电脑",
     "chooseComputer": "选择电脑",
+    "thisComputer": "本机",
     "tabSettings": "群设置",
     "youAreOwner": "你是群主",
     "youAreAdmin": "你是管理员",

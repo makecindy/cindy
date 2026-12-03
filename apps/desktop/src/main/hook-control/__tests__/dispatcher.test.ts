@@ -376,6 +376,15 @@ describe('任务失败原因进主日志(issue #5912)', () => {
       expectedReason: 'codex_reconnect_stalled',
     },
     {
+      requestId: 'req-session-closed-live',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: 'Session closed before the current turn delivered a terminal event',
+      },
+      expectedReason: 'session_closed_mid_turn',
+    },
+    {
       requestId: 'req-unknown-reason',
       outcome: {
         status: 'error' as const,
@@ -387,6 +396,7 @@ describe('任务失败原因进主日志(issue #5912)', () => {
     },
   ])('classifies hook failure log reason for $requestId -> $expectedReason', async ({ requestId, outcome, expectedReason }) => {
     const fr = fakeRunner();
+    fr.runner.inspect = async () => ({ workingDir: '/repo', usable: true });
     const log = { info: vi.fn(), warn: vi.fn() };
     const { d } = makeDispatcher({ runner: fr.runner, log });
     const c = collector();
@@ -400,6 +410,37 @@ describe('任务失败原因进主日志(issue #5912)', () => {
       `hook task ${requestId} failed: im=feishu via=outcome reason=${expectedReason}`,
     );
     expect(log.warn.mock.calls.flat().join('\n')).not.toContain('/Users/dash');
+    d.dispose();
+  });
+
+  it('settles as cancelled when bound session is archived mid-turn', async () => {
+    const fr = fakeRunner();
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const { d } = makeDispatcher({ runner: fr.runner, log });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    await d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'req-archived-mid-turn', source: { im: 'telegram' } }),
+      c.send,
+    );
+    await tick();
+    const sid = fr.calls[0]!.sessionId;
+    fr.runner.inspect = vi.fn(async () => ({ workingDir: '/repo', usable: false }));
+    fr.finish({
+      status: 'error',
+      finalText: '',
+      errorMessage: 'Session closed before the current turn delivered a terminal event',
+    });
+    await tick();
+
+    const turnEnd = c.ofType('turn.end').find((m) => m.payload.requestId === 'req-archived-mid-turn');
+    expect(turnEnd?.payload).toMatchObject({
+      status: 'cancelled',
+      errorMessage: null,
+    });
+    expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining('req-archived-mid-turn failed'));
+    expect(fr.runner.inspect).toHaveBeenCalledWith(sid);
     d.dispose();
   });
 });
