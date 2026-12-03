@@ -120,6 +120,11 @@ import {
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
+  DL_REMOTE_TERMINAL_CHANNEL,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  remoteTerminalErrorCode,
+  type RemoteTerminalCloseReason,
+  type RemoteTerminalPushPayload,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
@@ -579,6 +584,12 @@ export interface InboundDispatchPorts {
    * Same-account only; absent or null answers [VOICE_CALL_UNAVAILABLE].
    */
   remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
+  /**
+   * Remote lightweight terminal service (`terminal/remoteTerminalService.ts`).
+   * Same-account only + requires explicit `remoteTerminalEnabled` opt-in;
+   * absent or null answers [REMOTE_TERMINAL_UNAVAILABLE].
+   */
+  remoteTerminal?: () => RemoteTerminalDispatchTarget | null;
 }
 
 /** What the dispatcher needs from the SSH access target: one admitted same-account desktop's request. */
@@ -595,6 +606,20 @@ export interface RemoteVoiceCallDispatchTarget {
   ): Promise<unknown>;
   controllerGone(controllerDeviceId: string): void;
   endAll(): void;
+}
+
+/** What the dispatcher needs from the remote lightweight terminal service. */
+export interface RemoteTerminalDispatchTarget {
+  handleInvoke(
+    controllerDeviceId: string,
+    rawRequest: unknown,
+    sendPush: (
+      channel: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      payload: RemoteTerminalPushPayload,
+    ) => void,
+  ): Promise<unknown>;
+  controllerGone(controllerDeviceId: string): void;
+  closeAll(reason?: RemoteTerminalCloseReason): void;
 }
 
 /**
@@ -669,6 +694,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     remoteWorkingDirRejectionToIpcError,
     sshAccessTarget,
     remoteVoiceCall,
+    remoteTerminal,
   } = ports;
 
 
@@ -3518,6 +3544,9 @@ function dropAllControllers(
     reason === 'user' ? 'user-stop' : reason === 'shutdown' ? 'shutdown' : 'disabled',
   );
   remoteVoiceCall?.()?.endAll();
+  remoteTerminal?.()?.closeAll(
+    reason === 'shutdown' ? 'host-shutdown' : reason === 'toggle-off' ? 'disabled' : 'closed',
+  );
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
     ...subscriptions.getControllerIds(),
@@ -3590,6 +3619,7 @@ function deactivateControllerState(
   else {
     remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
     remoteVoiceCall?.()?.controllerGone(deviceId);
+    remoteTerminal?.()?.controllerGone(deviceId);
   }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
@@ -3692,6 +3722,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
+  remoteTerminal?.()?.controllerGone(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
@@ -6586,6 +6617,40 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       const message = err instanceof Error ? err.message : String(err);
       log.warn(`voice:dictionary:mutate failed from ${shortId(src)}: ${message}`);
       return { ok: false, error: { code: 'IPC_ERROR', message } };
+    }
+  }
+
+  // device-link:remote-terminal:v1 是同账号轻量远程终端专用通道:
+  // 严禁向共享任务访客与供应商分享受邀者开放；要求本机显式开启 remoteControlEnabled 与
+  // remoteTerminalEnabled；终端交互内容绝不写入日志或上传链路。
+  if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return channelNotAllowed(payload.channel);
+    }
+    const target = remoteTerminal?.() ?? null;
+    if (!target) {
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available on this computer',
+        },
+      };
+    }
+    try {
+      const result = await timing.measure('handler', () =>
+        target.handleInvoke(src, (payload.args ?? [])[0], (channel, eventPayload) => {
+          sendPushBestEffort(src, channel, eventPayload);
+        }),
+      );
+      return { ok: true, result };
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const code = remoteTerminalErrorCode(rawMessage) ?? 'REMOTE_TERMINAL_UNAVAILABLE';
+      return {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: `[${code}] remote terminal request failed` },
+      };
     }
   }
 

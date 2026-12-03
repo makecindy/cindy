@@ -25516,5 +25516,10 @@
         "restoreDetail": "Dienste laufen automatisch weiter, sobald das Gerät online ist."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Remote-Terminal erlauben",
+    "allowHint": "Erlaube deinen Geräten mit demselben Konto, auf diesem Computer eine interaktive Shell mit deinen lokalen Benutzerrechten zu öffnen. Für Gäste geteilter Aufgaben niemals verfügbar. Das Deaktivieren beendet aktive Remote-Terminals sofort.",
+    "saveError": "Die Einstellung für das Remote-Terminal konnte nicht aktualisiert werden. Versuche es erneut."
   }
 }

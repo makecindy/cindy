@@ -47,6 +47,8 @@ export interface DeviceLinkSettings {
   agentNetRemoved?: boolean;
   /** Full desktop viewing/input is a separate, local opt-in. */
   remoteDesktopEnabled: boolean;
+  /** Interactive remote terminal (CLI) over Device Link is a separate, local opt-in (default false). */
+  remoteTerminalEnabled?: boolean;
   remoteControlEnabled: boolean;
   /**
    * 「保持电脑唤醒」:开启后 main 用 powerSaveBlocker('prevent-app-suspension')
@@ -82,7 +84,7 @@ const log = createLogger('device-link-settings');
 function inspectDeviceLinkSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
-      remoteDesktopEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
       sshAccessEnabled: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
@@ -94,6 +96,7 @@ const DEFAULTS: DeviceLinkSettings = {
   agentNetEnabled: true,
   agentNetOnlyEncrypted: false,
   remoteDesktopEnabled: false,
+  remoteTerminalEnabled: false,
   remoteControlEnabled: false,
   keepAwake: false,
   revokedControllers: [],
@@ -116,6 +119,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     ...optional('agentNetPendingSwitch', normalizeAgentNetPendingSwitch(r.agentNetPendingSwitch)),
     ...(r.agentNetRemoved === true ? { agentNetRemoved: true } : {}),
     remoteDesktopEnabled: r.remoteDesktopEnabled === true,
+    remoteTerminalEnabled: r.remoteTerminalEnabled === true,
     remoteControlEnabled: r.remoteControlEnabled === true,
     keepAwake: r.keepAwake === true,
     revokedControllers: Array.isArray(r.revokedControllers)

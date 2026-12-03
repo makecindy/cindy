@@ -1,0 +1,475 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：覆盖 Mobile 远程终端的 ANSI 缓冲区/截断/Ctrl 键编码、错误分类器（旧端
+ *   CHANNEL_NOT_ALLOWED 降级提示升级、开关关闭提示、撤权与断网），以及 `RemoteTerminalScreen` 的真实
+ *   交互链路（输出渲染、快捷键条 Ctrl+C/Tab/Esc/方向键/黏滞 Ctrl/粘贴/清屏、退出重启、卸载关闭）。
+ * - Bug／规则依据：docs/dev-rules/protocol-compatibility/device-link-remote-terminal.md 与
+ *   docs/dev-rules/mobile-development.md（零新增原生依赖）。
+ * - 现有覆盖缺口：新增手机端远程终端页面与缓冲区，无既有回归测试。
+ * - 最小失败输入：旧宿主返回 CHANNEL_NOT_ALLOWED 未提示升级、快捷键未发送对应控制序列、缓冲溢出未截断。
+ * - tier：unit（jsdom + 内存 mock，无原生模块或网络）。
+ */
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DeviceLinkError,
+  DL_REMOTE_TERMINAL_CHANNEL,
+  type RemoteTerminalPushPayload,
+} from '@cindy/device-link';
+import {
+  AnsiTerminalBuffer,
+  TERMINAL_SHORTCUT_SEQUENCES,
+  encodeCtrlKey,
+} from '../terminalBuffer';
+import { classifyRemoteTerminalError } from '../errorClassifier';
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  clipboardText: 'echo pasted',
+  params: { deviceId: 'pc-1', deviceName: 'Work Mac' } as Record<string, string>,
+  eventListeners: new Set<(deviceId: string, payload: RemoteTerminalPushPayload) => void>(),
+  disconnectListeners: new Set<(deviceId: string) => void>(),
+  back: vi.fn(),
+}));
+
+vi.mock('react-native', async () => {
+  const React = await import('react');
+  const make = (tag: string) =>
+    React.forwardRef((props: Record<string, unknown>, ref) => {
+      const {
+        children,
+        onPress,
+        onChangeText,
+        onSubmitEditing,
+        testID,
+        accessibilityLabel,
+        disabled,
+        editable,
+        value,
+        placeholder,
+      } = props;
+      if (tag === 'input') {
+        return React.createElement('input', {
+          ref,
+          'data-testid': testID,
+          'aria-label': accessibilityLabel,
+          disabled: editable === false,
+          value: value ?? '',
+          placeholder,
+          onChange: (e: { target: { value: string } }) =>
+            (onChangeText as ((v: string) => void) | undefined)?.(e.target.value),
+          onKeyDown: (e: { key: string }) => {
+            if (e.key === 'Enter') (onSubmitEditing as (() => void) | undefined)?.();
+          },
+        });
+      }
+      if (tag === 'button') {
+        return React.createElement(
+          'button',
+          {
+            ref,
+            'data-testid': testID,
+            'aria-label': accessibilityLabel,
+            disabled: Boolean(disabled),
+            onClick: () => {
+              if (!disabled) (onPress as (() => void) | undefined)?.();
+            },
+          },
+          children as React.ReactNode,
+        );
+      }
+      return React.createElement(
+        tag,
+        { ref, 'data-testid': testID, 'aria-label': accessibilityLabel },
+        children as React.ReactNode,
+      );
+    });
+  return {
+    Platform: { OS: 'ios', select: (obj: Record<string, unknown>) => obj.ios ?? obj.default },
+    StyleSheet: {
+      create: <T,>(s: T): T => s,
+      hairlineWidth: 1,
+    },
+    AppState: {
+      currentState: 'active',
+      addEventListener: () => ({ remove: () => {} }),
+    },
+    View: make('div'),
+    Text: make('span'),
+    ScrollView: make('div'),
+    KeyboardAvoidingView: make('div'),
+    ActivityIndicator: make('div'),
+    Pressable: make('button'),
+    TextInput: make('input'),
+  };
+});
+
+vi.mock('react-native-safe-area-context', async () => {
+  const React = await import('react');
+  return {
+    SafeAreaView: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
+      React.createElement('div', { 'data-testid': testID }, children),
+  };
+});
+
+vi.mock('expo-router', () => ({
+  useLocalSearchParams: () => mocks.params,
+  useRouter: () => ({ back: mocks.back }),
+}));
+
+vi.mock('expo-clipboard', () => ({
+  getStringAsync: vi.fn(async () => mocks.clipboardText),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock('lucide-react-native', async () => {
+  const React = await import('react');
+  const icon = () => React.createElement('span');
+  return {
+    ArrowDown: icon,
+    ArrowLeft: icon,
+    ArrowRight: icon,
+    ArrowUp: icon,
+    ClipboardPaste: icon,
+    CornerDownLeft: icon,
+    Eraser: icon,
+    Power: icon,
+    RotateCw: icon,
+    Terminal: icon,
+  };
+});
+
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({ invoke: mocks.invoke, status: 'online' }),
+  subscribeRemoteTerminalEvent: (
+    fn: (deviceId: string, payload: RemoteTerminalPushPayload) => void,
+  ) => {
+    mocks.eventListeners.add(fn);
+    return () => mocks.eventListeners.delete(fn);
+  },
+  subscribeRemoteTerminalHostDisconnected: (fn: (deviceId: string) => void) => {
+    mocks.disconnectListeners.add(fn);
+    return () => mocks.disconnectListeners.delete(fn);
+  },
+}));
+
+vi.mock('@/components/AppText', async () => {
+  const React = await import('react');
+  return {
+    Text: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
+      React.createElement('span', { 'data-testid': testID }, children),
+    TextInput: React.forwardRef(
+      (
+        {
+          onChangeText,
+          onSubmitEditing,
+          testID,
+          accessibilityLabel,
+          editable,
+          value,
+          placeholder,
+        }: {
+          onChangeText?: (v: string) => void;
+          onSubmitEditing?: () => void;
+          testID?: string;
+          accessibilityLabel?: string;
+          editable?: boolean;
+          value?: string;
+          placeholder?: string;
+        },
+        ref,
+      ) =>
+        React.createElement('input', {
+          ref,
+          'data-testid': testID,
+          'aria-label': accessibilityLabel,
+          disabled: editable === false,
+          value: value ?? '',
+          placeholder,
+          onChange: (e: { target: { value: string } }) => onChangeText?.(e.target.value),
+          onKeyDown: (e: { key: string }) => {
+            if (e.key === 'Enter') onSubmitEditing?.();
+          },
+        }),
+    ),
+  };
+});
+
+vi.mock('@/components/ErrorNotice', async () => {
+  const React = await import('react');
+  return {
+    ErrorNotice: ({ message, children }: { message: string; children?: React.ReactNode }) =>
+      React.createElement('div', { role: 'alert' }, message, children),
+  };
+});
+
+vi.mock('@/components/MobilePrimitives', async () => {
+  const React = await import('react');
+  return {
+    MainWindowActionButton: ({
+      action,
+    }: {
+      action: { label: string; onPress: () => void; testID?: string };
+    }) =>
+      React.createElement(
+        'button',
+        { 'data-testid': action.testID, onClick: action.onPress },
+        action.label,
+      ),
+  };
+});
+
+vi.mock('@/components/mobileInteractionStyles', () => ({
+  mobileInteractionStyles: { pressed: {} },
+}));
+
+vi.mock('@/platform/chrome', async () => {
+  const React = await import('react');
+  return {
+    simpleScreenSafeAreaEdges: () => ['top', 'bottom'],
+    SimpleStackHeader: ({
+      title,
+      action,
+    }: {
+      title: string;
+      action?: { label: string; onPress: () => void; testID?: string };
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'header' },
+        title,
+        action
+          ? React.createElement(
+              'button',
+              { 'data-testid': action.testID, onClick: action.onPress },
+              action.label,
+            )
+          : null,
+      ),
+  };
+});
+
+vi.mock('@/utils/backGuard', () => ({
+  goBackGuarded: () => mocks.back(),
+}));
+
+vi.mock('@/theme', async () => {
+  const { lightColors, fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } =
+    await import('@/theme/tokens');
+  return {
+    useTheme: () => ({ colors: lightColors, mode: 'light' }),
+    useThemedStyles: (fn: (c: typeof lightColors) => unknown) => fn(lightColors),
+    monoFont: 'monospace',
+    fontWeight,
+    iconSize,
+    iconStroke,
+    lineHeight,
+    radius,
+    spacing,
+    typeScale,
+  };
+});
+
+import RemoteTerminalScreen from '../RemoteTerminalScreen';
+
+describe('AnsiTerminalBuffer & mobile key helpers', () => {
+  it('parses ANSI SGR tones, split escapes, carriage returns, clear screen, and bounds scrollback', () => {
+    const buf = new AnsiTerminalBuffer({ maxLines: 20, maxChars: 4096 });
+    buf.append('\x1b[32mOK\x1b[0m\r\nprogress 10%\rprogress 100%\r\n');
+    // Split CSI across chunk boundary
+    buf.append('\x1b[3');
+    buf.append('1mERR\x1b[0m');
+    const snap = buf.snapshot();
+    expect(snap.lines[0]?.spans).toMatchObject([{ text: 'OK', tone: 'green' }]);
+    expect(snap.lines[1]?.spans.map((s) => s.text).join('')).toBe('progress 100%');
+    expect(snap.lines[2]?.spans).toMatchObject([{ text: 'ERR', tone: 'red' }]);
+
+    // Bounded ring drops older lines
+    for (let i = 0; i < 40; i += 1) buf.append(`\nline-${i}`);
+    const bounded = buf.snapshot();
+    expect(bounded.lines.length).toBeLessThanOrEqual(20);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.droppedLines).toBeGreaterThan(0);
+
+    // CSI 2J clears buffer
+    buf.append('\x1b[2Jfresh');
+    expect(buf.plainText()).toBe('fresh');
+  });
+
+  it('encodes sticky Ctrl modifier keys cleanly', () => {
+    expect(encodeCtrlKey('c')).toBe('\x03');
+    expect(encodeCtrlKey('C')).toBe('\x03');
+    expect(encodeCtrlKey('d')).toBe('\x04');
+    expect(encodeCtrlKey('l')).toBe('\x0c');
+    expect(encodeCtrlKey('z')).toBe('\x1a');
+    expect(encodeCtrlKey('[')).toBe('\x1b');
+    expect(encodeCtrlKey('ab')).toBeNull();
+  });
+
+  it('classifies protocol and transport errors accurately', () => {
+    expect(classifyRemoteTerminalError(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'))).toBe(
+      'upgrade-required',
+    );
+    expect(classifyRemoteTerminalError(new Error('[REMOTE_TERMINAL_DISABLED] off'))).toBe('disabled');
+    expect(classifyRemoteTerminalError(new DeviceLinkError('REMOTE_DISABLED', 'off'))).toBe(
+      'remote-control-disabled',
+    );
+    expect(classifyRemoteTerminalError(new DeviceLinkError('ACCESS_REVOKED', 'revoked'))).toBe('revoked');
+    expect(classifyRemoteTerminalError(new Error('[REMOTE_TERMINAL_LIMIT] full'))).toBe('limit');
+    expect(classifyRemoteTerminalError(new DeviceLinkError('DEVICE_OFFLINE', 'offline'))).toBe('offline');
+  });
+});
+
+describe('RemoteTerminalScreen', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    mocks.invoke.mockReset();
+    mocks.eventListeners.clear();
+    mocks.disconnectListeners.clear();
+    mocks.params = { deviceId: 'pc-1', deviceName: 'Work Mac' };
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('shows desktop upgrade prompt when older host returns CHANNEL_NOT_ALLOWED', async () => {
+    mocks.invoke.mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'));
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('remoteTerminal.errors.upgradeRequired');
+  });
+
+  it('shows disabled prompt when target computer has Remote Terminal toggle off', async () => {
+    mocks.invoke.mockResolvedValueOnce({ version: 1, enabled: false });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('remoteTerminal.errors.disabled');
+  });
+
+  it('streams output, dispatches shortcut keys & sticky Ctrl, handles exit/restart, and closes on unmount', async () => {
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+      if (req.op === 'open' || req.op === 'restart') {
+        return {
+          version: 1,
+          sessionId: 'term_12345678',
+          generation: req.op === 'restart' ? 'gen-2' : 'gen-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1001,
+          cwd: '/Users/dev',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    // Push live terminal output
+    await act(async () => {
+      for (const listener of mocks.eventListeners) {
+        listener('pc-1', {
+          sessionId: 'term_12345678',
+          generation: 'gen-1',
+          event: { type: 'data', seq: 1, chunk: 'dev@mac % ' },
+        });
+      }
+    });
+    expect(container.textContent).toContain('dev@mac %');
+
+    // Trigger Ctrl+C, Tab, Esc, Up arrow, Paste, Clear
+    const click = async (testId: string) => {
+      const el = container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
+      expect(el).not.toBeNull();
+      await act(async () => {
+        el!.click();
+      });
+    };
+
+    await click('remoteTerminal.key.ctrlC');
+    await click('remoteTerminal.key.tab');
+    await click('remoteTerminal.key.esc');
+    await click('remoteTerminal.key.up');
+    await click('remoteTerminal.key.paste');
+    await click('remoteTerminal.key.clear');
+
+    const writes = mocks.invoke.mock.calls
+      .filter(([, ch, args]) => ch === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op: string }).op === 'write')
+      .map(([, , args]) => (args[0] as { data: string }).data);
+
+    expect(writes).toEqual([
+      TERMINAL_SHORTCUT_SEQUENCES.ctrlC,
+      TERMINAL_SHORTCUT_SEQUENCES.tab,
+      TERMINAL_SHORTCUT_SEQUENCES.esc,
+      TERMINAL_SHORTCUT_SEQUENCES.up,
+      'echo pasted',
+      TERMINAL_SHORTCUT_SEQUENCES.clear,
+    ]);
+
+    // Exit event shows restart banner, clicking Restart sends restart op
+    await act(async () => {
+      for (const listener of mocks.eventListeners) {
+        listener('pc-1', {
+          sessionId: 'term_12345678',
+          generation: 'gen-1',
+          event: { type: 'exit', exit: { code: 0, signal: null } },
+        });
+      }
+    });
+    expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).not.toBeNull();
+    await click('remoteTerminal.restart');
+    expect(
+      mocks.invoke.mock.calls.some(
+        ([, ch, args]) => ch === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op: string }).op === 'restart',
+      ),
+    ).toBe(true);
+
+    // Unmount sends close
+    await act(async () => {
+      root.unmount();
+    });
+    expect(
+      mocks.invoke.mock.calls.some(
+        ([, ch, args]) =>
+          ch === DL_REMOTE_TERMINAL_CHANNEL &&
+          (args[0] as { op: string; sessionId?: string }).op === 'close' &&
+          (args[0] as { sessionId?: string }).sessionId === 'term_12345678',
+      ),
+    ).toBe(true);
+  });
+});

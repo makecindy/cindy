@@ -104,5 +104,6 @@ export * from "./peerAppUpdate.js";
 export * from "./deviceRemoteSettings.js";
 export * from "./pluginPages.js";
 export * from "./voiceCall.js";
+export * from "./remoteTerminal.js";
 
 export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';

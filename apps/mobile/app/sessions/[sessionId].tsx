@@ -110,6 +110,7 @@ import {
   Settings,
   Square,
   Target,
+  Terminal,
   UsersRound,
   Zap,
   X,
@@ -11968,6 +11969,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
                 },
               },
+              ...(!isScopedPeer(deviceId) ? [{
+                id: 'remoteTerminal',
+                label: t('remoteTerminal.title'),
+                icon: Terminal,
+                onPress: () => {
+                  setSettingsOpen(false);
+                  guardedPush({
+                    pathname: '/devices/terminal/[deviceId]',
+                    params: {
+                      deviceId,
+                      deviceName,
+                      ...(currentSession.workingDir ? { cwd: currentSession.workingDir } : {}),
+                    },
+                  });
+                },
+              }] : []),
               ...taskLiveScreens.map((screen) => ({
                 id: `screen-${screen.plugin}-${screen.id}`,
                 label: screen.name,

@@ -93,6 +93,7 @@ import {
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
+  setRemoteTerminalEnabled,
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
@@ -216,6 +217,7 @@ export interface DeviceLinkIpcDeps {
   /** 远程连接拓扑:持久化并立即应用单台设备的 Agent-Net 选路偏好 */
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void>;
+  setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
@@ -279,6 +281,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       const s = readDeviceLinkSettings();
       return {
         remoteControlEnabled: s.remoteControlEnabled,
+        remoteTerminalEnabled: s.remoteTerminalEnabled,
         keepAwake: s.keepAwake,
         linkStatus: getDeviceLinkStatus(),
         directDataDeviceIds: getDirectDataDeviceIds(),
@@ -297,6 +300,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       setAgentNetPeerPathPreference(deviceId, preference);
     },
     setEnabled: setRemoteControlEnabled,
+    setRemoteTerminalEnabled,
     setKeepAwake: setKeepAwakeEnabled,
     rejoin: rejoinThisDevice,
     // 官方中转或自建中转(凭证与 401 语义不同,见 deviceLinkApi.ts)。
@@ -426,6 +430,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
   // account-scoped Device Link state from signed-out/local sessions.
   return {
     remoteControlEnabled: false,
+    remoteTerminalEnabled: false,
     keepAwake: state.keepAwake,
     linkStatus: 'stopped',
     connectionIssue: null,
@@ -447,6 +452,20 @@ export async function handleSetEnabled(
   }
   await deps.setEnabled(enabled);
   return { remoteControlEnabled: enabled };
+}
+
+export async function handleSetRemoteTerminalEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remoteTerminalEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemoteTerminalEnabled) {
+    throwIpcError('INTERNAL', 'remote terminal setting unavailable');
+  }
+  await deps.setRemoteTerminalEnabled(enabled);
+  return { remoteTerminalEnabled: enabled };
 }
 
 export async function handleSetKeepAwake(
@@ -2428,6 +2447,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     // a compromised app renderer.
     assertTrustedAppRendererEvent(e);
     return gated(handleSetEnabled)(deps, enabled);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return gated(handleSetRemoteTerminalEnabled)(deps, enabled);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
     handleSetKeepAwake(deps, enabled),

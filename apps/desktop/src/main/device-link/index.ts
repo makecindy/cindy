@@ -7,6 +7,7 @@ import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -706,6 +707,7 @@ function retriggerReopenForControlledDevices(): void {
 let appliedSettingsSnapshot: {
   remoteControlEnabled: boolean;
   remoteDesktopEnabled: boolean;
+  remoteTerminalEnabled: boolean;
   revokedControllers: string[];
 } | null = null;
 /**
@@ -2608,6 +2610,21 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
 }
 
 /**
+ * 切换「允许远程终端」显式开关:落盘 + 本地广播；关闭时立即终止全部活跃远程终端会话。
+ */
+export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> {
+  await writeDeviceLinkSetting('remoteTerminalEnabled', enabled);
+  if (appliedSettingsSnapshot) {
+    appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteTerminalEnabled: enabled };
+  }
+  broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled: enabled });
+  if (!enabled) {
+    getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+  }
+  log.info(`remote terminal ${enabled ? 'enabled' : 'disabled'}`);
+}
+
+/**
  * 切换「保持电脑唤醒」:落盘 + 立即 start/stop 本机 powerSaveBlocker。
  * 与被控授权 / relay 连接无关,是纯本机本地偏好。
  */
@@ -2727,10 +2744,11 @@ function refreshAppliedSettingsSnapshot(): void {
     appliedSettingsSnapshot = null;
     return;
   }
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } = readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
+    remoteTerminalEnabled,
     revokedControllers: [...revokedControllers],
   };
 }
@@ -2744,10 +2762,11 @@ function refreshAppliedSettingsSnapshot(): void {
 function pollExternalSettingsChange(): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } = readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
+    remoteTerminalEnabled,
     revokedControllers: [...revokedControllers],
   };
   // Apply the same permission boundary for an external settings write before
@@ -2755,6 +2774,16 @@ function pollExternalSettingsChange(): void {
   // continuity entries inside the previous permission generation.
   syncRemoteControlAccessGeneration();
   if (!prev) return;
+
+  if (prev.remoteTerminalEnabled !== remoteTerminalEnabled) {
+    broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
+    if (!remoteTerminalEnabled) {
+      getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+    }
+    log.info(
+      `remote terminal ${remoteTerminalEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+    );
+  }
 
   if (prev.remoteControlEnabled !== remoteControlEnabled) {
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled });

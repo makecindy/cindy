@@ -1,0 +1,468 @@
+/**
+ * Bounded pure-TypeScript ANSI terminal buffer & mobile key encoder.
+ *
+ * Designed for zero native dependencies on Mobile (Expo OTA safe) and fast,
+ * deterministic rendering in both Light and Dark themes using semantic tones
+ * instead of hardcoded hex colors.
+ */
+
+export type AnsiTone =
+  | 'default'
+  | 'muted'
+  | 'red'
+  | 'green'
+  | 'yellow'
+  | 'blue'
+  | 'magenta'
+  | 'cyan';
+
+export interface TerminalSpan {
+  text: string;
+  tone: AnsiTone;
+  bold: boolean;
+  dim: boolean;
+  italic: boolean;
+  underline: boolean;
+  inverse: boolean;
+}
+
+export interface TerminalLine {
+  id: number;
+  spans: TerminalSpan[];
+}
+
+export interface TerminalBufferSnapshot {
+  lines: TerminalLine[];
+  truncated: boolean;
+  droppedLines: number;
+}
+
+export const TERMINAL_SHORTCUT_SEQUENCES = {
+  ctrlC: '\x03',
+  tab: '\t',
+  esc: '\x1b',
+  up: '\x1b[A',
+  down: '\x1b[B',
+  left: '\x1b[D',
+  right: '\x1b[C',
+  clear: '\x0c',
+  backspace: '\x7f',
+  enter: '\r',
+} as const;
+
+/**
+ * Map a single typed character while the sticky Ctrl modifier is armed into
+ * its ASCII control byte (e.g. 'c'/'C' → '\x03', 'd' → '\x04', '[' → '\x1b').
+ */
+export function encodeCtrlKey(input: string): string | null {
+  if (!input || input.length !== 1) return null;
+  const upper = input.toUpperCase();
+  const code = upper.charCodeAt(0);
+  // '@' (64) .. '_' (95) → 0x00 .. 0x1F; standard Ctrl+A..Z and Ctrl+[ \ ] ^ _
+  if (code >= 65 && code <= 95) {
+    return String.fromCharCode(code - 64);
+  }
+  if (input === ' ') return '\x00';
+  if (input === '?') return '\x7f';
+  return null;
+}
+
+interface TextStyle {
+  tone: AnsiTone;
+  bold: boolean;
+  dim: boolean;
+  italic: boolean;
+  underline: boolean;
+  inverse: boolean;
+}
+
+const DEFAULT_STYLE: TextStyle = {
+  tone: 'default',
+  bold: false,
+  dim: false,
+  italic: false,
+  underline: false,
+  inverse: false,
+};
+
+interface Cell {
+  ch: string;
+  style: TextStyle;
+}
+
+interface MutableLine {
+  id: number;
+  cells: Cell[];
+}
+
+function sameStyle(a: TextStyle, b: TextStyle): boolean {
+  return (
+    a.tone === b.tone &&
+    a.bold === b.bold &&
+    a.dim === b.dim &&
+    a.italic === b.italic &&
+    a.underline === b.underline &&
+    a.inverse === b.inverse
+  );
+}
+
+function ansiColorToTone(code: number): AnsiTone {
+  switch (code) {
+    case 30:
+    case 90:
+      return 'muted';
+    case 31:
+    case 91:
+      return 'red';
+    case 32:
+    case 92:
+      return 'green';
+    case 33:
+    case 93:
+      return 'yellow';
+    case 34:
+    case 94:
+      return 'blue';
+    case 35:
+    case 95:
+      return 'magenta';
+    case 36:
+    case 96:
+      return 'cyan';
+    case 37:
+    case 97:
+    case 39:
+    default:
+      return 'default';
+  }
+}
+
+export class AnsiTerminalBuffer {
+  private readonly maxLines: number;
+  private readonly maxChars: number;
+  private lines: MutableLine[] = [];
+  private nextLineId = 1;
+  private cursorCol = 0;
+  private style: TextStyle = { ...DEFAULT_STYLE };
+  private totalChars = 0;
+  private truncated = false;
+  private droppedLines = 0;
+  private pendingEscape = '';
+
+  constructor(options: { maxLines?: number; maxChars?: number } = {}) {
+    this.maxLines = Math.max(20, options.maxLines ?? 500);
+    this.maxChars = Math.max(4096, options.maxChars ?? 128 * 1024);
+    this.lines.push({ id: this.nextLineId++, cells: [] });
+  }
+
+  clear(): void {
+    this.lines = [{ id: this.nextLineId++, cells: [] }];
+    this.cursorCol = 0;
+    this.totalChars = 0;
+    this.pendingEscape = '';
+  }
+
+  resetAll(): void {
+    this.clear();
+    this.style = { ...DEFAULT_STYLE };
+    this.truncated = false;
+    this.droppedLines = 0;
+  }
+
+  append(chunk: string): void {
+    if (!chunk) return;
+    const text = this.pendingEscape + chunk;
+    this.pendingEscape = '';
+
+    let i = 0;
+    while (i < text.length) {
+      const code = text.charCodeAt(i);
+
+      if (code === 0x1b) {
+        // ESC sequence
+        if (i + 1 >= text.length) {
+          this.pendingEscape = text.slice(i);
+          break;
+        }
+        const next = text[i + 1];
+        if (next === '[') {
+          // CSI sequence: ESC [ <params> <final byte 0x40..0x7E>
+          let j = i + 2;
+          while (j < text.length) {
+            const c = text.charCodeAt(j);
+            if (c >= 0x40 && c <= 0x7e) break;
+            j += 1;
+          }
+          if (j >= text.length) {
+            // Incomplete CSI across chunk boundary (cap at 64 chars to avoid memory abuse)
+            if (text.length - i <= 64) {
+              this.pendingEscape = text.slice(i);
+              break;
+            }
+            i += 2;
+            continue;
+          }
+          const params = text.slice(i + 2, j);
+          const cmd = text[j]!;
+          this.handleCsi(params, cmd);
+          i = j + 1;
+          continue;
+        }
+        if (next === ']') {
+          // OSC sequence: ESC ] ... (BEL or ESC \)
+          let j = i + 2;
+          let foundEnd = -1;
+          while (j < text.length) {
+            if (text.charCodeAt(j) === 0x07) {
+              foundEnd = j + 1;
+              break;
+            }
+            if (text.charCodeAt(j) === 0x1b && j + 1 < text.length && text[j + 1] === '\\') {
+              foundEnd = j + 2;
+              break;
+            }
+            j += 1;
+          }
+          if (foundEnd < 0) {
+            if (text.length - i <= 256) {
+              this.pendingEscape = text.slice(i);
+              break;
+            }
+            i += 2;
+            continue;
+          }
+          i = foundEnd;
+          continue;
+        }
+        // Two-byte ESC sequence (e.g. ESC ( B charset selection or ESC =)
+        if (next === '(' || next === ')' || next === '*' || next === '+') {
+          if (i + 2 >= text.length) {
+            this.pendingEscape = text.slice(i);
+            break;
+          }
+          i += 3;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+
+      if (code === 0x0d) {
+        // CR
+        this.cursorCol = 0;
+        i += 1;
+        continue;
+      }
+      if (code === 0x0a) {
+        // LF
+        this.newLine();
+        i += 1;
+        continue;
+      }
+      if (code === 0x08) {
+        // BS
+        if (this.cursorCol > 0) this.cursorCol -= 1;
+        i += 1;
+        continue;
+      }
+      if (code === 0x09) {
+        // TAB to 8-col stop
+        const spaces = 8 - (this.cursorCol % 8);
+        for (let s = 0; s < spaces; s += 1) this.writeChar(' ');
+        i += 1;
+        continue;
+      }
+      if (code < 0x20 || code === 0x7f) {
+        // Ignore other non-printable C0 controls (BEL, etc.)
+        i += 1;
+        continue;
+      }
+
+      // Preserve UTF-16 surrogate pairs (emoji / CJK ext) as a single cell
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        const low = text.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          this.writeChar(text.slice(i, i + 2));
+          i += 2;
+          continue;
+        }
+      }
+      this.writeChar(text[i]!);
+      i += 1;
+    }
+
+    this.enforceLimits();
+  }
+
+  snapshot(): TerminalBufferSnapshot {
+    const out: TerminalLine[] = this.lines.map((line) => {
+      const spans: TerminalSpan[] = [];
+      for (const cell of line.cells) {
+        const last = spans[spans.length - 1];
+        if (last && sameStyle(last, cell.style)) {
+          last.text += cell.ch;
+        } else {
+          spans.push({
+            text: cell.ch,
+            tone: cell.style.tone,
+            bold: cell.style.bold,
+            dim: cell.style.dim,
+            italic: cell.style.italic,
+            underline: cell.style.underline,
+            inverse: cell.style.inverse,
+          });
+        }
+      }
+      return { id: line.id, spans };
+    });
+    return {
+      lines: out,
+      truncated: this.truncated,
+      droppedLines: this.droppedLines,
+    };
+  }
+
+  plainText(): string {
+    return this.lines
+      .map((line) => line.cells.map((cell) => cell.ch).join(''))
+      .join('\n');
+  }
+
+  private currentLine(): MutableLine {
+    if (this.lines.length === 0) {
+      this.lines.push({ id: this.nextLineId++, cells: [] });
+    }
+    return this.lines[this.lines.length - 1]!;
+  }
+
+  private newLine(): void {
+    this.lines.push({ id: this.nextLineId++, cells: [] });
+    this.cursorCol = 0;
+  }
+
+  private writeChar(ch: string): void {
+    const line = this.currentLine();
+    while (line.cells.length < this.cursorCol) {
+      line.cells.push({ ch: ' ', style: { ...DEFAULT_STYLE } });
+      this.totalChars += 1;
+    }
+    if (this.cursorCol < line.cells.length) {
+      const prevLen = line.cells[this.cursorCol]!.ch.length;
+      line.cells[this.cursorCol] = { ch, style: { ...this.style } };
+      this.totalChars += ch.length - prevLen;
+    } else {
+      line.cells.push({ ch, style: { ...this.style } });
+      this.totalChars += ch.length;
+    }
+    this.cursorCol += 1;
+  }
+
+  private handleCsi(params: string, cmd: string): void {
+    if (cmd === 'm') {
+      this.applySgr(params);
+      return;
+    }
+    if (cmd === 'J') {
+      const mode = params === '' ? 0 : Number.parseInt(params, 10);
+      if (mode === 2 || mode === 3) {
+        this.clear();
+      }
+      return;
+    }
+    if (cmd === 'K') {
+      const line = this.currentLine();
+      const mode = params === '' ? 0 : Number.parseInt(params, 10);
+      if (mode === 0) {
+        const removed = line.cells.splice(this.cursorCol);
+        for (const c of removed) this.totalChars -= c.ch.length;
+      } else if (mode === 2) {
+        for (const c of line.cells) this.totalChars -= c.ch.length;
+        line.cells.length = 0;
+        this.cursorCol = 0;
+      }
+      return;
+    }
+    if (cmd === 'G') {
+      const col = Math.max(1, Number.parseInt(params || '1', 10) || 1);
+      this.cursorCol = col - 1;
+      return;
+    }
+    if (cmd === 'D') {
+      const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
+      this.cursorCol = Math.max(0, this.cursorCol - n);
+      return;
+    }
+    if (cmd === 'C') {
+      const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
+      this.cursorCol += n;
+      return;
+    }
+  }
+
+  private applySgr(params: string): void {
+    const parts = params === '' ? [0] : params.split(';').map((p) => Number.parseInt(p || '0', 10));
+    let idx = 0;
+    while (idx < parts.length) {
+      const code = parts[idx]!;
+      if (Number.isNaN(code)) {
+        idx += 1;
+        continue;
+      }
+      if (code === 0) {
+        this.style = { ...DEFAULT_STYLE };
+      } else if (code === 1) {
+        this.style.bold = true;
+      } else if (code === 2) {
+        this.style.dim = true;
+      } else if (code === 3) {
+        this.style.italic = true;
+      } else if (code === 4) {
+        this.style.underline = true;
+      } else if (code === 7) {
+        this.style.inverse = true;
+      } else if (code === 22) {
+        this.style.bold = false;
+        this.style.dim = false;
+      } else if (code === 23) {
+        this.style.italic = false;
+      } else if (code === 24) {
+        this.style.underline = false;
+      } else if (code === 27) {
+        this.style.inverse = false;
+      } else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97) || code === 39) {
+        this.style.tone = ansiColorToTone(code);
+      } else if (code === 38 || code === 48) {
+        // Extended 256-color (38;5;n) or truecolor (38;2;r;g;b)
+        const mode = parts[idx + 1];
+        if (mode === 5 && idx + 2 < parts.length) {
+          if (code === 38) {
+            const n = parts[idx + 2]!;
+            if (n >= 0 && n <= 7) this.style.tone = ansiColorToTone(30 + n);
+            else if (n >= 8 && n <= 15) this.style.tone = ansiColorToTone(90 + (n - 8));
+            else this.style.tone = 'default';
+          }
+          idx += 3;
+          continue;
+        }
+        if (mode === 2 && idx + 4 < parts.length) {
+          idx += 5;
+          continue;
+        }
+      }
+      idx += 1;
+    }
+  }
+
+  private enforceLimits(): void {
+    while (
+      this.lines.length > 1 &&
+      (this.lines.length > this.maxLines || this.totalChars > this.maxChars)
+    ) {
+      const removed = this.lines.shift()!;
+      for (const c of removed.cells) this.totalChars -= c.ch.length;
+      this.droppedLines += 1;
+      this.truncated = true;
+    }
+    if (this.totalChars < 0) this.totalChars = 0;
+  }
+}

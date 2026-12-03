@@ -1,0 +1,1248 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  KeyboardAvoidingView,
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
+import { useTranslation } from 'react-i18next';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ClipboardPaste,
+  CornerDownLeft,
+  Eraser,
+  Power,
+  RotateCw,
+  Terminal as TerminalIcon,
+} from 'lucide-react-native';
+import {
+  DL_REMOTE_TERMINAL_CHANNEL,
+  REMOTE_TERMINAL_MAX_COLS,
+  REMOTE_TERMINAL_MAX_ROWS,
+  REMOTE_TERMINAL_MIN_COLS,
+  REMOTE_TERMINAL_MIN_ROWS,
+  REMOTE_TERMINAL_PING_INTERVAL_MS,
+  isScopedPeer,
+  parseRemoteTerminalOpenReply,
+  parseRemoteTerminalReadReply,
+  parseRemoteTerminalStatusReply,
+  type RemoteTerminalCloseReason,
+  type RemoteTerminalExitInfo,
+  type RemoteTerminalPushPayload,
+} from '@cindy/device-link';
+import {
+  subscribeRemoteTerminalEvent,
+  subscribeRemoteTerminalHostDisconnected,
+  useDeviceLink,
+} from '@/device-link/DeviceLinkContext';
+import { Text, TextInput } from '@/components/AppText';
+import { ErrorNotice } from '@/components/ErrorNotice';
+import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
+import { goBackGuarded } from '@/utils/backGuard';
+import {
+  iconSize,
+  iconStroke,
+  monoFont,
+  radius,
+  spacing,
+  typeScale,
+  useTheme,
+  useThemedStyles,
+  type ThemeColors,
+} from '@/theme';
+import { fontWeight, lineHeight } from '@/theme/tokens';
+import {
+  AnsiTerminalBuffer,
+  TERMINAL_SHORTCUT_SEQUENCES,
+  encodeCtrlKey,
+  type AnsiTone,
+  type TerminalBufferSnapshot,
+} from './terminalBuffer';
+import {
+  classifyRemoteTerminalError,
+  type RemoteTerminalErrorKind,
+} from './errorClassifier';
+
+type SessionPhase =
+  | 'connecting'
+  | 'running'
+  | 'exited'
+  | 'disconnected'
+  | 'error';
+
+const CHAR_WIDTH_ESTIMATE = 7.8;
+const LINE_HEIGHT_ESTIMATE = 18;
+const RESIZE_DEBOUNCE_MS = 180;
+
+function readParam(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0] ?? '';
+  return value ?? '';
+}
+
+function clampCols(value: number): number {
+  return Math.max(
+    REMOTE_TERMINAL_MIN_COLS,
+    Math.min(REMOTE_TERMINAL_MAX_COLS, Math.floor(value)),
+  );
+}
+
+function clampRows(value: number): number {
+  return Math.max(
+    REMOTE_TERMINAL_MIN_ROWS,
+    Math.min(REMOTE_TERMINAL_MAX_ROWS, Math.floor(value)),
+  );
+}
+
+function toneColor(tone: AnsiTone, colors: ThemeColors): string {
+  switch (tone) {
+    case 'muted':
+      return colors.textTertiary;
+    case 'red':
+      return colors.toolError;
+    case 'green':
+      return colors.statusReady;
+    case 'yellow':
+      return colors.warningFg;
+    case 'blue':
+      return colors.syntaxFunction;
+    case 'magenta':
+      return colors.syntaxKeyword;
+    case 'cyan':
+      return colors.syntaxProperty;
+    case 'default':
+    default:
+      return colors.textPrimary;
+  }
+}
+
+export default function RemoteTerminalScreen() {
+  const params = useLocalSearchParams<{
+    deviceId?: string | string[];
+    deviceName?: string | string[];
+    cwd?: string | string[];
+  }>();
+  const deviceId = readParam(params.deviceId);
+  const deviceName = readParam(params.deviceName);
+  const initialCwd = readParam(params.cwd) || undefined;
+
+  const router = useRouter();
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const { invoke, status: linkStatus } = useDeviceLink();
+
+  const [phase, setPhase] = useState<SessionPhase>('connecting');
+  const [errorKind, setErrorKind] = useState<RemoteTerminalErrorKind | null>(null);
+  const [closeReason, setCloseReason] = useState<RemoteTerminalCloseReason | null>(null);
+  const [shellLabel, setShellLabel] = useState<string>('');
+  const [cwdLabel, setCwdLabel] = useState<string>(initialCwd ?? '');
+  const [exitInfo, setExitInfo] = useState<RemoteTerminalExitInfo | null>(null);
+  const [hostTruncated, setHostTruncated] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [ctrlArmed, setCtrlArmed] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [autoFollow, setAutoFollow] = useState(true);
+
+  const bufferRef = useRef<AnsiTerminalBuffer>(new AnsiTerminalBuffer());
+  const [snapshot, setSnapshot] = useState<TerminalBufferSnapshot>(() =>
+    bufferRef.current.snapshot(),
+  );
+
+  const sessionIdRef = useRef<string | null>(null);
+  const generationRef = useRef<string | null>(null);
+  const lastSeqRef = useRef<number>(0);
+  const mountedRef = useRef(true);
+  const phaseRef = useRef<SessionPhase>('connecting');
+  phaseRef.current = phase;
+  const geometryRef = useRef<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
+  const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const inputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const autoFollowRef = useRef(true);
+  autoFollowRef.current = autoFollow;
+  const connectAttemptRef = useRef(0);
+
+  const flushSnapshot = useCallback(() => {
+    setSnapshot(bufferRef.current.snapshot());
+  }, []);
+
+  const closeCurrentSession = useCallback(
+    async (explicit = false) => {
+      const sid = sessionIdRef.current;
+      sessionIdRef.current = null;
+      generationRef.current = null;
+      lastSeqRef.current = 0;
+      if (sid && deviceId && !isScopedPeer(deviceId)) {
+        try {
+          await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: sid }]);
+        } catch {
+          // Best-effort teardown; host watchdog also reclaims idle sessions.
+        }
+      }
+      if (explicit && mountedRef.current) {
+        setCloseReason('closed');
+        setPhase('disconnected');
+      }
+    },
+    [deviceId, invoke],
+  );
+
+  const catchUpOutput = useCallback(
+    async (sid: string, generation: string, fromCursor: number) => {
+      let cursor = fromCursor;
+      for (let round = 0; round < 4; round += 1) {
+        const raw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
+          { op: 'read', sessionId: sid, cursor, generation },
+        ]);
+        const reply = parseRemoteTerminalReadReply(raw);
+        if (!reply || !mountedRef.current || sessionIdRef.current !== sid) return;
+        if (reply.resetRequired) {
+          bufferRef.current.clear();
+        }
+        if (reply.truncated) setHostTruncated(true);
+        for (const chunk of reply.chunks) {
+          if (chunk.seq <= lastSeqRef.current && !reply.resetRequired) continue;
+          bufferRef.current.append(chunk.data);
+          lastSeqRef.current = Math.max(lastSeqRef.current, chunk.seq);
+        }
+        cursor = reply.cursor;
+        flushSnapshot();
+        if (reply.exit) {
+          setExitInfo(reply.exit);
+          setPhase('exited');
+        }
+        if (!reply.hasMore) break;
+      }
+    },
+    [deviceId, flushSnapshot, invoke],
+  );
+
+  const connectOrReattach = useCallback(
+    async (reattach: boolean) => {
+      if (!deviceId || isScopedPeer(deviceId)) {
+        setErrorKind('revoked');
+        setPhase('error');
+        return;
+      }
+      const attempt = ++connectAttemptRef.current;
+      setPhase('connecting');
+      setErrorKind(null);
+      setCloseReason(null);
+
+      try {
+        const statusRaw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'status' }]);
+        if (!mountedRef.current || connectAttemptRef.current !== attempt) return;
+        const statusReply = parseRemoteTerminalStatusReply(statusRaw);
+        if (!statusReply) {
+          setErrorKind('generic');
+          setPhase('error');
+          return;
+        }
+        if (!statusReply.enabled) {
+          setErrorKind('disabled');
+          setPhase('error');
+          return;
+        }
+
+        const existingId = reattach ? sessionIdRef.current : null;
+        const { cols, rows } = geometryRef.current;
+        const openRaw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
+          {
+            op: 'open',
+            ...(existingId ? { sessionId: existingId } : {}),
+            ...(initialCwd && !existingId ? { cwd: initialCwd } : {}),
+            cols,
+            rows,
+          },
+        ]);
+        if (!mountedRef.current || connectAttemptRef.current !== attempt) return;
+        const opened = parseRemoteTerminalOpenReply(openRaw);
+        if (!opened) {
+          setErrorKind('generic');
+          setPhase('error');
+          return;
+        }
+
+        const prevGeneration = generationRef.current;
+        const prevCursor = lastSeqRef.current;
+        sessionIdRef.current = opened.sessionId;
+        generationRef.current = opened.generation;
+        setShellLabel(opened.shellDisplayName);
+        setCwdLabel(opened.cwd);
+        setExitInfo(opened.exit);
+
+        if (!opened.reattached || prevGeneration !== opened.generation) {
+          bufferRef.current.resetAll();
+          setHostTruncated(false);
+          lastSeqRef.current = 0;
+          flushSnapshot();
+        }
+
+        setPhase(opened.status === 'exited' ? 'exited' : 'running');
+
+        if (opened.cursor > (opened.reattached ? prevCursor : 0)) {
+          await catchUpOutput(
+            opened.sessionId,
+            opened.generation,
+            opened.reattached ? prevCursor : 0,
+          );
+        }
+      } catch (err) {
+        if (!mountedRef.current || connectAttemptRef.current !== attempt) return;
+        setErrorKind(classifyRemoteTerminalError(err));
+        setPhase('error');
+      }
+    },
+    [catchUpOutput, deviceId, flushSnapshot, initialCwd, invoke],
+  );
+
+  // Initial connect and cleanup on unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+    void connectOrReattach(false);
+    return () => {
+      mountedRef.current = false;
+      if (resizeTimerRef.current) {
+        clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+      void closeCurrentSession(false);
+    };
+  }, [closeCurrentSession, connectOrReattach]);
+
+  // Subscribe to host terminal output / exit / closed push events.
+  useEffect(() => {
+    if (!deviceId) return;
+    const offEvent = subscribeRemoteTerminalEvent(
+      (srcDeviceId: string, payload: RemoteTerminalPushPayload) => {
+        if (srcDeviceId !== deviceId) return;
+        if (!sessionIdRef.current || payload.sessionId !== sessionIdRef.current) return;
+        if (generationRef.current && payload.generation !== generationRef.current) return;
+
+        const ev = payload.event;
+        if (ev.type === 'data') {
+          if (ev.seq <= lastSeqRef.current && ev.chunk.length > 0 && !ev.truncated) return;
+          if (ev.truncated) setHostTruncated(true);
+          if (ev.chunk.length > 0) {
+            bufferRef.current.append(ev.chunk);
+            flushSnapshot();
+          }
+          lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq);
+          return;
+        }
+        if (ev.type === 'exit') {
+          setExitInfo(ev.exit);
+          setPhase('exited');
+          return;
+        }
+        if (ev.type === 'closed') {
+          sessionIdRef.current = null;
+          generationRef.current = null;
+          setCloseReason(ev.reason);
+          if (ev.reason === 'disabled') {
+            setErrorKind('disabled');
+            setPhase('error');
+          } else if (ev.reason === 'revoked') {
+            setErrorKind('revoked');
+            setPhase('error');
+          } else {
+            setPhase('disconnected');
+          }
+        }
+      },
+    );
+
+    const offDisconnect = subscribeRemoteTerminalHostDisconnected((srcDeviceId: string) => {
+      if (srcDeviceId !== deviceId) return;
+      if (phaseRef.current === 'running' || phaseRef.current === 'connecting') {
+        setPhase('disconnected');
+      }
+    });
+
+    return () => {
+      offEvent();
+      offDisconnect();
+    };
+  }, [deviceId, flushSnapshot]);
+
+  // Auto-reattach when Device Link returns online after a disconnect.
+  useEffect(() => {
+    if (
+      linkStatus === 'online' &&
+      phase === 'disconnected' &&
+      closeReason === null &&
+      sessionIdRef.current
+    ) {
+      void connectOrReattach(true);
+    }
+  }, [closeReason, connectOrReattach, linkStatus, phase]);
+
+  // Keepalive heartbeat while running in foreground.
+  useEffect(() => {
+    if (phase !== 'running' || !deviceId) return;
+    let active = AppState.currentState === 'active';
+    const sub = AppState.addEventListener('change', (state) => {
+      active = state === 'active';
+    });
+    const timer = setInterval(() => {
+      const sid = sessionIdRef.current;
+      if (!active || !sid) return;
+      void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'ping', sessionId: sid }]).catch(
+        () => {
+          if (mountedRef.current && phaseRef.current === 'running') {
+            setPhase('disconnected');
+          }
+        },
+      );
+    }, REMOTE_TERMINAL_PING_INTERVAL_MS);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [deviceId, invoke, phase]);
+
+  const sendData = useCallback(
+    async (data: string) => {
+      const sid = sessionIdRef.current;
+      if (!sid || !deviceId || phaseRef.current !== 'running' || !data) return;
+      try {
+        await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
+          { op: 'write', sessionId: sid, data },
+        ]);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const kind = classifyRemoteTerminalError(err);
+        if (kind === 'offline') {
+          setPhase('disconnected');
+        } else {
+          setErrorKind(kind);
+          setPhase('error');
+        }
+      }
+    },
+    [deviceId, invoke],
+  );
+
+  const handleViewportLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (width <= 0 || height <= 0) return;
+      const nextCols = clampCols((width - spacing.md * 2) / CHAR_WIDTH_ESTIMATE);
+      const nextRows = clampRows((height - spacing.md * 2) / LINE_HEIGHT_ESTIMATE);
+      if (
+        nextCols === geometryRef.current.cols &&
+        nextRows === geometryRef.current.rows
+      ) {
+        return;
+      }
+      geometryRef.current = { cols: nextCols, rows: nextRows };
+      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = setTimeout(() => {
+        resizeTimerRef.current = null;
+        const sid = sessionIdRef.current;
+        if (!sid || !deviceId || phaseRef.current !== 'running') return;
+        void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
+          { op: 'resize', sessionId: sid, cols: nextCols, rows: nextRows },
+        ]).catch(() => undefined);
+      }, RESIZE_DEBOUNCE_MS);
+    },
+    [deviceId, invoke],
+  );
+
+  const handleDraftChange = useCallback(
+    (nextText: string) => {
+      if (ctrlArmed && nextText.length === 1) {
+        const encoded = encodeCtrlKey(nextText);
+        if (encoded) {
+          setCtrlArmed(false);
+          setDraft('');
+          void sendData(encoded);
+          return;
+        }
+      }
+      setDraft(nextText);
+    },
+    [ctrlArmed, sendData],
+  );
+
+  const handleSubmitDraft = useCallback(() => {
+    const payload = draft.length > 0 ? `${draft}\r` : '\r';
+    setDraft('');
+    setCtrlArmed(false);
+    void sendData(payload);
+  }, [draft, sendData]);
+
+  const handlePaste = useCallback(async () => {
+    try {
+      const text = await Clipboard.getStringAsync();
+      if (text) {
+        await sendData(text);
+      }
+    } catch {
+      // Clipboard read unavailable; ignore cleanly.
+    }
+  }, [sendData]);
+
+  const handleClear = useCallback(() => {
+    bufferRef.current.clear();
+    setHostTruncated(false);
+    flushSnapshot();
+    if (phaseRef.current === 'running') {
+      void sendData(TERMINAL_SHORTCUT_SEQUENCES.clear);
+    }
+  }, [flushSnapshot, sendData]);
+
+  const handleRestart = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid || !deviceId || restarting) return;
+    setRestarting(true);
+    try {
+      const { cols, rows } = geometryRef.current;
+      const raw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
+        { op: 'restart', sessionId: sid, cols, rows },
+      ]);
+      if (!mountedRef.current) return;
+      const opened = parseRemoteTerminalOpenReply(raw);
+      if (opened) {
+        generationRef.current = opened.generation;
+        lastSeqRef.current = 0;
+        bufferRef.current.resetAll();
+        setHostTruncated(false);
+        flushSnapshot();
+        setExitInfo(null);
+        setPhase('running');
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setErrorKind(classifyRemoteTerminalError(err));
+      setPhase('error');
+    } finally {
+      if (mountedRef.current) setRestarting(false);
+    }
+  }, [deviceId, flushSnapshot, invoke, restarting]);
+
+  const statusDotColor = useMemo(() => {
+    switch (phase) {
+      case 'running':
+        return colors.statusReady;
+      case 'connecting':
+        return colors.statusConnecting;
+      case 'exited':
+        return colors.warningFg;
+      case 'disconnected':
+      case 'error':
+      default:
+        return colors.statusOffline;
+    }
+  }, [colors, phase]);
+
+  const statusText = useMemo(() => {
+    switch (phase) {
+      case 'running':
+        return shellLabel
+          ? t('remoteTerminal.statusRunningWithShell', { shell: shellLabel })
+          : t('remoteTerminal.statusRunning');
+      case 'connecting':
+        return t('remoteTerminal.statusConnecting');
+      case 'exited':
+        return t('remoteTerminal.statusExited', {
+          code: exitInfo?.code ?? exitInfo?.signal ?? 0,
+        });
+      case 'disconnected':
+        return closeReason === 'idle-timeout'
+          ? t('remoteTerminal.closedIdle')
+          : t('remoteTerminal.statusDisconnected');
+      case 'error':
+      default:
+        return t('remoteTerminal.statusUnavailable');
+    }
+  }, [closeReason, exitInfo, phase, shellLabel, t]);
+
+  const errorMessage = useMemo(() => {
+    switch (errorKind) {
+      case 'upgrade-required':
+        return t('remoteTerminal.errors.upgradeRequired');
+      case 'disabled':
+        return t('remoteTerminal.errors.disabled');
+      case 'remote-control-disabled':
+        return t('remoteTerminal.errors.remoteControlDisabled');
+      case 'revoked':
+        return t('remoteTerminal.errors.revoked');
+      case 'limit':
+        return t('remoteTerminal.errors.limit');
+      case 'offline':
+        return t('remoteTerminal.errors.offline');
+      case 'generic':
+      default:
+        return t('remoteTerminal.errors.generic');
+    }
+  }, [errorKind, t]);
+
+  const truncatedVisible = hostTruncated || snapshot.truncated;
+  const inputEnabled = phase === 'running';
+
+  return (
+    <SafeAreaView
+      edges={simpleScreenSafeAreaEdges()}
+      style={styles.screen}
+      testID="remoteTerminal.screen"
+    >
+      <SimpleStackHeader
+        title={deviceName || t('remoteTerminal.title')}
+        backTestID="remoteTerminal.back"
+        onBack={() => {
+          void closeCurrentSession(false);
+          goBackGuarded(router);
+        }}
+        action={
+          phase === 'running'
+            ? {
+                label: t('remoteTerminal.disconnect'),
+                onPress: () => void closeCurrentSession(true),
+                testID: 'remoteTerminal.disconnect',
+              }
+            : phase === 'disconnected'
+              ? {
+                  label: t('remoteTerminal.reconnect'),
+                  onPress: () => void connectOrReattach(Boolean(sessionIdRef.current)),
+                  testID: 'remoteTerminal.reconnectHeader',
+                }
+              : undefined
+        }
+      />
+
+      {/* Compact status strip */}
+      <View style={styles.statusStrip} testID="remoteTerminal.statusStrip">
+        <View style={[styles.statusDot, { backgroundColor: statusDotColor }]} />
+        <TerminalIcon
+          color={colors.textSecondary}
+          size={iconSize.xs}
+          strokeWidth={iconStroke.regular}
+        />
+        <Text numberOfLines={1} style={styles.statusLabel}>
+          {statusText}
+        </Text>
+        {cwdLabel ? (
+          <Text ellipsizeMode="middle" numberOfLines={1} style={styles.cwdLabel}>
+            {cwdLabel}
+          </Text>
+        ) : null}
+      </View>
+
+      {truncatedVisible ? (
+        <View style={styles.noticeStrip} testID="remoteTerminal.truncatedBanner">
+          <Text style={styles.noticeText}>{t('remoteTerminal.outputTruncated')}</Text>
+        </View>
+      ) : null}
+
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.body}
+      >
+        {phase === 'error' ? (
+          <View style={styles.centerState} testID="remoteTerminal.errorState">
+            <ErrorNotice accessibilityRole="alert" message={errorMessage}>
+              <MainWindowActionButton
+                action={{
+                  label: t('remoteTerminal.retry'),
+                  onPress: () => void connectOrReattach(false),
+                  testID: 'remoteTerminal.retry',
+                }}
+                style={styles.retryButton}
+              />
+            </ErrorNotice>
+          </View>
+        ) : (
+          <>
+            {/* Terminal output surface */}
+            <Pressable
+              accessibilityLabel={t('remoteTerminal.outputArea')}
+              onLayout={handleViewportLayout}
+              onPress={() => inputRef.current?.focus()}
+              style={styles.viewport}
+              testID="remoteTerminal.viewport"
+            >
+              {phase === 'connecting' && snapshot.lines.length <= 1 && snapshot.lines[0]?.spans.length === 0 ? (
+                <View style={styles.loadingState}>
+                  <ActivityIndicator color={colors.textSecondary} />
+                  <Text style={styles.loadingText}>{t('remoteTerminal.statusConnecting')}</Text>
+                </View>
+              ) : (
+                <ScrollView
+                  ref={scrollRef}
+                  contentContainerStyle={styles.outputContent}
+                  keyboardShouldPersistTaps="handled"
+                  onContentSizeChange={() => {
+                    if (autoFollowRef.current) {
+                      scrollRef.current?.scrollToEnd({ animated: false });
+                    }
+                  }}
+                  onScroll={(e) => {
+                    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+                    const nearBottom =
+                      contentOffset.y + layoutMeasurement.height >= contentSize.height - 32;
+                    if (nearBottom !== autoFollowRef.current) {
+                      setAutoFollow(nearBottom);
+                    }
+                  }}
+                  scrollEventThrottle={100}
+                  style={styles.outputScroll}
+                  testID="remoteTerminal.outputScroll"
+                >
+                  {snapshot.lines.map((line) => (
+                    <Text key={line.id} selectable style={styles.terminalLine}>
+                      {line.spans.length === 0 ? ' ' : line.spans.map((span, idx) => (
+                        <Text
+                          key={idx}
+                          style={[
+                            styles.terminalSpan,
+                            {
+                              color: span.inverse
+                                ? colors.ctaText
+                                : toneColor(span.tone, colors),
+                              backgroundColor: span.inverse ? colors.cta : undefined,
+                              fontWeight: span.bold ? fontWeight.bold : fontWeight.regular,
+                              fontStyle: span.italic ? 'italic' : 'normal',
+                              textDecorationLine: span.underline ? 'underline' : 'none',
+                              opacity: span.dim ? 0.65 : 1,
+                            },
+                          ]}
+                        >
+                          {span.text}
+                        </Text>
+                      ))}
+                    </Text>
+                  ))}
+                </ScrollView>
+              )}
+
+              {!autoFollow && phase === 'running' ? (
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.jumpToBottom')}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setAutoFollow(true);
+                    scrollRef.current?.scrollToEnd({ animated: true });
+                  }}
+                  style={({ pressed }) => [
+                    styles.jumpButton,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.jumpToBottom"
+                >
+                  <ArrowDown color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
+                  <Text style={styles.jumpButtonText}>{t('remoteTerminal.jumpToBottom')}</Text>
+                </Pressable>
+              ) : null}
+            </Pressable>
+
+            {/* Exited / Disconnected action banner */}
+            {phase === 'exited' ? (
+              <View style={styles.actionBanner} testID="remoteTerminal.exitedBanner">
+                <Text style={styles.actionBannerText}>{statusText}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={restarting}
+                  onPress={() => void handleRestart()}
+                  style={({ pressed }) => [
+                    styles.bannerButton,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.restart"
+                >
+                  <RotateCw color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                  <Text style={styles.bannerButtonText}>{t('remoteTerminal.restart')}</Text>
+                </Pressable>
+              </View>
+            ) : phase === 'disconnected' ? (
+              <View style={styles.actionBanner} testID="remoteTerminal.disconnectedBanner">
+                <Text style={styles.actionBannerText}>{statusText}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void connectOrReattach(Boolean(sessionIdRef.current))}
+                  style={({ pressed }) => [
+                    styles.bannerButton,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.reconnect"
+                >
+                  <Power color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                  <Text style={styles.bannerButtonText}>{t('remoteTerminal.reconnect')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {/* Mobile shortcut key bar */}
+            <View style={styles.shortcutBarWrap} testID="remoteTerminal.shortcutBar">
+              <ScrollView
+                contentContainerStyle={styles.shortcutBar}
+                horizontal
+                keyboardShouldPersistTaps="always"
+                showsHorizontalScrollIndicator={false}
+              >
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.ctrl')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: ctrlArmed }}
+                  disabled={!inputEnabled}
+                  onPress={() => {
+                    setCtrlArmed((v) => !v);
+                    inputRef.current?.focus();
+                  }}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    ctrlArmed && styles.shortcutKeyActive,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.ctrl"
+                >
+                  <Text
+                    style={[
+                      styles.shortcutKeyText,
+                      ctrlArmed && styles.shortcutKeyTextActive,
+                    ]}
+                  >
+                    Ctrl
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.ctrlC')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => {
+                    setCtrlArmed(false);
+                    void sendData(TERMINAL_SHORTCUT_SEQUENCES.ctrlC);
+                  }}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.ctrlC"
+                >
+                  <Text style={styles.shortcutKeyText}>Ctrl+C</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.tab')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void sendData(TERMINAL_SHORTCUT_SEQUENCES.tab)}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.tab"
+                >
+                  <Text style={styles.shortcutKeyText}>Tab</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.esc')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void sendData(TERMINAL_SHORTCUT_SEQUENCES.esc)}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.esc"
+                >
+                  <Text style={styles.shortcutKeyText}>Esc</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.up')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void sendData(TERMINAL_SHORTCUT_SEQUENCES.up)}
+                  style={({ pressed }) => [
+                    styles.shortcutIconKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.up"
+                >
+                  <ArrowUp color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.down')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void sendData(TERMINAL_SHORTCUT_SEQUENCES.down)}
+                  style={({ pressed }) => [
+                    styles.shortcutIconKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.down"
+                >
+                  <ArrowDown color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.left')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void sendData(TERMINAL_SHORTCUT_SEQUENCES.left)}
+                  style={({ pressed }) => [
+                    styles.shortcutIconKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.left"
+                >
+                  <ArrowLeft color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.right')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void sendData(TERMINAL_SHORTCUT_SEQUENCES.right)}
+                  style={({ pressed }) => [
+                    styles.shortcutIconKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.right"
+                >
+                  <ArrowRight color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.paste')}
+                  accessibilityRole="button"
+                  disabled={!inputEnabled}
+                  onPress={() => void handlePaste()}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.paste"
+                >
+                  <ClipboardPaste
+                    color={colors.textPrimary}
+                    size={iconSize.xs}
+                    strokeWidth={iconStroke.regular}
+                  />
+                  <Text style={styles.shortcutKeyText}>{t('remoteTerminal.keys.paste')}</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.clear')}
+                  accessibilityRole="button"
+                  onPress={handleClear}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.clear"
+                >
+                  <Eraser
+                    color={colors.textPrimary}
+                    size={iconSize.xs}
+                    strokeWidth={iconStroke.regular}
+                  />
+                  <Text style={styles.shortcutKeyText}>{t('remoteTerminal.keys.clear')}</Text>
+                </Pressable>
+              </ScrollView>
+            </View>
+
+            {/* Command / interactive input bar */}
+            <View style={styles.inputBar}>
+              <TextInput
+                ref={inputRef}
+                accessibilityLabel={t('remoteTerminal.inputPlaceholder')}
+                autoCapitalize="none"
+                autoCorrect={false}
+                blurOnSubmit={false}
+                editable={inputEnabled}
+                onChangeText={handleDraftChange}
+                onSubmitEditing={handleSubmitDraft}
+                placeholder={
+                  ctrlArmed
+                    ? t('remoteTerminal.ctrlArmedPlaceholder')
+                    : t('remoteTerminal.inputPlaceholder')
+                }
+                placeholderTextColor={colors.textPlaceholder}
+                returnKeyType="send"
+                spellCheck={false}
+                style={styles.inputField}
+                testID="remoteTerminal.input"
+                value={draft}
+              />
+              <Pressable
+                accessibilityLabel={t('remoteTerminal.send')}
+                accessibilityRole="button"
+                disabled={!inputEnabled}
+                onPress={handleSubmitDraft}
+                style={({ pressed }) => [
+                  styles.sendButton,
+                  !inputEnabled && styles.shortcutKeyDisabled,
+                  pressed && mobileInteractionStyles.pressed,
+                ]}
+                testID="remoteTerminal.send"
+              >
+                <CornerDownLeft
+                  color={colors.ctaText}
+                  size={iconSize.sm}
+                  strokeWidth={iconStroke.bold}
+                />
+              </Pressable>
+            </View>
+          </>
+        )}
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+function makeStyles(colors: ThemeColors) {
+  return StyleSheet.create({
+    screen: {
+      flex: 1,
+      backgroundColor: colors.surface,
+    },
+    statusStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border,
+      backgroundColor: colors.surfaceElevated,
+    },
+    statusDot: {
+      width: 8,
+      height: 8,
+      borderRadius: radius.pill,
+    },
+    statusLabel: {
+      fontSize: typeScale.micro,
+      lineHeight: lineHeight.micro,
+      fontWeight: fontWeight.medium,
+      color: colors.textSecondary,
+    },
+    cwdLabel: {
+      flex: 1,
+      textAlign: 'right',
+      fontSize: typeScale.micro,
+      lineHeight: lineHeight.micro,
+      fontFamily: monoFont,
+      color: colors.textTertiary,
+    },
+    noticeStrip: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      backgroundColor: colors.surfaceChip,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border,
+    },
+    noticeText: {
+      fontSize: typeScale.micro,
+      lineHeight: lineHeight.micro,
+      color: colors.textSecondary,
+    },
+    body: {
+      flex: 1,
+    },
+    centerState: {
+      flex: 1,
+      justifyContent: 'center',
+      padding: spacing.lg,
+    },
+    retryButton: {
+      marginTop: spacing.sm,
+    },
+    viewport: {
+      flex: 1,
+      backgroundColor: colors.chatCodeSurface,
+      position: 'relative',
+    },
+    loadingState: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
+    },
+    loadingText: {
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      color: colors.textSecondary,
+    },
+    outputScroll: {
+      flex: 1,
+    },
+    outputContent: {
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      flexGrow: 1,
+    },
+    terminalLine: {
+      fontFamily: monoFont,
+      fontSize: typeScale.caption,
+      lineHeight: LINE_HEIGHT_ESTIMATE,
+      color: colors.textPrimary,
+    },
+    terminalSpan: {
+      fontFamily: monoFont,
+      fontSize: typeScale.caption,
+      lineHeight: LINE_HEIGHT_ESTIMATE,
+    },
+    jumpButton: {
+      position: 'absolute',
+      right: spacing.md,
+      bottom: spacing.md,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.pill,
+      backgroundColor: colors.cta,
+    },
+    jumpButtonText: {
+      fontSize: typeScale.micro,
+      lineHeight: lineHeight.micro,
+      fontWeight: fontWeight.medium,
+      color: colors.ctaText,
+    },
+    actionBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      backgroundColor: colors.surfaceElevated,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+    },
+    actionBannerText: {
+      flex: 1,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      color: colors.textSecondary,
+    },
+    bannerButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      minHeight: 36,
+      borderRadius: radius.pill,
+      backgroundColor: colors.cta,
+    },
+    bannerButtonText: {
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
+      color: colors.ctaText,
+    },
+    shortcutBarWrap: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+      backgroundColor: colors.surfaceElevated,
+    },
+    shortcutBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    shortcutKey: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      minHeight: 36,
+      minWidth: 44,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.control,
+      backgroundColor: colors.surfaceChip,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    shortcutIconKey: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 36,
+      minWidth: 40,
+      borderRadius: radius.control,
+      backgroundColor: colors.surfaceChip,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    shortcutKeyActive: {
+      backgroundColor: colors.cta,
+      borderColor: colors.cta,
+    },
+    shortcutKeyDisabled: {
+      opacity: 0.45,
+    },
+    shortcutKeyText: {
+      fontSize: typeScale.micro,
+      lineHeight: lineHeight.micro,
+      fontWeight: fontWeight.medium,
+      fontFamily: monoFont,
+      color: colors.textPrimary,
+    },
+    shortcutKeyTextActive: {
+      color: colors.ctaText,
+    },
+    inputBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+      backgroundColor: colors.surface,
+    },
+    inputField: {
+      flex: 1,
+      minHeight: 40,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.control,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.chatCodeBorder,
+      fontFamily: monoFont,
+      fontSize: typeScale.body,
+      color: colors.textPrimary,
+    },
+    sendButton: {
+      width: 40,
+      height: 40,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.control,
+      backgroundColor: colors.cta,
+    },
+  });
+}

@@ -43,6 +43,7 @@ import {
 } from './remote-workdir-guard';
 import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
@@ -181,4 +182,5 @@ export const {
   // Created by the device-link service once it starts; read per request.
   sshAccessTarget: () => currentSshAccessTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
+  remoteTerminal: () => getDesktopRemoteTerminalService(),
 });
