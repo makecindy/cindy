@@ -83,7 +83,7 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     document.body.style.userSelect = '';
   });
 
-  it('supports long-press then horizontal drag right and commits on release', () => {
+  it('supports long-press then horizontal drag right and commits on release', async () => {
     const onEffortChange = vi.fn();
     const onOpenPopover = vi.fn();
     render(
@@ -122,9 +122,11 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(document.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('max');
 
     // 松手即提交并自动收起浮层
-    fireEvent(document, createPointerEvent('pointerup', { clientX: 200 + step * 2, clientY: 500 }));
-    // 模拟浏览器在按钮上紧随派发的 click，不应把浮层重新打开
-    fireEvent.click(trigger);
+    await act(async () => {
+      fireEvent(document, createPointerEvent('pointerup', { clientX: 200 + step * 2, clientY: 500 }));
+      // 模拟浏览器在按钮上紧随派发的 click，不应把浮层重新打开
+      fireEvent.click(trigger, { detail: 1 });
+    });
 
     expect(onEffortChange).toHaveBeenCalledTimes(1);
     expect(onEffortChange).toHaveBeenCalledWith('max');
@@ -133,7 +135,47 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(document.body.style.cursor).toBe('');
   });
 
-  it('supports dragging left and clamps at bounds', () => {
+  it('keeps the latest selected effort while an earlier write is still being applied', async () => {
+    const firstWrite = Promise.withResolvers<boolean>();
+    const secondWrite = Promise.withResolvers<boolean>();
+    const onEffortChange = vi.fn()
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(secondWrite.promise);
+    const view = (effort: Effort) => (
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({ effort, onEffortChange })}
+        ariaLabel="思考强度"
+        menuLabel="思考强度"
+      />
+    );
+    const { rerender } = render(view('medium'));
+    const trigger = screen.getByRole('button', { name: '思考强度' });
+    const distance = EFFORT_DRAG_START_PX + effortScrubStepPx(EFFORTS.length);
+    const drag = (offset: number) => {
+      fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200 }));
+      fireEvent(document, createPointerEvent('pointermove', { clientX: 200 + offset }));
+      fireEvent(document, createPointerEvent('pointerup', { clientX: 200 + offset }));
+    };
+
+    drag(distance);
+    expect(trigger.textContent).toContain('高');
+    drag(-distance);
+    expect(onEffortChange.mock.calls).toEqual([['high'], ['medium']]);
+
+    await act(async () => {
+      rerender(view('high'));
+      firstWrite.resolve(true);
+    });
+    expect(trigger.textContent).toContain('中');
+
+    await act(async () => {
+      rerender(view('medium'));
+      secondWrite.resolve(true);
+    });
+    expect(trigger.textContent).toContain('中');
+  });
+
+  it('supports dragging left and clamps at bounds', async () => {
     const onEffortChange = vi.fn();
     render(
       <ComposerEffortTrigger
@@ -153,13 +195,15 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     fireEvent(document, createPointerEvent('pointermove', { clientX: 20, clientY: 500 }));
     expect(trigger.textContent).toContain('低');
 
-    fireEvent(document, createPointerEvent('pointerup', { clientX: 20, clientY: 500 }));
+    await act(async () => {
+      fireEvent(document, createPointerEvent('pointerup', { clientX: 20, clientY: 500 }));
+    });
     expect(onEffortChange).toHaveBeenCalledTimes(1);
     expect(onEffortChange).toHaveBeenCalledWith('low');
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
   });
 
-  it('enters scrubbing immediately when dragging horizontally past threshold before long-press timer', () => {
+  it('enters scrubbing immediately when dragging horizontally past threshold before long-press timer', async () => {
     const onEffortChange = vi.fn();
     render(
       <ComposerEffortTrigger
@@ -182,10 +226,12 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
     expect(trigger.textContent).toContain('中');
 
-    fireEvent(
-      document,
-      createPointerEvent('pointerup', { clientX: 100 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
-    );
+    await act(async () => {
+      fireEvent(
+        document,
+        createPointerEvent('pointerup', { clientX: 100 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
+      );
+    });
     expect(onEffortChange).toHaveBeenCalledTimes(1);
     expect(onEffortChange).toHaveBeenCalledWith('medium');
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
@@ -236,13 +282,13 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
 
     // 原地松手（未拖动）
     fireEvent(document, createPointerEvent('pointerup', { clientX: 200, clientY: 500 }));
-    fireEvent.click(trigger);
+    fireEvent.click(trigger, { detail: 1 });
 
     expect(onEffortChange).not.toHaveBeenCalled();
     expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
   });
 
-  it('cancels scrubbing without committing on Escape', () => {
+  it.each(['Escape', 'blur'] as const)('cancels on %s without reopening on delayed release', (reason) => {
     const onEffortChange = vi.fn();
     render(
       <ComposerEffortTrigger
@@ -262,13 +308,30 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     fireEvent(document, createPointerEvent('pointermove', { clientX: 200 + step, clientY: 500 }));
     expect(trigger.textContent).toContain('高');
 
-    fireEvent.keyDown(document, { key: 'Escape' });
+    if (reason === 'Escape') {
+      fireEvent.keyDown(document, { key: 'Escape' });
+    } else {
+      fireEvent.blur(window);
+    }
 
     expect(onEffortChange).not.toHaveBeenCalled();
     expect(trigger.getAttribute('data-scrubbing')).toBeNull();
     expect(trigger.textContent).toContain('中');
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
     expect(document.body.style.cursor).toBe('');
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    fireEvent(trigger, createPointerEvent('pointerup', { clientX: 200, clientY: 500 }));
+    fireEvent.click(trigger, { detail: 1 });
+    expect(onEffortChange).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+
+    fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200, clientY: 500 }));
+    fireEvent(trigger, createPointerEvent('pointerup', { clientX: 200, clientY: 500 }));
+    fireEvent.click(trigger, { detail: 1 });
+    expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
   });
 
   it('does not start scrubbing when disabled', () => {

@@ -89,12 +89,11 @@ export function ComposerEffortTrigger({
 }) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [scrubPos, setScrubPos] = useState<number | null>(null);
-  const [pendingEffort, setPendingEffort] = useState<{ base: Effort; next: Effort } | null>(null);
+  const [pendingEffort, setPendingEffort] = useState<{ next: Effort } | null>(null);
 
   const scrubbingRef = useRef(false);
   const gestureRef = useRef<ScrubGesture | null>(null);
   const suppressNextClickRef = useRef(false);
-  const suppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedBodyStyleRef = useRef<{ cursor: string; userSelect: string } | null>(null);
 
   const shortcutRef = useRef(shortcut);
@@ -102,12 +101,7 @@ export function ComposerEffortTrigger({
   const onOpenPopoverRef = useRef(onOpenPopover);
   onOpenPopoverRef.current = onOpenPopover;
 
-  useEffect(() => {
-    setPendingEffort((current) => (current && current.base !== shortcut.effort ? null : current));
-  }, [shortcut.effort]);
-
-  const shownEffort =
-    pendingEffort && pendingEffort.base === shortcut.effort ? pendingEffort.next : shortcut.effort;
+  const shownEffort = pendingEffort?.next ?? shortcut.effort;
 
   const restoreBodyStyle = useCallback(() => {
     const saved = savedBodyStyleRef.current;
@@ -135,15 +129,6 @@ export function ComposerEffortTrigger({
     setScrubPos(null);
   }, [restoreBodyStyle]);
 
-  const armSuppressNextClick = useCallback(() => {
-    suppressNextClickRef.current = true;
-    if (suppressTimerRef.current !== null) clearTimeout(suppressTimerRef.current);
-    suppressTimerRef.current = setTimeout(() => {
-      suppressNextClickRef.current = false;
-      suppressTimerRef.current = null;
-    }, 0);
-  }, []);
-
   useEffect(() => {
     if (disabled || shortcut.efforts.length < 2) {
       endGesture();
@@ -151,28 +136,19 @@ export function ComposerEffortTrigger({
     }
   }, [disabled, endGesture, shortcut.efforts.length]);
 
-  useEffect(() => () => {
-    endGesture();
-    if (suppressTimerRef.current !== null) {
-      clearTimeout(suppressTimerRef.current);
-      suppressTimerRef.current = null;
-    }
-  }, [endGesture]);
+  useEffect(() => endGesture, [endGesture]);
 
   const commitEffort = useCallback((next: Effort) => {
-    const current = shortcutRef.current;
-    if (next === current.effort) return;
-    const pending = { base: current.effort, next };
+    const pending = { next };
     setPendingEffort(pending);
     const drop = () => setPendingEffort((cur) => (cur === pending ? null : cur));
-    void Promise.resolve(current.onEffortChange(next)).then((applied) => {
-      if (applied === false) drop();
-    }, drop);
+    void Promise.resolve(shortcutRef.current.onEffortChange(next)).then(drop, drop);
   }, []);
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (disabled || event.button !== 0 || event.isPrimary === false) return;
+      suppressNextClickRef.current = false;
       const current = shortcutRef.current;
       if (current.efforts.length < 2) return;
 
@@ -269,11 +245,11 @@ export function ComposerEffortTrigger({
         const moved = gesture.moved || Math.abs(delta) >= EFFORT_SCRUB_COMMIT_MOVE_PX;
         const targetEffort = shortcutRef.current.efforts[finalIndex];
 
-        armSuppressNextClick();
+        suppressNextClickRef.current = true;
         endGesture();
 
         if (moved) {
-          if (targetEffort) commitEffort(targetEffort);
+          if (targetEffort && targetEffort !== shownEffort) commitEffort(targetEffort);
           setPopoverOpen(false);
         }
       };
@@ -281,7 +257,7 @@ export function ComposerEffortTrigger({
       const cancelScrub = () => {
         if (gestureRef.current !== gesture) return;
         const wasActive = gesture.active;
-        if (wasActive) armSuppressNextClick();
+        if (wasActive) suppressNextClickRef.current = true;
         endGesture();
         if (wasActive) setPopoverOpen(false);
       };
@@ -317,7 +293,7 @@ export function ComposerEffortTrigger({
         activateScrub(gesture.lastX, false);
       }, EFFORT_LONG_PRESS_MS);
     },
-    [armSuppressNextClick, commitEffort, disabled, endGesture, shownEffort],
+    [commitEffort, disabled, endGesture, shownEffort],
   );
 
   const handlePopoverOpenChange = useCallback(
@@ -357,7 +333,7 @@ export function ComposerEffortTrigger({
           data-scrubbing={isScrubbing ? 'true' : undefined}
           onPointerDown={handlePointerDown}
           onClick={(event) => {
-            if (suppressNextClickRef.current) {
+            if (suppressNextClickRef.current && event.detail > 0) {
               suppressNextClickRef.current = false;
               event.preventDefault();
               event.stopPropagation();
