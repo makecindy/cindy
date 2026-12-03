@@ -499,10 +499,14 @@ async function exercise(page, url) {
       const edit = row(2).getByRole('button', { name: /编辑|^Edit$/ });
       await edit.waitFor({ timeout: 30_000 });
       assert.ok(await edit.isDisabled());
-      await edit.hover();
+      // The message toolbar is intentionally transparent and ignores pointer
+      // events until the user hovers the message. Reveal it first, then hover
+      // the tooltip trigger wrapping the disabled edit button (not the button).
+      await row(2).getByText(messages[2], { exact: true }).hover();
+      await edit.locator('..').hover();
       await page.getByRole('tooltip').filter({ hasText: /这条和前面的消息在同一轮里发出，请回退这一轮后重新发送|same turn/ }).waitFor();
       await page.screenshot({ path: path.join(evidenceDir, 'P2-edit.png') });
-      await row(1).hover();
+      await row(1).getByText(messages[1], { exact: true }).hover();
       await row(1).getByRole('button', { name: /更多消息操作|More message actions/i }).click();
       await page.getByRole('menuitem', { name: /回到此处|Rewind/i }).click();
       const dialog = page.getByRole('alertdialog');
