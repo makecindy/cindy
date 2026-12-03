@@ -21,7 +21,7 @@ vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.f
   get cacheGeneration() { return fixture.cacheGeneration; } }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => fixture.workspace, save: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => true, read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatThreadIndexCache.js', () => ({ createChatThreadIndexCache: () => ({ peek: () => undefined, load: async () => null, save: vi.fn(), forget: vi.fn(), flush: async () => undefined, dispose: vi.fn() }), THREAD_INDEX_CACHE_MAX_ENTRIES: 120 }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
@@ -732,6 +732,30 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     const pushes = onChanged.mock.calls.map(([payload]) => payload).filter(p => p.groupId === rooms[0]);
     expect(pushes[0]).toMatchObject({ change: 'attachments', attachments: [expect.objectContaining({ id: mediaId, state: 'loading' })] });
     expect(pushes.at(-1)).toMatchObject({ change: 'attachments', attachments: [ready] });
+  });
+
+  // Unit: opening an unread sidebar room needs its authorized body even after network loss.
+  // The existing round-trip tests only measure completed online detail reads.
+  it('opens the message already shown in the sidebar without another request', async () => {
+    const states = new Map<string, ChatHistoryState>();
+    const store: ChatHistoryStore = { read: async key => states.get(key), write: async (key, state) => {
+      if (state) states.set(key, structuredClone(state)); else states.delete(key);
+    } };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService,
+      { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(rooms[0])] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members: [], messages: [message], cursor: '1' } };
+      return response(route);
+    });
+    const list = await timed(() => service.listGroups());
+    expect(list.value).toMatchObject({ ok: true, groups: [{ lastMessage: { messageId: message.id } }] });
+    fixture.offline = true;
+    const start = fixture.routes.length;
+    const result = await service.getGroup(rooms[0], { cacheOnly: true });
+    expect(result).toMatchObject({ ok: true, group: { messages: [{ id: message.id, content: 'hello' }] } });
+    expect(fixture.routes.slice(start)).toEqual([]);
   });
 
   it('overlaps media prefetch and execution-failures with /executions when history page is cached', async () => {

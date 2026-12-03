@@ -455,6 +455,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // Task switching onto a local plugin engine (docs/plans/acp-plugin-bridge.md), using the same
     // live admission and engine display name as Desktop (register.ts).
     canSwitchCompletedAutomationSession: undefined,
+    resolveBuiltinPermissionMode: undefined,
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
     admitRemotePluginEngineTarget: undefined,
     describePluginEngine,

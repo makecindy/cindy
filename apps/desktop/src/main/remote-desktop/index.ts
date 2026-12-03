@@ -23,7 +23,7 @@ import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
-import { loadDesktopIceServers } from './iceConfig';
+import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
 import {
   isDesktopPermission,
@@ -38,6 +38,8 @@ import {
   type RemoteDesktopDisplay,
   type RemoteDesktopLease,
   type RemoteDesktopVideoSettings,
+  type DesktopVideoIceConfig,
+  selectDesktopAnswerIce,
 } from '@cindy/device-link';
 import {
   DESKTOP_LOCAL,
@@ -51,7 +53,7 @@ import { DesktopCaptureWindow } from './captureWindow';
 import { denyAppDesktopCapture } from './capturePermissions';
 import { readDeviceLinkSettings, writeDeviceLinkSetting } from '../device-link/settings-store.desktop';
 import { throwIpcError } from '../utils/ipcValidate';
-import { RemoteDesktopController, type DesktopControllerDeps } from './controller';
+import { RemoteDesktopController, type DesktopControllerDeps, type DesktopOfferIceContext } from './controller';
 import { getInputHandoffService } from '../input-handoff/service';
 import { ClipboardCounter } from './clipboardCounter';
 import { onQuit } from '../lifecycle';
@@ -635,16 +637,28 @@ async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGE
     timeoutMs,
   );
 }
+function loadOfferIce(context?: DesktopOfferIceContext) {
+  // CIS browser sessions have their own authorized controller identity, not a Device Link device.
+  const peer = context?.peerDeviceId;
+  return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer);
+}
+function offerIceServers(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
+  const result = selectDesktopAnswerIce(config, context?.region);
+  if (result.kind === 'region-unavailable') log.debug('offer ICE region unavailable');
+  return result.iceServers;
+}
+
 async function offer(
   lease: RemoteDesktopLease,
   sdp: string,
   settings?: RemoteDesktopVideoSettings,
   cursorOverlay?: boolean,
   attemptId?: string,
+  ice?: DesktopOfferIceContext,
 ): Promise<string> {
   if (pending || preparingOffer) throw new Error('DESKTOP_VIDEO_BUSY');
   if (remoteDesktop.liveScreen(lease.lease))
-    return liveScreenOffer(lease, sdp, settings, attemptId);
+    return liveScreenOffer(lease, sdp, settings, attemptId, ice);
   warnIfXWaylandCapture();
   if (portalWayland()) {
     if (lease.display.id !== WAYLAND_DISPLAY_ID) throw new Error('DESKTOP_DISPLAY_MISSING');
@@ -660,7 +674,7 @@ async function offer(
       if (generation !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
         throw new Error('DESKTOP_LEASE_EXPIRED');
       if (frame === null) throw new Error('DESKTOP_CAPTURE_PENDING');
-      const iceServers = await loadDesktopIceServers();
+      const iceConfig = await loadOfferIce(ice);
       if (generation !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
         throw new Error('DESKTOP_LEASE_EXPIRED');
       videoAttempt = attemptId;
@@ -674,7 +688,7 @@ async function offer(
           settings,
           background: remoteDesktop.isBackgroundViewing(lease.lease),
           attemptId,
-          iceServers,
+          iceServers: offerIceServers(iceConfig, ice),
         },
         REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
       );
@@ -697,9 +711,9 @@ async function offer(
     const ready = captureWindow.start();
     host = captureWindow.contents;
     const currentHost = host;
-    const [, iceServers] = await Promise.all([
+    const [, iceConfig] = await Promise.all([
       ready,
-      loadDesktopIceServers(),
+      loadOfferIce(ice),
       ...(settings?.audio && usesLinuxNativeAudio() ? [probeRawOutputArgs()] : []),
     ]);
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
@@ -814,7 +828,7 @@ async function offer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers,
+        iceServers: offerIceServers(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -837,6 +851,7 @@ async function liveScreenOffer(
   sdp: string,
   settings?: RemoteDesktopVideoSettings,
   attemptId?: string,
+  ice?: DesktopOfferIceContext,
 ): Promise<string> {
   if (settings?.audio) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
   const session = liveSession;
@@ -852,7 +867,7 @@ async function liveScreenOffer(
     const ready = captureWindow.start();
     host = captureWindow.contents;
     const currentHost = host;
-    const [, iceServers] = await Promise.all([ready, loadDesktopIceServers(), session.connect()]);
+    const [, iceConfig] = await Promise.all([ready, loadOfferIce(ice), session.connect()]);
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
     setVideoLease(lease.lease);
@@ -867,7 +882,7 @@ async function liveScreenOffer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers,
+        iceServers: offerIceServers(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -992,6 +1007,13 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
     !remoteDesktop.hasLease(request.lease)
   )
     throw new Error('DESKTOP_VIDEO_STOPPED');
+  // The only command we may preempt is the in-flight ICE exchange for this
+  // same video attempt. Lease traffic and capture/display work keep their budgets.
+  if (request.retire && pending?.op === 'ice') {
+    clearTimeout(pending.timer);
+    pending.reject(new Error('DESKTOP_VIDEO_STOPPED'));
+    pending = null;
+  }
   const generation = offerGeneration;
   const result = await requestHost({ ...request, id: randomUUID() }, 4000);
   if (
@@ -1000,7 +1022,14 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
     request.attemptId !== videoAttempt
   )
     throw new Error('DESKTOP_VIDEO_STOPPED');
-  return parseDesktopIceReply(result);
+  const reply = parseDesktopIceReply(result);
+  if (request.retire) {
+    if (!reply.complete || reply.next !== 0 || reply.candidates.length)
+      throw new Error('DESKTOP_VIDEO_STOPPED');
+    if (portalWayland()) videoAttempt = undefined;
+    else stopVideo();
+  }
+  return reply;
 }
 
 export async function requestRemoteDesktop(
@@ -1213,6 +1242,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardText: desktopClipboard,
       videoSettings: true,
       trickleIce: true,
+      iceRegion: true,
       backgroundViewing: true,
       systemAudio: supportsSystemAudio(),
       viewerDisplay,

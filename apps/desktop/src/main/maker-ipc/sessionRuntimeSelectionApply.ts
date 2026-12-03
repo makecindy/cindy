@@ -209,6 +209,7 @@ export interface AgentDeviceRuntimeSelectionInput {
   };
   assertRuntimeOwnerCurrent(): void;
   assertSharedTaskCurrent: { admit(): void };
+  applyModelChoicePermission?(): Promise<void>;
   supersededByOwnerBoundary(): boolean;
 }
 
@@ -430,6 +431,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         && !internalOptions.applyingUserSelectionOnSend
         && !internalOptions.configStaged
         && !internalOptions.fromSameEngineSwitch
+        && !internalOptions.modelChoiceCommit
         && parsedScheduledBaseline
         && !parsedScheduledBaseline.pendingBotProfileVersion
           ? parsedScheduledBaseline
@@ -465,6 +467,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           supersededByOwnerBoundary,
         });
       }
+      const applyModelChoicePermission = async () => {
+        const permissionMode = internalOptions.modelChoiceCommit?.permissionMode;
+        const currentLive = permissionMode ? makerPort.getSession(sessionId) : undefined;
+        if (!currentLive || !permissionMode || currentLive.stablePermissionModeState?.mode === permissionMode) return;
+        assertRuntimeOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+        await currentLive.setPermissionMode(permissionMode);
+        assertRuntimeOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+      };
       if (runtimeStatus.agentKind === 'acp') {
         if ((internalOptions.source !== 'user' && internalOptions.source !== 'fallback') || (live && live.agentKind !== 'acp')) {
           return { deferred: false, superseded: true };
@@ -502,7 +514,17 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
         }
-        await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '' }, { allowEmptyEffort: true });
+        try {
+          await applyModelChoicePermission();
+          await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '' }, {
+            allowEmptyEffort: true, modelChoiceCommit: internalOptions.modelChoiceCommit,
+          });
+        } catch (error) {
+          if (internalOptions.modelChoiceCommit && live) {
+            await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
+          }
+          throw error;
+        }
         const sameAcpModelOnly =
           atomicSelection?.taskChoice === true
           && target.model === runtimeStatus.model
@@ -569,6 +591,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           effectiveModelId: target.model,
           effectiveProviderId: runtimeStatus.providerId,
         };
+        if (internalOptions.modelChoiceCommit) await broadcastSessionRuntimeProjection(sessionId);
         if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
         return response;
       }
@@ -578,6 +601,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return applyAgentDeviceRuntimeSelection({
           sessionId, model, providerId, atomicSelection, internalOptions, runtimeStatus,
           assertRuntimeOwnerCurrent, assertSharedTaskCurrent, supersededByOwnerBoundary,
+          ...(internalOptions.modelChoiceCommit ? { applyModelChoicePermission } : {}),
           ...(typeof confirmedContextWindow === 'number' ? { confirmedContextWindow } : {}),
         });
       }
@@ -1545,6 +1569,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               broadcastSessionPatched(sessionId, {
                 sdkSessionId: transferred.newSdkSessionId,
                 model, providerId: targetRouteProviderId,
+                ...(internalOptions.modelChoiceCommit?.permissionMode !== undefined
+                  ? { permissionMode: internalOptions.modelChoiceCommit.permissionMode } : {}),
               }, transferOwner);
             } catch (error) {
               log.warn('Codex writer transfer projection failed after commit', {
@@ -1816,6 +1842,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             commitControlStores();
           }
         }
+        if (result.status === 'deferred' && internalOptions.modelChoiceCommit) return response;
         let persistedRoute = result.persistedRoute === true;
         if (
           !persistedRoute &&
@@ -1852,6 +1879,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             assertRuntimeOwnerCurrent();
             assertSharedTaskCurrent.admit();
+            await applyModelChoicePermission();
             await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
               ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
             persistedRoute = true;
