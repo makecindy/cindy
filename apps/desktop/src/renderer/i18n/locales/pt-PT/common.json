@@ -11642,7 +11642,9 @@
     "historyBackUnavailable": "Sem tarefa anterior",
     "historyForwardUnavailable": "Sem tarefa seguinte",
     "minimize": "Minimizar",
-    "maximizeOrRestore": "Maximizar ou restaurar janela",
+    "maximize": "Maximizar",
+
+    "restore": "Restaurar",
     "close": "Fechar",
     "menuItems": {
       "settings": "Definições",

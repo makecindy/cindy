@@ -11563,7 +11563,9 @@
     "historyBackUnavailable": "Keine vorherige Aufgabe",
     "historyForwardUnavailable": "Keine nächste Aufgabe",
     "minimize": "Minimieren",
-    "maximizeOrRestore": "Fenster maximieren oder wiederherstellen",
+    "maximize": "Maximieren",
+
+    "restore": "Wiederherstellen",
     "close": "Schließen",
     "menuItems": {
       "settings": "Einstellungen",

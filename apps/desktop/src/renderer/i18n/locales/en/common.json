@@ -11562,7 +11562,9 @@
     "historyBackUnavailable": "No previous task",
     "historyForwardUnavailable": "No next task",
     "minimize": "Minimize",
-    "maximizeOrRestore": "Maximize or Restore Window",
+    "maximize": "Maximize",
+
+    "restore": "Restore",
     "close": "Close",
     "menuItems": {
       "settings": "Settings",

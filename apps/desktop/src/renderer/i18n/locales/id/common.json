@@ -11562,7 +11562,9 @@
     "historyBackUnavailable": "Tidak ada tugas sebelumnya",
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
-    "maximizeOrRestore": "Perbesar atau kembalikan jendela",
+    "maximize": "Perbesar",
+
+    "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
       "settings": "Pengaturan",
