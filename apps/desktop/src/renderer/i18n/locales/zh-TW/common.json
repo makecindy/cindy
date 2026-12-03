@@ -11585,7 +11585,9 @@
     "historyBackUnavailable": "沒有上一個任務",
     "historyForwardUnavailable": "沒有下一個任務",
     "minimize": "最小化",
-    "maximizeOrRestore": "最大化或還原視窗",
+    "maximize": "最大化",
+
+    "restore": "還原",
     "close": "關閉",
     "menuItems": {
       "settings": "設定",

@@ -11585,7 +11585,9 @@
     "historyBackUnavailable": "無前一差事",
     "historyForwardUnavailable": "無後一差事",
     "minimize": "斂之",
-    "maximizeOrRestore": "展盡或復原視窗",
+    "maximize": "展盡",
+
+    "restore": "復原",
     "close": "闔",
     "menuItems": {
       "settings": "規制",

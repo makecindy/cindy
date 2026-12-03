@@ -11708,7 +11708,9 @@
     "historyBackUnavailable": "No hay tarea anterior",
     "historyForwardUnavailable": "No hay tarea siguiente",
     "minimize": "Minimizar",
-    "maximizeOrRestore": "Maximizar o restaurar ventana",
+    "maximize": "Maximizar",
+
+    "restore": "Restaurar",
     "close": "Cerrar",
     "menuItems": {
       "settings": "Configuración",
