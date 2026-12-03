@@ -19091,6 +19091,42 @@ function updateSystemCardData(
 // or lost receipt rechecks Host state, keeping a still-pending card and draft.
 const questionDecisionsInFlight = new Set<string>();
 
+function inboxReplyRowKey(sessionId: string, deviceId?: string): string {
+  return sessionRowKey({
+    id: sessionId,
+    deviceLinkDeviceId:
+      deviceId ?? getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId),
+  });
+}
+
+function resolveConfirmWithInboxDisposition(
+  sessionId: string,
+  requestId: string,
+  decision: Record<string, unknown>,
+  clearPending: () => void,
+  errorMessage: string,
+  deviceId?: string,
+): void {
+  const owner = getDataOwnerGeneration();
+  const replyRowKey = inboxReplyRowKey(sessionId, deviceId);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  clearPending();
+
+  makerApiFor(sessionId)
+    .resolveInteraction(requestId, decision)
+    .then((receipt) => {
+      settleInboxDisposition(
+        replyRowKey,
+        replyAttempt,
+        receipt?.accepted === true && isDataOwnerGenerationCurrent(owner),
+      );
+    })
+    .catch((err) => {
+      settleInboxDisposition(replyRowKey, replyAttempt, false);
+      log.error(errorMessage, err);
+    });
+}
+
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -19106,12 +19142,7 @@ function submitQuestionDecision(
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
   const origin = remoteProjectsStore.getSessionDeviceId(sessionId);
-  const replyRowKey = decision.dismissed === true
-    ? null
-    : sessionRowKey({
-        id: sessionId,
-        deviceLinkDeviceId: targetDevice ?? getStickySessionDeviceId(sessionId) ?? origin,
-      });
+  const replyRowKey = decision.dismissed === true ? null : inboxReplyRowKey(sessionId, targetDevice);
   const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey) : null;
   let replyAccepted = false;
   const isSameSession = () => isDataOwnerGenerationCurrent(owner) &&
@@ -19466,10 +19497,7 @@ async function sendProtectedQuestionSupplement(
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const origin = getStickySessionDeviceId(sessionId);
-  const replyRowKey = sessionRowKey({
-    id: sessionId,
-    deviceLinkDeviceId: origin ?? remoteProjectsStore.getSessionDeviceId(sessionId),
-  });
+  const replyRowKey = inboxReplyRowKey(sessionId, origin);
   const replyAttempt = markInboxDisposition(replyRowKey);
   let replyAccepted = false;
   // A protected reply outlives the original turn. Terminal events invalidate
@@ -19727,10 +19755,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
   bumpInteractionReconcileEpoch(sessionId);
 
-  const replyRowKey = sessionRowKey({
-    id: sessionId,
-    deviceLinkDeviceId: stickyDevice ?? origin,
-  });
+  const replyRowKey = inboxReplyRowKey(sessionId, stickyDevice ?? origin);
   const replyAttempt = markInboxDisposition(replyRowKey);
   let replyAccepted = false;
 
@@ -19831,19 +19856,14 @@ function respondToIssueConfirm(
   bumpInteractionReconcileEpoch(sessionId);
 
   // 先清 UI,再回包(同 respondToPermission 的时序)。
-  const replyRowKey = sessionRowKey({ id: sessionId });
-  const replyAttempt = markInboxDisposition(replyRowKey);
-  setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null }));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
-    .then((receipt) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, receipt?.accepted !== false);
-    })
-    .catch((err) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, false);
-      log.error('Failed to respond to issue confirm:', err);
-    });
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    result,
+    () => setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null })),
+    'Failed to respond to issue confirm:',
+    device,
+  );
 }
 
 function parseRenameSessionsConfirmItem(
@@ -19883,22 +19903,13 @@ function respondToRenameSessionsConfirm(
   const { requestId } = state.pendingRenameSessionsConfirm;
   bumpInteractionReconcileEpoch(sessionId);
 
-  const replyRowKey = sessionRowKey({
-    id: sessionId,
-    deviceLinkDeviceId: getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId),
-  });
-  const replyAttempt = markInboxDisposition(replyRowKey);
-  setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null }));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
-    .then((receipt) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, receipt?.accepted !== false);
-    })
-    .catch((err) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, false);
-      log.error('Failed to respond to rename sessions confirm:', err);
-    });
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    result,
+    () => setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null })),
+    'Failed to respond to rename sessions confirm:',
+  );
 }
 
 /** ghost_grant_confirm 请求 payload 校验(shape 非法整条丢弃,不渲染半残卡)。 */
@@ -20023,19 +20034,14 @@ function respondToGhostGrantConfirm(
   }
 
   bumpInteractionReconcileEpoch(sessionId);
-  const replyRowKey = sessionRowKey({ id: sessionId });
-  const replyAttempt = markInboxDisposition(replyRowKey);
-  setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, { kind: 'ghost_grant_confirm', ...result })
-    .then((receipt) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, receipt?.accepted !== false);
-    })
-    .catch((err) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, false);
-      log.error('Failed to respond to ghost grant confirm:', err);
-    });
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    { kind: 'ghost_grant_confirm', ...result },
+    () => setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId)),
+    'Failed to respond to ghost grant confirm:',
+    device,
+  );
 }
 
 /**
