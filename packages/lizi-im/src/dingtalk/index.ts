@@ -977,8 +977,14 @@ interface MarkdownChunkSpan {
   atomic: boolean;
 }
 
+interface MarkdownBlocks {
+  boundaries: Set<number>;
+  prefixes: Map<number, string>;
+}
+
 function chunkMarkdownText(text: string): string[] | null {
-  const { links, formatting } = findMarkdownChunkSpans(text);
+  const blocks = scanMarkdownBlocks(text);
+  const { links, formatting } = findMarkdownChunkSpans(text, blocks);
   const delimiterRuns: Array<{ start: number; end: number }> = [];
   const delimiters = formatting.flatMap((span) => [
     { start: span.start, end: span.start + span.opening.length },
@@ -1074,14 +1080,16 @@ function chunkMarkdownText(text: string): string[] | null {
         .join("");
     }
 
-    const chunk = formatMarkdownChunk(text.slice(start, splitAt), reopening, closing, continuationPrefix);
+    const rawChunk = text.slice(start, splitAt);
+    const chunk = formatMarkdownChunk(rawChunk, reopening, closing, continuationPrefix,
+      sourceMarkdownPrefix(text, start, rawChunk, blocks.prefixes));
     if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE) return null;
     chunks.push(chunk);
     activeFormatting = chunkFormatting.filter((span) => span.end > splitAt);
     start = splitAt;
     const lineStart = text.lastIndexOf("\n", start - 1) + 1;
     continuationPrefix = lineStart < start && text[start] !== "\n"
-      ? markdownBlockPrefix(text.slice(lineStart))
+      ? blocks.prefixes.get(lineStart) ?? ""
       : "";
   }
   if (start < text.length) {
@@ -1089,7 +1097,9 @@ function chunkMarkdownText(text: string): string[] | null {
       .sort((left, right) => left.start - right.start)
       .map((span) => span.opening)
       .join("");
-    const chunk = formatMarkdownChunk(text.slice(start), reopening, "", continuationPrefix);
+    const rawChunk = text.slice(start);
+    const chunk = formatMarkdownChunk(rawChunk, reopening, "", continuationPrefix,
+      sourceMarkdownPrefix(text, start, rawChunk, blocks.prefixes));
     if (chunk.length > OUTBOUND_CHUNK_SIZE) return null;
     chunks.push(chunk);
   }
@@ -1101,6 +1111,7 @@ function formatMarkdownChunk(
   reopening: string,
   closing: string,
   continuationPrefix = "",
+  sourcePrefix = "",
 ): string {
   const leadingWhitespace = rawChunk.match(/^\s*/)?.[0] ?? "";
   const remainder = rawChunk.slice(leadingWhitespace.length);
@@ -1109,7 +1120,7 @@ function formatMarkdownChunk(
     0,
     remainder.length - trailingWhitespace.length,
   );
-  let blockPrefix = continuationPrefix ? "" : markdownBlockPrefix(formattedText);
+  let blockPrefix = continuationPrefix ? "" : sourcePrefix;
   if (blockPrefix) blockPrefix += formattedText.slice(blockPrefix.length).match(/^[ \t]*/)?.[0] ?? "";
   const hasFormattedText = formattedText.length > blockPrefix.length;
   return (
@@ -1120,6 +1131,14 @@ function formatMarkdownChunk(
     (hasFormattedText ? closing : "") +
     trailingWhitespace
   );
+}
+
+function markdownListPrefix(text: string): { length: number; marker: string; indent: number } | undefined {
+  const item = text.match(/^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
+  if (!item) return undefined;
+  // Excess padding is indented code, not part of the list's content column.
+  const padding = item[3].length > 4 ? 1 : item[3].length;
+  return { length: item[1].length + item[2].length + padding, marker: item[2], indent: item[1].length };
 }
 
 function markdownContainerPrefix(text: string, allowLists = true): { length: number; quoteDepth: number; listIndents: number[] } {
@@ -1133,20 +1152,19 @@ function markdownContainerPrefix(text: string, allowLists = true): { length: num
       quoteDepth += 1;
       continue;
     }
-    const item = text.slice(length).match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
+    const item = markdownListPrefix(text.slice(length));
     if (!item || !allowLists) break;
-    // Five or more spaces after a list marker leave indented code, rather
-    // than extending the list's content column by all of that whitespace.
-    length += item[0].length - (item[1].length > 4 ? item[1].length - 1 : 0);
+    length += item.length;
     listIndents.push(length);
   }
   return { length, quoteDepth, listIndents };
 }
 
-function markdownBlockPrefix(text: string): string {
-  const containers = markdownContainerPrefix(text);
-  const heading = text.slice(containers.length).match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
-  return text.slice(0, containers.length) + heading;
+function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, prefixes: Map<number, string>): string {
+  const contentStart = start + (rawChunk.match(/^\s*/)?.[0].length ?? 0);
+  const lineStart = text.lastIndexOf("\n", contentStart - 1) + 1;
+  const prefix = prefixes.get(lineStart) ?? "";
+  return prefix.slice(contentStart - lineStart);
 }
 
 function safeMarkdownChunkBoundary(
@@ -1223,12 +1241,12 @@ function safeMarkdownChunkBoundary(
   return result;
 }
 
-function findMarkdownChunkSpans(text: string): {
+function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text)): {
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
 } {
-  const code = markdownCodeRanges(text);
-  const blockBoundaries = markdownInlineBlockBoundaries(text);
+  const code = markdownCodeRanges(text, blocks);
+  const blockBoundaries = blocks.boundaries;
   const syntax = maskMarkdownCode(text, code);
   const linksFound: MarkdownChunkSpan[] = [];
   const labelOpeners: number[] = [];
@@ -1389,8 +1407,9 @@ function expandMarkdownTabs(line: string): string {
   });
 }
 
-function markdownInlineBlockBoundaries(text: string): Set<number> {
+function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const boundaries = new Set<number>();
+  const prefixes = new Map<number, string>();
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
   const startsBlock = (content: string) => {
     const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
@@ -1400,7 +1419,7 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
       Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
   };
   let previous: { content: string; quoteDepth: number; indentedCode: boolean } | undefined;
-  let listIndents: number[] = [];
+  let lists: Array<{ indent: number; markerColumn: number; kind: string; quoteDepth: number }> = [];
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const lineText = expandMarkdownTabs(line[0]);
@@ -1410,41 +1429,56 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
     const indent = quote.length + (content.match(/^[ \t]*/)?.[0].length ?? 0);
     if (previous && content.trim() && (!previous.content.trim() ||
       startsBlock(previous.content) || startsBlock(content))) {
-      while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
+      while (lists.length && lists[lists.length - 1].indent > indent) lists.pop();
     }
     // List continuation indentation is a container, not an indented code
     // block. Keep all nesting levels so a four-space nested heading is seen.
     let low = 0;
-    let high = listIndents.length;
+    let high = lists.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (listIndents[middle] <= indent) low = middle + 1;
+      if (lists[middle].indent <= indent) low = middle + 1;
       else high = middle;
     }
-    let containerIndent = Math.max(quote.length, listIndents[low - 1] ?? 0);
+    let containerIndent = Math.max(quote.length, lists[low - 1]?.indent ?? 0);
     content = content.slice(containerIndent - quote.length);
     let startsList = false;
+    let hasContainers = quote.length > 0;
     for (;;) {
       const nestedQuote = content.match(/^(?: {0,3}>[ \t]?)+/)?.[0];
       if (nestedQuote) {
+        hasContainers = true;
         containerIndent += nestedQuote.length;
         quoteDepth += nestedQuote.replace(/[^>]/g, "").length;
         content = content.slice(nestedQuote.length);
       }
-      const item = content.match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+(?=\S)/);
+      const item = markdownListPrefix(content);
       if (!item) break;
+      const marker = item.marker;
+      const kind = /^\d/.test(marker) ? `ordered:${marker.at(-1)}` : `bullet:${marker}`;
+      const markerColumn = containerIndent + item.indent;
+      let markerLow = 0;
+      let markerHigh = lists.length;
+      while (markerLow < markerHigh) {
+        const middle = (markerLow + markerHigh) >>> 1;
+        if (lists[middle].markerColumn < markerColumn) markerLow = middle + 1;
+        else markerHigh = middle;
+      }
+      const activeList = lists[markerLow];
+      const continuesList = activeList?.markerColumn === markerColumn &&
+        activeList.kind === kind && activeList.quoteDepth === quoteDepth;
       // Only an ordered item numbered 1 can interrupt a paragraph. Other
       // numbers can still start a list after a block or continue an old list.
       if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth === quoteDepth &&
-        !startsBlock(previous.content) && (listIndents.at(-1) ?? 0) <= containerIndent &&
-        /^ {0,3}\d/.test(item[0]) && !/^ {0,3}1[.)]/.test(item[0])) break;
-      containerIndent += item[0].length;
-      while (listIndents.length && listIndents[listIndents.length - 1] >= containerIndent) listIndents.pop();
-      listIndents.push(containerIndent);
-      content = content.slice(item[0].length);
+        !startsBlock(previous.content) && !continuesList &&
+        /^\d/.test(marker) && !/^1[.)]$/.test(marker)) break;
+      containerIndent += item.length;
+      while (lists.length && lists[lists.length - 1].markerColumn >= markerColumn) lists.pop();
+      lists.push({ indent: containerIndent, markerColumn, kind, quoteDepth });
+      content = content.slice(item.length);
       startsList = true;
     }
-    if (previous && quoteDepth !== previous.quoteDepth && !startsList) listIndents = [];
+    if (previous && quoteDepth !== previous.quoteDepth && !startsList) lists = [];
     const indentedCode = /^ {4}/.test(content) && (!previous || previous.indentedCode ||
       !previous.content.trim() || startsBlock(previous.content) || quoteDepth !== previous.quoteDepth);
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
@@ -1453,16 +1487,26 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
       startsBlock(previous.content) || startsBlock(content))) {
       boundaries.add(line.index - 1);
     }
+    const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
+    if (hasContainers || startsList || headingPrefix) {
+      const prefixColumns = containerIndent + headingPrefix.length;
+      let column = 0;
+      let end = 0;
+      while (column < prefixColumns && end < line[0].length) {
+        column += line[0][end++] === "\t" ? 4 - column % 4 : 1;
+      }
+      prefixes.set(line.index, line[0].slice(0, end));
+    }
     previous = { content, quoteDepth, indentedCode };
   }
-  return boundaries;
+  return { boundaries, prefixes };
 }
 
-function markdownCodeRanges(text: string): Array<{ start: number; end: number; block?: boolean }> {
+function markdownCodeRanges(text: string, blockContext = scanMarkdownBlocks(text)): Array<{ start: number; end: number; block?: boolean }> {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listIndent: number } | undefined;
   const listIndents: number[] = [];
-  const blockBoundaries = markdownInlineBlockBoundaries(text);
+  const blockBoundaries = blockContext.boundaries;
   let indentedBlock = false;
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;

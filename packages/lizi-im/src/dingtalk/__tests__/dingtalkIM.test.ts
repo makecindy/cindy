@@ -225,7 +225,43 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
-  it.each(["    code", "\tcode", ">     code"])("starts an ordered fence after indented block %s", async (code) => {
+  it.each([false, true])("keeps a long non-interrupting ordered line with emphasis %s", async (emphasis) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const marker = emphasis ? "**" : "";
+    const text = `# Result\nparagraph\n2. ${marker}${"x".repeat(4000)}${marker}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.map((chunk) => chunk.replace(/\*/g, "")).join("")).toBe(text.replace(/\*/g, ""));
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["1. paragraph\n2. ", "1) paragraph\n2) ", "- paragraph\n\n2. ", "- paragraph\n1. ", "- paragraph\n1. paragraph\n2. ", "9. paragraph\n10. "])("keeps a real ordered fence after %s", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const continuation = " ".repeat(prefix.slice(prefix.lastIndexOf("\n") + 1).length);
+    const text = `# Result\n${prefix}~~~\n${continuation}![alt](url)\n${continuation}~~~`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["    code", "\tcode", ">     code", "-     code", "- \t    code"])("starts an ordered fence after indented block %s", async (code) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -298,7 +334,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t", "paragraph\n2. ~~~\n   ", "- paragraph\n  2. ~~~\n     "])("escapes an outside image after code block %s", async (prefix) => {
+  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t", "paragraph\n2. ~~~\n   ", "- paragraph\n  2. ~~~\n     ", "- paragraph\n2. ~~~\n   ", "+ paragraph\n2. ~~~\n   ", "1) paragraph\n2. ~~~\n   ", "1. paragraph\n2) ~~~\n   "])("escapes an outside image after code block %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -754,7 +790,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["# ", "> ", "- ", "1. ", "- - ", "> - - ", "- > - "])("preserves the %s block prefix on continuation messages", async (prefix) => {
+  it.each(["# ", "> ", "- ", "1. ", "2. ", "- - ", "> - - ", "- > - "])("preserves the %s block prefix on continuation messages", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
