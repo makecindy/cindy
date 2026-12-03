@@ -106,8 +106,13 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     bookkeeping: explicitPorts<AutoResumeRuntimePorts['bookkeeping']>({
       // As register.ts (agentMeta null): the held error row, written once the takeover gives up.
       persistSuppressedError: (sessionId, detail) => {
-        ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
+        const persisted = ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
+        const persistId = typeof persisted === 'string' && persisted ? persisted : undefined;
+        if (persistId && typeof detail.message === 'string' && detail.message) {
+          ports.coordinator().bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
+        }
         ports.onTakeoverReleased?.(sessionId, 'error-surfaced');
+        return persistId;
       },
       // As register.ts: once the held error row is written (persistSuppressedError, just before this,
       // exactly once), the deferred product-turn failure is settled (settleDeferredProductTurnFailure):
@@ -137,8 +142,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
       },
       finalizeBotGroupSuppressedTerminal: undefined,
       markOutcome: (sessionId, clientId, outcome) => { void ports.history(sessionId).markAutoResumeOutcome(sessionId, clientId, outcome); },
-      abandonTakeover: (sessionId, message, attemptToken) => {
-        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken);
+      abandonTakeover: (sessionId, message, attemptToken, persistId) => {
+        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId);
         ports.onTakeoverReleased?.(sessionId, 'abandoned');
       },
       // Scheduler (see above): no run is waiting on this attempt.

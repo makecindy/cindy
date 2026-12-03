@@ -18,6 +18,7 @@ import type { ConfirmOptions, ConfirmWithCheckboxOptions } from '@/components/ui
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
 import { countDirtyWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { emitRefresh } from '@/lib/sessionsBus';
@@ -160,14 +161,16 @@ export function useSessionGroupArchive({
         const receipt = await invokeProject({ operation: 'apply', sessionId: id });
         if (receipt === 'updated' && isDataOwnerGenerationCurrent(owner)) {
           const nextStatus = action === 'archive' ? 'archived' : 'active';
-          if (deviceId) remoteProjectsStore.applyPatch(deviceId, id, { status: nextStatus });
-          else {
+          if (deviceId) {
+            remoteProjectsStore.applyPatch(deviceId, id, { status: nextStatus });
+          } else {
             patchLocal(id, { status: nextStatus });
             if (nextStatus === 'archived') {
               makerChatStore.closeSessionQuery(id);
               makerChatStore.purgeSession(id);
             }
           }
+          if (nextStatus === 'archived') invalidateSessionScrollBookmark(id, deviceId);
         }
         return receipt as ProjectArchiveReceipt;
       };
@@ -410,6 +413,7 @@ export function useSessionGroupArchive({
           // 写入后同步各状态桶，再清理该任务的运行视图；未发送草稿保留到恢复。
           patchLocal(s.id, { status: 'archived', pinnedAt: null });
           makerChatStore.purgeSession(s.id);
+          invalidateSessionScrollBookmark(s.id);
         } catch (err) {
           log.error('[archive all]', err);
           failed.push(s.id);

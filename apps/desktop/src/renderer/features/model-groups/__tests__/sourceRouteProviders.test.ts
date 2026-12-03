@@ -659,6 +659,77 @@ describe('modelSelectorSmartRouting', () => {
     expect(pinned.activeSourceRouteAtOpen).toBe(false);
   });
 
+  // 依据：model-groups.md 与 2026-12-02 实测回归（从智能路由拉出具体插件引擎单用时不得被拉回合并路由）。
+  // 覆盖缺口：既有用例仅验证内置供应商成员的 memberPinned，未覆盖选中远程插件引擎成员且底层内置模型也在合并路由里的组合。
+  // 最小失败输入：内置草稿落在合并成员 openai/gpt-6-luna，当前选中远程插件引擎 acp-plugin:antigravity/gemini-4-neon@seoul；tier: unit。
+  it('evaluates implicit source routes against activePluginEngine and respects memberPinned when pulled out of a merged plugin route', () => {
+    const pluginRouteConfig: ModelGroupsConfig = {
+      sourceRoutes: [
+        ...config().sourceRoutes!,
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring',
+          sources: [
+            { providerId: 'acp-plugin:antigravity' },
+            { providerId: 'acp-plugin:antigravity', agentDeviceId: 'seoul-desktop' },
+          ],
+        },
+      ],
+      routes: [
+        ...config().routes,
+        {
+          id: 'src:agy-neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon', agentDeviceId: 'seoul-desktop' },
+          ],
+        },
+      ],
+    };
+    const baseInput = {
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      currentProviderId: 'openai',
+      modelId: 'gpt-6-luna',
+      remoteAgentDeviceId: null,
+      activePluginEngine: {
+        providerId: 'acp-plugin:antigravity',
+        modelId: 'gemini-4-neon',
+        deviceId: 'seoul-desktop',
+      },
+    };
+    const routes = { config: pluginRouteConfig, active: null, onSelect: vi.fn(), onAttach: vi.fn() };
+    // Unmarked legacy plugin draft resolves against the plugin engine itself, never the hidden built-in model.
+    expect(resolveModelSelectorRoutingMode({ ...baseInput, modelGroups: routes }).effectiveActive)
+      .toEqual({ type: 'route', id: 'src:agy-neon' });
+    // Pulled out to use that concrete plugin engine alone (memberPinned: true) must stay unrouted.
+    const pinnedMode = resolveModelSelectorRoutingMode({
+      ...baseInput,
+      modelGroups: { ...routes, memberPinned: true },
+    });
+    expect(pinnedMode.effectiveActive).toBeNull();
+    expect(pinnedMode.activeSourceRouteAtOpen).toBe(false);
+    const pinnedTrigger = resolveModelSelectorTriggerRouting({
+      modelGroups: { ...routes, memberPinned: true },
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      checkSavedSource: false,
+      currentProviderId: 'openai',
+      modelId: 'gpt-6-luna',
+      agentDeviceId: null,
+      activePluginEngine: baseInput.activePluginEngine,
+      t: ((key: string) => key) as unknown as Parameters<typeof resolveModelSelectorTriggerRouting>[0]['t'],
+    });
+    expect(pinnedTrigger.effectiveTriggerModelGroup).toBeNull();
+    expect(pinnedTrigger.activeSourceRouteName).toBeNull();
+  });
+
   it('keeps routing mode, catalog host fallback, panel sanitization, trigger projection, and stored identity consistent', () => {
     const cfg = config();
     // 远控会话无 remoteAgent 时，跨机目录宿主必须回退到 deviceIdProp。
