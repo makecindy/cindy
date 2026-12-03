@@ -25091,7 +25091,6 @@
       "weightAria": "「{{name}}」の重み",
       "invalidKey": "API キーが無効です",
       "temporarilyUnavailable": "一時的に利用できません",
-      "rateLimited": "リクエストが制限されています",
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",

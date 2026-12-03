@@ -36,17 +36,18 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   const checks = keyAccount?.checks;
   const scoped = checks?.filter(check => check.agent === agent);
   const relevant = scoped?.length ? scoped : checks;
-  if (relevant?.some(check => check.blocked || check.result?.code === 'RATE_LIMITED')) {
-    if (!relevant.every(check => check.blocked || check.result?.code === 'RATE_LIMITED')) return undefined;
+  // A temporary 429 can also mark a check or its pool account blocked. Only a
+  // confirmed billing or authentication hold on every applicable check disables the key.
+  if (relevant?.length && relevant.every(check => check.blocked
+    && (check.result?.code === 'QUOTA_EXCEEDED' || check.result?.code === 'AUTH_INVALID'))) {
     if (relevant.every(check => check.result?.code === 'QUOTA_EXCEEDED')) return t('modelGroups.settings.billingRecovery');
     if (relevant.every(check => check.result?.code === 'AUTH_INVALID')) return t('modelGroups.settings.invalidKey');
-    if (relevant.every(check => check.result?.code === 'RATE_LIMITED')) return t('modelGroups.settings.rateLimited');
     return t('modelGroups.settings.temporarilyUnavailable');
   }
-  if (account?.status === 'signed-out') return t('modelGroups.settings.notConnected');
-  if (account?.status === 'unavailable') return t('modelGroups.settings.temporarilyUnavailable');
-  if (!agent && account?.status === 'limited' && !account.apiKey) {
-    if (parent?.provider?.connected === false) return t('modelGroups.settings.notConnected');
+  if (account?.status === 'signed-out' || (option?.provider ?? parent?.provider)?.connected === false) {
+    return t('modelGroups.settings.notConnected');
+  }
+  if (account?.status === 'limited' && !account.apiKey) {
     const kind = pool?.kind ?? parent?.provider?.subscriptionAccountPool ?? pool?.providerId;
     if (kind === 'openai' || account.usage?.codex) {
       // Smart routing gets account windows from codexSource, which projects only
@@ -58,18 +59,15 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
           ? [{ usedPercent: window.usedPercent, resetsAtSec: window.resetsAt }] : []);
       const limit = accountUsageLimitFromWindows(windows, now);
       if (!limit.limited) return undefined;
-      return limit.resetAtMs === null ? t('modelGroups.settings.temporarilyUnavailable') : quotaResetText(limit.resetAtMs, t);
+      return limit.resetAtMs === null ? undefined : quotaResetText(limit.resetAtMs, t);
     }
     if (kind === 'anthropic' || account.usage?.claude) {
       const reset = claudeAccountUsageLimit(account.usage?.claude ?? null)?.resetAtMs;
-      return reset ? quotaResetText(reset, t) : t('modelGroups.settings.temporarilyUnavailable');
+      return reset ? quotaResetText(reset, t) : undefined;
     }
     return undefined;
   }
-  if (!option || (!option.provider && !option.pluginEngine && !option.usable)) return undefined;
-  if (!option.usable) return option.provider?.connected === false
-    ? t('modelGroups.settings.notConnected') : t('modelGroups.settings.temporarilyUnavailable');
-  return null;
+  return option?.usable ? null : undefined;
 }
 
 export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction, localProvidersLoaded: boolean): Availability {
@@ -81,13 +79,14 @@ export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCan
   // Off entries carry no model health observation and may belong to a different reference.
   if (!entries?.length || entries.some(entry => entry.why === 'off')) return undefined;
   const now = Date.now();
+  // limitedUntilMs can come from either a temporary cooldown or quota exhaustion.
+  // Use the observed quota window's own usage and reset time, never the cooldown deadline.
   const reasons = entries.map(entry => {
-    if (entry.limitedUntilMs != null && entry.limitedUntilMs > now) {
-      return quotaResetText(entry.limitedUntilMs, t);
+    const window = entry.quota;
+    const limited = entry.why === 'limited' || (entry.state === 'picked' && 'limitedUntilMs' in entry);
+    if (limited && window && window.usedPercent >= 100 && window.resetAtMs != null && window.resetAtMs > now) {
+      return quotaResetText(window.resetAtMs, t);
     }
-    if (entry.limitedUntilMs != null && entry.limitedUntilMs <= now) return undefined;
-    if (entry.agentDeviceId && whole === undefined && entry.why === 'unavailable') return undefined;
-    if ('limitedUntilMs' in entry || entry.why === 'limited' || entry.why === 'unavailable') return t('modelGroups.settings.temporarilyUnavailable');
     return undefined;
   });
   if (reasons.includes(undefined)) return undefined;

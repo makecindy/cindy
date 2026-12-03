@@ -25198,7 +25198,6 @@
       "weightAria": "Weight for “{{name}}”",
       "invalidKey": "Invalid API key",
       "temporarilyUnavailable": "Temporarily unavailable",
-      "rateLimited": "Rate limited",
       "billingRecovery": "Insufficient balance. A successful connection test restores allocation.",
       "quotaResetTime": "Quota exhausted · resets at {{time}}",
       "weightHint": "With “Split by ratio”, a higher value gets more new tasks. 1–1000.",

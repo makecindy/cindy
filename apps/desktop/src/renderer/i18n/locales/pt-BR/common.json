@@ -25450,7 +25450,6 @@
       "weightAria": "Peso de “{{name}}”",
       "invalidKey": "Chave de API inválida",
       "temporarilyUnavailable": "Temporariamente indisponível",
-      "rateLimited": "As solicitações estão limitadas",
       "billingRecovery": "Saldo insuficiente. A distribuição será retomada após um teste de conexão bem-sucedido.",
       "quotaResetTime": "Cota esgotada, será redefinida às {{time}}",
       "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",

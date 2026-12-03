@@ -309,29 +309,64 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
   });
 });
 
-// Tier: unit. A picked row can still be quota-limited (all exhausted fallback).
-// Exercise the Settings parent: the same observations label both views and survive navigation.
-it('distinguishes quota fallback from a tight standby without repeating the settings probe', async () => {
+// Tier: unit, #15304. A key's 429 can appear as unavailable, and the deadline of a
+// cooled subscription can look like a quota reset. Only a measured exhausted window proves it.
+it('keeps throttled keys and cooldown-only rows normal across the graph and details without repeating probes', async () => {
+  const previous = config;
+  const cooled = { ...TERRA, providerId: 'subscription' };
+  const spent = { ...cooled, model: 'spent' };
+  const tight = { ...cooled, model: 'tight' };
+  const resetAtMs = Date.now() + 3_600_000;
+  config = { routes: [{ ...previous.routes[0]!, candidates: [SOL, cooled, spent, tight] }] };
+  const token = beginProvidersRefresh();
+  const providers = [
+    { id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} },
+    { id: 'subscription', name: 'Subscription', connected: true, models: {} },
+  ] as ProviderView[];
+  commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers, providerOrder: [] });
   const resolve = vi.fn().mockResolvedValue({ trace: [
-    { ...SOL, why: 'soonest', state: 'picked', limitedUntilMs: Date.now() + 3600000 },
-    { ...TERRA, why: 'tight', state: 'skipped' },
+    { ...SOL, why: 'unavailable', state: 'skipped' },
+    { ...cooled, why: 'soonest', state: 'picked', limitedUntilMs: resetAtMs },
+    { ...tight, why: 'tight', state: 'skipped' },
+    { ...spent, why: 'limited', state: 'skipped', limitedUntilMs: resetAtMs + 300_000,
+      quota: { usedPercent: 100, resetAtMs, windowMs: 3_600_000 } },
   ] });
-  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve } } });
+  const command = vi.fn().mockResolvedValue({ providerId: 'openai', configured: true, accounts: [
+    { id: 'key', status: 'unavailable', apiKey: { connectionId: 'demo-key', checks: [
+      { agent: 'codex', blocked: true, result: { ok: false, code: 'RATE_LIMITED' } },
+    ] } },
+  ] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve }, subscriptionAccounts: { command, onChanged: () => () => {} } } });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
-  await screen.findByRole('button', { name: /modelGroups.settings.quotaResetTime/ });
-  expect(document.querySelector('[data-model-group-node*="terra"]')?.getAttribute('aria-label')).not.toContain('modelGroups.settings.quotaResetTime');
-  fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
-  const detail = await screen.findByTestId('model-group-route-detail');
-  const row = detail.querySelector('[data-model-group-candidate="0"]')!;
-  expect(row.textContent).toContain('modelGroups.settings.quotaResetTime');
-  expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
-  await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
-  expect(resolve).toHaveBeenCalledTimes(2);
-  view.unmount();
-  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
-  expect(resolve).toHaveBeenCalledTimes(2);
+  try {
+    const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+    await screen.findByRole('button', { name: /spent.*quotaResetTime/ });
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
+    const graph = screen.getByTestId('model-groups-map');
+    expect(graph.querySelectorAll('svg path[stroke-dasharray]')).toHaveLength(1);
+    for (const model of ['sol', 'terra', 'tight']) {
+      const cell = graph.querySelector(`[data-model-group-node*="${model}"]`)!;
+      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    for (const i of [0, 1, 3]) {
+      const row = detail.querySelector(`[data-model-group-candidate="${i}"]`)!;
+      expect(row.className).not.toContain('opacity-60');
+      expect(row.textContent).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+    }
+    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaResetTime');
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    view.unmount();
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(resolve).toHaveBeenCalledTimes(2);
+  } finally {
+    config = previous;
+    act(() => invalidateProvidersSnapshot());
+  }
 });
 
 // Tier: unit. Opening an off model used to keep its disabled trace until Settings reopened.

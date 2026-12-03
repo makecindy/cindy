@@ -871,6 +871,7 @@ it('shows a billing hold and preserves its weight while waiting for an unknown s
   const props = { config: { routes: [], sourceRoutes: [route] }, options, save: async () => true, onBack: () => {} };
   const view = render(<SourceRouteDetail {...props} route={route} />);
   expect(screen.getByText('modelGroups.settings.billingRecovery')).toBeTruthy();
+  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).toContain('opacity-60');
   const unread = view.container.querySelector('[data-source-route-member="1"]')!;
   expect(unread.textContent).not.toContain('modelGroups.settings.temporarilyUnavailable');
   expect(unread.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
@@ -883,10 +884,21 @@ it('shows a billing hold and preserves its weight while waiting for an unknown s
   expect(keyRow.textContent).not.toContain('modelGroups.settings.billingRecovery');
   const pool = options[0]!.pool!;
   const account = pool.accounts[0]!;
-  const limitedPool = { ...pool, accounts: [{ ...account, apiKey: { ...account.apiKey!,
-    checks: [{ agent: 'codex' as const, result: { ok: false, code: 'RATE_LIMITED' as const } }] } }] };
-  view.rerender(<SourceRouteDetail {...props} route={route} options={[{ ...options[0]!, pool: limitedPool }, ...options.slice(1)]} />);
-  expect(screen.getByText('modelGroups.settings.rateLimited')).toBeTruthy();
+  const rateLimited = { agent: 'codex' as const, result: { ok: false, code: 'RATE_LIMITED' as const } };
+  const invalidKey = { agent: 'pi' as const, blocked: true as const, result: { ok: false, code: 'AUTH_INVALID' as const } };
+  const changeChecks = (checks: NonNullable<typeof account.apiKey>['checks']) => {
+    const updated = { ...pool, accounts: [{ ...account, apiKey: { ...account.apiKey!, checks } }] };
+    view.rerender(<SourceRouteDetail {...props} route={route} options={[{ ...options[0]!, pool: updated }, ...options.slice(1)]} />);
+  };
+  const ordinaryText = keyRow.textContent;
+  for (const checks of [[rateLimited], [{ ...rateLimited, blocked: true as const }], [rateLimited, invalidKey]]) {
+    changeChecks(checks);
+    expect(keyRow.className).not.toContain('opacity-60');
+    expect(keyRow.textContent).toBe(ordinaryText);
+  }
+  changeChecks([invalidKey]);
+  expect(keyRow.className).toContain('opacity-60');
+  expect(screen.getByText('modelGroups.settings.invalidKey')).toBeTruthy();
 });
 
 // A saved source stays in the route after local removal. Wait for its own catalog
@@ -944,5 +956,5 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(screen.getByText(time)).toBeTruthy();
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
-  expect(screen.getByText('modelGroups.settings.temporarilyUnavailable')).toBeTruthy();
+  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
 });

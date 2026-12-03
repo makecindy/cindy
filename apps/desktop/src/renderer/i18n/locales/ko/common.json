@@ -25091,7 +25091,6 @@
       "weightAria": "“{{name}}”의 가중치",
       "invalidKey": "유효하지 않은 API 키",
       "temporarilyUnavailable": "일시적으로 사용할 수 없음",
-      "rateLimited": "요청이 제한되었습니다",
       "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
       "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",

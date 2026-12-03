@@ -25091,7 +25091,6 @@
       "weightAria": "「{{name}}」之权",
       "invalidKey": "密钥已失效",
       "temporarilyUnavailable": "暂不可用",
-      "rateLimited": "请求受限",
       "billingRecovery": "余资不足，验连通乃复",
       "quotaResetTime": "额尽，{{time}} 复",
       "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",

@@ -25090,7 +25090,6 @@
       "weightAria": "「{{name}}」的權重",
       "invalidKey": "金鑰失效",
       "temporarilyUnavailable": "暫時無法使用",
-      "rateLimited": "受到流量限制",
       "billingRecovery": "餘額不足，測試連線成功後恢復",
       "quotaResetTime": "配額用完，{{time}} 重設",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
