@@ -26,6 +26,8 @@ import {
   planNavRailTickWidth,
   planNavRailTickProgress,
   promptPreviewLine,
+  nearestOwnNavIndex,
+  previousOwnNavIndex,
   shouldBackfillForNavRail,
   stepNavRailWindow,
 } from '@/components/chat/messageNavRailModel';
@@ -419,6 +421,18 @@ describe('deriveNavRailEntries', () => {
       }),
     ];
     expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置 <thread_context>foo</thread_context> 有什么问题');
+  });
+});
+
+// Unit / chat-surfaces.md：过滤后跨越他人刻度仍按完整下标吸附；
+// 既有窗口规划测试无法验证归属。最小输入两条本人提问夹一条他人提问。
+describe('own question navigation', () => {
+  const entries = deriveNavRailEntries([true, false, false, false, true].map((own, index) =>
+    msg({ role: 'user', clientId: String(index), content: '问题', ...(!own && { sharedAuthorName: 'Guest' }) })));
+  it('吸附到最近本人刻度，等距取较早者；阅读位置仍取较早的本人轮次', () => {
+    expect(entries.map((_, index) => nearestOwnNavIndex(entries, index))).toEqual([0, 0, 0, 4, 4]);
+    expect(entries.map((_, index) => previousOwnNavIndex(entries, index))).toEqual([0, 0, 0, 0, 4]);
+    expect(nearestOwnNavIndex(entries.slice(1, 4), 1)).toBe(-1);
   });
 });
 

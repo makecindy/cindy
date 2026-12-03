@@ -297,6 +297,23 @@ export function normalizeExcerpt(raw: string): string {
     .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
+/** 过滤时鼠标命中的刻度按完整列表的下标吸附；等距优先更早的提问。 */
+export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {
+  for (let distance = 0; distance < entries.length; distance++) {
+    if (entries[index - distance]?.isOwn) return index - distance;
+    if (entries[index + distance]?.isOwn) return index + distance;
+  }
+  return -1;
+}
+
+/** 阅读位置按本人轮次归属，和未过滤时的“上一轮”语义一致。 */
+export function previousOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {
+  for (let i = index; i >= 0; i--) {
+    if (entries[i]?.isOwn) return i;
+  }
+  return -1;
+}
+
 /**
  * 判定"当前提问":视口顶端正在阅读的内容归属于哪条提问。
  *
