@@ -1,47 +1,44 @@
-import type { HookControlManager } from '../../desktop/src/main/hook-control/manager.js';
 import type { ProviderHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { parseFeishuConnectUrl } from '../../desktop/src/main/hook-control/feishuDeepLink.js';
 import { isFeishuAppId } from '../../desktop/src/shared/feishuAppId.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
+import { createOfficialBindingControl, officialBindingDeadlineMs, type OfficialBindingControlPorts } from './official-binding-control.js';
 
 type AdmissionRejection =
   | { stage: 'negotiation'; code: 'FEISHU_CAPABILITY_UNAVAILABLE' }
   | { stage: 'binding'; code: 'FEISHU_BINDING_REJECTED' };
 
-interface Ports {
-  manager: HookControlManager;
-  assertCurrent(): void;
-  isListening(): boolean;
+interface Ports extends OfficialBindingControlPorts {
   getUrl(): string;
   report(rejection: AdmissionRejection): void;
 }
 
 const provider = 'feishu' as const;
-const deadlineMs = 30_000;
 
 function bindings(view: ProviderHookView) {
   return (view.multiBindAvailable ? view.bindings ?? [] : view.binding ? [view.binding] : [])
     .filter(row => row.state === 'confirmed' && row.bindingId);
 }
 
-export function createHostOfficialFeishuControl({ manager, assertCurrent, isListening, getUrl, report }: Ports) {
-  const snapshot = () => manager.snapshot().feishu;
-  const observers = new Set<() => void>();
+export function createHostOfficialFeishuControl(ports: Ports) {
+  const { manager, assertCurrent, isListening, getUrl, report } = ports;
+  const binding = createOfficialBindingControl(ports, {
+    provider, label: 'Official Feishu', statusAdvice: 'query status again', reconcile,
+  });
+  const { snapshot, isAuthoritative, notify } = binding;
   let attempt: { appId: string; id: string | null; started: boolean; replacement: boolean } | null = null;
   let rejection: HookIdentityRejection | AdmissionRejection | null = null;
   let busy = false;
-  let queued = false;
 
   function disableUnused(view = snapshot()) {
-    if (view.enabled && !busy && !attempt && !bindings(view).length && manager.providerBindingIsCurrent(provider)) {
+    if (view.enabled && !busy && !attempt && !bindings(view).length && isAuthoritative()) {
       manager.setProviderEnabled(provider, false);
     }
   }
 
   function cancel(current = attempt) {
-    const row = snapshot().binding;
-    return Boolean(current && current.id && row?.attemptId === current.id && manager.providerBindCancel(provider));
+    return binding.cancelAttempt(current?.id, current?.appId);
   }
 
   function rejectAdmission(failure: AdmissionRejection) {
@@ -49,72 +46,31 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
     report(failure);
   }
 
-  function notify() {
-    for (const check of observers) check();
-    if (queued) return;
-    queued = true;
-    queueMicrotask(() => {
-      queued = false;
-      try {
-        assertCurrent();
-        if (!isListening()) return;
-        const view = snapshot();
-        const current = attempt;
-        const row = view.binding;
-        if (current && current.started && row?.attemptId &&
-            (row.state === 'pending' || row.state === 'awaiting_confirmation')) {
-          current.id ??= row.attemptId;
-          if (row.attemptId === current.id && !current.replacement &&
-              (row.state === 'awaiting_confirmation' || row.scopeId !== current.appId)) {
-            current.replacement = true;
-            cancel(current);
-            if (!busy) attempt = null;
-          }
-        } else if (current && !busy && row?.state !== 'pending' && row?.state !== 'awaiting_confirmation') {
-          if (row?.attemptId === current.id && (row.state === 'denied' ||
-              (row.state === 'failed' && row.reason !== 'cancelled'))) {
-            rejectAdmission({ stage: 'binding', code: 'FEISHU_BINDING_REJECTED' });
-          }
-          attempt = null;
-        }
-        disableUnused();
-      } catch { /* An owner or hold transition owns the shutdown. */ }
-    });
-  }
-
-  function wait(signal: AbortSignal, ready: (view: ProviderHookView) => boolean) {
-    return new Promise<ProviderHookView>((resolve, reject) => {
-      function cleanup() {
-        observers.delete(check);
-        signal.removeEventListener('abort', check);
+  function reconcile(view: ProviderHookView) {
+    const current = attempt;
+    const row = view.binding;
+    if (current && current.started && row?.attemptId &&
+        (row.state === 'pending' || row.state === 'awaiting_confirmation')) {
+      current.id ??= row.attemptId;
+      if (row.attemptId === current.id && !current.replacement &&
+          (row.state === 'awaiting_confirmation' || row.scopeId !== current.appId)) {
+        current.replacement = true;
+        cancel(current);
+        if (!busy) attempt = null;
       }
-      function check() {
-        try {
-          assertCurrent();
-          if (!isListening() || signal.aborted) {
-            throwIpcError('PRECONDITION_FAILED', 'Official Feishu result unknown; query status again');
-          }
-          const view = snapshot();
-          if (view.status === 'error' || view.status === 'standby') {
-            throwIpcError('PRECONDITION_FAILED', 'Official Feishu connection unavailable');
-          }
-          if (!ready(view)) return;
-          cleanup();
-          resolve(view);
-        } catch (error) {
-          cleanup();
-          reject(error);
-        }
+    } else if (current && !busy && row?.state !== 'pending' && row?.state !== 'awaiting_confirmation') {
+      if (row?.attemptId === current.id && (row.state === 'denied' ||
+          (row.state === 'failed' && row.reason !== 'cancelled'))) {
+        rejectAdmission({ stage: 'binding', code: 'FEISHU_BINDING_REJECTED' });
       }
-      observers.add(check);
-      signal.addEventListener('abort', check, { once: true });
-      check();
-    });
+      attempt = null;
+    }
+    disableUnused();
   }
 
   function list() {
     const view = snapshot();
-    const live = manager.providerBindingIsCurrent(provider);
+    const live = isAuthoritative();
     return {
       enabled: view.enabled,
       status: view.status,
@@ -136,13 +92,12 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
     if (attempt || busy) throwIpcError('PRECONDITION_FAILED', 'Official Feishu unavailable or busy');
     busy = true;
     rejection = null;
-    const signal = AbortSignal.timeout(deadlineMs);
+    const signal = AbortSignal.timeout(officialBindingDeadlineMs);
     const current = { appId, id: null as string | null, started: false, replacement: false };
     try {
       if (!snapshot().enabled) manager.setProviderEnabled(provider, true);
-      const view = await wait(signal, next => manager.providerBindingIsCurrent(provider) ||
-        (next.status === 'connected' && !next.available && !next.capabilityPending));
-      if (!manager.providerBindingIsCurrent(provider) || !view.available) {
+      const view = await binding.waitForAdmission(signal);
+      if (!isAuthoritative() || !view.available) {
         rejectAdmission({ stage: 'negotiation', code: 'FEISHU_CAPABILITY_UNAVAILABLE' });
         throwIpcError('PRECONDITION_FAILED', 'Official Feishu capability unavailable');
       }
@@ -157,7 +112,7 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
         throwIpcError('PRECONDITION_FAILED', 'Official Feishu could not start binding');
       }
       current.started = true;
-      const next = await wait(signal, state => {
+      const next = await binding.waitFor(signal, state => {
         const row = state.binding;
         return Boolean(current.replacement || row?.attemptId || row?.state === 'confirmed' ||
           row?.state === 'failed' || row?.state === 'denied');
@@ -197,7 +152,7 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
 
   return {
     notify,
-    rejectIdentity(failure: HookIdentityRejection) { rejection = failure; notify(); },
+    rejectIdentity(failure: HookIdentityRejection) { attempt = null; rejection = failure; notify(); },
     prepareStart(hasCachedBinding: boolean) {
       if (!hasCachedBinding && !attempt && snapshot().enabled) manager.setProviderEnabled(provider, false);
     },
@@ -216,7 +171,9 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
       if (action === 'official-list') return list();
       if (action === 'official-connect') return connect(value);
       if (action === 'official-cancel') {
-        const cancelled = cancel();
+        const row = snapshot().binding;
+        const cancelled = Boolean(row?.expiresAt && row.expiresAt > Date.now()
+          && isAuthoritative() && cancel());
         if (cancelled) attempt = null;
         notify();
         return { cancelled };
@@ -226,7 +183,7 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
       }
       const view = snapshot();
       const matching = bindings(view).filter(row => row.bindingId === value);
-      if (busy || !manager.providerBindingIsCurrent(provider) || typeof value !== 'string' || matching.length !== 1) {
+      if (busy || !isAuthoritative() || typeof value !== 'string' || matching.length !== 1) {
         throwIpcError('PRECONDITION_FAILED', 'Official Feishu binding changed; query status again');
       }
       const row = matching[0]!;
@@ -235,14 +192,13 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
         await manager.providerBindSelect(provider, value);
       } else {
         if (!manager.providerBindRevoke(provider, value)) throwIpcError('PRECONDITION_FAILED', 'Official Feishu binding could not be revoked');
-        await wait(AbortSignal.timeout(deadlineMs), next => {
+        await binding.waitForAuthoritative(AbortSignal.timeout(officialBindingDeadlineMs), next => {
           // A reduced snapshot may hide a still-bound application. Resolve
           // only when the service still covers the app we asked to revoke.
           const sameScope = next.applications
             ? next.applications.some(app => app.appId === row.scopeId)
             : !view.applications && next.binding?.scopeId === row.scopeId;
-          return manager.providerBindingIsCurrent(provider) && sameScope &&
-            !bindings(next).some(binding => binding.bindingId === value);
+          return sameScope && !bindings(next).some(binding => binding.bindingId === value);
         });
       }
       assertCurrent();

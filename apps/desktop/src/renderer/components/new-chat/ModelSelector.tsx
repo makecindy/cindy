@@ -1449,6 +1449,7 @@ function ModelSelectorContentView({
         currentProviderId: currentProviderIdProp,
         modelId,
         remoteAgentDeviceId,
+        activePluginEngine: pluginEngines?.active ?? null,
         catalogHostDeviceId: remoteAgent?.catalogHostDeviceId,
         homeDeviceId: remoteAgent?.homeDeviceId,
         deviceIdProp,
@@ -1461,6 +1462,7 @@ function ModelSelectorContentView({
       currentProviderIdProp,
       modelId,
       remoteAgentDeviceId,
+      pluginEngines?.active,
       remoteAgent?.catalogHostDeviceId,
       remoteAgent?.homeDeviceId,
       deviceIdProp,
@@ -2949,9 +2951,11 @@ function ModelSelectorContentView({
     if (
       anchor &&
       !reselectEmitsChange &&
-      // 待切到插件引擎时,面板上选中的是那个引擎,不是底下还在跑的这一行:点收藏选回它是一次真的
-      // 选择(要把待切换撤掉),不能当成「已经选中、只对齐档位」直接返回。
+      // 待切到插件引擎或当前由智能路由托管时,点具体模型收藏是一次显式选回(撤掉待切换 / 退出路由托管),
+      // 不能当成「已经选中、只对齐档位」短路掉 onProviderChange。
       !pluginEngines?.active &&
+      !effectiveModelGroupsActive &&
+      !modelGroupsProp?.managedMeta &&
       isSelectedRow(args.providerId, args.wireModelId) &&
       liveAgentKind !== null &&
       vendorKeyToAgentKind(args.config.engine) === liveAgentKind
@@ -5328,6 +5332,7 @@ export function ModelSelector({
     activeSourceId,
     modelId,
     agentDeviceId: remoteAgent?.selectedDeviceId ?? agentDevice?.deviceId ?? null,
+    activePluginEngine: pluginEngines?.active ?? null,
     t,
   });
   const {
@@ -5580,7 +5585,16 @@ export function ModelSelector({
       ? triggerTitle
       : withAgentDeviceLabel(baseAriaLabel);
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
-  const isBudget = isCodexGatewayWireModel(modelId);
+  // 七色彩虹渐变(--model-budget-gradient)仅属于 XD / Cindy AI 网关的 Codex 折扣路由(DESIGN.md §Model-budget spectrum)。
+  // 自定义(user)与组织供应商目录里带 codex/ 或 openai-codex/ 前缀的模型按普通文本色展示。
+  const budgetSourceId = markSourceId ?? currentProviderId ?? null;
+  const budgetProvider = markProvider ?? routeProvider;
+  const isBudget =
+    !followLabelShown &&
+    !showingPlaceholder &&
+    isCodexGatewayWireModel(modelId) &&
+    !isCustomRoutedProvider(budgetProvider) &&
+    (budgetSourceId === null || budgetSourceId === 'xd');
   const isFieldTrigger = triggerVariant === 'field';
   // 存过但当前不可用的模型:说明放进悬停提示,按钮保持单行。
   const modelDescription = unknownLabel && !localizedName &&

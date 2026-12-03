@@ -19,6 +19,8 @@ import { validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
+/** Current desktop/host project settings protocol version shared with UI mocks. */
+export const HOST_PROJECT_SETTINGS_VERSION = 7 as const;
 
 export interface HostProjectAliasesSnapshot {
   /** Host identities only: a controller's device: overrides stay on that controller. */
