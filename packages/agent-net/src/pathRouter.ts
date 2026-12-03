@@ -160,7 +160,7 @@ export type PathRouteEvent =
   | { kind: 'auto-switch'; to: 'direct' | 'relay'; directRttMs: number | null; relayRttMs: number | null }
   | { kind: 'return-to-relay'; attempt: number; offRelayMs: number; directRttMs: number | null; relayRttMs: number | null };
 
-interface RttSample { at: number; rttMs: number; active: boolean; busy: boolean }
+interface RttSample { at: number; rttMs: number; active: boolean; busy: boolean; address: DirectAddress | null }
 
 function isPeerRelayVia(value: unknown): value is PeerRelayVia {
   return value === 'udp' || value === 'websocket' || value === 'webrtc';
@@ -420,21 +420,36 @@ export class PathRouter<R> {
     this.trafficMark = { at: now, bytes };
   }
 
-  /** `active`: a reading of the data path's smoothed round trip (at most one a second); otherwise a standby measurement. */
-  private recordSample(path: 'direct' | 'relay', rttMs: number, now: number, active: boolean): void {
+  /**
+   * `active`: a reading of the data path's smoothed round trip; otherwise a standby measurement. `address`: the direct address
+   * it was taken on (null for the relay). Readings of the data path are kept one per second: later readings in the same second
+   * fold into it, keeping its start and its best value, so reads several times a second (each business frame reads the
+   * metrics) still leave a sample per second instead of one sample that keeps moving forward.
+   */
+  private recordSample(path: 'direct' | 'relay', rttMs: number, now: number, active: boolean, address: DirectAddress | null): void {
     const list = this.samples[path];
-    const sample: RttSample = { at: now, rttMs, active, busy: active && this.busy };
+    const busy = active && this.busy;
     const last = list[list.length - 1];
-    if (active && last?.active && now - last.at < RTT_SAMPLE_MIN_GAP_MS) list[list.length - 1] = sample;
-    else list.push(sample);
+    const sameTarget = last ? (last.address === null ? address === null : sameAddress(last.address, address)) : false;
+    if (active && last?.active && sameTarget && now - last.at < RTT_SAMPLE_MIN_GAP_MS) {
+      last.rttMs = Math.min(last.rttMs, rttMs);
+      last.busy ||= busy;
+    } else {
+      list.push({ at: now, rttMs, active, busy, address });
+    }
     while (list.length > 0 && now - list[0].at > STANDBY_RTT_WINDOW_MS) list.shift();
   }
 
-  /** The best round trip measured on `path` while the connection was not busy, recently enough to compare. */
+  /**
+   * The best round trip measured on `path` while the connection was not busy, recently enough to compare. For the direct path
+   * only readings on the address a switch would use count: a fast reading on an address that has since gone says nothing
+   * about the one the data would move to.
+   */
   private bestIdleRtt(path: 'direct' | 'relay', now: number): number | null {
     let best: number | null = null;
     for (const sample of this.samples[path]) {
       if (sample.busy || now - sample.at > (sample.active ? ACTIVE_RTT_WINDOW_MS : STANDBY_RTT_WINDOW_MS)) continue;
+      if (path === 'direct' && !sameAddress(sample.address, this.lastDirectAddress)) continue;
       if (best === null || sample.rttMs < best) best = sample.rttMs;
     }
     return best;
@@ -460,13 +475,14 @@ export class PathRouter<R> {
     const activeRtt = this.port.activeRttMs();
     const pathChanged = mode !== 'passive' && active !== null && active !== this.lastObservedPath;
     if (pathChanged) this.lastObservedPath = active;
+    const activeDirectAddress = mode !== 'passive' && active === 'direct' && !this.port.closed() ? this.port.directAddress() : null;
     if (mode !== 'passive' && active !== null) {
       this.observeTraffic(now);
-      if (activeRtt !== null) this.recordSample(active, activeRtt, now, true);
+      if (activeRtt !== null) this.recordSample(active, activeRtt, now, true, activeDirectAddress);
     }
     if (active === 'direct') {
       if (mode !== 'passive') {
-        const addr = this.port.closed() ? null : this.port.directAddress();
+        const addr = activeDirectAddress;
         if (addr) this.lastDirectAddress = addr;
         if (activeRtt !== null) {
           this.measuredDirectRttMs = activeRtt;
@@ -547,7 +563,7 @@ export class PathRouter<R> {
     if (this.port.closed()) return;
     const now = this.now();
     const rttMs = Math.max(0.1, rttUs / 1000);
-    this.recordSample(relay ? 'relay' : 'direct', rttMs, now, false);
+    this.recordSample(relay ? 'relay' : 'direct', rttMs, now, false, relay ? null : address as DirectAddress);
     if (relay) {
       this.measuredRelayRttMs = rttMs;
       this.measuredRelayAt = now;
@@ -592,6 +608,12 @@ export class PathRouter<R> {
     if (next === this.autoPreferRelay) {
       this.pendingAutoFlip = null;
       if (directRttMs !== null && relayRttMs !== null) this.autoDecided = true;
+      return false;
+    }
+    // Busy (a large transfer): no switch on round trips, not even one that idle readings from before asked for; a path that
+    // really breaks is left to the core. The wait to confirm starts over once the connection is idle again.
+    if (this.busy && this.autoDecided && !immediate) {
+      this.pendingAutoFlip = null;
       return false;
     }
     if (this.autoDecided && !immediate) {

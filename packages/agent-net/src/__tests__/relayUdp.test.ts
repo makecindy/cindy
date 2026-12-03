@@ -885,15 +885,17 @@ it('returns to the preferred relay after the core fell back to direct, waiting l
 });
 
 /** 测试价值
- * - 生产入口与可观察结果：`PathRouter` 自动选路两条线路都按最近空闲时的最好往返比：在用线路偶然一次高往返不换线；
- *   连接收发很忙（含排队）时不按往返换线；空闲时线路真的变慢，隔一次确认后才换（`setPreferRelay(false)` 的时刻）。
+ * - 生产入口与可观察结果：`PathRouter` 自动选路两条线路都按最近空闲时的最好往返比：在用线路短暂变慢不换线（界面和业务帧
+ *   每半秒读一次路径指标时也一样）；连接收发很忙（含排队）时不按往返换线，空闲时已在等确认的换线遇到繁忙也作废；
+ *   空闲时线路真的变慢，隔一次确认后才换（`setPreferRelay(false)` 的时刻）。
  * - Bug 依据：2026-12-03 Lizi 真机日志，同一对端 10:08:48 → 10:09:18 → 10:09:48 每 30 秒来回切一次，
  *   中转在用时量到 711ms，空测只有 85～148ms；原来拿在用线路带流量的一次读数和备用线路的空测直接比。
+ *   PR #15252 审阅补充：每半秒读一次指标时样本一直被覆盖、留不下最近 30 秒；等确认期间开始传大文件仍会用旧空闲读数换线。
  * - 现有覆盖缺口：`decideAutoPreferRelay` 的表驱动用例只测阈值本身，不覆盖喂给它的往返从哪来、什么时候换线。
- * - 最小失败输入：中转 90ms、直连 298ms 时中转一次读到 700ms；修复前这一轮就切到直连。
+ * - 最小失败输入：中转 90ms、直连 298ms，每半秒读一次指标，中转连续 12 秒读到 700ms；修复前第 140 秒切到直连。
  * - tier：unit（假时钟 + 内存 `PathRoutePort`，收发字节由测试推进）。
  */
-it('compares both paths by idle round trips: ignores a one-off spike, holds the route while busy, and switches after a confirmed slowdown', () => {
+it('compares both paths by idle round trips: ignores a short spike under frequent reads, holds the route while busy, and switches after a confirmed idle slowdown', () => {
   fakeTimers();
   const t0 = performance.now();
   const sec = () => Math.round((performance.now() - t0) / 1000);
@@ -921,19 +923,70 @@ it('compares both paths by idle round trips: ignores a one-off spike, holds the 
   router.onProbeRtt(direct, false, 298_000);
   expect(preferRelay).toEqual([[0, true]]);
 
-  for (let s = 1; s <= 700; s++) {
-    if (s === 130) relayRtt = 700; // one reading spikes
-    if (s === 131) relayRtt = 90;
+  for (let half = 1; half <= 1_460; half++) {
+    const s = half / 2;
+    if (s === 130) relayRtt = 700; // the relay is slow for 12 s
+    if (s === 142) relayRtt = 90;
     if (s === 195) bytesPerSecond = 1_000_000; // a large transfer: the data path queues
     if (s === 200) relayRtt = 400;
     if (s === 500) { bytesPerSecond = 1_000; relayRtt = 90; }
     if (s === 600) relayRtt = 400; // idle, and the relay really got slower than direct + 15 ms
-    wire += bytesPerSecond;
-    vi.advanceTimersByTime(1_000);
+    if (s === 632) bytesPerSecond = 1_000_000; // a transfer starts while that switch waits to be confirmed
+    if (s === 700) bytesPerSecond = 1_000;
+    wire += bytesPerSecond / 2;
+    vi.advanceTimersByTime(500);
+    router.pathMetrics(); // what each business frame and the details view read
     if (s % 30 === 0) router.onProbeRtt(direct, false, 298_000); // standby measurements of direct
-    if (s === 639) expect(preferRelay).toEqual([[0, true]]);
+    if (s === 700) expect(preferRelay).toEqual([[0, true]]);
   }
-  // 600 s: the last idle 90 ms reading leaves the 30 s window at 630 s; a second evaluation at 640 s confirms it.
-  expect(preferRelay).toEqual([[0, true], [640, false]]);
+  // 630 s: the last idle 90 ms reading has left the 30 s window and the switch waits; at 640 s the transfer makes it lapse.
+  // Idle again from 705 s: wanted at 710 s, confirmed at 720 s.
+  expect(preferRelay).toEqual([[0, true], [720, false]]);
+  router.stop();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 比较直连往返时只算换线真正会去的那个直连地址的读数：先测到的快地址后来不通了、
+ *   换成慢地址后，不再拿快地址的旧读数去比，不探测慢地址，确认后留在中转（`probe` 与 `setPreferRelay` 的调用）。
+ * - Bug 依据：PR #15252 审阅：直连样本只存往返不存地址，最近 60 秒里快地址 A 的 10ms 会让路由去探测并切到 300ms 的地址 B。
+ * - 现有覆盖缺口：上面的用例只有一个直连地址。
+ * - 最小失败输入：中转 90ms，地址 A 测得 10ms，15 秒后只有地址 B 回应、测得 300ms；修复前第 15 秒探测 B。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('compares direct round trips only on the direct address a switch would use', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const fast = { address: '192.0.2.10', port: 41000 };
+  const slow = { address: '198.51.100.1', port: 41000 };
+  const directProbes: Array<[number, string]> = [];
+  const preferRelay: Array<[number, boolean]> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => 90,
+    relayAddress: () => 'relay-link',
+    probe: (address) => { if (typeof address !== 'string') directProbes.push([sec(), address.address]); },
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelay.push([sec(), prefer]); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([fast, slow]);
+  router.onProbeRtt('relay-link', true, 90_000);
+  router.onProbeRtt(fast, false, 10_000);
+  // Direct on A is far faster: the router asks the core to validate A, which never answers again.
+  expect(directProbes).toEqual([[0, '192.0.2.10']]);
+
+  // Only B answers from now on, at 300 ms: relay is the faster path. The switch waits for the next re-check (backed off to
+  // 20 s after the round at 10 s) to confirm it.
+  vi.advanceTimersByTime(15_000);
+  router.onProbeRtt(slow, false, 300_000);
+  vi.advanceTimersByTime(15_000);
+  expect(directProbes).toEqual([[0, '192.0.2.10']]);
+  expect(preferRelay).toEqual([[30, true]]);
   router.stop();
 });
