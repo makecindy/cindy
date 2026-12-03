@@ -260,7 +260,9 @@ describe('request size control', () => {
   it('defaults to the bounded single-request ceiling and accepts a safe override', () => {
     expect(resolveRequestSizeBytes(undefined)).toBe(16 * 1024 * 1024);
     expect(resolveRequestSizeBytes('8388608')).toBe(8 * 1024 * 1024);
-    // A value below the quick-path floor is treated as invalid, not as a tiny cap.
+    // The documented floor is 1 MiB, below the 4 MiB quick path but still a real cap.
+    expect(resolveRequestSizeBytes(String(1024 * 1024))).toBe(1024 * 1024);
+    // A value below the 1 MiB floor is treated as invalid, not as a tiny cap.
     expect(resolveRequestSizeBytes('100')).toBe(16 * 1024 * 1024);
   });
 });

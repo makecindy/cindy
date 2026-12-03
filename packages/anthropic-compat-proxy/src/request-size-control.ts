@@ -89,12 +89,14 @@ const MiB = 1024 * 1024;
 export const DEFAULT_REQUEST_SIZE_TRIGGER = 16 * MiB;
 export const REQUEST_SIZE_MAX_BYTES_ENV = 'XDT_REQUEST_MAX_BYTES';
 export const REQUEST_TEXT_TOO_LARGE_MESSAGE = 'REQUEST_TEXT_TOO_LARGE';
+/** Smallest accepted override (1 MiB), independent of the 4 MiB quick path. */
+const MINIMUM_REQUEST_SIZE_BYTES = 1 * MiB;
 
 /** Validate the hidden request-size override; invalid values keep the default. */
 export function resolveRequestSizeBytes(value: string | undefined): number {
   const parsed = Number(value);
-  // Below the quick-path floor the cap would reject ordinary requests, so treat it as invalid.
-  return Number.isFinite(parsed) && parsed >= DEFAULT_QUICK_PATH_BYTES
+  // Below 1 MiB the cap would reject ordinary requests, so treat it as invalid.
+  return Number.isFinite(parsed) && parsed >= MINIMUM_REQUEST_SIZE_BYTES
     ? Math.floor(parsed)
     : DEFAULT_REQUEST_SIZE_TRIGGER;
 }
