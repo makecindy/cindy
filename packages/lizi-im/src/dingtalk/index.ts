@@ -376,10 +376,12 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       uploadedRemoteUrls,
     );
     const text = finalText.trim();
-    if (output.terminal === "done" && hasSupportedMarkdown(text)) {
+    const markdown = output.terminal === "done" ? analyzeMarkdown(text) : undefined;
+    if (markdown?.supported) {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
-      const chunks = chunkMarkdownText(escapeMarkdownImages(text));
+      const escaped = escapeMarkdownImages(text, markdown.code);
+      const chunks = chunkMarkdownText(escaped, escaped === text ? markdown : undefined);
       if (chunks) {
         for (const chunk of chunks) await api.sendMarkdown(target, chunk);
       } else {
@@ -974,7 +976,6 @@ interface MarkdownChunkSpan {
   end: number;
   opening: string;
   closing: string;
-  atomic: boolean;
 }
 
 interface MarkdownLinePrefix {
@@ -989,9 +990,8 @@ interface MarkdownBlocks {
   code: Array<{ start: number; end: number; block: boolean }>;
 }
 
-function chunkMarkdownText(text: string): string[] | null {
-  const blocks = scanMarkdownBlocks(text);
-  const { links, formatting, delimiterRuns } = findMarkdownChunkSpans(text, blocks);
+function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): string[] | null {
+  const { blocks, links, formatting, delimiterRuns } = analysis;
   const chunks: string[] = [];
   let activeFormatting: MarkdownChunkSpan[] = [];
   let start = 0;
@@ -1000,41 +1000,31 @@ function chunkMarkdownText(text: string): string[] | null {
   while (start < text.length) {
     const sourcePrefix = sourceMarkdownPrefix(text, start, text.slice(start), blocks.prefixes);
     const lazyQuoteLength = continuationPrefix ? 0 : (sourcePrefix.listPrefix ?? sourcePrefix.lazyQuote).length;
-    const openingLength = activeFormatting.reduce(
-      (length, span) => length + span.opening.length,
-      0,
-    );
-    if (text.length - start + openingLength + continuationPrefix.length + lazyQuoteLength <= OUTBOUND_CHUNK_SIZE) break;
-    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - openingLength - continuationPrefix.length - lazyQuoteLength);
-    let splitAt = text.lastIndexOf("\n", start + maxSourceLength);
-    if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) {
-      splitAt = start + maxSourceLength;
+    // Filtering preserves analyzeMarkdown's source order for every chunk.
+    const reopening = activeFormatting.map((span) => span.opening).join("");
+    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - reopening.length - continuationPrefix.length - lazyQuoteLength);
+    let splitAt = text.length;
+    if (text.length - start > maxSourceLength) {
+      splitAt = text.lastIndexOf("\n", start + maxSourceLength);
+      if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) splitAt = start + maxSourceLength;
+      splitAt = safeMarkdownChunkBoundary(splitAt, start, text, links, formatting, delimiterRuns);
     }
 
-    splitAt = safeMarkdownChunkBoundary(splitAt, start, text, links, formatting, delimiterRuns);
-    let chunkFormatting: MarkdownChunkSpan[] = [];
-    let reopening = "";
-    let closing = "";
-    while (splitAt > start) {
-      chunkFormatting = formatting.filter(
-        (span) => span.start < splitAt && span.end > start,
-      );
-      reopening = activeFormatting
-        .slice()
-        .sort((left, right) => left.start - right.start)
-        .map((span) => span.opening)
-        .join("");
-      closing = chunkFormatting
-        .filter((span) => span.start < splitAt && splitAt < span.end)
+    const atBoundary = (end: number) => {
+      const spans = formatting.filter((span) => span.start < end && span.end > start);
+      const closing = spans.filter((span) => end < span.end)
         .sort((left, right) => right.start - left.start)
-        .map((span) => span.closing)
-        .join("");
-
-      const encodedLength = continuationPrefix.length + lazyQuoteLength + reopening.length + splitAt - start + closing.length;
-      if (encodedLength <= OUTBOUND_CHUNK_SIZE) break;
-
+        .map((span) => span.closing).join("");
+      return {
+        spans,
+        closing,
+        length: continuationPrefix.length + lazyQuoteLength + reopening.length + end - start + closing.length,
+      };
+    };
+    let boundary = atBoundary(splitAt);
+    while (splitAt > start && boundary.length > OUTBOUND_CHUNK_SIZE) {
       const nextSplitAt = safeMarkdownChunkBoundary(
-        splitAt - (encodedLength - OUTBOUND_CHUNK_SIZE),
+        splitAt - (boundary.length - OUTBOUND_CHUNK_SIZE),
         start,
         text,
         links,
@@ -1044,6 +1034,7 @@ function chunkMarkdownText(text: string): string[] | null {
       );
       if (nextSplitAt >= splitAt) break;
       splitAt = nextSplitAt;
+      boundary = atBoundary(splitAt);
     }
     if (splitAt <= start) {
       // A single Markdown token at the beginning of a chunk is kept intact.
@@ -1056,44 +1047,21 @@ function chunkMarkdownText(text: string): string[] | null {
         formatting,
         delimiterRuns,
       );
-      chunkFormatting = formatting.filter(
-        (span) => span.start < splitAt && span.end > start,
-      );
-      reopening = activeFormatting
-        .slice()
-        .sort((left, right) => left.start - right.start)
-        .map((span) => span.opening)
-        .join("");
-      closing = chunkFormatting
-        .filter((span) => span.start < splitAt && splitAt < span.end)
-        .sort((left, right) => right.start - left.start)
-        .map((span) => span.closing)
-        .join("");
+      boundary = atBoundary(splitAt);
     }
 
     const rawChunk = text.slice(start, splitAt);
-    const chunk = formatMarkdownChunk(rawChunk, reopening, closing, continuationPrefix,
+    const chunk = formatMarkdownChunk(rawChunk, reopening, boundary.closing, continuationPrefix,
       sourcePrefix);
     if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE) return null;
     chunks.push(chunk);
-    activeFormatting = chunkFormatting.filter((span) => span.end > splitAt);
+    activeFormatting = boundary.spans.filter((span) => span.end > splitAt);
     start = splitAt;
     const lineStart = text.lastIndexOf("\n", start - 1) + 1;
     const linePrefix = blocks.prefixes.get(lineStart);
     continuationPrefix = lineStart < start && text[start] !== "\n"
       ? (linePrefix ? linePrefix.listPrefix ?? linePrefix.lazyQuote + linePrefix.source : "")
       : "";
-  }
-  if (start < text.length) {
-    const reopening = activeFormatting
-      .sort((left, right) => left.start - right.start)
-      .map((span) => span.opening)
-      .join("");
-    const rawChunk = text.slice(start);
-    const chunk = formatMarkdownChunk(rawChunk, reopening, "", continuationPrefix,
-      sourceMarkdownPrefix(text, start, rawChunk, blocks.prefixes));
-    if (chunk.length > OUTBOUND_CHUNK_SIZE) return null;
-    chunks.push(chunk);
   }
   return chunks;
 }
@@ -1241,7 +1209,10 @@ function safeMarkdownChunkBoundary(
   return result;
 }
 
-function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text)): {
+function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
+  blocks: MarkdownBlocks;
+  code: ReturnType<typeof markdownCodeRanges>;
+  supported: boolean;
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
   delimiterRuns: Array<{ start: number; end: number }>;
@@ -1289,7 +1260,6 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
       end: end + (angled ? 2 : 1),
       opening: "",
       closing: "",
-      atomic: true,
     });
     // A link cannot contain another link. Advance over the destination and
     // deactivate outer label openers without rescanning unmatched brackets.
@@ -1387,7 +1357,6 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
           end: index + consumed + width,
           opening: delimiter,
           closing: delimiter,
-          atomic: false,
         });
         const previousKey = bucketKey(opener);
         opener.remaining -= width;
@@ -1409,7 +1378,11 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
   // nested formatting. Chunking walks spans by their opening position.
   formatting.sort((left, right) => left.start - right.start);
   return {
-    links: [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "", atomic: true }))]
+    blocks,
+    code,
+    supported: /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(syntax) ||
+      formatting.length > 0 || linksFound.length > 0,
+    links: [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "" }))]
       .sort((left, right) => left.start - right.start),
     formatting,
     delimiterRuns,
@@ -1698,25 +1671,12 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
   return chars.join("");
 }
 
-function escapeMarkdownImages(text: string): string {
-  const code = markdownCodeRanges(text);
+function escapeMarkdownImages(text: string, code: ReturnType<typeof markdownCodeRanges>): string {
   let codeIndex = 0;
   return text.replace(/!\[/g, (opener, index: number) => {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
     return markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index) ? opener : "!\\[";
   });
-}
-
-function hasSupportedMarkdown(text: string): boolean {
-  const spans = findMarkdownChunkSpans(text);
-  const hasEmphasis = spans.formatting.length > 0;
-  const hasLink = spans.links.some((span) => text[span.start] === "[");
-  text = maskMarkdownCode(text, markdownCodeRanges(text));
-  return (
-    /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
-    hasEmphasis ||
-    hasLink
-  );
 }
 
 function safeConnectionError(error: unknown): string {
