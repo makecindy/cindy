@@ -280,14 +280,14 @@ export function createChatGroupProjection(ports: {
   }
 
   function messageViews(roomId: string, messages: Message[], members: Member[], ownerMembers: readonly Member[] = members,
-    assistantDeviceId?: string | null): BotGroupMessageView[] {
+    assistantDeviceId?: string | null, attachment = ports.attachment): BotGroupMessageView[] {
     return messages.map(message => {
       const view = messageView(message, members, ownerMembers, assistantDeviceId);
       for (const block of message.content) if (!message.deleted && block.type === 'media' && block.mediaId) {
         const name = ports.attachmentName(block);
         const parsed = chatId.safeParse(block.mediaId);
         view.attachments.push(parsed.success
-          ? ports.attachment(roomId, parsed.data, name) : attachmentPlaceholder(block.mediaId, name, 'unavailable'));
+          ? attachment(roomId, parsed.data, name) : attachmentPlaceholder(block.mediaId, name, 'unavailable'));
       }
       return view;
     });
