@@ -56,6 +56,7 @@ const h = vi.hoisted(() => ({
   inputFailure: null as null | (() => void),
   nativeStop: vi.fn(),
   nativeFrame: vi.fn(async () => 'frame' as string | null),
+  deferRestart: vi.fn(),
   setWindow: vi.fn(),
   setExcludedWindows: vi.fn(),
   preparePrivacy: vi.fn(async () => {}),
@@ -137,7 +138,12 @@ vi.mock('../hyprlandCapture', () => ({
 vi.mock('../../lifecycle', () => ({
   onQuit: (name: string, fn: () => unknown, phase = 'sync') => h.quit.set(name, { fn, phase }),
 }));
-vi.mock('../iceConfig', () => ({ loadDesktopIceServers: h.iceConfig }));
+vi.mock('../../device-link/deviceLinkApi.desktop.js', () => ({
+  deviceLinkApiFetch: vi.fn(async (_path: string) => ({
+    iceServers: await h.iceConfig(),
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  })),
+}));
 vi.mock('../viewerDisplay', () => ({
   viewerDisplaySupported: vi.fn(async () => false),
   createViewerDisplay: vi.fn(),
@@ -253,6 +259,7 @@ vi.mock('../nativeCapture', async (original) => ({
   NativeDesktopCapture: class {
     stop = h.nativeStop;
     frame = h.nativeFrame;
+    deferRestart = h.deferRestart;
     setWindow = h.setWindow;
     setExcludedWindows = h.setExcludedWindows;
     preparePrivacy = h.preparePrivacy;
@@ -335,11 +342,15 @@ vi.mock('../../utils/ipcValidate', () => ({
   },
 }));
 import { registerRemoteDesktopIpc, requestRemoteDesktop } from '../index';
+import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { PrivacyScreen } from '../privacyScreen';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
+const waitForHostOffer = () => vi.waitFor(() => {
+  expect(h.owner.send).toHaveBeenCalledWith(DESKTOP_LOCAL.COMMAND, expect.objectContaining({ op: 'offer' }));
+});
 const offer = () =>
   h.deps.offer({ lease: h.lease, display: { id: '1' } }, 'sdp', undefined, false, 'attempt');
 beforeEach(() => {
@@ -381,6 +392,7 @@ beforeEach(() => {
   h.releaseControl.mockClear();
   h.nativeStop.mockClear();
   h.nativeFrame.mockReset().mockResolvedValue('frame');
+  h.deferRestart.mockClear();
   h.setWindow.mockClear();
   h.setExcludedWindows.mockClear();
   h.preparePrivacy.mockReset().mockResolvedValue(undefined);
@@ -713,6 +725,43 @@ it('passes freshly fetched ICE credentials only to the active capture owner', as
   await pending;
 });
 
+// Unit: a grouped response must not deliver other regions' credentials to the capture bridge.
+it('hands the active capture window only the named group and retires its peer before acknowledging', async () => {
+  const iceServers = [0, 1, 2, 3].map((node) => ({
+    urls: [`turns:node${node}.example.test:5349?transport=tcp`],
+    username: 'temporary', credential: 'test-only',
+  }));
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [{ region: 'east', indexes: [0, 1] }, { region: 'west', indexes: [2, 3] }],
+  });
+  const pending = h.deps.offer({ lease: h.lease, display: { id: '1' } }, 'sdp', undefined, false, 'attempt', {
+    peerDeviceId: 'phone+/=', region: 'west',
+  });
+  const owner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const offer = owner.send.mock.lastCall[1];
+  expect(offer.iceServers).toEqual(iceServers.slice(2));
+  expect(deviceLinkApiFetch).toHaveBeenLastCalledWith('/api/device-link/ice-servers?peerDeviceId=phone%2B%2F%3D', expect.objectContaining({ cache: 'no-store' }));
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offer.id, 'answer');
+  await pending;
+  const retire = { op: 'ice', lease: h.lease, attemptId: 'attempt', retire: true, after: 0, candidates: [] };
+  await expect(h.deps.ice({ ...retire, attemptId: 'old' })).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  const acknowledgement = { attemptId: 'attempt', candidates: [], next: 0, complete: true };
+  const wrongAck = h.deps.ice(retire);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), owner.send.mock.lastCall[1].id, { ...acknowledgement, attemptId: 'old' });
+  await expect(wrongAck).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  expect(owner.dead).toBe(false);
+  const closing = h.deps.ice(retire);
+  const command = owner.send.mock.lastCall[1];
+  expect(command).toMatchObject(retire);
+  expect(owner.dead).toBe(false);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, acknowledgement);
+  await expect(closing).resolves.toEqual(acknowledgement);
+  expect(owner.dead).toBe(true);
+});
+
 it('revocation while fetching ICE config prevents a late credential from starting capture', async () => {
   let finish!: (servers: any[]) => void;
   h.iceConfig.mockImplementationOnce(
@@ -798,11 +847,29 @@ it.each(['darwin', 'win32'])(
       expect(command.nativeCapture).toBe(true);
       h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
       await pending;
+      // The capture surface keeps its picture, so an unchanged one is not resent;
+      // it asks for the full picture again after clearing it.
       await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease);
       expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
+      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, false);
+      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+        unchanged: true,
+        keyframe: false,
+      });
+      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true);
+      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+        unchanged: true,
+        keyframe: true,
+      });
+      // Relay viewers always need pixels.
       await h.deps.frame('1', overlay);
       expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
     }
+    // Regression: restarting capture right at unlock raced macOS's login-state
+    // switch and the helper exited with code 5 twice. macOS defers the restart.
+    h.powerHandlers.get('unlock-screen')!();
+    if (platform === 'darwin') expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
+    else expect(h.deferRestart).not.toHaveBeenCalled();
   },
 );
 
@@ -848,8 +915,11 @@ it('holds native video across a display change and resumes it on the new display
   expect(h.owner).toBe(owner);
   expect(owner.dead).toBe(false);
   expect(h.nativeStop).toHaveBeenCalled();
-  await frame(event(), h.lease);
-  expect(h.nativeFrame).toHaveBeenLastCalledWith('5', false, undefined);
+  await frame(event(), h.lease, false);
+  expect(h.nativeFrame).toHaveBeenLastCalledWith('5', false, undefined, {
+    unchanged: true,
+    keyframe: false,
+  });
   // Browser capture (or an ended stream) cannot follow: not reported as kept.
   expect(h.deps.pauseVideo!()).toBe(true);
   await expect(swap({ id: '1', name: 'Main', width: 1920, height: 1080 }, false)).resolves.toBe(
@@ -1518,7 +1588,7 @@ it('uses lease-bound PipeWire audio with X11 Chromium video and never grants loo
     'x11-audio',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const command = h.owner.send.mock.calls.at(-1)[1];
   expect(command).toMatchObject({ op: 'offer', nativeAudio: true });
   expect(h.audioStart).toHaveBeenCalledOnce();
@@ -1542,7 +1612,7 @@ it('stops and resumes X11 audio on logind lock transitions without Electron lock
     { lease: 'lease', display: { id: '1' } }, 'sdp', { audio: true }, false, 'x11-audio-lock',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const command = h.owner.send.mock.calls.at(-1)[1];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
   await pending;
@@ -1573,7 +1643,7 @@ it('keeps X11 audio off while session discovery fails and resumes after it succe
     { lease: 'lease', display: { id: '1' } }, 'sdp', { audio: true }, false, 'x11-audio-rediscover',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const command = h.owner.send.mock.calls.at(-1)[1];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
   await pending;
@@ -1700,7 +1770,7 @@ it('gates GNOME Wayland PipeWire audio on logind lock transitions, powerMonitor,
       'gnome-audio-lock',
     );
     h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-    await flush();
+    await waitForHostOffer();
     const command = h.owner.send.mock.calls.at(-1)[1];
     expect(command).toMatchObject({
       op: 'offer',
@@ -1806,7 +1876,7 @@ it.each(['unavailable', 'throw'] as const)(
         `gnome-audio-rediscover-${failure}`,
       );
       h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-      await flush();
+      await waitForHostOffer();
       const command = h.owner.send.mock.calls.at(-1)[1];
       h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
       await pending;
@@ -2067,7 +2137,7 @@ it('never falls back to desktopCapturer screenshot on Linux X11 while privacy ma
       'attempt',
     );
     h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-    await flush();
+    await waitForHostOffer();
     const command = h.owner.send.mock.calls[0][1];
     h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
     await pending;

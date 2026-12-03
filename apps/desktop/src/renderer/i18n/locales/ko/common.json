@@ -1216,6 +1216,7 @@
     "directConnection": "컴퓨터에 직접 연결",
     "videoRelay": "서버 영상 중계",
     "screenshotRelay": "서버 스크린샷 중계",
+    "packetLoss": "패킷 손실 {{value}}",
     "shortcut": {
       "open": "원격 데스크톱 열기",
       "checking": "원격 데스크톱 확인 중…",
@@ -1238,6 +1239,7 @@
       "controlMode": "제어",
       "settings": "조작",
       "sound": "소리",
+      "showConnectionInfo": "화면에 연결 정보 표시",
       "fullscreen": "전체 화면",
       "exitFullscreen": "전체 화면 종료",
       "fps": "프레임 속도",
@@ -1347,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
+    "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
@@ -1824,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "이전 선택 사용",
       "title": "새 작업의 기본 권한"
     },
     "imConnection": {
@@ -2854,7 +2858,39 @@
         "errorFailed": "로그 업로드에 실패했습니다. 네트워크를 확인한 후 다시 시도해 주세요",
         "unavailableNotConfigured": "이 빌드에는 로그 업로드가 구성되지 않았습니다.",
         "unavailableNoConsent": "먼저 「개인정보 처리방침」에 동의해야 합니다.",
-        "consentPrompt": "업로드하기 전에 <policy>개인정보 처리방침</policy>을 읽고 <accept>동의</accept>를 선택하세요."
+        "consentPrompt": "업로드하기 전에 <policy>개인정보 처리방침</policy>을 읽고 <accept>동의</accept>를 선택하세요.",
+        "previewButton": "미리 보기",
+        "previewTooltip": "업로드 전에 실제로 전송될 마스킹된 실행 기록과 기기 환경 정보를 확인합니다",
+        "errorPreviewExpired": "미리 보기가 만료되었거나 계정이 변경되어 새로 고쳤습니다. 확인 후 다시 업로드해 주세요",
+        "preview": {
+          "title": "업로드할 진단 데이터 미리 보기",
+          "description": "허용 목록 필터링과 마스킹을 거친 실제 업로드 내용입니다. 로컬 미리 보기는 네트워크 요청을 보내지 않습니다.",
+          "loading": "실행 기록을 수집하고 마스킹하는 중…",
+          "loadFailed": "진단 데이터 미리 보기를 불러오지 못했습니다",
+          "refresh": "새로 고침",
+          "confirmUpload": "이 로그 업로드",
+          "summaryKept": "기록 {{count}}개",
+          "summaryLookback": "최근 {{days}}일",
+          "summaryFiltered": "비허용 기록 {{count}}개 제외됨",
+          "summaryTrimmed": "상한 초과 {{count}}개 잘림",
+          "metaAppVersion": "앱 버전",
+          "metaPlatform": "플랫폼",
+          "metaOsVersion": "OS 버전",
+          "metaRegion": "지역",
+          "metaLanguage": "언어",
+          "metaDeviceId": "기기 ID",
+          "metaUserId": "계정 ID",
+          "metaSignedOut": "로그인 안 됨(비어 있음)",
+          "readOnlyNotice": "현재 로컬 미리 보기만 가능하며 업로드할 수 없습니다.",
+          "empty": "최근 기간 내에 업로드할 수 있는 허용 실행 기록이 없습니다.",
+          "searchPlaceholder": "범위, 수준 또는 내용 검색…",
+          "levelFilterAria": "로그 수준별 필터",
+          "filterAll": "전체 ({{count}})",
+          "filterWarn": "경고 ({{count}})",
+          "filterError": "오류 ({{count}})",
+          "noMatches": "일치하는 기록이 없습니다.",
+          "showMore": "더 보기 ({{count}}개 남음)"
+        }
       },
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
       "autoUpdateLabel": "유휴 상태일 때 업데이트 설치",
@@ -9524,8 +9560,8 @@
         "subscribeStartTask": "새 작업의 모델을 선택할 수 있음",
         "subscribeStartTaskDetail": "새 작업에서 이 플러그인의 모델을 고르면 첫 메시지를 읽고 연결된 모델 중 하나를 고릅니다. 이 단계는 첫 메시지를 보내기 전에 한 번만 실행됩니다.",
         "card": "메시지 카드 렌더링",
-        "cardExternalLink": "카드에서 외부 링크를 선언할 수 있으며, 확인 후 브라우저에서 열립니다",
-        "cardExternalLinkDetail": "카드의 링크를 클릭하면 확인 대화 상자가 표시되며, 승인 후에만 시스템 브라우저에서 열립니다. http/https 주소만 허용됩니다.",
+        "cardExternalLink": "카드의 외부 링크를 누르면 브라우저에서 바로 열립니다",
+        "cardExternalLinkDetail": "카드의 링크를 클릭하면 시스템 브라우저에서 URL이 바로 열립니다. http/https 주소만 허용됩니다.",
         "notify": "시스템 알림 표시 가능(화면 상단의 가벼운 알림)",
         "notifyDetail": "알림 내용은 이 플러그인이 제공하며 알림에는 이름이 표시됩니다. 자동으로 사라지며 작업을 방해하지 않습니다.",
         "badge": "플러그인 항목에 읽지 않음 표시를 켤 수 있음",
@@ -18745,6 +18781,8 @@
         "title": "세션 삭제",
         "description": "이 세션을 삭제하시겠습니까? 삭제 후에는 복구할 수 없습니다.",
         "dirtyWorktreeWarning": "이 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
+        "gitOperationWorktreeWarning": "이 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
+        "unknownWorktreeWarning": "이 세션의 worktree 상태를 확인하지 못했습니다. 커밋되지 않은 변경 사항이 있으면 삭제 전에 보호됩니다.",
         "confirm": "확인",
         "cancel": "취소"
       },
@@ -18753,6 +18791,9 @@
         "description": "이 세션을 보관하시겠습니까? 보관 후 목록에서 사라집니다.",
         "dirtyWorktreeWarning": "이 작업에는 아직 커밋하지 않은 파일 변경 사항이 있습니다. 보관할 때 기본적으로 변경 사항이 저장되며, 나중에 작업에서 복원할 수 있습니다.",
         "unmergedWorktreeWarning": "이 작업에는 해결되지 않은 Git 병합 충돌이 있습니다. 보관 시 나중에 해결할 수 있도록 worktree 디렉터리를 유지하며, 아래 옵션을 선택해 커밋하지 않은 변경 사항을 버릴 수도 있습니다.",
+        "gitOperationWorktreeWarning": "이 작업에는 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 보관 시 기본적으로 이 상태가 저장되며 나중에 작업에서 복원할 수 있습니다.",
+        "timedOutWorktreeWarning": "시간 내에 이 작업의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지되며 나중에 복원할 수 있습니다.",
+        "unknownWorktreeWarning": "이 작업의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지되며 나중에 복원할 수 있습니다.",
         "discardChanges": "커밋하지 않은 변경 사항 삭제",
         "discardWarning": "커밋하지 않은 변경 사항과 새 파일은 복원할 수 없습니다.",
         "discardAndArchive": "삭제하고 보관",
@@ -18848,6 +18889,8 @@
           "title": "선택한 세션 삭제",
           "description": "선택한 {{count}}개 세션을 삭제합니다. 삭제 후에는 복구할 수 없습니다.",
           "dirtyWorktreeWarning": "그중 {{count}}개 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다.",
+          "gitOperationWorktreeWarning": "그중 {{count}}개 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다.",
+          "unverifiedWorktreeWarning": "그중 {{count}}개의 worktree 상태를 확인하지 못했습니다. 변경 사항이 있으면 삭제 전에 보호됩니다.",
           "confirm": "삭제",
           "cancel": "취소"
         },
@@ -18856,6 +18899,8 @@
           "description": "선택한 {{count}}개 세션을 보관합니다. 보관 후 목록에서 사라집니다.",
           "descriptionWithSkip": "선택한 {{count}}개 세션을 보관합니다({{skip}}는 건너뜁니다). 보관 후 목록에서 사라집니다.",
           "dirtyWorktreeWarning": "그중 {{count}}개 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 보관 전에 git 스냅샷으로 자동 저장되며 나중에 각 세션에서 복원할 수 있습니다.",
+          "gitOperationWorktreeWarning": "그중 {{count}}개 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 보관 전에 git 스냅샷으로 자동 저장되며 나중에 각 세션에서 복원할 수 있습니다.",
+          "unverifiedWorktreeWarning": "그중 {{count}}개의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지됩니다.",
           "confirm": "보관",
           "cancel": "취소"
         }

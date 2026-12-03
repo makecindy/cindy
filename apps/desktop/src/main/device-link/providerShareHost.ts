@@ -683,7 +683,8 @@ export async function verifyProviderShareMemberGeneration(member: ProviderShareM
     throw error;
   });
   if (!current(rt)) throw new Error('Provider share owner changed');
-  if (shares.authorityCurrent?.() === false) throw new Error('[SERVICE_UNAVAILABLE] Provider share authority superseded');
+  const source = shares.authoritySource?.(member.shareId), previousSource = rt.shareAuthorities.get(member.shareId);
+  if (shares.authorityCurrent?.(source) === false) throw new Error('[SERVICE_UNAVAILABLE] Provider share authority superseded');
   if (shares.authorityIncomplete) {
     rt.complete = false;
     // This read can race the background poll. Do not leave already known
@@ -694,7 +695,6 @@ export async function verifyProviderShareMemberGeneration(member: ProviderShareM
     ?.members.find((entry) => entry.memberId === member.memberId);
   const unavailable = shares.unavailableShareIds?.includes(member.shareId);
   const retained = shares.retainedShareIds?.includes(member.shareId);
-  const source = shares.authoritySource?.(member.shareId), previousSource = rt.shareAuthorities.get(member.shareId);
   const targetConfirmed = shares.shareBudgets?.some(item => item.shareId === member.shareId && item.remainingMs > 0);
   if (unavailable || retained || source && previousSource && source !== previousSource
     || shares.authorityIncomplete && (!saved || !targetConfirmed)) {

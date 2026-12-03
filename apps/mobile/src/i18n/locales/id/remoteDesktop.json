@@ -144,6 +144,7 @@
   "close": "Tutup",
   "directConnection": "Langsung ke komputer",
   "videoRelay": "Relay video server",
+  "packetLoss": "Paket hilang {{value}}",
   "screenshotRelay": "Relay tangkapan layar server",
   "roundTrip": "Latensi {{ms}} ms",
   "frameTime": "Persiapan frame {{ms}} ms",
