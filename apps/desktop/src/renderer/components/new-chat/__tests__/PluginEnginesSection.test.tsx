@@ -417,8 +417,8 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
       await Promise.resolve();
     });
     // A legacy peer can omit artwork and still report the old "Antigravity" provider name.
-    // The local catalogue normalizes the provider display name & icon to Google Gemini.
-    expect(draft.result.current.engines).toEqual([{ ...newlyEnabled, name: 'Google Gemini', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL }]);
+    const branding = { name: 'Google Gemini', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL, harnessBrand: 'antigravity' };
+    expect(draft.result.current.engines).toEqual([{ ...newlyEnabled, ...branding }]);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 
     // Leaving before the in-flight REFRESH resolves prevents scheduling a delayed LIST download while away.
@@ -434,7 +434,7 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
     // Returning within the 15s/60s cooldown completes the owed post-REFRESH LIST read once without re-sending REFRESH.
     draft.rerender({ active: true });
     await act(async () => { await Promise.resolve(); });
-    expect(draft.result.current.engines).toEqual([{ ...newlyPublished, name: 'Google Gemini', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL }]);
+    expect(draft.result.current.engines).toEqual([{ ...newlyPublished, ...branding }]);
     expect(invoke.mock.calls).toHaveLength(callsWhenLeaving + 1);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 

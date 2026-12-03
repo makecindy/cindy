@@ -2933,8 +2933,8 @@ it('offers one Google Gemini API setup and saves a shared key with all chat mode
  * - Bug／规则依据：产品需求（运营商添加直接支持 Google Gemini 订阅并自动安装 Antigravity 插件）与
  *   plugin-security-and-authoring.md（经由 pluginMarket.detail + installReviewedMarketRelease 走标准确认与身份核验）。
  * - 现有覆盖缺口：原有测试仅覆盖手动点选「官方模型插件」的二次确认页，未覆盖 Google Gemini 订阅入口、
- *   点击即自动安装/启用、取消重试、CLI 就绪自动切入原生登录，以及区分已有归属和可用连接。
- * - 最小失败输入：未装插件、权限取消、CLI 从 unavailable 变为 available；已有退出登录的基础或独立账号。
+ *   安装/启用、取消重试、CLI 就绪后的原生登录或旧版设置完成，以及区分已有归属和可用连接。
+ * - 最小失败输入：未装插件、权限取消、没有原生登录方法的 CLI 从 unavailable 变为 available；已有退出登录的基础或独立账号。
  * - tier：unit（jsdom 组件行为，进程内 IPC fake）。
  */
 describe('AddProviderWizard — Google Gemini subscription', () => {
@@ -3109,6 +3109,37 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       providerId: ANTIGRAVITY_ENGINE_PROVIDER,
       methodId: 'oauth-personal',
     }));
+  });
+
+  it('finishes legacy plugin setup only when its CLI is available, without reading native accounts', async () => {
+    let publish: ((engines: unknown[]) => void) | undefined;
+    const command = vi.fn();
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [makeInstalledAntigravity()] }), onChanged: () => () => {} },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('unavailable', false)]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn((handler: typeof publish) => { publish = handler; return () => {}; }),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard
+      providers={[]}
+      entry={{ kind: 'google-gemini-subscription' }}
+      onOpenCustomForm={vi.fn()}
+      onClose={vi.fn()}
+      onDone={onDone}
+      showOfficialModelPlugins
+    />);
+
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
+    act(() => { publish?.([makeEngineView('available', false)]); });
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.finish' }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+    expect(command).not.toHaveBeenCalled();
   });
 
   it('auto-enables a disabled Antigravity plugin and shows already-connected Google accounts', async () => {

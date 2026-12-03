@@ -516,8 +516,10 @@ export function GoogleGeminiSubscriptionStep({
     }
     return list;
   }, [accounts.length, engine, separateEngines]);
-  const finishProviderId = readyAccounts.length > 0 ? engineProviderId : connectedSeparateEngines[0]?.providerId;
-  const hasConnectedProviders = Boolean(finishProviderId);
+  const connectedProviderId = readyAccounts.length > 0 ? engineProviderId : connectedSeparateEngines[0]?.providerId;
+  const hasConnectedProviders = Boolean(connectedProviderId);
+  const canFinishLegacySetup = engine?.availability.state === 'available' && !supportsNativeSignIn;
+  const finishProviderId = canFinishLegacySetup ? engineProviderId : connectedProviderId;
 
   const finish = useCallback(() => {
     if (!finishProviderId) return;
@@ -904,8 +906,7 @@ export function GoogleGeminiSubscriptionStep({
       {/* Phase 2 fallback: CLI not installed yet, or an older plugin version without native account methods. */}
       {readyGhost &&
         engine &&
-        (engine.availability.state === 'unavailable' ||
-          (engine.availability.state === 'available' && !browserMethod)) && (
+        (engine.availability.state === 'unavailable' || canFinishLegacySetup) && (
           <>
             {engine.availability.state === 'unavailable' && (
               <p className="text-13" style={{ color: 'var(--text-secondary)' }}>
@@ -941,15 +942,17 @@ export function GoogleGeminiSubscriptionStep({
               </div>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                data-settings-search-action="Finish adding Google Gemini subscription"
-                variant={engine.availability.state === 'available' ? 'cta' : 'secondary'}
-                size="lg"
-                type="button"
-                onClick={finish}
-              >
-                {t('settings.providers.wizard.finish')}
-              </Button>
+              {canFinishLegacySetup && (
+                <Button
+                  data-settings-search-action="Finish adding Google Gemini subscription"
+                  variant="cta"
+                  size="lg"
+                  type="button"
+                  onClick={finish}
+                >
+                  {t('settings.providers.wizard.finish')}
+                </Button>
+              )}
               {onUseApiKey && (
                 <Button
                   data-settings-search-action="Switch from Google Gemini subscription to API key setup"
