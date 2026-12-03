@@ -1216,6 +1216,7 @@
     "directConnection": "电脑直连",
     "videoRelay": "服务器视频中转",
     "screenshotRelay": "服务器截图中转",
+    "packetLoss": "丢包 {{value}}",
     "shortcut": {
       "open": "打开远程桌面",
       "label": "桌面",
@@ -1239,6 +1240,7 @@
       "controlMode": "控制",
       "settings": "操作",
       "sound": "声音",
+      "showConnectionInfo": "在画面上显示连接信息",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -2855,7 +2857,39 @@
         "errorFailed": "日志上传失败，请检查网络后重试",
         "unavailableNotConfigured": "当前版本未配置日志上传。",
         "unavailableNoConsent": "需要先同意《隐私政策》。",
-        "consentPrompt": "上传前请阅读<policy>《隐私政策》</policy>并<accept>同意</accept>。"
+        "consentPrompt": "上传前请阅读<policy>《隐私政策》</policy>并<accept>同意</accept>。",
+        "previewButton": "预览",
+        "previewTooltip": "上传前查看实际将发送的脱敏运行记录和设备环境信息",
+        "errorPreviewExpired": "预览内容已过期或账号已变更，已为你刷新，请确认后再上传",
+        "preview": {
+          "title": "预览将上传的诊断数据",
+          "description": "以下为本次经白名单过滤和脱敏后的实际上传内容；本地预览不会发送任何网络请求。",
+          "loading": "正在采集并脱敏运行记录…",
+          "loadFailed": "加载诊断数据预览失败",
+          "refresh": "刷新",
+          "confirmUpload": "确认上传",
+          "summaryKept": "共 {{count}} 条记录",
+          "summaryLookback": "最近 {{days}} 天",
+          "summaryFiltered": "已过滤 {{count}} 条非白名单记录",
+          "summaryTrimmed": "超出上限裁剪 {{count}} 条",
+          "metaAppVersion": "应用版本",
+          "metaPlatform": "平台架构",
+          "metaOsVersion": "系统版本",
+          "metaRegion": "服务区域",
+          "metaLanguage": "界面语言",
+          "metaDeviceId": "设备 ID",
+          "metaUserId": "账号 ID",
+          "metaSignedOut": "未登录（留空）",
+          "readOnlyNotice": "当前仅可本地预览，暂不可上传。",
+          "empty": "最近窗口内没有可上传的白名单运行记录。",
+          "searchPlaceholder": "搜索来源、级别或内容…",
+          "levelFilterAria": "按日志级别筛选",
+          "filterAll": "全部 ({{count}})",
+          "filterWarn": "警告 ({{count}})",
+          "filterError": "错误 ({{count}})",
+          "noMatches": "没有匹配的记录。",
+          "showMore": "显示更多（剩余 {{count}} 条）"
+        }
       },
       "openLogsDirError": "打开日志目录失败",
       "autoUpdateLabel": "空闲时自动安装更新",
@@ -3982,6 +4016,12 @@
           "createTitle": "添加自定义供应商",
           "editTitle": "编辑连接设置",
           "desc": "配置与 OpenAI / Anthropic 兼容的供应商。"
+        },
+        "keySync": {
+          "title": "同时更新此连接的其他引擎",
+          "sameKey": "原来使用相同密钥",
+          "differentKey": "当前使用不同密钥",
+          "help": "保存时仅替换 API 密钥，保留地址和模型设置。"
         },
         "imageGenerationReload": {
           "title": "重新加载 Codex",
@@ -18797,6 +18837,8 @@
         "title": "删除任务",
         "description": "确定要删除这个任务吗？删除后无法恢复。",
         "dirtyWorktreeWarning": "该任务的 worktree 有未提交的更改；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
+        "gitOperationWorktreeWarning": "该任务的 worktree 有进行中的 Git 操作或未解决的冲突；删除前会自动保存为 git 快照（分支保留，可用 git 找回）。",
+        "unknownWorktreeWarning": "未能确认该任务的 worktree 状态；删除前会自动保护其中可能存在的未提交更改。",
         "confirm": "确认",
         "cancel": "取消"
       },
@@ -18805,6 +18847,9 @@
         "description": "确定要归档这个任务吗？归档后将从列表中移除。",
         "dirtyWorktreeWarning": "当前任务有尚未提交的文件更改。归档时默认保存这些更改，以后可以在任务中恢复。",
         "unmergedWorktreeWarning": "当前任务存在未解决的 Git 合并冲突。归档时会保留该 worktree 目录以便后续处理，也可以勾选下方选项丢弃未提交更改。",
+        "gitOperationWorktreeWarning": "当前任务有进行中的 Git 操作或未解决的冲突。归档时默认保存这些状态，以后可以在任务中恢复。",
+        "timedOutWorktreeWarning": "未能及时确认该任务的 worktree 状态。归档时默认保留工作内容，以后可以在任务中恢复。",
+        "unknownWorktreeWarning": "无法确认该任务的 worktree 状态。归档时默认保留工作内容，以后可以在任务中恢复。",
         "discardChanges": "丢弃未提交的更改",
         "discardWarning": "未提交的更改和新文件将无法恢复。",
         "discardAndArchive": "丢弃并归档",
@@ -18900,6 +18945,8 @@
           "title": "删除所选任务",
           "description": "将删除 {{count}} 个已选任务。删除后无法恢复。",
           "dirtyWorktreeWarning": "其中 {{count}} 个任务的 worktree 有未提交更改，删除前会自动保存为 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个任务的 worktree 有进行中的 Git 操作或未解决的冲突，删除前会自动保存为 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 个任务未能确认 worktree 状态，删除前会自动保护其中的工作内容。",
           "confirm": "删除",
           "cancel": "取消"
         },
@@ -18908,6 +18955,8 @@
           "description": "将归档 {{count}} 个已选任务。归档后将从列表中移除。",
           "descriptionWithSkip": "将归档 {{count}} 个已选任务，{{skip}}的任务会被跳过。归档后将从列表中移除。",
           "dirtyWorktreeWarning": "其中 {{count}} 个任务的 worktree 有未提交更改，归档前会自动保存为 git 快照，之后可在任务内一键恢复。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个任务的 worktree 有进行中的 Git 操作或未解决的冲突，归档前会自动保存为 git 快照，之后可在任务内一键恢复。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 个任务未能确认 worktree 状态，归档时会默认保留其工作内容。",
           "confirm": "归档",
           "cancel": "取消"
         }
