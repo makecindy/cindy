@@ -1,3 +1,4 @@
+import { registerRegionCaptureRouteOwner } from '@/hooks/useRegionCaptureShortcut';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -698,6 +699,22 @@ interface CCAgentSessionViewProps {
   onPendingSendStateChange?: (queued: boolean) => boolean;
   /** Called once the first real message is sent after optimistic creation, so the tab can switch back to canonical sessionId draftKey. */
   onPendingDraftSettled?: () => void;
+}
+
+function RegionCaptureRouteRegistration({
+  pathname,
+  sessionId,
+  draftKey,
+}: {
+  pathname: string;
+  sessionId: string;
+  draftKey: string;
+}) {
+  useLayoutEffect(
+    () => registerRegionCaptureRouteOwner(pathname, sessionId, draftKey),
+    [pathname, sessionId, draftKey],
+  );
+  return null;
 }
 
 /**
@@ -7027,6 +7044,13 @@ function CCAgentSessionContent({
     <>
       {/* 右栏在场声明：与上方 header 注册同一「主实例」判据。仅全屏聊天视图声明，
           内嵌实例不声明（否则会在 doc rail / 协同面板上误开右栏）。 */}
+      {ownsRoute && !readOnly && session && sessionId && (
+        <RegionCaptureRouteRegistration
+          pathname={location.pathname}
+          sessionId={sessionId}
+          draftKey={composerDraftKey ?? sessionId}
+        />
+      )}
       {ownsRoute && !readOnly && setRightSidebarAvailable && (
         <RightSidebarAvailabilityRegistration declare={setRightSidebarAvailable} />
       )}
@@ -7709,7 +7733,7 @@ function CCAgentSessionContent({
                   onEffortDidChange={handleEffortDidChange}
                   onPermissionModeDidChange={handlePermissionModeDidChange}
                   attachmentState={attachmentState}
-                  draftKey={composerDraftKey}
+                  draftKey={composerDraftKey ?? sessionId}
                   externalDragOver={isDragOver}
                   onComposerDropHandled={resetFullAreaDragState}
                   vendorKey={normalizeDbAgentKind(displayAgentKind)}

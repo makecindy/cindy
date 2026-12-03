@@ -1419,6 +1419,11 @@
     "SSH_HOST_KEY_MISMATCH": "SSH-Hostschlüssel geändert",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy kann den ursprünglichen Anhang nicht lesen; die Nachricht wurde nicht gesendet. Speichere eine Kopie im Ordner Downloads oder einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest."
   },
+  "regionCapture": {
+    "menuItem": "Bildschirmbereich aufnehmen",
+    "hint": "Ziehe einen Rahmen um den Bereich, der aufgenommen werden soll. Esc bricht ab",
+    "failedToast": "Screenshot fehlgeschlagen, bitte versuche es erneut"
+  },
   "providerError": {
     "AUTH_INVALID": "Authentifizierung für diese Schnittstelle fehlgeschlagen. Prüfe Adresse, Schlüssel und Authentifizierungsmethode.",
     "AUTH_FORBIDDEN": "Diese Schnittstelle hat den Zugriff verweigert. Prüfe deinen Tarif, dein Modell oder deine regionalen Berechtigungen.",
@@ -8604,6 +8609,10 @@
         "open-terminal": {
           "label": "Terminal öffnen",
           "description": "Terminal in der rechten Seitenleiste öffnen (fokussiert ein bereits geöffnetes)"
+        },
+        "capture-region": {
+          "label": "Bildschirmbereich aufnehmen",
+          "description": "Einen Bildschirmbereich auswählen, in die Zwischenablage kopieren und dem Eingabefeld hinzufügen (standardmäßig keine Tastenkombination)"
         },
         "switch-session-1": {
           "label": "Zu Sitzung 1 wechseln",

@@ -1437,6 +1437,11 @@
     "SSH_HOST_KEY_MISMATCH": "La clé d'hôte SSH a changé",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy ne peut pas lire la pièce jointe d'origine ; le message n'a pas été envoyé. Enregistrez-en une copie dans Téléchargements ou un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie avec le bouton de pièce jointe avant de renvoyer le message."
   },
+  "regionCapture": {
+    "menuItem": "Capture de zone",
+    "hint": "Faites glisser pour sélectionner la zone à capturer, appuyez sur Échap pour annuler",
+    "failedToast": "Échec de la capture d'écran, veuillez réessayer"
+  },
   "providerError": {
     "AUTH_INVALID": "Échec de l'authentification pour cette interface. Vérifiez l'adresse, la clé et la méthode d'authentification.",
     "AUTH_FORBIDDEN": "Cette interface a refusé l'accès. Vérifiez votre forfait, le modèle ou les autorisations régionales.",
@@ -8676,6 +8681,10 @@
         "open-terminal": {
           "label": "Ouvrir le terminal",
           "description": "Ouvrir un terminal dans la barre latérale droite (active celui qui existe déjà)"
+        },
+        "capture-region": {
+          "label": "Capture de zone",
+          "description": "Sélectionnez une zone de l'écran, copiez-la dans le presse-papiers et joignez-la à la zone de saisie (aucun raccourci par défaut)"
         },
         "switch-session-1": {
           "label": "Aller à la session 1",

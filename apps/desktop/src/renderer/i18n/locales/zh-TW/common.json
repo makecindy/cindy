@@ -1406,6 +1406,11 @@
     "SSH_HOST_KEY_MISMATCH": "SSH 主機金鑰已變更",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy 無法讀取來源附件，訊息未傳送。請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。"
   },
+  "regionCapture": {
+    "menuItem": "區域截圖",
+    "hint": "拖曳框選要擷取的區域，按 Esc 取消",
+    "failedToast": "截圖失敗，請重試"
+  },
   "providerError": {
     "AUTH_INVALID": "目前介面驗證失敗，請檢查位址、金鑰和驗證方式",
     "AUTH_FORBIDDEN": "目前介面拒絕存取，請檢查方案、模型或地區權限",
@@ -8561,6 +8566,10 @@
         "open-terminal": {
           "label": "開啟終端機",
           "description": "在右側欄開啟終端機（已開啟則聚焦）"
+        },
+        "capture-region": {
+          "label": "區域截圖",
+          "description": "拉框擷取螢幕區域，複製到剪貼簿並加入對話輸入框（預設未設定快捷鍵）"
         },
         "switch-session-1": {
           "label": "切換到第 1 個任務",

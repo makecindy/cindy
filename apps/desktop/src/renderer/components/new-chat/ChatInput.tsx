@@ -362,6 +362,13 @@ import { usePromptRecommendationPrediction } from '@/hooks/usePromptRecommendati
 import { predictPromptUntilDisabled } from '@/lib/predictPromptUntilDisabled';
 import { promptRecommendationAgentKind } from '@/lib/promptRecommendationAgentKind';
 import {
+  registerComposerCaptureLock,
+  createComposerCaptureDraftFlush,
+  registerComposerCaptureDraftFlusher,
+  requestRegionCaptureAfterPaint,
+  useRegionCaptureAvailable,
+} from '@/hooks/useRegionCaptureShortcut';
+import {
   dismissPromptRecommendation,
   usePromptRecommendation,
 } from '@/lib/promptRecommendationStore';
@@ -3597,6 +3604,32 @@ export function ChatInput({
     currentStorageKey: storageKeyForDraftRef.current,
   });
   const composerMutationLocked = composerEditorLocked || voiceBusyOnCurrentComposer;
+  // 把本 composer 的突变锁按 draftKey 发布给区域截图注册表: 快捷键与迟到
+  // 合并据此避开发送中/禁用态的草稿(菜单项另有 disabled, 这里管的是绕过
+  // 菜单的路径, review P1)。
+  useEffect(() => {
+    if (!storageKey || !composerMutationLocked) return;
+    return registerComposerCaptureLock(storageKey);
+  }, [storageKey, composerMutationLocked]);
+  const captureComposerIdRef = useRef(Symbol('capture-composer'));
+  // Shortcut captures close this composer's open suggestion panel first (assigned below,
+  // once the panel state is known); the registry holds a stable trampoline.
+  const capturePanelCloseRef = useRef<() => boolean>(() => false);
+  useEffect(() => {
+    if (!editor || !storageKey) return;
+    const owner = editorDataOwnerRef.current;
+    return registerComposerCaptureDraftFlusher(
+      storageKey,
+      createComposerCaptureDraftFlush(storageKey, storageKeyForDraftRef, owner, draftSaveSchedulerRef),
+      () => editor.isFocused, captureComposerIdRef.current, (listener) => {
+      editor.on('focus', listener);
+      editor.on('blur', listener);
+      return () => {
+        editor.off('focus', listener);
+        editor.off('blur', listener);
+      };
+    }, { owner, prepareCapture: () => capturePanelCloseRef.current() });
+  }, [editor, storageKey]);
   const canReceiveComposerDrag = () => !!sessionId && storageKey === sessionId && !sharedGuest &&
     !composerMutationLocked && !remoteHostId && !deviceLinkDeviceId && !getSessionDeviceId(sessionId) &&
     typeof window.electronAPI?.maker?.redeemComposerAttachmentDrag === 'function';
@@ -4422,7 +4455,7 @@ export function ChatInput({
       saveComposerTextAfterAsyncTransition(prevEditorKey, editor.getJSON(), recoveryCheckpoint!);
     };
 
-    const cancelled = false;
+    let cancelled = false;
     const isCurrentTransition = () =>
       !cancelled &&
       !editor.isDestroyed &&
@@ -4545,6 +4578,7 @@ export function ChatInput({
         persistDetachedVoice(unlandedPreview || submittedAtSwitch, nextVoice);
       })();
     }
+    return () => { cancelled = true; };
   }, [editor, storageKey]);
 
   // A focus request from the owner (see the `focusRequest` prop). The caret goes back to where
@@ -4605,7 +4639,7 @@ export function ChatInput({
       } finally {
         isRestoringRef.current = false;
       }
-    });
+    }, { composerId: captureComposerIdRef.current });
   }, [editor, storageKey]);
 
   // Plugin page routed entry: wait until the editor has hydrated its existing
@@ -5124,6 +5158,7 @@ export function ChatInput({
     onNewGoal?.(draftText);
   }, [inSessionGoalEnabled, onNewGoal]);
 
+  const regionCaptureAvailable = useRegionCaptureAvailable();
   const composerSuggestionActions = useMemo<ComposerSuggestionAction[]>(() => {
     const actions: ComposerSuggestionAction[] = [];
     if (localAttachmentPickerEnabled) {
@@ -5132,6 +5167,23 @@ export function ChatInput({
         label: t('extraDirs.addFiles'),
         disabled: composerMutationLocked,
         run: () => suggestionFileInputRef.current?.click(),
+      });
+    }
+    // 区域截图的可发现入口(维护者 review 要求): 经注册表复用 MainLayout 的
+    // 同一捕获执行体与草稿附件管线, 但目标传本 composer 自己的归属 ——
+    // Orca Worker 面板/分屏内嵌实例的菜单点击写入自己的草稿, 不落到路由
+    // 所有者; 分离侧栏等无注册面的窗口不显示该项(review P2)。可用性走
+    // 响应式订阅, MainLayout 注册 trigger 后本 memo 会重算(review P1)。
+    if (storageKey && regionCaptureAvailable) {
+      const captureTarget = { sessionId: sessionId ?? null, draftKey: storageKey, composerId: captureComposerIdRef.current };
+      actions.push({
+        id: 'capture-region',
+        label: t('regionCapture.menuItem'),
+        searchText: 'region screenshot capture',
+        disabled: composerMutationLocked,
+        run: () => {
+          requestRegionCaptureAfterPaint(captureTarget);
+        },
       });
     }
     if (inSessionGoalEnabled || onNewGoal) {
@@ -5229,10 +5281,13 @@ export function ChatInput({
     onWritableDirsChange,
     onNewGoal,
     planModeEntry,
+    regionCaptureAvailable,
     remoteHostId,
     runNewGoalAction,
     remoteComposerGhosts.failed,
     remoteComposerGhosts.reload,
+    sessionId,
+    storageKey,
     t,
     deviceLinkDeviceId,
     writableDirs,
@@ -5366,6 +5421,18 @@ export function ChatInput({
       setSyntheticAtAnchor(null);
     }
   }, [effectiveAt, setSyntheticAtAnchor]);
+  capturePanelCloseRef.current = () => {
+    let closed = false;
+    if (atOpen) {
+      closeAtPanel();
+      closed = true;
+    }
+    if (slashOpen && trigger.kind === 'slash') {
+      setSuppressedSlashAt(trigger.from);
+      closed = true;
+    }
+    return closed;
+  };
 
   useEffect(() => {
     if (!slashOpen) return;

@@ -68,6 +68,7 @@ export const APP_SHORTCUT_IDS = [
   'open-settings',
   'shortcut-cheatsheet',
   'region-screenshot',
+  'capture-region',
   'archive-or-complete-task',
   'snooze-task',
   'edit-task-tags',
@@ -342,6 +343,19 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
       platform === 'darwin'
         ? [combo('KeyA', { ctrl: true, shift: true })]
         : [combo('KeyA', { alt: true, shift: true })],
+  },
+  // 区域截图: 拉框截取屏幕区域, 复制到剪贴板并进入当前会话输入框(darwin 走
+  // 系统 screencapture -i, win/linux 走 desktopCapturer + 自绘选区覆盖层)。
+  // 无默认键(产品决定): 跨平台找不到真正安全的默认组合(Win+Shift+S 系统
+  // 保留、Ctrl+Alt+字母 与欧洲布局 AltGr 输入冲突等), 用户在设置页自行绑定。
+  {
+    id: 'capture-region',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.capture-region.label',
+    descriptionKey: 'settings.shortcuts.items.capture-region.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
   },
 
   // ── 任务管理 (task) ────────────────────────────────────────────────────

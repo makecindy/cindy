@@ -1406,6 +1406,11 @@
     "SSH_HOST_KEY_MISMATCH": "SSH 主机密钥已变化",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy 无法读取源附件，消息未发送。请将文件另存到“下载”或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。"
   },
+  "regionCapture": {
+    "menuItem": "区域截图",
+    "hint": "拖动框选要截取的区域，按 Esc 取消",
+    "failedToast": "截图失败，请重试"
+  },
   "providerError": {
     "AUTH_INVALID": "当前接口认证失败，请检查地址、密钥和认证方式",
     "AUTH_FORBIDDEN": "当前接口拒绝访问，请检查套餐、模型或地区权限",
@@ -8555,6 +8560,10 @@
         "open-terminal": {
           "label": "打开终端",
           "description": "在右侧栏打开终端（已打开则聚焦）"
+        },
+        "capture-region": {
+          "label": "区域截图",
+          "description": "拉框截取屏幕区域，复制到剪贴板并添加到对话输入框（默认未绑定快捷键）"
         },
         "switch-session-1": {
           "label": "切换到第 1 个任务",

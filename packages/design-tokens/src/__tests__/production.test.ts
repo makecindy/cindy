@@ -180,7 +180,8 @@ describe("DS-8 production source", () => {
     // for local theme compatibility even when built-in UI no longer consumes them.
     // 2026-11-13: + remote-agent-net-accent (远程连接拓扑的 Agent-Net 协议标识).
     // 2026-11-27: + search-input-bg (SearchInput page 档底色，默认 = surface-elevated).
-    expect(new Set(ids).size).toBe(586);
+    // #3169: + region-capture-selection-border (区域截图选区描边).
+    expect(new Set(ids).size).toBe(587);
     expect(
       [
         ...Object.keys(bindings.defaults),
