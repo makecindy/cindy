@@ -570,10 +570,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     mode?:
       | 'replan'
       | 'preserve-claim'
+      | 'preserve-claim-unsettled'
       | 'reclaim-stale-claim'
       | 'reclaim-stale-claim-no-run'
       | 'expire-without-executed-claim'
       | 'pr-follow-expiry',
+    options?: { matchDefinition?: boolean },
   ): Promise<Schedule | null> {
     const db = this.getDb();
     // All ordinary scheduling writes advance scheduleRevision and clear claimedRevision so
@@ -584,7 +586,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
     const preservesClaim =
-      mode === 'preserve-claim'
+      (mode === 'preserve-claim' || mode === 'preserve-claim-unsettled')
       && !['status', 'manual', 'cronExpr', 'timezone', 'intervalMs'].some(key => Object.hasOwn(patch, key))
       && patch.nextFireAt === undefined;
     const setObj = {
@@ -610,6 +612,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         lastFinishedAt: sql`MAX(COALESCE(${schedules.lastFinishedAt}, ${patch.lastFinishedAt}), ${patch.lastFinishedAt})`,
       } : {}),
     };
+    const expectedRow = expected && options?.matchDefinition ? scheduleCreateToRow(expected) : null;
     const where = and(
       eq(schedules.id, id),
       // Evaluate the deadline inside SQLite: the request may have stalled in
@@ -620,6 +623,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         sql`${schedules.claimedRevision} IS ${expected.claimedRevision ?? null}`,
         mode === 'reclaim-stale-claim' || mode === 'reclaim-stale-claim-no-run'
           ? sql`${schedules.claimedAt} IS ${expected.claimedAt ?? null}`
+          : undefined,
+        mode === 'preserve-claim-unsettled' && expected.claimedRevision !== undefined
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                AND ${scheduleRuns.status} IN ('success', 'failed', 'skipped')
+            )`
           : undefined,
         mode === 'reclaim-stale-claim' && expected.claimedRevision !== undefined
           ? sql`NOT EXISTS (
@@ -637,7 +648,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
             )`
           : undefined,
         mode === 'expire-without-executed-claim' && expected.claimedRevision !== undefined
-          ? expected.recurring
+          ? (patch.recurring ?? expected.recurring)
             ? sql`NOT EXISTS (
                 SELECT 1 FROM ${scheduleRuns}
                 WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
@@ -660,6 +671,46 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         eq(schedules.timezone, expected.timezone),
         sql`${schedules.intervalMs} IS ${expected.intervalMs ?? null}`,
         sql`${schedules.expireAt} IS ${expected.expireAt ?? null}`,
+        expectedRow ? and(
+          eq(schedules.name, expectedRow.name),
+          eq(schedules.prompt, expectedRow.prompt),
+          sql`${schedules.jobType} IS ${expectedRow.jobType}`,
+          sql`${schedules.jobConfig} IS ${expectedRow.jobConfig}`,
+          sql`COALESCE(${schedules.executionMode}, 'agent') = ${expectedRow.executionMode}`,
+          sql`${schedules.scriptConfig} IS ${expectedRow.scriptConfig}`,
+          sql`NULLIF(${schedules.prTrigger}, '') IS ${expectedRow.prTrigger}`,
+          sql`${schedules.webhookTrigger} IS ${expectedRow.webhookTrigger}`,
+          sql`COALESCE(${schedules.source}, 'user') = ${expectedRow.source}`,
+          sql`${schedules.projectConfigId} IS ${expectedRow.projectConfigId}`,
+          sql`${schedules.kind} IS ${expectedRow.kind}`,
+          sql`${schedules.agentKind} IS ${expectedRow.agentKind}`,
+          sql`${schedules.modelAgentKind} IS ${expectedRow.modelAgentKind}`,
+          sql`${schedules.modelAgentDeviceId} IS ${expectedRow.modelAgentDeviceId}`,
+          sql`${schedules.model} IS ${expectedRow.model}`,
+          sql`${schedules.providerId} IS ${expectedRow.providerId}`,
+          sql`${schedules.agentDeviceId} IS ${expectedRow.agentDeviceId}`,
+          sql`${schedules.effort} IS ${expectedRow.effort}`,
+          sql`${schedules.modelGroup} IS ${expectedRow.modelGroup}`,
+          sql`COALESCE(${schedules.fastMode}, 0) = ${expectedRow.fastMode ? 1 : 0}`,
+          sql`COALESCE(${schedules.workspaceKind}, 'project') = ${expectedRow.workspaceKind}`,
+          sql`${schedules.inheritedProjectDir} IS ${expectedRow.inheritedProjectDir}`,
+          sql`${schedules.workingDir} IS ${expectedRow.workingDir}`,
+          sql`COALESCE(${schedules.useWorktree}, 0) = ${expectedRow.useWorktree ? 1 : 0}`,
+          sql`${schedules.targetSessionId} IS ${expectedRow.targetSessionId}`,
+          sql`COALESCE(${schedules.persistentSession}, 0) = ${expectedRow.persistentSession ? 1 : 0}`,
+          sql`COALESCE(${schedules.silentWhenIdle}, 0) = ${expectedRow.silentWhenIdle ? 1 : 0}`,
+          sql`NULLIF(${schedules.preRunHookCommand}, '') IS ${expectedRow.preRunHookCommand}`,
+          sql`${schedules.preRunHookTimeoutMs} IS ${expectedRow.preRunHookTimeoutMs}`,
+          sql`${schedules.primaryHostKey} IS ${expectedRow.primaryHostKey}`,
+          sql`${schedules.preRunPluginId} IS ${expectedRow.preRunPluginId}`,
+          sql`CASE WHEN ${schedules.preRunPluginId} IS NOT NULL THEN COALESCE(${schedules.preRunPluginOnFailure}, 'block') ELSE NULL END IS ${expectedRow.preRunPluginOnFailure}`,
+          sql`COALESCE(${schedules.notifyDesktop}, 0) = ${expectedRow.notifyDesktop ? 1 : 0}`,
+          sql`COALESCE(${schedules.notifyFeishu}, 0) = ${expectedRow.notifyFeishu ? 1 : 0}`,
+          sql`COALESCE(${schedules.notifyWecomGroup}, 0) = ${expectedRow.notifyWecomGroup ? 1 : 0}`,
+          eq(schedules.createdAt, expectedRow.createdAt),
+          eq(schedules.updatedAt, expectedRow.updatedAt),
+          sql`${schedules.lastFinishedAt} IS ${expectedRow.lastFinishedAt}`,
+        ) : undefined,
         mode === 'pr-follow-expiry' ? and(
           eq(schedules.createdAt, expected.createdAt),
           eq(schedules.updatedAt, expected.updatedAt),

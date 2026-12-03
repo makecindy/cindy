@@ -33,6 +33,10 @@ export interface ScheduleStorage {
    * the row (status='active', manual=false, nextFireAt=undefined,
    * claimedRevision=scheduleRevision) so mid-run metadata/deadline/recurring edits
    * or concurrent manual runNow do not revoke that claim's completion ownership.
+   * With mode === 'preserve-claim-unsettled', behaves like 'preserve-claim' while
+   * additionally requiring `NOT EXISTS` an executed terminal run (`'success'`, `'failed'`,
+   * `'skipped'`) for `(id, expected.claimedRevision)` so edits settle a just-finished claim
+   * instead of preserving an already-completed claim.
    * With mode === 'reclaim-stale-claim', persistent stores additionally require
    * `claimedAt IS expected.claimedAt` and `NOT EXISTS` any `'running'`, `'success'`,
    * `'failed'`, or `'skipped'` run for `(id, expected.claimedRevision)`.
@@ -41,7 +45,11 @@ export interface ScheduleStorage {
    * `(id, expected.claimedRevision)` so a concurrent `insertRun` linearizes against reclaim.
    * With mode === 'expire-without-executed-claim', persistent stores atomically verify
    * `NOT EXISTS` an executed terminal run (`'success'`, `'failed'`, `'skipped'`) — and for
-   * one-shots (`!expected.recurring`), also no `'running'` run — for `(id, expected.claimedRevision)`. */
+   * one-shots (`!(patch.recurring ?? expected.recurring)`), also no `'running'` run — for
+   * `(id, expected.claimedRevision)`.
+   * With `options.matchDefinition === true`, persistent stores also match all persisted
+   * schedule definition columns against `expected` so approval-guarded writes fail
+   * atomically if another instance changed metadata (e.g. `prompt`) before commit. */
   update(
     id: string,
     patch: Partial<Schedule>,
@@ -49,9 +57,11 @@ export interface ScheduleStorage {
     mode?:
       | 'replan'
       | 'preserve-claim'
+      | 'preserve-claim-unsettled'
       | 'reclaim-stale-claim'
       | 'reclaim-stale-claim-no-run'
       | 'expire-without-executed-claim',
+    options?: { matchDefinition?: boolean },
   ): Promise<Schedule | null>;
   delete(id: string): Promise<void>;
   latestClosureFailure?(scheduleId: string, sessionId: string): Promise<ScheduleClosureFailure | undefined>;

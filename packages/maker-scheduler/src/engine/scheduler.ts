@@ -3596,20 +3596,55 @@ export class Scheduler extends EventEmitter {
     }
     this.assertScheduleAvailable?.(candidate);
     await this.validateModelSelection?.(candidate, existing);
+    const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
+    const tracksClaimedRevision = existing.scheduleRevision !== undefined;
+    const explicitCadenceEdit =
+      patch.cronExpr !== undefined ||
+      patch.timezone !== undefined ||
+      patch.manual !== undefined ||
+      intervalKeyPresent;
+    const claimedRun =
+      tracksClaimedRevision &&
+      hasPersistedActiveAutomaticClaim(existing) &&
+      existing.claimedRevision !== undefined &&
+      !explicitCadenceEdit
+        ? await this.storage.findRunByClaimRevision?.(id, existing.claimedRevision)
+        : null;
+    const completedClaimSettlement =
+      claimedRun && isExecutedTerminalRunStatus(claimedRun.status)
+        ? buildCompletedClaimSettlementPatch(existing, claimedRun, now)
+        : null;
+    if (completedClaimSettlement) {
+      // Merge pending terminal-claim settlement with the caller's edit so both commit
+      // atomically in ONE conditional write guarded against the original `existing`
+      // snapshot (preserving any approval `expected` guard with zero intermediate gap).
+      if (completedClaimSettlement.status !== undefined) updates.status = completedClaimSettlement.status;
+      if (Object.prototype.hasOwnProperty.call(completedClaimSettlement, 'nextFireAt')) {
+        updates.nextFireAt = completedClaimSettlement.nextFireAt;
+      }
+      if (completedClaimSettlement.lastFiredAt !== undefined) {
+        updates.lastFiredAt = completedClaimSettlement.lastFiredAt;
+      }
+      if (completedClaimSettlement.lastFinishedAt !== undefined) {
+        updates.lastFinishedAt = completedClaimSettlement.lastFinishedAt;
+      }
+    }
+    const logicalExisting: Schedule = completedClaimSettlement
+      ? { ...existing, ...completedClaimSettlement, claimedRevision: undefined, claimedAt: undefined }
+      : existing;
     // 到期但尚未执行的 Once 可以通过修改截止时间恢复；已经消费的 Once 保持终态。
     // 改成循环任务也可恢复。状态恢复集中在引擎层，让各调用方共享相同语义。
     // 调用方显式要求以 paused 落盘（initialPaused: true）时，禁止恢复为 active。
     const shouldReactivateExpired =
       !pauseOnUpdate &&
-      existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
-      (candidate.recurring || (expiryChanged && existing.expireAt !== undefined && existing.lastFiredAt === undefined));
+      logicalExisting.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
+      (candidate.recurring || (expiryChanged && logicalExisting.expireAt !== undefined && logicalExisting.lastFiredAt === undefined));
     if (shouldReactivateExpired) {
       updates.status = 'active';
     }
     // cronExpr 即使暂时被 intervalMs 覆盖，也会在调用方显式清除 interval 后重新
     // 成为调度依据。不能让一次 interval 模式更新把畸形 cron 持久化，留到以后才
     // 在重排或启动时爆炸；timezone 变更同样需要验证现有表达式在新时区可解析。
-    const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
     if (
       patch.cronExpr !== undefined ||
       patch.timezone !== undefined ||
@@ -3626,45 +3661,9 @@ export class Scheduler extends EventEmitter {
     //   - manual:false 且 触发字段没动 → nextFireAt 保留（避免 update 副作用）
     // intervalMs 按「key 是否在场」判定而不是「值是否 undefined」：显式清空
     // （key 在、值 undefined）同样是触发字段变化，必须重算回 cron 槽位。
-    const tracksClaimedRevision = existing.scheduleRevision !== undefined;
-    const explicitRecompute =
-      patch.cronExpr !== undefined ||
-      patch.timezone !== undefined ||
-      patch.manual !== undefined ||
-      intervalKeyPresent ||
-      shouldReactivateExpired;
-    const claimedRun =
-      tracksClaimedRevision &&
-      hasPersistedActiveAutomaticClaim(existing) &&
-      existing.claimedRevision !== undefined &&
-      !explicitRecompute
-        ? await this.storage.findRunByClaimRevision?.(id, existing.claimedRevision)
-        : null;
-    if (claimedRun && isExecutedTerminalRunStatus(claimedRun.status)) {
-      // A previous automatic claim already finished executing (success / failed / skipped)
-      // and only its schedule settlement write is still pending. Settle it first so a
-      // non-rescheduling edit (e.g. extending expireAt) cannot clear the claim and
-      // resurrect an already-consumed one-shot.
-      const settlementPatch = buildCompletedClaimSettlementPatch(existing, claimedRun, now);
-      const settled = await this.storage.update(id, settlementPatch, existing);
-      if (settled) {
-        this.refreshAutomaticDispatchSchedules(settled);
-        if (settled.status === 'active') {
-          this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(settled, now));
-        } else {
-          this.invalidScheduleIds.delete(id);
-          this.activeSchedules.delete(id);
-        }
-        if (replanWriteIdentity(settled) !== replanWriteIdentity(existing)) {
-          this.invalidateReplanWriteReceipts(id);
-        }
-        this.emitScheduleChanged(id, existing, settled);
-        // `expected` was already verified against `existing` before settlement.
-        return this.updateUnlocked(id, patch);
-      }
-      return this.updateUnlocked(id, patch, expected);
-    }
+    const explicitRecompute = explicitCadenceEdit || shouldReactivateExpired;
     const hasLivePersistedClaim =
+      !completedClaimSettlement &&
       tracksClaimedRevision &&
       hasPersistedActiveAutomaticClaim(existing) &&
       (existing.claimedAt === undefined ||
@@ -3673,6 +3672,7 @@ export class Scheduler extends EventEmitter {
         this.hasInflightAutomaticAttempt(id) ||
         (await this.storage.hasRunningRuns(id)));
     const hasActiveAutomaticClaim =
+      !completedClaimSettlement &&
       !explicitRecompute &&
       expiryChanged &&
       existing.status === 'active' &&
@@ -3683,7 +3683,10 @@ export class Scheduler extends EventEmitter {
         : this.hasInflightAutomaticAttempt(id));
     const needsRecompute =
       explicitRecompute ||
-      (expiryChanged && existing.nextFireAt === undefined && !hasActiveAutomaticClaim);
+      (expiryChanged &&
+        logicalExisting.nextFireAt === undefined &&
+        logicalExisting.status !== 'expired' &&
+        !hasActiveAutomaticClaim);
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
       // intervalMs 遵循真 partial 契约：**patch 没带 key 就不动**。
@@ -3700,7 +3703,7 @@ export class Scheduler extends EventEmitter {
       // 行为一致。interval 任务只改 cronExpr 时，interval 语义保持权威（cron 仅作
       // 展示），nextFireAt 按 now + intervalMs 重新起算。仍然刻意**不做**「按形态
       // 推导 interval」：cron 就是 cron，与 create()（不推导）对称。
-      const merged: Schedule = { ...existing, ...updates };
+      const merged: Schedule = { ...logicalExisting, ...updates };
       if (merged.manual) {
         updates.nextFireAt = undefined;
       } else if (
@@ -3717,24 +3720,35 @@ export class Scheduler extends EventEmitter {
             ? now + merged.intervalMs
             : nextCronOrMonthlyFire(merged.cronExpr, now, merged.timezone);
       }
-      recomputeFromTo = { from: existing.nextFireAt, to: updates.nextFireAt };
+      recomputeFromTo = { from: logicalExisting.nextFireAt, to: updates.nextFireAt };
     }
-    const nextSchedule = { ...existing, ...updates };
+    const nextSchedule = { ...logicalExisting, ...updates };
     if (needsRecompute || expiryChanged) {
       updates.nextFireAt = beforeDeadline(nextSchedule, nextSchedule.nextFireAt);
     }
+    const preserveRunningOneShotAcrossExpiry =
+      !completedClaimSettlement &&
+      !explicitRecompute &&
+      !pauseOnUpdate &&
+      tracksClaimedRevision &&
+      hasPersistedActiveAutomaticClaim(existing) &&
+      !candidate.recurring &&
+      claimedRun?.status === 'running';
     if (nextSchedule.status === 'expired' || hasExpired(nextSchedule, now)) {
       updates.nextFireAt = undefined;
-      if (nextSchedule.status === 'active') updates.status = 'expired';
+      if (nextSchedule.status === 'active' && !preserveRunningOneShotAcrossExpiry) {
+        updates.status = 'expired';
+      }
     }
     const isConsumedOneShot =
-      existing.status === 'expired' && !candidate.recurring && existing.lastFiredAt !== undefined;
+      logicalExisting.status === 'expired' && !candidate.recurring && logicalExisting.lastFiredAt !== undefined;
     if (pauseOnUpdate && !isConsumedOneShot) {
       if (existing.status === 'active') await this.abortInflightAndWait(id);
       if (!hasExpired(nextSchedule, now)) updates.status = 'paused';
       updates.nextFireAt = undefined;
     }
     const preservesInflightClaim =
+      !completedClaimSettlement &&
       existing.status === 'active' &&
       !existing.manual &&
       existing.nextFireAt === undefined &&
@@ -3743,22 +3757,30 @@ export class Scheduler extends EventEmitter {
       !pauseOnUpdate &&
       updates.status === undefined &&
       updates.nextFireAt === undefined;
-    const updateMode = preservesInflightClaim
-      ? 'preserve-claim'
-      : !explicitRecompute &&
-          !pauseOnUpdate &&
-          tracksClaimedRevision &&
-          hasPersistedActiveAutomaticClaim(existing) &&
-          !hasLivePersistedClaim
-        ? claimedRun
-          ? 'reclaim-stale-claim'
-          : 'reclaim-stale-claim-no-run'
-        : undefined;
+    const updateMode = completedClaimSettlement
+      ? undefined
+      : preservesInflightClaim
+        ? tracksClaimedRevision && hasPersistedActiveAutomaticClaim(existing)
+          ? 'preserve-claim-unsettled'
+          : 'preserve-claim'
+        : !explicitRecompute &&
+            !pauseOnUpdate &&
+            tracksClaimedRevision &&
+            hasPersistedActiveAutomaticClaim(existing)
+          ? updates.status === 'expired'
+            ? 'expire-without-executed-claim'
+            : !hasLivePersistedClaim
+              ? claimedRun
+                ? 'reclaim-stale-claim'
+                : 'reclaim-stale-claim-no-run'
+              : undefined
+          : undefined;
     const updated = await this.storage.update(
       id,
       updates,
       existing,
       updateMode,
+      expected ? { matchDefinition: true } : undefined,
     );
     // Do not reuse scheduling or validation decisions after a concurrent write.
     // A deleted row or stale approval guard is rejected by the fresh read.
@@ -3881,12 +3903,21 @@ export class Scheduler extends EventEmitter {
       : existing.intervalMs !== undefined
         ? now + existing.intervalMs
         : nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
-    const updated = await this.storage.update(id, {
-      status: hasExpired(existing, now) ? 'expired' : 'active',
-      updatedAt: now,
-      nextFireAt: hasExpired(existing, now) ? undefined : beforeDeadline(existing, next),
-    });
-    if (!updated) throw new Error(`Schedule not found: ${id}`);
+    const updated = await this.storage.update(
+      id,
+      {
+        status: hasExpired(existing, now) ? 'expired' : 'active',
+        updatedAt: now,
+        nextFireAt: hasExpired(existing, now) ? undefined : beforeDeadline(existing, next),
+      },
+      expected ? existing : undefined,
+      undefined,
+      expected ? { matchDefinition: true } : undefined,
+    );
+    if (!updated) {
+      if (expected) return this.resumeUnlocked(id, expected);
+      throw new Error(`Schedule not found: ${id}`);
+    }
     // resume 同样是**排期语义**的改动(这一版的排期由用户重新起算),作废该任务名下
     // 的补排收据 —— 与 pause 同一把尺子:pause → resume 之后行回到 active 且
     // nextFireAt 可能与暂停前逐项相同,不动作废的话收据会把用户恢复出来的那一版

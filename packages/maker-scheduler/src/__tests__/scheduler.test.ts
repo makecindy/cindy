@@ -10076,9 +10076,11 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         mode?:
           | 'replan'
           | 'preserve-claim'
+          | 'preserve-claim-unsettled'
           | 'reclaim-stale-claim'
           | 'reclaim-stale-claim-no-run'
           | 'expire-without-executed-claim',
+        options?: { matchDefinition?: boolean },
       ): Promise<Schedule | null> {
         const ex = this.schedules.get(id);
         if (!ex) return null;
@@ -10090,6 +10092,15 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
             (ex.claimedAt ?? undefined) !== (expected.claimedAt ?? undefined)
           ) {
             return null;
+          }
+          if (mode === 'preserve-claim-unsettled' && expected.claimedRevision !== undefined) {
+            const hasExecutedTerminal = [...this.runs.values()].some(
+              (r) =>
+                r.scheduleId === id &&
+                r.claimedRevision === expected.claimedRevision &&
+                (r.status === 'success' || r.status === 'failed' || r.status === 'skipped'),
+            );
+            if (hasExecutedTerminal) return null;
           }
           if (mode === 'reclaim-stale-claim' && expected.claimedRevision !== undefined) {
             const hasBlockingRun = [...this.runs.values()].some(
@@ -10107,6 +10118,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
             if (hasAnyRun) return null;
           }
           if (mode === 'expire-without-executed-claim' && expected.claimedRevision !== undefined) {
+            const recurringAfter = patch.recurring ?? expected.recurring;
             const hasBlockingRun = [...this.runs.values()].some(
               (r) =>
                 r.scheduleId === id &&
@@ -10114,15 +10126,16 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
                 (r.status === 'success' ||
                   r.status === 'failed' ||
                   r.status === 'skipped' ||
-                  (!expected.recurring && r.status === 'running')),
+                  (!recurringAfter && r.status === 'running')),
             );
             if (hasBlockingRun) return null;
           }
           if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
+          if (options?.matchDefinition && JSON.stringify(ex) !== JSON.stringify(expected)) return null;
         }
         const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
         const preservesClaim =
-          mode === 'preserve-claim' &&
+          (mode === 'preserve-claim' || mode === 'preserve-claim-unsettled') &&
           !['status', 'manual', 'cronExpr', 'timezone', 'intervalMs'].some((k) => Object.hasOwn(patch, k)) &&
           patch.nextFireAt === undefined &&
           ex.status === 'active' &&
