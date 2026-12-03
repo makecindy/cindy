@@ -1130,6 +1130,7 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
   if (platform === 'linux') {
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
+    fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-display.py'), path.join(destDir, 'linux-gnome-display.py'));
   }
   if (process.platform === 'linux' && platform === 'linux') {
     if (arch !== process.arch)

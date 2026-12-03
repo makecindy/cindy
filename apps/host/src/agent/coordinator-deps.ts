@@ -7,7 +7,7 @@ import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-i
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
-import { settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { notifyRecordedTaskActionDispatchRejected, settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import { explicitPorts } from './explicit-ports.ts';
 
@@ -213,6 +213,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     // A durable turn that never reached the vendor: drop the record, then the baseline.
     // Then, as register.ts, the auto-resume that item carried hands its error back (exactly once).
+    onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
     onUndispatchedUserTurn: (id, item, disposition) => {
       executor.onUndispatchedUserTurn(id, item, disposition);
       if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);

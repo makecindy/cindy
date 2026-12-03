@@ -53,7 +53,8 @@ import { bindGroupFastPolicy, bindLocalHostedGroupFastPolicy, groupFastPolicyFor
 import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -1077,6 +1078,7 @@ export function installRemoteAgentHost(options: {
   (directRouteSweep as { unref?: () => void }).unref?.();
   const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
+    runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
     prepareImageEvent: (sessionId, event, upstream, retainForRecovery) => prepareGeneratedImageTransport(`remote:${sessionId}`, event, { upstream, retainForRecovery, invoke: remoteBackgroundInvoke }),
@@ -1173,7 +1175,7 @@ export function installRemoteAgentHost(options: {
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId);
+        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
@@ -1258,7 +1260,10 @@ export function installRemoteAgentHost(options: {
           current.agentDeviceId === member.agentDeviceId
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
-    canSwitchLocalAccount: async ({ providerId, hostSessionId, model }) => {
+    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId }) => {
+      if (isPluginEngineProviderIdShape(providerId)) {
+        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId);
+      }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
       return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model)
         && readProviderGroup(providerId)?.autoSwitch !== false;
