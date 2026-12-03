@@ -1261,6 +1261,7 @@ import {
 } from './windowsTrayLifecycle.js';
 import {
   createLinuxQuotaPanelLifecycle,
+  createLinuxTrayHostRecovery,
   createLinuxTrayController,
 } from './linuxTrayLifecycle.js';
 import {
@@ -4333,6 +4334,16 @@ function ensureLinuxQuotaPanel(): void {
   linuxQuotaPanelLifecycle.ensure();
 }
 
+const linuxTrayHostRecovery = createLinuxTrayHostRecovery({
+  isSupported: () => process.platform === 'linux',
+  isQuitting: () => isQuitting,
+  isTrayActive: () => linuxTray.isActive(),
+  hasQuotaPanel: () => Boolean(linuxQuotaPanelLifecycle.get()),
+  probe: () => probeLinuxStatusNotifierState(),
+  ensureTray: () => linuxTray.ensure(),
+  ensureQuotaPanel: () => ensureLinuxQuotaPanel(),
+});
+
 const linuxTrayLog = createLogger('linux-tray');
 const linuxTray = createLinuxTrayController<Menu>({
   createTray: () => {
@@ -5239,10 +5250,9 @@ const createWindow = () => {
   // StatusNotifierWatcher); Wayland needs a watcher host, so it waits for the probe.
   if (process.platform === 'linux') {
     if (linuxSessionHasXEmbedTrayFallback()) linuxTray.ensure();
-    void probeLinuxStatusNotifierState().then((state) => {
-      if (state === 'absent' || isQuitting) return;
-      if (linuxTray.ensure()) ensureLinuxQuotaPanel();
-    });
+    void linuxTrayHostRecovery.refresh();
+    // A tray host that starts after Cindy is picked up the next time the window is focused.
+    mainWindow.on('focus', () => void linuxTrayHostRecovery.refresh());
   }
 
   installApplicationMenu(

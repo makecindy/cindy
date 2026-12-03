@@ -65,7 +65,9 @@ Linux 复用 Windows 托盘额度卡（同一个 `WindowsQuotaPanel` 和 `styles
 默认任务数量和视觉与 Windows 一致。差异只有打开方式：Linux 托盘走 StatusNotifierItem，拿不到图标
 坐标和悬停事件，所以改为点击托盘图标打开，托盘菜单顶部另有「配额与任务」入口（Ubuntu 的
 AppIndicator 左键直接弹出菜单，靠这个入口打开）。只有检测到 `org.kde.StatusNotifierWatcher`
-时才创建卡片并在设置页显示对应开关；X11 上没有 watcher 时保留原来的托盘图标，但不提供卡片。
+时才创建卡片并在设置页显示对应开关；X11 上没有 watcher 时保留原来的托盘图标，但不提供卡片。托盘
+宿主晚于 Cindy 启动时（例如 Waybar、AppIndicator 扩展），下次主窗口获得焦点会重新探测，宿主已就绪就补建
+托盘和卡片，不需要重启。
 
 ### Windows tray quota card
 

@@ -128,3 +128,32 @@ export function createLinuxQuotaPanelLifecycle<TPanel extends LinuxQuotaPanelLik
     },
   };
 }
+
+export interface LinuxTrayHostRecoveryDependencies {
+  isSupported(): boolean;
+  isQuitting(): boolean;
+  isTrayActive(): boolean;
+  hasQuotaPanel(): boolean;
+  /** Cached / in-flight-deduplicated StatusNotifierWatcher probe. */
+  probe(): Promise<'available' | 'absent' | 'unknown'>;
+  ensureTray(): boolean;
+  ensureQuotaPanel(): void;
+}
+
+/**
+ * Creates the Linux tray (and its quota card) once a tray host is found. Called at startup and
+ * again on cheap existing triggers such as main window focus, so a StatusNotifierWatcher host
+ * that starts after Cindy (Waybar, AppIndicator extension) is picked up without a restart.
+ * Uses no timer or long-lived process; the probe's own cache bounds repeated calls.
+ */
+export function createLinuxTrayHostRecovery(deps: LinuxTrayHostRecoveryDependencies) {
+  return {
+    async refresh(): Promise<void> {
+      if (!deps.isSupported() || deps.isQuitting()) return;
+      if (deps.isTrayActive() && deps.hasQuotaPanel()) return;
+      const state = await deps.probe();
+      if (state === 'absent' || deps.isQuitting()) return;
+      if (deps.ensureTray()) deps.ensureQuotaPanel();
+    },
+  };
+}

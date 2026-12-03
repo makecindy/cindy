@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createLinuxQuotaPanelLifecycle,
   createLinuxTrayController,
+  createLinuxTrayHostRecovery,
 } from '../linuxTrayLifecycle';
 
 function harness() {
@@ -222,5 +223,44 @@ describe('Linux quota panel lifecycle', () => {
     late.setMainWindowLive(true);
     late.lifecycle.markMainWindowPrewarmReady();
     expect(latePanel?.prewarm).toHaveBeenCalledTimes(2);
+  });
+});
+
+// Review (#14381): on Wayland, a StatusNotifierWatcher host (Waybar, AppIndicator extension)
+// that starts after Cindy left the tray and quota card missing until a restart.
+// Production entry: createLinuxTrayHostRecovery wired to the real Linux tray controller.
+// Minimal failing input: startup probe "absent", later refresh (window focus) probe "available".
+// Tier: unit.
+describe('Linux tray host recovery', () => {
+  it('creates the tray and quota card once a late tray host appears, and stops probing after', async () => {
+    let host: 'available' | 'absent' | 'unknown' = 'absent';
+    const { deps } = harness();
+    const tray = createLinuxTrayController({ ...deps, hasTrayHost: () => host !== 'absent' });
+    let panel = false;
+    const probe = vi.fn(async () => host);
+    const recovery = createLinuxTrayHostRecovery({
+      isSupported: () => true,
+      isQuitting: () => false,
+      isTrayActive: () => tray.isActive(),
+      hasQuotaPanel: () => panel,
+      probe,
+      ensureTray: () => tray.ensure(),
+      ensureQuotaPanel: () => {
+        panel = host === 'available';
+      },
+    });
+
+    await recovery.refresh();
+    expect(tray.isActive()).toBe(false);
+    expect(deps.createTray).not.toHaveBeenCalled();
+
+    host = 'available';
+    await recovery.refresh();
+    expect(tray.isActive()).toBe(true);
+    expect(panel).toBe(true);
+
+    await recovery.refresh();
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(deps.createTray).toHaveBeenCalledOnce();
   });
 });
