@@ -321,6 +321,12 @@ describe('登录态读取', () => {
 });
 
 describe('runClaudeCliLogin', () => {
+  // Windows 登录改走可见控制台(下方单独一组);其余用例断言直接拉起 CLI,固定为非 Windows,
+  // 不随 CI 机器的平台变化。
+  const realPlatform = process.platform;
+  beforeEach(() => Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true }));
+  afterEach(() => Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }));
+
   // The explicit renew action used to return the still-valid login without opening
   // the official flow. Its directory and expected identity must survive all three calls.
   it('renews only the selected profile and checks its identity and new deadline', async () => {
@@ -373,9 +379,6 @@ describe('runClaudeCliLogin', () => {
   });
 
   it('拉起 `claude auth login --claudeai`,完成后以重读的登录态为结论(macOS / Linux 直接拉起)', async () => {
-    const realPlatform = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }); });
     h.spawn
       .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
       .mockImplementationOnce(() => fakeChild({ stdout: 'Login successful.', code: 0 }))
@@ -402,13 +405,10 @@ describe('runClaudeCliLogin', () => {
 
   // #5769:Windows 上浏览器没打开授权页时,隐藏子进程的备用链接与授权码输入用户看不到。
   describe('Windows 可见控制台登录', () => {
-    const realPlatform = process.platform;
-    const setPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value, configurable: true });
     beforeEach(() => {
-      setPlatform('win32');
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
       h.binary = 'C:\\Users\\a%OS%b!c\\AppData\\Roaming\\Cindy\\claude.exe';
     });
-    afterEach(() => setPlatform(realPlatform));
 
     it('经 System32 的 cmd `start /wait` 拉起官方 CLI 的独立控制台;CLI 路径只经环境变量传入', async () => {
       h.spawn
