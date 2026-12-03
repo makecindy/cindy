@@ -1420,11 +1420,12 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const code: MarkdownBlocks["code"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
+  const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
   const startsBlock = (content: string, setext = false) => {
     const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     return heading.test(content) ||
       (setext && /^ {0,3}(?:=+|-+)[ \t]*$/.test(content)) ||
-      /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content) ||
+      thematicBreak.test(content) ||
       Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
   };
   let previous: { content: string; quoteDepth: number; listDepth: number; indentedCode: boolean; block: boolean } | undefined;
@@ -1536,6 +1537,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
         containerIndent = nested.base;
         quoteDepth = nested.depth;
       }
+      if (thematicBreak.test(content)) break;
       const item = markdownListPrefix(content);
       if (!item) break;
       const marker = item.marker;
@@ -1726,8 +1728,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     if (char !== "]") continue;
     const start = labelOpeners.pop();
     const image = start !== undefined && text[start - 1] === "!" && !markdownEscaped(text, start - 1);
-    if (start === undefined || (!image && start < activeLinkStart) ||
-      !/^\(<?https?:\/\//i.test(syntax.slice(index + 1, index + 11))) continue;
+    if (start === undefined || (!image && start < activeLinkStart) || syntax[index + 1] !== "(") continue;
     const angled = syntax[index + 2] === "<";
     const destinationStart = index + 2 + (angled ? 1 : 0);
     const space = spaces[markdownSpanIndex(spaces, destinationStart)]?.start ?? text.length;
@@ -1750,7 +1751,8 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     const tail = text.slice(afterDestination).match(/^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/);
     if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
     const linkEnd = afterDestination + tail[0].length;
-    if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048) linksFound.push({
+    if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048 &&
+      /^https?:\/\//i.test(text.slice(destinationStart, end))) linksFound.push({
       start,
       end: linkEnd,
       opening: "",

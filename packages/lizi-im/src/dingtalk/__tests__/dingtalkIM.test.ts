@@ -225,6 +225,48 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it("keeps non-HTTP links on the existing text transport", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const texts = ['[docs](mailto:reader@example.com "tip `")', '[docs](../guide.md "tip `")', '[docs](#part "tip `")'];
+    try {
+      await im.init();
+      for (const text of texts) await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.map((body) => body.msgKey)).toEqual(texts.map(() => "sampleText"));
+      expect(bodies.map((body) => JSON.parse(body.msgParam).content)).toEqual(texts);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  // #14742 review: a spaced thematic break must not create list frames.
+  // Real commitFinal chunks expose the bad prefix; quote/outer-list controls
+  // retain genuine containers. Unit fixtures, no network or new test tier.
+  it.each([
+    ["* * *\n", "a"], ["- - -\n", "a"], ["_ _ _\n", "a"],
+    ["> * * *\n> ", "> a"], ["> - - -\n> ", "> a"],
+    ["- lead\n  * * *\n  ", "- a"], ["- lead\n  ", "- a"],
+  ])("keeps the real container after %s when splitting", async (prefix, expected) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `# Result\n${prefix}${"a".repeat(4000)}`, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      expect(chunks[1].startsWith(expected)).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").match(/a/g)).toHaveLength(4000 + (prefix.includes("lead") ? 1 : 0));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([["#", "\\#"], ["-", "\\-"], ["2.", "2\\."], ["~~~", "\\~\\~\\~"], [">", "\\>"]] as const)(
     "keeps the indented paragraph marker %s literal after splitting", async (marker, escaped) => {
       const { host } = makeHost();
@@ -775,6 +817,14 @@ describe("DingTalkIM", () => {
     ["escaped title quote", '[docs](https://example.com/ "tip \\" `") ![alt](https://example.com/image.png) tail`', true],
     ["unclosed title is literal", '[docs](https://example.com/ "tip `) ![alt](https://example.com/image.png) tail`', false],
     ["enclosing code before title", '`[docs](https://example.com/ "tip") ![alt](https://example.com/image.png) tail`', false],
+    ["mailto title", '[docs](mailto:reader@example.com "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["relative title", '[docs](../guide.md "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["fragment title", '[docs](#part "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["custom scheme title", '[docs](app:item "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["angled relative title", '[docs](<../guide.md> "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["empty angled title", '[docs](<> "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["invalid relative title is literal", '[docs](../guide.md bad `) ![alt](https://example.com/image.png) tail`', false],
+    ["real code before relative link", '`[docs](../guide.md "tip") ![alt](https://example.com/image.png) tail`', false],
     ["real enclosing code", "`[docs](https://example.com/) ![alt](https://example.com/image.png)`", false],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
