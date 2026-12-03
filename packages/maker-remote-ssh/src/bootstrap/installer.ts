@@ -45,8 +45,8 @@ export interface ProbeResult {
   /** agent binary exists, runs, returned a `--version` string. */
   installed: boolean;
   installedVersion: string | null;
-  /** 识别自登录-shell PATH 的用户自装(mise/nvm/包管理器),而非 Cindy 托管目录(#14881)。 */
-  fromPath: boolean;
+  /** 识别自登录-shell PATH 的用户自装(mise/nvm/包管理器),而非 Cindy 托管目录(#14881)。缺省=false。 */
+  fromPath?: boolean;
   installDir: string;
   binaryPath: string | null;
   /** Terminal-failure message if probe gave up. */

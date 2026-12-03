@@ -48,8 +48,11 @@ function runProbe(script: string, args: string[], home: string, binDir: string):
   });
 }
 
+// 探针脚本是 POSIX bash;Windows runner 无 bash,跳过(远端目标本就是 Linux/macOS)。
+const itPosix = process.platform === 'win32' ? it.skip : it;
+
 describe('#14881 探针 PATH 识别', () => {
-  it('codex：托管缺失但 PATH 有用户自装 → PATH_READY + 二进制路径', () => {
+  itPosix('codex：托管缺失但 PATH 有用户自装 → PATH_READY + 二进制路径', () => {
     const { home, binDir } = stubEnv('codex');
     const script = extractScript('const probeScript = String.raw`');
     const out = runProbe(script, ['codex', 'v1', '9.9.9', '9.9.9'], home, binDir);
@@ -57,21 +60,21 @@ describe('#14881 探针 PATH 识别', () => {
     expect(out).not.toContain('NOT_INSTALLED');
   });
 
-  it('claude：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
+  itPosix('claude：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
     const { home, binDir } = stubEnv('claude');
     const script = extractScript('const probeScript = String.raw`');
     const out = runProbe(script, ['claude-code', 'v1', '9.9.9', '9.9.9'], home, binDir);
     expect(out).toContain(`PATH_READY ${path.join(binDir, 'claude')} claude 9.9.9`);
   });
 
-  it('pi：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
+  itPosix('pi：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
     const { home, binDir } = stubEnv('pi');
     const script = extractScript('const PI_PROBE_SH = String.raw`');
     const out = runProbe(script, ['v1', '9.9.9'], home, binDir);
     expect(out).toContain(`PATH_READY ${path.join(binDir, 'pi')} pi 9.9.9`);
   });
 
-  it('PATH 也没有时仍 NOT_INSTALLED（不谎报）', () => {
+  itPosix('PATH 也没有时仍 NOT_INSTALLED（不谎报）', () => {
     const home = mkdtempSync(path.join(tmpdir(), 'probe-home-'));
     const emptyBin = mkdtempSync(path.join(tmpdir(), 'probe-empty-'));
     const script = extractScript('const probeScript = String.raw`');
@@ -99,7 +102,7 @@ describe('#14881 探针 PATH 识别', () => {
     expect(probe.fromPath).toBe(false);
   });
 
-  it('托管 sentinel 在场(即使版本/布局不符)时不走 PATH 兜底,交给升级路径', () => {
+  itPosix('托管 sentinel 在场(即使版本/布局不符)时不走 PATH 兜底,交给升级路径', () => {
     const { home, binDir } = stubEnv('codex');
     mkdirSync(path.join(home, '.xdt-server', 'v1'), { recursive: true });
     writeFileSync(path.join(home, '.xdt-server', 'v1', '.installed-codex'), '');
