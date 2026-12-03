@@ -256,7 +256,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: any) => children }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, readRemoteResourceReadAt: h.localReadAt }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
 vi.mock('@/platform/chrome/NativeSwitch', () => ({ NativeSwitch: ({ testID, value, disabled, onValueChange }: any) =>
@@ -4675,6 +4675,149 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
 });
 
 describe('main group timeline unread divider', () => {
+  const inReadingTimeline = (testId: string) =>
+    [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
+
+  // Unit: a user with 1,000 unread can skip directly to the latest page while another page is in flight.
+  it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const nextPage = { messages: rows(251, 50), plans: [], next: '300' };
+    let complete!: (value: typeof nextPage) => void;
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+    expect(inReadingTimeline('botGroup.row.msg1200')).toBeNull();
+    await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1800 },
+      contentSize: { height: 2400 }, layoutMeasurement: { height: 600 } } }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(markRead).not.toHaveBeenCalled();
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    await act(async () => complete(nextPage));
+    expect(byId('botGroup.row.msg251')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit regression: pre-warmed latest timeline must stay silent while reading unread backlog,
+  // then reveal the exact mounted tail row without remounting and acknowledge read once visible.
+  it('pre-warms the latest page in the background and reveals it without remounting on jump to bottom', async () => {
+    vi.useFakeTimers();
+    try {
+      const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+        message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+      const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+      const markRead = vi.fn();
+      const threadMeta = { shares: {}, readSeq: '200' };
+      Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta });
+      await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+      expect(byId('botGroup.row.msg1200')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(40); });
+      const warmedRow = byId('botGroup.row.msg1200');
+      expect(warmedRow).not.toBeNull();
+      // Background latest list settling at the tail must not mark the room read while the unread overlay is active.
+      const timelines = [...node.querySelectorAll('[data-testid="botGroup.timeline"]')];
+      expect(timelines).toHaveLength(2);
+      const latestScroll = h.scrolls['botGroup.timeline'];
+      expect(latestScroll).toBeDefined();
+      expect(markRead).not.toHaveBeenCalled();
+      const rendersBeforeJump = h.textRender.mock.calls.length;
+      await click('botGroup.jumpToLatest');
+      // Same DOM node proves the pre-warmed latest list was revealed in place instead of remounting.
+      expect(byId('botGroup.row.msg1200')).toBe(warmedRow);
+      expect(h.textRender.mock.calls.length).toBe(rendersBeforeJump);
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(byId('botGroup.row.msg201')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.
+  // Minimal input: edit msg201 prepended to latestGroup while reading 201..250; must stay in separate mode and page 251..300.
+  it('keeps paging unread history when an older message edit is prepended to the latest group', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockResolvedValueOnce({ messages: rows(251, 50), plans: [], next: '300' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+
+    // Simulate an out-of-window edit to msg201 arriving in latestGroup.messages.
+    const edited201 = message('msg201', 201, { content: 'Edited 201', serverSequence: '201' });
+    await render(group({ serverBacked: true, messages: [edited201, ...tail], hasMoreBefore: true }), 'ready', undefined, '');
+    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100), even if the hidden pre-warmed latest pane has mounted.
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+
+    // Reaching the bottom of 201..250 continues forward paging from cursor 250.
+    await act(async () => h.scroll.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 1800 },
+        contentSize: { height: 2400 },
+        layoutMeasurement: { height: 600 },
+      },
+    }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(inReadingTimeline('botGroup.row.msg251')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+  });
+
+  // Unit, PR #14844 Greptile P1 (PRRT_kwDOTgdRUs6-o57W): reading window previously never merged live updates.
+  // Minimal input: edit+react msg201 and delete msg202 (quoted by msg203) via latestGroup.messageUpdates while reading 201..250.
+  it('patches edited, reacted, and deleted messages inside the unread reading window from live messageUpdates', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[2] = message('msg203', 203, {
+      content: 'Reply to 202',
+      serverSequence: '203',
+      quote: { messageId: 'msg202', authorName: 'A', authorKind: 'user', excerpt: 'Seq 202', attachmentCount: 0, attachmentName: null, sequence: 202 },
+    });
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Seq 201');
+    expect(inReadingTimeline('botGroup.row.msg202')).not.toBeNull();
+
+    const edited201 = message('msg201', 201, {
+      content: 'Edited 201 live',
+      serverSequence: '201',
+      reactions: [{ emoji: '👍', count: 2, me: true }],
+    });
+    const deleted202 = message('msg202', 202, {
+      content: '',
+      serverSequence: '202',
+      deleted: true,
+    });
+    await render(group({
+      serverBacked: true,
+      messages: tail,
+      messageUpdates: [edited201, deleted202],
+      hasMoreBefore: true,
+      pageOldestSequence: 1101,
+    }), 'ready', undefined, '');
+
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Edited 201 live');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.row.msg202')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),
@@ -4689,6 +4832,13 @@ describe('main group timeline unread divider', () => {
     expect(divider?.textContent).toBe('groupChat.newMessagesBoundary');
     expect(divider?.children).toHaveLength(3);
     expect(divider?.children[1]?.textContent).toBe('groupChat.newMessagesBoundary');
+
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+      h.scroll.onContentSizeChange(400, 2400);
+    });
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
 
     // Staying on the same screen after server read catches up keeps the divider fixed for this visit.
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
@@ -4741,14 +4891,17 @@ describe('main group timeline unread divider', () => {
     h.localReadAt.mockImplementationOnce(() => new Promise(resolve => { restore = resolve; }));
     const messages = [message('read', 1, { createdAt: 1000 }), message('unread', 2, { createdAt: 2000 })];
     await render(group({ messages }));
-    await act(async () => {
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 700 } } });
-      h.scroll.onContentSizeChange(400, 300);
-    });
+    expect(byId('botGroup.timeline')).toBeNull();
     expect(h.markRead).not.toHaveBeenCalled();
     await act(async () => restore(1000));
     expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
-    await act(async () => h.scroll.onContentSizeChange(400, 300));
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLoad();
+      h.scroll.onScroll({ nativeEvent: {
+        contentOffset: { y: 0 }, contentSize: { height: 300 }, layoutMeasurement: { height: 700 },
+      } });
+    });
     expect(h.markRead).toHaveBeenCalledWith('owner', 'mac', 'g1', 2000);
   });
 

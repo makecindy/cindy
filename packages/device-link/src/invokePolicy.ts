@@ -1,5 +1,6 @@
 import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
-import { REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
   TASK_MIGRATION_CHANNEL,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
@@ -271,17 +272,20 @@ export function resolveRemoteInvokeTimeoutMs(
     && handoffRequest.control?.action === 'compact') {
     return INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session'];
   }
-  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
-  // Renewals must settle before the 12s lease, independently of slow media offers.
   const request = args?.[0];
+  if (channel === REMOTE_DESKTOP_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    if (request.op === 'ice' && 'retire' in request && request.retire === true)
+      return REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS;
+    // Renewals must settle before the 12s lease, independently of slow media offers.
+    if (platform === 'mobile' && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
+  }
+  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
   }
-  if (channel === 'device-link:remote-desktop:v1' && request &&
-      typeof request === 'object' && 'op' in request && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
   const exact = MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (exact !== undefined) return exact;
   if (channel.startsWith('maker:schedule:')) return MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS;

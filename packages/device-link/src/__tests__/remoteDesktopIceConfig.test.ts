@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   parseDesktopIceConfig,
   resolveDesktopIceServers,
+  resolveDesktopVideoIceConfig,
+  selectDesktopAnswerIce,
+  remoteDesktopVideoIcePath,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
 } from "../remoteDesktopIceConfig.js";
 
@@ -25,6 +28,93 @@ const config = () => ({
   expiresAt: new Date(Date.now() + 3600_000).toISOString(),
 });
 afterEach(() => vi.useRealTimers());
+
+// Unit: the flat-config tests did not exercise the actual video answer
+// selection or protect a bad partition from exposing all its TURN nodes.
+it("uses the allowed region by name, not index, and keeps the flat file contract", async () => {
+  const body = {
+    ...config(),
+    iceServerGroups: [
+      { region: "west", indexes: [1] },
+      { region: "east", indexes: [0] },
+    ],
+  };
+  const value = await resolveDesktopVideoIceConfig(async () => body);
+  expect(selectDesktopAnswerIce(value, "east")).toEqual({
+    kind: "grouped",
+    iceServers: [servers[0]],
+  });
+  expect(selectDesktopAnswerIce(value)).toEqual({
+    kind: "grouped",
+    iceServers: [servers[1]],
+  });
+  expect(selectDesktopAnswerIce(value, "unlisted")).toMatchObject({
+    kind: "region-unavailable",
+  });
+  expect(await resolveDesktopIceServers(async () => body)).toEqual(servers);
+  expect(remoteDesktopVideoIcePath("peer+/=%")).toBe(
+    "/api/device-link/ice-servers?peerDeviceId=peer%2B%2F%3D%25",
+  );
+});
+
+it.each([
+  [
+    { region: "east", indexes: [0] },
+    { region: "west", indexes: [0, 1] },
+  ],
+  [{ region: "east", indexes: [0, 2] }],
+  [{ region: "-east", indexes: [0, 1] }],
+  [{ region: "east", indexes: [0] }],
+  [
+    { region: "east", indexes: [0] },
+    { region: "east", indexes: [1] },
+  ],
+  null,
+])(
+  "fails closed for malformed grouping %# instead of injecting the flat list",
+  async (iceServerGroups) => {
+    const diagnostic = vi.fn();
+    const value = await resolveDesktopVideoIceConfig(
+      async () => ({ ...config(), iceServerGroups }),
+      diagnostic,
+    );
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "invalid", turnUrlCount: 0 }),
+    );
+    expect(
+      selectDesktopAnswerIce(value, "east").iceServers.every(
+        (server) => !server.credential,
+      ),
+    ).toBe(true);
+  },
+);
+
+it("preserves a genuinely flat service or self-hosted 404 unless an offer names an unavailable region", async () => {
+  const flat = await resolveDesktopVideoIceConfig(async () => config());
+  expect(selectDesktopAnswerIce(flat)).toEqual({
+    kind: "flat",
+    iceServers: servers,
+  });
+  expect(selectDesktopAnswerIce(flat, "east").kind).toBe("region-unavailable");
+  const unavailable = await resolveDesktopVideoIceConfig(async () => {
+    throw { status: 404 };
+  });
+  expect(selectDesktopAnswerIce(unavailable)).toMatchObject({ kind: "stun" });
+  expect(selectDesktopAnswerIce(unavailable, "east").kind).toBe(
+    "region-unavailable",
+  );
+});
+
+it("drops prefetched credentials below the required headroom before giving them to a PC", async () => {
+  vi.useFakeTimers();
+  const value = await resolveDesktopVideoIceConfig(async () => ({
+    ...config(),
+    expiresAt: new Date(Date.now() + 120_001).toISOString(),
+    iceServerGroups: [{ region: "east", indexes: [0, 1] }],
+  }));
+  vi.setSystemTime(Date.now() + 1);
+  expect(selectDesktopAnswerIce(value, "east").kind).toBe("region-unavailable");
+});
 
 it("accepts slow configuration for every caller and keeps independent requests bounded", async () => {
   vi.useFakeTimers();
