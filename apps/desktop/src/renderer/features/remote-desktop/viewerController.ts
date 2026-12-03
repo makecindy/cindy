@@ -222,7 +222,7 @@ export class DesktopViewerController {
   private videoHidden = false;
   private unlockAttempted = false;
   private credentialSettings: Promise<void> | null = null;
-  private unlockAttempt: Promise<void> = Promise.resolve();
+  private unlockAttempt: Promise<void> | null = null;
   private channelRequests = new Map<
     string,
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
@@ -447,6 +447,7 @@ export class DesktopViewerController {
   }
   private cancel(preserveFrame = false, preserveLease = false): void {
     this.epoch++;
+    this.unlockAttempt = null;
     this.heartbeats = new DesktopHeartbeatHistory();
     this.lastRequestFailure = null;
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
@@ -1469,16 +1470,26 @@ export class DesktopViewerController {
     // A device screen is not the computer: nothing there to unlock.
     if (
       !this.unlockAttempted &&
+      !this.unlockAttempt &&
       this.state.caps?.platform === 'darwin' &&
       !this.scope.target?.handoff &&
       !this.session.lease?.screen
     ) {
       const scope = this.scope;
       const epoch = this.epoch;
-      this.unlockAttempted = true;
       this.unlockAttempt = (this.credentialSettings ?? this.credential('settings')).then(async () => {
-        if (this.scope === scope && this.epoch === epoch && !this.disposed && this.state.credential?.autoUnlock)
-          await this.credential('unlock');
+        if (
+          this.scope !== scope ||
+          this.epoch !== epoch ||
+          this.disposed ||
+          !this.state.ready ||
+          this.state.closing ||
+          this.state.credentialBusy ||
+          !this.state.credential?.autoUnlock
+        )
+          return;
+        this.unlockAttempted = true;
+        await this.credential('unlock');
       });
     }
     this.syncControl();
