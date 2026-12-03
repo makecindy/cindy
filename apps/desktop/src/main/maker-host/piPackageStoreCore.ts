@@ -3031,7 +3031,15 @@ async function refreshInspectionProjection(
     // returns to its old value.
     if (await durableInspectionIdentity() !== identityAtStart) {
       if (persistedInspectionProjection === projection) persistedInspectionProjection = undefined;
-      return resources;
+      // This call is the one a starting session will use. Returning the walk
+      // that crossed a peer install/disable would hand it the pre-change
+      // resources even though the identity edge was seen, so re-inspect once
+      // (still fingerprint-free) under the moved identity. A second edge only
+      // means the newest walk is the best available answer; never loop.
+      const retried = await inspectAllPackages(options.startupTiming, { skipFingerprint: true });
+      const retriedResources = projectManagedPackageResources(retried);
+      decorateStartupResourceTiming(options.startupTiming, retried, retriedResources);
+      return retriedResources;
     }
     const emptyProjection = projection.promptCommands.length === 0
       && projection.resources.extensions.length === 0

@@ -998,7 +998,9 @@ describe('Pi package executable-code boundary', () => {
       writePeerToken(tokenPath, 'runtime:inflight-edge\n');
       release();
       await expect(first).resolves.toMatchObject({ packageRoots: [canonicalRoot] });
-      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+      // The in-flight call re-inspects once after the edge so its own result is
+      // fresh: one walk that started before the token, one after it.
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
 
       // Restore the original token state: a cache written under the old
       // identity would now be a hit, while a stale result must re-inspect.
@@ -1007,7 +1009,61 @@ describe('Pi package executable-code boundary', () => {
         startupTraceId: 'fedcba9876543210',
       });
       expect(second.packageRoots).toEqual([canonicalRoot]);
-      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(3);
+    } finally {
+      release();
+      openSpy.mockRestore();
+    }
+  });
+
+  // 测试价值：证明启动资源读取跨过身份变化时，这一次返回的就是变化后的资源，
+  // 而不是只清掉落盘投影、仍把停用前的 Skill 交给会话。
+  // Bug 依据：issue #15121 维护者指出，身份变化分支在清理内存投影后仍 return 巡检开始时的 resources。
+  // 覆盖缺口：既有 token edge 用例只验证下一次读取会重新巡检，不验证在途等待者本次拿到的结果。
+  // 最小失败输入：一个 skill-only 包；manifest 读取被 gate 时由另一进程停用并写 runtime token。
+  // tier：unit（进程内 fs.open gate + 真实临时目录 state/token 文件）。
+  it('returns resources re-inspected after an identity edge during the same read', async () => {
+    const { root, source } = await createSkillOnlyPackage('npm:inflight-disable-edge');
+    const canonicalRoot = await fs.realpath(root);
+    const packageHome = path.join(runtime.userData, 'pi-package-home');
+    await fs.mkdir(packageHome, { recursive: true });
+    const store = await import('../pi-package-store.js');
+    const open = fs.open.bind(fs);
+    const manifestPath = path.join(canonicalRoot, 'package.json');
+    let entered = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!entered && path.resolve(String(args[0])) === manifestPath) {
+        entered = true;
+        await gate;
+      }
+      return open(...args);
+    });
+    const first = store.resolveManagedPiPackageResources();
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      // Another Cindy process disables the package: shared state + runtime token.
+      const statePath = path.join(packageHome, 'cindy-package-state.json');
+      const state = JSON.parse(
+        await fs.readFile(statePath, 'utf8').catch(() => 'null'),
+      ) ?? {
+        version: 3,
+        disabledSources: [],
+        approvedExtensionSources: [],
+        approvedExtensionFingerprints: {},
+        snapshotUnavailablePackages: [],
+      };
+      await fs.writeFile(statePath, JSON.stringify({
+        ...state,
+        disabledSources: [...new Set([...(state.disabledSources ?? []), source])],
+      }));
+      writePeerToken(
+        path.join(packageHome, 'cindy-package-runtime-change-token'),
+        'runtime:disable-edge\n',
+      );
+      release();
+      await expect(first).resolves.toMatchObject({ packageRoots: [], skills: [] });
     } finally {
       release();
       openSpy.mockRestore();
