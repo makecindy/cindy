@@ -333,7 +333,6 @@ export interface IdleCleanupDeps {
   now?: () => number;
   readDefaultRef?: (baseRepo: string) => Promise<string | undefined>;
   captureRecoverySnapshot?: (wtPath: string, ref: string) => Promise<void>;
-  removeDirectoryFallback?: (wtPath: string) => Promise<void>;
   withLock?: <T>(wtPath: string, fn: () => Promise<T>) => Promise<T>;
   withLegacyGuard?: <T>(fn: (isHeld: () => boolean) => Promise<T>) => Promise<T>;
   listKnownBaseRepos?: () => Promise<string[]>;
@@ -439,6 +438,17 @@ export async function listWorktreeCleanupCandidates(
 ): Promise<WorktreeCleanupCandidatesResponse> {
   const exec = deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
+  const physicalRepo = await resolveMainRepoRoot(baseRepo, exec, realpathFn);
+  return inspectCleanupCandidates(physicalRepo, deps);
+}
+
+async function inspectCleanupCandidates(
+  physicalRepo: string,
+  deps?: IdleCleanupDeps,
+  targetKey?: string,
+): Promise<WorktreeCleanupCandidatesResponse> {
+  const exec = deps?.gitExec ?? gitExec;
+  const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
   const readActive = deps?.readActiveSessionPaths ?? defaultReadActiveSessionPaths;
   const loadLiveKeys =
     deps?.loadLiveSessionKeys ??
@@ -454,7 +464,6 @@ export async function listWorktreeCleanupCandidates(
   const estimateDisk = deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes;
   const nowMs = deps?.now?.() ?? Date.now();
 
-  const physicalRepo = await resolveMainRepoRoot(baseRepo, exec, realpathFn);
   const repoRootKey = normalizePathKey(physicalRepo);
 
   const [worktreesRes, activeEntriesRaw, liveSessionKeys, failedPathsRaw, keptPathsRaw, defaultRef] =
@@ -471,11 +480,14 @@ export async function listWorktreeCleanupCandidates(
   const deduped: Array<{ physical: string; key: string; branch?: string; locked: boolean }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   for (const item of parsed) {
+    if (targetKey !== undefined && normalizePathKey(item.path) !== targetKey) continue;
     const physical = await safeRealpath(item.path, realpathFn);
     const key = normalizePathKey(physical);
+    if (targetKey !== undefined && key !== targetKey) continue;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     deduped.push({ physical, key, branch: item.branch, locked: item.locked === true });
+    if (targetKey !== undefined) break;
   }
 
   const resolveKey = async (p: string): Promise<string> => {
@@ -583,7 +595,9 @@ export async function listWorktreeCleanupCandidates(
     }
 
     const [sizeEst, idleDays] = await Promise.all([
-      dirExists ? estimateDisk(entry.physical) : Promise.resolve({ bytes: 0, approximate: false }),
+      targetKey !== undefined
+        ? Promise.resolve(null)
+        : dirExists ? estimateDisk(entry.physical) : Promise.resolve({ bytes: 0, approximate: false }),
       dirExists ? computeIdleDays(entry.physical, exec, nowMs) : Promise.resolve(0),
     ]);
 
@@ -654,6 +668,14 @@ export async function cleanupIdleWorktrees(
   req: WorktreeDirectCleanupRequest,
   deps?: IdleCleanupDeps,
 ): Promise<WorktreeDirectCleanupResult> {
+  return cleanupWorktrees(req, deps, false);
+}
+
+async function cleanupWorktrees(
+  req: WorktreeDirectCleanupRequest,
+  deps: IdleCleanupDeps | undefined,
+  automatic: boolean,
+): Promise<WorktreeDirectCleanupResult> {
   const exec = deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
   const withLock = deps?.withLock ?? withWorktreeResourceLock;
@@ -664,11 +686,10 @@ export async function cleanupIdleWorktrees(
     deps?.hasActiveGitOperation ??
     (deps?.gitExec ? async () => false : hasActiveGitOperation);
   const allowUnpushed = req.allowUnpushed === true;
-  const deleteMergedBranches = req.deleteMergedBranches !== false;
+  const readAutoPolicy = automatic ? getWorktreeAutoCleanupPolicy : undefined;
 
-  const listing = await listWorktreeCleanupCandidates(req.baseRepo, deps);
-  const physicalRepo = listing.baseRepo;
-  const byKey = new Map(listing.items.map((item) => [normalizePathKey(item.path), item]));
+  const physicalRepo = await resolveMainRepoRoot(req.baseRepo, exec, realpathFn);
+  const useMultibox = !deps?.gitExec && await shouldUseMultibox(physicalRepo, { purpose: 'remove' });
 
   const requestedKeys = [...new Set(
     await mapBounded(req.paths, 16, async (p) => normalizePathKey(await safeRealpath(p, realpathFn))),
@@ -693,6 +714,7 @@ export async function cleanupIdleWorktrees(
 
   await withLegacyGuard(async (isLegacyGuardHeld) => {
     for (const targetKey of requestedKeys) {
+      if (readAutoPolicy && !readAutoPolicy().enabled) break;
       if (!isLegacyGuardHeld()) {
         results.push({
           path: targetKey,
@@ -704,19 +726,8 @@ export async function cleanupIdleWorktrees(
         continue;
       }
 
-      const candidate = byKey.get(targetKey);
-      if (!candidate) {
-        results.push({
-          path: targetKey,
-          name: path.basename(targetKey),
-          ok: false,
-          reclaimedBytes: 0,
-          skippedReason: 'missing',
-        });
-        continue;
-      }
-
-      if (!candidate.managed) {
+      const candidate = { path: targetKey, name: path.basename(targetKey) };
+      if (!isDirectManagedWorktreeChild(physicalRepo, targetKey)) {
         results.push({
           path: candidate.path,
           name: candidate.name,
@@ -734,8 +745,7 @@ export async function cleanupIdleWorktrees(
             return { path: candidate.path, name: candidate.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
           }
           // Re-verify all safety gates inside the worktree resource lock.
-          const freshListing = await listWorktreeCleanupCandidates(physicalRepo, deps);
-          const fresh = freshListing.items.find((item) => normalizePathKey(item.path) === targetKey);
+          const { items: [fresh] } = await inspectCleanupCandidates(physicalRepo, deps, targetKey);
           if (!fresh) {
             return { path: candidate.path, name: candidate.name, ok: false, reclaimedBytes: 0, skippedReason: 'missing' };
           }
@@ -762,6 +772,8 @@ export async function cleanupIdleWorktrees(
           if (fresh.unpushedCommits > 0 && !allowUnpushed) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'unpushed' };
           }
+
+          const size = automatic ? null : await (deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes)(fresh.path);
 
           // If removing a managed worktree with unpushed commits, snapshot its state to a recovery ref first.
           if (fresh.unpushedCommits > 0) {
@@ -792,9 +804,7 @@ export async function cleanupIdleWorktrees(
             }
           } catch (err) {
             if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-              await exec(['worktree', 'prune'], physicalRepo, GIT_READ_OPTS).catch(() => undefined);
-              await cleanStaleStoreRecords(targetKey);
-              return { path: fresh.path, name: fresh.name, ok: true, reclaimedBytes: 0 };
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'missing' };
             }
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
           }
@@ -818,43 +828,23 @@ export async function cleanupIdleWorktrees(
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
           }
 
-          // Prefer Multibox when enabled, otherwise non-forced `git worktree remove` so git itself
-          // refuses locked or newly dirtied trees instead of silently destroying files.
-          let removed = false;
+          if (!isLegacyGuardHeld()) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+          }
+          if ((deps?.hasKeepSentinel ?? hasKeepSentinel)(fresh.path)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'keep-sentinel' };
+          }
+          const policyBeforeRemove = readAutoPolicy?.();
+          if (policyBeforeRemove && (!policyBeforeRemove.enabled || fresh.category !== 'safe' || fresh.idleDays < policyBeforeRemove.idleDays)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0 };
+          }
           try {
-            const useMultibox = !deps?.gitExec
-              && (await shouldUseMultibox(physicalRepo, { purpose: 'remove' }));
             if (useMultibox) {
               await exec(buildMultiboxRemoveArgs(fresh.path, { force: false }), physicalRepo);
             } else {
               await exec(['worktree', 'remove', fresh.path], physicalRepo);
             }
-            removed = true;
           } catch {
-            // Fallback physical removal ONLY if the directory is still a direct managed non-symlink child
-            // AND confirmed clean (e.g. broken .git link or stale lock-free leftover). Never delete dirty/locked dirs.
-            if (isDirectManagedWorktreeChild(physicalRepo, fresh.path) && (await checkCleanNow())) {
-              try {
-                const st = await fs.lstat(fresh.path, { bigint: true });
-                if (!st.isSymbolicLink() && st.isDirectory()) {
-                  if (deps?.removeDirectoryFallback) {
-                    await deps.removeDirectoryFallback(fresh.path);
-                  } else {
-                    await fs.rm(fresh.path, { recursive: true, force: true });
-                  }
-                  await exec(['worktree', 'prune'], physicalRepo, GIT_READ_OPTS).catch(() => undefined);
-                  removed = true;
-                }
-              } catch (rmErr) {
-                log.warn('direct cleanup fallback rm failed', {
-                  path: fresh.path,
-                  error: rmErr instanceof Error ? rmErr.message : String(rmErr),
-                });
-              }
-            }
-          }
-
-          if (!removed) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
           }
 
@@ -863,6 +853,10 @@ export async function cleanupIdleWorktrees(
 
           // Optionally delete associated merged managed branch with safe `-d`.
           let branchDeleted = false;
+          const currentPolicy = readAutoPolicy?.();
+          const deleteMergedBranches = currentPolicy
+            ? currentPolicy.enabled && currentPolicy.deleteMergedBranches && fresh.idleDays >= currentPolicy.idleDays
+            : req.deleteMergedBranches !== false;
           if (
             deleteMergedBranches &&
             fresh.branch &&
@@ -881,7 +875,7 @@ export async function cleanupIdleWorktrees(
             path: fresh.path,
             name: fresh.name,
             ok: true,
-            reclaimedBytes: fresh.sizeBytes ?? 0,
+            reclaimedBytes: size?.bytes ?? 0,
             ...(branchDeleted ? { branchDeleted } : {}),
           };
         });
@@ -1106,8 +1100,7 @@ export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_00
 
 /**
  * Low-priority background auto-cleanup sweep.
- * No-ops immediately when disabled; re-checks live policy before each repo so toggling OFF
- * or raising `idleDays` immediately stops/adjusts an in-flight sweep.
+ * No-ops when disabled and re-checks live policy before each removal.
  */
 export async function runIdleWorktreeAutoCleanupIfEnabled(
   deps?: IdleCleanupDeps,
@@ -1121,25 +1114,13 @@ export async function runIdleWorktreeAutoCleanupIfEnabled(
     try {
       const overview = await listWorktreeStorageOverview(deps);
       for (const repo of overview.repos) {
-        const livePolicy = getWorktreeAutoCleanupPolicy();
-        if (!livePolicy.enabled) break;
-        if (repo.safeCount === 0) continue;
-        const listing = await listWorktreeCleanupCandidates(repo.baseRepo, deps);
-        const eligiblePaths = listing.items
-          .filter((item) => item.category === 'safe' && item.idleDays >= livePolicy.idleDays)
-          .map((item) => item.path);
-        if (eligiblePaths.length === 0) continue;
-        const recheckedPolicy = getWorktreeAutoCleanupPolicy();
-        if (!recheckedPolicy.enabled) break;
+        if (!getWorktreeAutoCleanupPolicy().enabled) break;
+        if (repo.safePaths.length === 0) continue;
         const res = await runWithLowPriorityGit(() =>
-          cleanupIdleWorktrees(
-            {
-              baseRepo: repo.baseRepo,
-              paths: eligiblePaths,
-              allowUnpushed: false,
-              deleteMergedBranches: recheckedPolicy.deleteMergedBranches,
-            },
+          cleanupWorktrees(
+            { baseRepo: repo.baseRepo, paths: repo.safePaths },
             deps,
+            true,
           ),
         );
         totalRemoved += res.removedCount;

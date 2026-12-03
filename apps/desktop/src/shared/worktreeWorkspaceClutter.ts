@@ -56,6 +56,8 @@ export interface WorktreeCleanupCandidatesResponse {
   isMacOs: boolean;
 }
 
+export const WORKTREE_DIRECT_CLEANUP_MAX_PATHS = 200;
+
 export interface WorktreeDirectCleanupRequest {
   baseRepo: string;
   /** Physical paths chosen by the user; strictly re-validated in main process. */

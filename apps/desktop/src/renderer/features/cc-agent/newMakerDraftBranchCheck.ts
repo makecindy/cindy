@@ -18,6 +18,7 @@ export async function checkDraftBranchBeforeStart({
     baseRepo: string | null;
     branchPreferenceReady: boolean;
     existingWorktreePath?: string | null;
+    existingWorktreeBranch?: string | null;
   };
 }): Promise<
   | 'ccAgent.draft.deviceStillLoading'
@@ -30,10 +31,11 @@ export async function checkDraftBranchBeforeStart({
   // Source memory is deliberately not the OFF branch comparison.
   if (worktree.baseRepo && !worktree.branchPreferenceReady)
     return 'ccAgent.draft.deviceStillLoading';
-  if (displayedBranch === undefined) return 'ccAgent.draft.deviceStillLoading';
+  const expectedBranch = worktree.existingWorktreePath ? worktree.existingWorktreeBranch : displayedBranch;
+  if (expectedBranch === undefined) return 'ccAgent.draft.deviceStillLoading';
   // Initial probe settled without confirming an eligible Git repo (e.g. probe failed or
   // older host lacks worktree:detect-cwd), so no branch chip is displayed; allow ordinary start.
-  if (displayedBranch === null) return null;
+  if (expectedBranch === null) return worktree.existingWorktreePath ? 'ccAgent.draft.branchCheckFailed' : null;
 
   // The page's initial probe can be stale after a checkout elsewhere. Reuse the
   // existing target-computer probe once per explicit start, under the route's
@@ -54,12 +56,13 @@ export async function checkDraftBranchBeforeStart({
   // When entering an explicit existing linked worktree, fail closed if the directory vanished
   // (detectCwd returns isGitRepo: false on ENOENT) instead of starting in a deleted folder.
   if (worktree.existingWorktreePath) {
-    return current.isGitRepo && current.isInsideWorktree ? null : 'ccAgent.draft.branchCheckFailed';
+    if (!current.isGitRepo || !current.isInsideWorktree) return 'ccAgent.draft.branchCheckFailed';
+  } else if (!current.isGitRepo || current.isInsideWorktree) {
+    return null;
   }
-  if (!current.isGitRepo || current.isInsideWorktree) return null;
   const normalize = (branch?: string) =>
     !branch?.trim() || branch.trim() === 'HEAD' ? 'HEAD' : branch.trim();
-  return normalize(displayedBranch) === normalize(current.currentBranch)
+  return normalize(expectedBranch) === normalize(current.currentBranch)
     ? null
     : { code: 'ccAgent.draft.branchChanged', branch: normalize(current.currentBranch) };
 }

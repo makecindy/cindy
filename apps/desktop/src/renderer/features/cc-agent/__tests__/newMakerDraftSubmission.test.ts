@@ -265,6 +265,8 @@ async function submit(options: {
     branchPreferenceReady?: boolean;
     baseRepo?: string | null;
     supportsRecoveryKeyDiscard?: boolean;
+    existingWorktreePath?: string;
+    existingWorktreeBranch?: string;
   };
   branchSaving?: boolean;
   currentBranch?: string | null;
@@ -338,7 +340,7 @@ async function submit(options: {
   const detectCwd = vi.fn(async () => {
     if (options.detectFailure) throw new Error('fixture probe failed');
     const gitInstalled = options.gitInstalled ?? true;
-    return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: false,
+    return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: !!options.worktree?.existingWorktreePath,
       repoRoot: gitInstalled ? baseRepo : undefined, currentBranch: gitInstalled ? (options.currentBranch === null ? undefined : options.currentBranch ?? 'main') : undefined };
   });
   let worktreeSkills = options.worktreeSkills;
@@ -407,6 +409,7 @@ async function submit(options: {
   const toastWarning = vi.fn();
   const clearDraft = vi.fn();
   const refreshDisplayedBranch = vi.fn();
+  const setWtExistingWorktree = vi.fn();
   let started = false;
   const activeDraftPage = { current: {} as object | null };
   const checkAndConfirm = vi.fn(async (_vendor, params) => {
@@ -415,6 +418,7 @@ async function submit(options: {
   });
   const environment = {
     checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
+    setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
     prepareLocalGoalWorktree, RemotePrecreatedWorktreeOwnerChangedError,
     deviceDisplayName, dbToMakerAgentKind, chatEligibleSourcesForModel, askPluginModelRoute, writePluginModelRouteNote, modelCatalogKey,
@@ -869,6 +873,22 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.refreshDisplayedBranch).toHaveBeenCalledOnce();
     if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('ccAgent.draft.branchChanged');
     else expect(String(result.errors[0])).toContain('ccAgent.draft.branchChanged');
+  });
+
+  it.each(['send', 'goal'] as const)('rechecks the selected existing worktree branch before %s', async entry => {
+    const existingWorktreePath = '/fixture/repo/.cindy-worktrees/existing';
+    const worktree = { enabled: false, sourceBranch: '', existingWorktreePath, existingWorktreeBranch: 'feature/selected' };
+    const stale = await submit({ entry, worktree, currentBranch: 'feature/moved' });
+    expect(stale.detectCwd).toHaveBeenCalledWith({ cwd: existingWorktreePath });
+    expect(stale.createSession).not.toHaveBeenCalled();
+    expect(stale.clearDraft).not.toHaveBeenCalled();
+    const [[refreshSelection]] = stale.environment.setWtExistingWorktree.mock.calls;
+    expect(refreshSelection({ path: existingWorktreePath, branch: 'feature/selected' })).toEqual({
+      path: existingWorktreePath, branch: 'feature/moved',
+    });
+    const retry = await submit({ entry, worktree: { ...worktree, existingWorktreeBranch: 'feature/moved' }, currentBranch: 'feature/moved' });
+    expect(retry.createSession).toHaveBeenCalledOnce();
+    expect(retry.createWorktree).not.toHaveBeenCalled();
   });
   it.each(['send', 'goal'] as const)('does not start %s while an OFF branch choice is still saving', async entry => {
     const result = await submit({ entry, branchSaving: true,

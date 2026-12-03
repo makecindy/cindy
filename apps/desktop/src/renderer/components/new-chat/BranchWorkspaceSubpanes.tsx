@@ -22,6 +22,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
 import type { BranchSyncStatus } from '../../../shared/worktreeBranchSync';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
@@ -1014,7 +1015,7 @@ export function WorkspaceCleanupPane({
     setConfirmingUnpushed(false);
     setCleaning(true);
     try {
-      const result = await window.electronAPI.worktreeCleanupIdle!({
+      const result = await cleanupWorktreeBatches(window.electronAPI.worktreeCleanupIdle!, {
         baseRepo,
         paths: selectedItems.map((i) => i.path),
         allowUnpushed: selectedHasUnpushed,
@@ -1031,11 +1032,11 @@ export function WorkspaceCleanupPane({
       } else {
         toast.info(t('newChat.workspaceCleanup.directNothingRemoved'));
       }
-      onDirectCleanupDone?.();
-      await loadCandidates();
     } catch {
       toast.error(t('newChat.workspaceCleanup.directFailed'));
     } finally {
+      onDirectCleanupDone?.();
+      await loadCandidates();
       setCleaning(false);
     }
   };

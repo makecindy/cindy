@@ -394,7 +394,6 @@ describe('auto-cleanup policy & background sweep', () => {
     ].join('');
 
     const removed: string[] = [];
-    const fallbackRm = vi.fn();
     const gitExecMock = vi.fn(async (args: readonly string[]) => {
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
       if (args[0] === 'status') return { stdout: '', stderr: '' };
@@ -431,7 +430,6 @@ describe('auto-cleanup policy & background sweep', () => {
       hasActiveGitOperation: async (p) => p === rebaseWt,
       estimateDiskBytes: async () => ({ bytes: 10, approximate: false }),
       readDefaultRef: async () => 'refs/remotes/origin/main',
-      removeDirectoryFallback: fallbackRm,
       withLock: async (p, fn) => {
         if (p === busyWt) throw new Error('worktree resource is busy');
         return fn();
@@ -449,6 +447,72 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(byPath.get(busyWt)).toMatchObject({ ok: false, skippedReason: 'failed' });
     expect(byPath.get(okWt)).toMatchObject({ ok: true });
     expect(removed).toEqual([okWt]);
-    expect(fallbackRm).not.toHaveBeenCalled();
+  });
+
+  it.each([{ enabled: false }, { idleDays: 30 as const }])('honors a policy change during the same repository batch: %j', async patch => {
+    _setWorktreeAutoCleanupPolicyStoreForTest(makeMemoryPolicyStore());
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+    const { repo, managedRoot } = makeFixtureRepo();
+    const first = path.join(managedRoot, 'first');
+    const second = path.join(managedRoot, 'second');
+    const now = Date.UTC(2026, 11, 3);
+    const lastActivity = new Date(now - 10 * 86_400_000);
+    for (const dir of [first, second]) {
+      fs.mkdirSync(dir);
+      fs.utimesSync(dir, lastActivity, lastActivity);
+    }
+    const porcelain = [porcelainEntry(repo, 'main'), porcelainEntry(first, 'cindy/first'), porcelainEntry(second, 'cindy/second')].join('');
+    const removed: string[] = [];
+    const deletedBranches: string[] = [];
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removed.push(args[2]);
+        setWorktreeAutoCleanupPolicy(patch);
+      }
+      if (args[0] === 'branch' && args[1] === '-d') deletedBranches.push(args[2]);
+      return { stdout: '', stderr: '' };
+    };
+    const count = await runIdleWorktreeAutoCleanupIfEnabled({
+      gitExec: exec,
+      listKnownBaseRepos: async () => [repo],
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      estimateDiskBytes: async () => null,
+      readDefaultRef: async () => 'refs/heads/main',
+      withLock: async (_path, fn) => fn(),
+      now: () => now,
+    });
+    expect(count).toBe(1);
+    expect(removed).toEqual([first]);
+    expect(deletedBranches).toEqual([]);
+  });
+
+  it('preserves a directory when Git refuses removal and does not probe non-target worktrees', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const target = path.join(managedRoot, 'target');
+    const unrelated = path.join(managedRoot, 'unrelated');
+    for (const dir of [target, unrelated]) fs.mkdirSync(dir);
+    const porcelain = [porcelainEntry(repo, 'main'), porcelainEntry(target, 'cindy/target'), porcelainEntry(unrelated, 'cindy/unrelated')].join('');
+    const exec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'worktree' && args[1] === 'remove') throw new Error('worktree is locked');
+      return { stdout: '', stderr: '' };
+    });
+    const estimateDiskBytes = vi.fn(async () => ({ bytes: 10, approximate: false }));
+    const result = await cleanupIdleWorktrees({ baseRepo: repo, paths: [target] }, {
+      gitExec: exec,
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+      estimateDiskBytes,
+      withLock: async (_path, fn) => fn(),
+    });
+    expect(result.results).toEqual([expect.objectContaining({ path: target, ok: false })]);
+    expect(fs.existsSync(target)).toBe(true);
+    expect(exec.mock.calls.some(([, cwd]) => cwd === unrelated)).toBe(false);
+    expect(estimateDiskBytes).toHaveBeenCalledExactlyOnceWith(target);
   });
 });

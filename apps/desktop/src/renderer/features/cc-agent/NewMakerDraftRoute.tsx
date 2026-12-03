@@ -5289,6 +5289,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     enabled: wtExistingWorktree || wtSkipOnceForAiCleanup ? false : wtOneOff ? true : wtEnabled,
     oneOff: wtOneOff !== null && !wtExistingWorktree && !wtSkipOnceForAiCleanup,
     existingWorktreePath: wtExistingWorktree?.path ?? null,
+    existingWorktreeBranch: wtExistingWorktree?.branch ?? null,
     name: wtName,
     sourceBranch: wtOneOff?.sourceBranch?.trim() || wtEffectiveSourceBranch,
     baseRepo: wtBaseRepo,
@@ -5302,6 +5303,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     enabled: wtExistingWorktree || wtSkipOnceForAiCleanup ? false : wtOneOff ? true : wtEnabled,
     oneOff: wtOneOff !== null && !wtExistingWorktree && !wtSkipOnceForAiCleanup,
     existingWorktreePath: wtExistingWorktree?.path ?? null,
+    existingWorktreeBranch: wtExistingWorktree?.branch ?? null,
     name: wtName,
     sourceBranch: wtOneOff?.sourceBranch?.trim() || wtEffectiveSourceBranch,
     baseRepo: wtBaseRepo,
@@ -5425,6 +5427,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           if (branchError) {
             if (typeof branchError === 'object') {
+              if (selectedWorktree.existingWorktreePath) {
+                setWtExistingWorktree((current) => current && current.path === selectedWorktree.existingWorktreePath
+                  && current.branch === selectedWorktree.existingWorktreeBranch
+                  ? { ...current, branch: branchError.branch } : current);
+              }
               branchView?.refresh();
               toast.error(t(branchError.code, { branch: branchError.branch }));
             } else {
@@ -6190,6 +6197,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           if (branchError) {
             if (typeof branchError === 'object') {
+              if (selectedWorktree.existingWorktreePath) {
+                setWtExistingWorktree((current) => current && current.path === selectedWorktree.existingWorktreePath
+                  && current.branch === selectedWorktree.existingWorktreeBranch
+                  ? { ...current, branch: branchError.branch } : current);
+              }
               branchView?.refresh();
               toast.error(t(branchError.code, { branch: branchError.branch }));
             } else {
@@ -7562,6 +7574,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (!isCurrentDataOwner()) throw new Error(t('ccAgent.draft.createSessionFailed'));
         if (branchError) {
           if (typeof branchError === 'object') {
+            if (selectedWorktree.existingWorktreePath) {
+              setWtExistingWorktree((current) => current && current.path === selectedWorktree.existingWorktreePath
+                && current.branch === selectedWorktree.existingWorktreeBranch
+                ? { ...current, branch: branchError.branch } : current);
+            }
             branchView?.refresh();
             throw new Error(t(branchError.code, { branch: branchError.branch }));
           }

@@ -22,6 +22,7 @@ import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { Switch } from '@/components/ui/switch';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
+import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
 import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
@@ -117,7 +118,7 @@ export function WorktreeRecycleCard() {
       if (typeof cleanFn !== 'function' || repo.safePaths.length === 0 || cleaningRepo !== null) return;
       setCleaningRepo(repo.baseRepo);
       try {
-        const res = await cleanFn({
+        const res = await cleanupWorktreeBatches(cleanFn, {
           baseRepo: repo.baseRepo,
           paths: repo.safePaths,
           allowUnpushed: false,
@@ -133,10 +134,10 @@ export function WorktreeRecycleCard() {
         } else {
           toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
         }
-        await refreshGovernance();
       } catch {
         toast.error(t('settings.worktreeStorage.cleanFailed'));
       } finally {
+        await refreshGovernance();
         setCleaningRepo(null);
       }
     },
@@ -153,7 +154,7 @@ export function WorktreeRecycleCard() {
       let totalRemoved = 0;
       let totalBytes = 0;
       for (const repo of targets) {
-        const res = await cleanFn({
+        const res = await cleanupWorktreeBatches(cleanFn, {
           baseRepo: repo.baseRepo,
           paths: repo.safePaths,
           allowUnpushed: false,
@@ -172,10 +173,10 @@ export function WorktreeRecycleCard() {
       } else {
         toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
       }
-      await refreshGovernance();
     } catch {
       toast.error(t('settings.worktreeStorage.cleanFailed'));
     } finally {
+      await refreshGovernance();
       setCleaningRepo(null);
     }
   }, [cleaningRepo, overview, policy.deleteMergedBranches, refreshGovernance, t]);

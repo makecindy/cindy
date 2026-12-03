@@ -142,6 +142,7 @@ describe('worktree storage governance (P2)', () => {
       customized: true,
       ...patch,
     }));
+    const safePaths = Array.from({ length: 201 }, (_, index) => `/projects/cindy/.cindy-worktrees/old-task-${index}`);
     const overview = vi
       .fn()
       .mockResolvedValueOnce({
@@ -149,12 +150,12 @@ describe('worktree storage governance (P2)', () => {
           {
             baseRepo: '/projects/cindy',
             name: 'cindy',
-            idleCount: 2,
-            safeCount: 1,
+            idleCount: safePaths.length,
+            safeCount: safePaths.length,
             activeCount: 0,
             totalIdleBytes: 200 * 1024 * 1024,
             safeReclaimableBytes: 120 * 1024 * 1024,
-            safePaths: ['/projects/cindy/.cindy-worktrees/old-task'],
+            safePaths,
           },
         ],
         totalIdleBytes: 200 * 1024 * 1024,
@@ -194,12 +195,10 @@ describe('worktree storage governance (P2)', () => {
     // Clean all safe idle worktrees
     fireEvent.click(screen.getByTestId('settings-clean-all-safe-btn'));
     await waitFor(() =>
-      expect(cleanIdle).toHaveBeenCalledWith({
-        baseRepo: '/projects/cindy',
-        paths: ['/projects/cindy/.cindy-worktrees/old-task'],
-        allowUnpushed: false,
-        deleteMergedBranches: true,
-      }),
+      expect(cleanIdle.mock.calls).toEqual([
+        [{ baseRepo: '/projects/cindy', paths: safePaths.slice(0, 200), allowUnpushed: false, deleteMergedBranches: true }],
+        [{ baseRepo: '/projects/cindy', paths: safePaths.slice(200), allowUnpushed: false, deleteMergedBranches: true }],
+      ]),
     );
     await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeStorage.cleanedToast');

@@ -792,6 +792,15 @@ it('falls back to one-off worktree when fresh checkout preflight discovers busy,
   }
 });
 
+it('hides worktree controls when a project-mode draft has no selected project', () => {
+  setupCheckout(true);
+  const onEnabledChange = vi.fn();
+  render(<WorktreeChipsRow cwd="" folderPickerMode="project" enabled onEnabledChange={onEnabledChange}
+    sourceBranch="main" onSourceBranchChange={vi.fn()} variant="advancedOnly" />);
+  expect(screen.queryByTestId('create-agent-branch-capsule')).toBeNull();
+  expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
 it('allows promoting a one-off worktree fallback into the persisted default switch explicitly', async () => {
   setupCheckout(true, { blocked: 'busy' });
   const onEnabledChange = vi.fn();

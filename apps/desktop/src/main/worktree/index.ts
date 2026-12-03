@@ -21,7 +21,10 @@ import {
   scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
-import { WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS } from '../../shared/worktreeWorkspaceClutter';
+import {
+  WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
+  WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
+} from '../../shared/worktreeWorkspaceClutter';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
@@ -148,7 +151,7 @@ export function registerWorktreeIpc(
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
     const rawPaths = body.paths;
-    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > 200) {
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > WORKTREE_DIRECT_CLEANUP_MAX_PATHS) {
       throwIpcError('INVALID_PARAMS', 'paths must be a non-empty array');
     }
     const paths: string[] = [];
