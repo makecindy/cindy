@@ -430,6 +430,48 @@ describe('Slack personal file delivery', () => {
     },
   );
 
+  it('posts local file bytes through the injected proxy-aware fetch, not the global fetch', async () => {
+    const workdir = tmpWorkdir();
+    const bytes = Buffer.from('report body');
+    writeFileSync(path.join(workdir, 'report.txt'), bytes);
+    const signedUrl = 'https://files.slack.com/upload/v1/proxy-test-token';
+    const globalFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const outboundFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const { bridge } = makeBridge();
+    bridge.callTool = async (tool, args) => {
+      if (tool === 'status') return { ok: true, result: { teamId: 'T1', slackUserId: 'U1', communicationsEnabled: true, scopes: ['files:write'] } };
+      if (tool === 'listTools') return { ok: true, result: { tools: [
+        { name: 'slack_get_file_upload_url', inputSchema: { type: 'object', properties: { filename: { type: 'string' }, content_length: { type: 'integer' } }, required: ['filename', 'content_length'] } },
+        { name: 'slack_complete_file_upload', inputSchema: { type: 'object', properties: { file_id: { type: 'string' }, channel_id: { type: 'string' } }, required: ['file_id'] } },
+      ] } };
+      const result = args?.name === 'slack_get_file_upload_url'
+        ? `Upload URL generated successfully!\n\nFile ID: F1\nUpload URL: ${signedUrl}\n`
+        : 'File upload completed successfully!\n\nFile ID: F1\nTitle: report.txt\n';
+      return { ok: true, result: { content: [{ type: 'text', text: JSON.stringify({ result }) }] } };
+    };
+    let recorded: string | null = null;
+    const journal = {
+      lookup: async () => recorded,
+      claim: async () => { if (recorded) return false; recorded = 'unknown'; return true; },
+      confirm: async (_key: string, fileId: string) => { recorded = fileId; },
+    };
+    const client = await connectServer({ getBridge: () => bridge, outboundFetch,
+      captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+      getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: workdir }),
+    });
+    try {
+      const result = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'report.txt', channel_id: 'D1' } } }));
+      expect(result).toMatchObject({ ok: true, data: { status: 'shared', file_id: 'F1' } });
+      expect(outboundFetch).toHaveBeenCalledTimes(1);
+      expect(outboundFetch.mock.calls[0]).toEqual([signedUrl, expect.objectContaining({ method: 'POST', redirect: 'error', body: bytes })]);
+      expect(globalFetch).not.toHaveBeenCalled();
+    } finally {
+      globalFetch.mockRestore();
+      await client.close();
+    }
+  });
+
   it('does not upload a file outside the workdir whose approved path was re-pointed during approval', async () => {
     const workdir = tmpWorkdir();
     const outside = tmpWorkdir();

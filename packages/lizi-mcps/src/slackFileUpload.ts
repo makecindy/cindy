@@ -67,6 +67,7 @@ async function prepareSource(
   remote: SlackHookMcpDeps['remoteFile'],
   current: () => Promise<void>,
   signal: AbortSignal,
+  outboundFetch?: SlackHookMcpDeps['outboundFetch'],
 ) {
   if (!context.workingDir) fail('FILE_HOST_UNAVAILABLE');
   const host = context.remoteHostId;
@@ -113,7 +114,7 @@ async function prepareSource(
     key: source,
     filename,
     length: snapshot.length,
-    post: (url: string) => postSlackFile(root, source, snapshot, url, check, signal),
+    post: (url: string) => postSlackFile(root, source, snapshot, url, check, signal, outboundFetch),
   };
 }
 
@@ -225,6 +226,7 @@ export async function slackFileAction(input: {
   assertCurrent(): Promise<void>;
   signal: AbortSignal;
   remoteFile?: SlackHookMcpDeps['remoteFile'];
+  outboundFetch?: SlackHookMcpDeps['outboundFetch'];
 }) {
   const { name, bridge, context, signal } = input;
   const sessionId = context.sessionId;
@@ -268,7 +270,7 @@ export async function slackFileAction(input: {
   };
   if (send && !input.journal) fail('ORIGINAL_REQUEST_UNAVAILABLE');
   const source = send
-    ? await prepareSource(context, send.file_path, input.remoteFile, current, signal)
+    ? await prepareSource(context, send.file_path, input.remoteFile, current, signal, input.outboundFetch)
     : undefined;
   let list = await call('listTools', undefined, teamId);
   if (!status.scopes.includes('files:write')) {

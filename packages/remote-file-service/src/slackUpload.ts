@@ -3,6 +3,9 @@ import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 import mime from 'mime';
 
+/** The byte POST transport. The desktop injects its proxy-aware fetch; the default is the runtime's fetch. */
+export type SlackUploadFetch = (input: string, init: RequestInit) => Promise<Response>;
+
 export interface SlackFileSnapshot {
   length: number;
   revision: string;
@@ -35,6 +38,7 @@ export async function postSlackFile(
   address: string,
   assertCurrent: () => void | Promise<void>,
   signal?: AbortSignal,
+  fetchImpl?: SlackUploadFetch,
 ) {
   const url = URL.canParse(address) ? new URL(address) : null;
   if (
@@ -72,7 +76,8 @@ export async function postSlackFile(
   }
   await assertCurrent();
   const timeout = AbortSignal.timeout(120_000);
-  const response = await fetch(address, {
+  const send: SlackUploadFetch = fetchImpl ?? fetch;
+  const response = await send(address, {
     method: 'POST',
     redirect: 'error',
     credentials: 'omit',

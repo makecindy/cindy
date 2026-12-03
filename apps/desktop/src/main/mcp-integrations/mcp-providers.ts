@@ -121,6 +121,7 @@ import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
 import { slackShareJournal } from '../hook-control/slackShareReceipt.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
@@ -708,6 +709,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     // 注册表取用(静态 import ipc.ts 会与 maker-host 闭环, 见 slackToolBridge
     // 模块头); 未注册 = null, provider isEnabled fail-closed。
     slackHook: {
+      // Byte uploads must follow the user's system/HTTP proxy like the Slack hook itself.
+      outboundFetch,
       remoteFile: {
         inspect: (host, workdir, file, beforeSend) => getRemoteFileBrowser().request(host, 'inspectSlackFile', { workdir, file }, { beforeSend }),
         post: async (host, workdir, file, snapshot, url, beforeSend) => {

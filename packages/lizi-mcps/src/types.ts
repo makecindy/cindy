@@ -301,6 +301,8 @@ export interface SlackShareJournal {
 }
 
 export interface SlackHookMcpDeps {
+  /** Proxy-aware fetch for local Slack byte uploads (the desktop passes outboundFetch). Defaults to the global fetch. */
+  outboundFetch?: import('@cindy/remote-file-service/slack-upload').SlackUploadFetch;
   remoteFile?: {
     inspect(host: string, root: string, file: string, beforeSend: () => Promise<void>): Promise<import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot>;
     post(host: string, root: string, file: string, snapshot: import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot, url: string, beforeSend: () => Promise<void>): Promise<void>;

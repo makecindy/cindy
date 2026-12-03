@@ -297,7 +297,7 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
         if (!context || !id || !lease?.current()) return errorResult('SESSION_UNAVAILABLE', 'This task cannot use Slack file access.', name === SEND ? STOP_FILE_SEND : undefined);
         const run = async () => {
           try {
-            const result = await slackFileAction({ name, args: toolArgs ?? {}, teamId: team_id, context, bridge, signal: extra.signal, remoteFile: deps.remoteFile, taskCurrent: lease.current, journal: lease.journal,
+            const result = await slackFileAction({ name, args: toolArgs ?? {}, teamId: team_id, context, bridge, signal: extra.signal, remoteFile: deps.remoteFile, outboundFetch: deps.outboundFetch, taskCurrent: lease.current, journal: lease.journal,
               assertCurrent: async () => {
                 await assertCurrent();
                 if (!lease.current() || deps.getBridge() !== bridge) throw new UploadError('SESSION_CHANGED');
