@@ -546,8 +546,14 @@ enum Phase<C: Crypto> {
 #[derive(Clone, Copy)]
 struct IdlePathCheck {
     active_heard: u64,
-    until: u64,
+    until: Option<u64>,
     validated_limit: Option<usize>,
+}
+
+impl IdlePathCheck {
+    fn needs_probe(self, active_heard: u64) -> bool {
+        self.active_heard == active_heard && self.until.is_none()
+    }
 }
 
 /// 对端像是换到了这条路径，正在验证。
@@ -850,7 +856,8 @@ impl Paths {
             .candidates
             .iter()
             .map(|candidate| match candidate.idle_check {
-                Some(check) if check.validated_limit.is_some() => check.until,
+                Some(check) if check.needs_probe(self.active_heard) => 0,
+                Some(check) if check.validated_limit.is_some() => check.until.unwrap_or(0),
                 _ if self.can_challenge(candidate) => candidate.due_at.min(candidate.deadline),
                 _ => candidate.deadline,
             })
@@ -1172,15 +1179,14 @@ impl<C: Crypto> SecureConnection<C> {
                 return;
             }
             let until = if Self::active_dead(&self.connection, paths, now_us) {
-                now_us
+                Some(now_us)
             } else if let Some(check) = paths.candidates.iter().find_map(current_check) {
                 check.until
             } else {
                 if self.connection.bytes_in_flight() != 0 || !Self::active_quiet(&self.connection, paths, now_us, ACTIVE_QUIET_US) {
                     return;
                 }
-                self.connection.ping();
-                now_us + self.config.initial_rto_us.min(ACTIVE_QUIET_US)
+                None
             };
             Some(IdlePathCheck { active_heard: paths.active_heard, until, validated_limit: None })
         } else {
@@ -1423,7 +1429,7 @@ impl<C: Crypto> SecureConnection<C> {
         if let Some(check) = &mut candidate.idle_check
             && check.active_heard == self.paths.active_heard
         {
-            if costlier && !dead && now_us < check.until {
+            if costlier && !dead && check.until.is_none_or(|at| now_us < at) {
                 check.validated_limit = Some(limit);
                 return;
             }
@@ -1590,6 +1596,7 @@ impl<C: Crypto> SecureConnection<C> {
     /// 确认以后要发的包：先发路径验证，再发数据。
     fn poll_established(&mut self, now_us: u64, out: &mut [u8]) -> Option<(usize, u64)> {
         self.retain_connection_id_paths(now_us);
+        let mut sent_idle_probe = false;
         let (size, number, path) = match self.write_probe(now_us, out) {
             Some(probe) => probe,
             None => {
@@ -1602,13 +1609,25 @@ impl<C: Crypto> SecureConnection<C> {
                     return Some((size, path));
                 }
                 // 可靠层写的是包头紧跟着帧，在两者之间插进对端的连接号。
-                let size = self.connection.poll_transmit(now_us, &mut out[CONNECTION_ID_LEN..])?;
+                let active_heard = self.paths.active_heard;
+                let probe = self.paths.candidates.iter().any(|candidate| candidate.idle_check.is_some_and(|check| check.needs_probe(active_heard)));
+                let (size, ping_sent) = self.connection.poll_transmit_with_probe(now_us, &mut out[CONNECTION_ID_LEN..], probe)?;
+                sent_idle_probe = probe && ping_sent;
                 out.copy_within(CONNECTION_ID_LEN..DATA_PREFIX, 0);
                 self.address(out, self.paths.active);
                 (size + CONNECTION_ID_LEN, self.connection.last_packet_number(), self.paths.active)
             }
         };
         let sealed = self.seal_into(out, size, number)?;
+        if sent_idle_probe {
+            let until = now_us + self.config.initial_rto_us.min(ACTIVE_QUIET_US);
+            let active_heard = self.paths.active_heard;
+            for check in self.paths.candidates.iter_mut().filter_map(|candidate| candidate.idle_check.as_mut()) {
+                if check.needs_probe(active_heard) {
+                    check.until = Some(until);
+                }
+            }
+        }
         self.paths.on_sent(path, sealed);
         Some((sealed, path))
     }
@@ -1746,7 +1765,7 @@ impl<C: Crypto> SecureConnection<C> {
     fn tick_established(&mut self, now_us: u64) {
         self.stats.path_failures += self.paths.expire(now_us);
         while let Some((path, limit)) = self.paths.candidates.iter().filter_map(|candidate| {
-            let check = candidate.idle_check.filter(|check| check.until <= now_us)?;
+            let check = candidate.idle_check.filter(|check| check.until.map_or(check.active_heard != self.paths.active_heard, |at| at <= now_us))?;
             Some((candidate.path, check.validated_limit?))
         }).min_by_key(|(path, _)| self.paths.cost(*path)) {
             self.finish_validation(now_us, path, limit);

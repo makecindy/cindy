@@ -448,7 +448,7 @@ fn idle_peers() -> [SecureConnection<TestCrypto>; 2] {
     [server, client]
 }
 
-fn follow_after_idle(relay_rtt: u64, direct_rtt: Option<u64>, measure: bool) -> (Option<u64>, Option<u64>) {
+fn follow_after_idle(relay_rtt: u64, direct_rtt: Option<u64>, measure: bool, batched_drain_delay: Option<u64>) -> (Option<u64>, Option<u64>) {
     let [mut follower, mut peer] = idle_peers();
     assert!(peer.probe_path(100_000, RELAY));
     for (path, packet) in path_packets(&mut peer, 100_000) {
@@ -467,16 +467,30 @@ fn follow_after_idle(relay_rtt: u64, direct_rtt: Option<u64>, measure: bool) -> 
     let ack = path_packets(&mut peer, IDLE_AT);
     assert_eq!(ack.len(), 1);
     assert_eq!(ack[0].0, RELAY);
+    let newest_ack = batched_drain_delay.map(|_| {
+        follower.ping();
+        for (_, packet) in path_packets(&mut follower, IDLE_AT) {
+            peer.on_packet_via(IDLE_AT + 2_500, RELAY, &packet).unwrap();
+        }
+        let newer = path_packets(&mut peer, IDLE_AT + 5_000);
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer[0].0, RELAY);
+        newer.into_iter().next().unwrap().1
+    });
+    let arrival = if newest_ack.is_some() { IDLE_AT + 5_000 } else { IDLE_AT };
     if measure {
-        assert!(follower.measure_path(IDLE_AT, RELAY));
+        assert!(follower.measure_path(arrival, RELAY));
     }
-    follower.on_packet_via(IDLE_AT, RELAY, &ack[0].1).unwrap();
+    if let Some(newest_ack) = newest_ack {
+        follower.on_packet_via(arrival, RELAY, &newest_ack).unwrap();
+    }
+    follower.on_packet_via(arrival, RELAY, &ack[0].1).unwrap();
 
     let mut peers = [follower, peer];
     let mut packets = BinaryHeap::new();
     let mut changed = [None; 2];
     let mut delivered = Vec::new();
-    let mut now = IDLE_AT;
+    let mut now = arrival + batched_drain_delay.unwrap_or(0);
     let end = now + 900_000;
     while now < end {
         for (side, connection) in peers.iter_mut().enumerate() {
@@ -484,7 +498,7 @@ fn follow_after_idle(relay_rtt: u64, direct_rtt: Option<u64>, measure: bool) -> 
                 connection.tick(now);
             }
             if connection.path() != [DIRECT, RELAY][side] && changed[side].is_none() {
-                changed[side] = Some(now - IDLE_AT);
+                changed[side] = Some(now - arrival);
                 assert_eq!(connection.send(now, b"after migration"), 15);
             }
             let mut data = [0; 15];
@@ -513,7 +527,7 @@ fn follow_after_idle(relay_rtt: u64, direct_rtt: Option<u64>, measure: bool) -> 
 #[test]
 fn idle_relay_ack_keeps_working_direct_and_brings_peer_back() {
     for (direct, relay, measure) in [(5_000, 360_000, false), (120_000, 20_000, false), (5_000, 360_000, true)] {
-        let (fallback, returned) = follow_after_idle(relay, Some(direct), measure);
+        let (fallback, returned) = follow_after_idle(relay, Some(direct), measure, None);
         assert_eq!(fallback, None, "healthy direct ({direct}us) briefly switched to relay ({relay}us)");
         let delay = returned.expect("peer remained on relay");
         eprintln!("healthy direct {direct}us, relay {relay}us: peer returned after {delay}us");
@@ -522,9 +536,20 @@ fn idle_relay_ack_keeps_working_direct_and_brings_peer_back() {
 }
 
 #[test]
+fn batched_relay_acks_do_not_cancel_the_probe_or_shorten_its_reply_window() {
+    for drain_delay in [0, 180_000] {
+        let (fallback, returned) = follow_after_idle(20_000, Some(120_000), true, Some(drain_delay));
+        assert_eq!(fallback, None);
+        assert!(returned.is_some_and(|delay| delay <= drain_delay + 243_000));
+    }
+    let (fallback, returned) = follow_after_idle(20_000, None, true, Some(180_000));
+    assert_eq!((fallback, returned), (Some(380_000), None));
+}
+
+#[test]
 fn idle_relay_ack_moves_data_after_direct_really_disappears() {
     for (relay, measure) in [(360_000, false), (20_000, false), (360_000, true)] {
-        let (fallback, returned) = follow_after_idle(relay, None, measure);
+        let (fallback, returned) = follow_after_idle(relay, None, measure, None);
         let delay = fallback.expect("validated relay not used");
         eprintln!("unreachable direct, relay RTT {relay}us, measuring={measure}: switched after {delay}us");
         assert!((relay..=relay.max(300_000)).contains(&delay), "fallback took {delay}us");
