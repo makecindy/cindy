@@ -5137,6 +5137,59 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  // #15137: only a library-slot refresh may restart this permission review. Fake ACP sends
+  // a single read-only query and receives a single reply; no plugin or command executes.
+  it.each(['allow', 'block', 'latest-block', 'twice', 'stop', 'revoke'] as const)(
+    'handles a library focus change during an ACP review (%s)', async scenario => {
+      const library = '/plugin-library';
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const requests: AutoReviewRequest[] = [];
+      const agent = createFakeAgent({ configOptions: modeConfigOptions, agentCapabilities: { mcpCapabilities: { http: true } } });
+      const { session, events } = await open(agent, {
+        permissionMode: 'auto', extraDirs: [library], libraryRoot: library,
+        mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+        reviewAutoPermissionAction: async request => {
+          requests.push(request);
+          if (requests.length === 1) {
+            entered.resolve();
+            await release.promise;
+          } else if (scenario === 'twice') {
+            await session.setExtraDirs([library], library);
+          }
+          return scenario === 'block' || (scenario === 'latest-block' && requests.length === 2)
+            ? { verdict: 'block', reason: 'model private text' } : { verdict: 'allow' };
+        },
+      });
+      try {
+        await session.send({ type: 'user', content: 'Look up this issue.' });
+        const reply = agent.requestPermission({
+          toolCall: { toolCallId: 'lookup', name: 'mcp__cindy__ghost_call', rawInput: { ghost_id: 'cindy-github', tool: 'get_issue' } },
+          options: PERMISSION_OPTIONS,
+        });
+        await entered.promise;
+        await session.setExtraDirs([], null);
+        if (scenario === 'stop') await session.abort();
+        if (scenario === 'revoke') await session.setExtraDirs(['/changed-reference']);
+        release.resolve();
+        expect(await reply).toEqual({ outcome: scenario === 'stop' ? { outcome: 'cancelled' }
+          : { outcome: 'selected', optionId: scenario === 'allow' ? 'yes' : 'no' } });
+        expect(requests.map(request => request.workspaceRoots.includes(library))).toEqual(
+          scenario === 'allow' || scenario === 'twice' || scenario === 'latest-block' ? [true, false] : [true],
+        );
+        if (scenario === 'block' || scenario === 'latest-block') {
+          expect(events).toContainEqual({ type: 'error', data: {
+            isTerminal: false, message: '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received.',
+          } });
+        }
+      } finally {
+        release.resolve();
+        agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+        await session.close();
+      }
+    },
+  );
+
   it('routes session/request_permission through Cindy Auto-Review in auto mode (allow, block, ask, unavailable, hot-switch, plan)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-auto-perm-'));
     try {
@@ -5197,13 +5250,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(seenRequests).toHaveLength(1);
       expect(asked).toHaveLength(0);
 
-      // 3. Risky command -> AI reviewer returns block -> rejected silently without prompting; recorded for next turn.
+      // 3. Risky command -> AI reviewer returns block -> rejected with a visible host notice, without prompting; recorded for next turn.
       nextDecision = { verdict: 'block', reason: 'Destructive push is not authorized.' };
       const blockedCmd = await agent.requestPermission({
         toolCall: { toolCallId: 'x2', kind: 'execute', title: 'Force push', rawInput: { command: 'git push --force origin main' } },
         options: PERMISSION_OPTIONS,
       });
       expect(blockedCmd).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(events).toContainEqual({ type: 'error', data: {
+        isTerminal: false, message: '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received.',
+      } });
       expect(asked).toHaveLength(0);
 
       // 4. Reviewer returns ask -> escalates to user with autoReviewReason metadata.
