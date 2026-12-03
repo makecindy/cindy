@@ -7,6 +7,7 @@ import {
   forgetInboxDisposition,
   inboxCelebrationRowKey,
   markInboxDisposition,
+  markInboxDispositionHapticPlayed,
   observeInboxClear,
   recordInboxOrigin,
   resetInboxClearCelebrationForTest,
@@ -152,6 +153,16 @@ describe('inboxClearCelebration state machine', () => {
 
     // A second take cannot replay the same consumed disposition.
     expect(takeInboxClear([key], 1_300)).toEqual({ status: 'invalid' });
+
+    // Marking the swipe haptic as already played deduplicates the confetti haptic on takeInboxClear.
+    const dedupAttempt = markInboxDisposition(key, { x: 10, y: 20 }, 1_400);
+    markInboxDispositionHapticPlayed(key, dedupAttempt);
+    settleInboxDisposition(key, dedupAttempt, true);
+    expect(takeInboxClear([key], 1_500)).toEqual({
+      status: 'success',
+      origin: { x: 10, y: 20 },
+      hapticPlayed: true,
+    });
     unsub();
   });
 

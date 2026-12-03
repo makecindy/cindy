@@ -4149,7 +4149,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
     if (clear?.status !== 'success') return;
     const launch = (origin: InboxClearOrigin) => {
-      playHaptic('commit');
+      if (!clear.hapticPlayed) playHaptic('success');
       setInboxCelebration(previous => ({ scope: inboxCelebrationScope, nonce: (previous?.nonce ?? 0) + 1, origin }));
     };
     if (clear.origin) {

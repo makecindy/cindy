@@ -18,7 +18,13 @@ import {
   takeInboxClear,
 } from '@/session/inboxClearCelebration';
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), online: true, presenceEpochs: new Map<string, number>() }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  playHaptic: vi.fn(),
+  online: true,
+  presenceEpochs: new Map<string, number>(),
+}));
+vi.mock('@/platform/haptics', () => ({ playHaptic: mocks.playHaptic }));
 vi.mock('@react-native-async-storage/async-storage', () => {
   const values = new Map<string, string>();
   return { default: {
@@ -63,6 +69,7 @@ async function markRead(session = task) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(Alert.alert).mockReset();
   mocks.online = true;
   mocks.presenceEpochs.clear();
   resetScheduleIndexThrottleForTesting();
@@ -250,7 +257,7 @@ describe('task list mark-read', () => {
     mocks.invoke.mockClear();
     mount(preferred);
     await markRead();
-    expect(mocks.invoke.mock.calls).toEqual([[host, 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) }]]);
+    expect(mocks.invoke.mock.calls).toEqual([[host, 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function), onRequestWritten: expect.any(Function) }]]);
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
@@ -268,9 +275,9 @@ describe('task list mark-read', () => {
     });
     mount();
     await markRead({ ...task, source: 'scheduler' });
-    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function), onRequestWritten: expect.any(Function) });
     expect(mocks.invoke.mock.calls.filter((call) => call[1] === 'maker:schedule:mark-run-read'))
-      .toEqual([['host', 'maker:schedule:mark-run-read', ['unread'], { preSend: expect.any(Function) }]]);
+      .toEqual([['host', 'maker:schedule:mark-run-read', ['unread'], { preSend: expect.any(Function), onRequestWritten: expect.any(Function) }]]);
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
@@ -313,7 +320,7 @@ describe('task list mark-read', () => {
     });
     mount();
     await markRead({ ...task, source: 'scheduler' });
-    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function), onRequestWritten: expect.any(Function) });
     expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.list.alert.actionFailed', 'schedule unavailable');
   });
 });
@@ -567,7 +574,7 @@ describe('inbox clear celebration disposition settling', () => {
     await act(async () => {
       resolvePatch({ ...original, status: 'archived' });
     });
-    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 } });
+    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 }, hapticPlayed: true });
   });
 
   it('invalidates disposition when Done RPC fails and settles null origin after Snooze sheet closes', async () => {
@@ -715,4 +722,325 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
       }
     },
   );
+});
+
+// Unit: swipe-to-archive, swipe-to-mark-read, and inbox swipe-to-complete each play their
+// matching haptic as soon as the command is written out (`onRequestWritten` or offline queue
+// persistence, docs/haptics.md) without waiting for the remote reply, and stay silent when
+// refused/cancelled/superseded/failed before send, unmounted, or stale.
+// Minimal failure: playing before `onRequestWritten`, double-playing on reply, or playing when
+// a pre-send/cancel/offline error prevented dispatch.
+describe('swipe action dispatch haptics', () => {
+  it('plays read haptic immediately on onRequestWritten without double-playing, and stays silent on pre-send errors or superseding', async () => {
+    remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true, compactDetail: 'old' });
+    let resolveRead!: () => void;
+    let triggerWritten!: () => void;
+    mocks.invoke.mockImplementation((
+      _device: string,
+      channel: string,
+      _args: unknown[],
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel !== 'notification:clear-session-attention') {
+        return Promise.resolve(channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : []);
+      }
+      return new Promise<void>((resolve, reject) => {
+        triggerWritten = () => {
+          try {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          } catch (error) {
+            reject(error);
+          }
+        };
+        resolveRead = resolve;
+      });
+    });
+    mount();
+    await markRead();
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    act(() => triggerWritten());
+    // Immediate feedback as soon as the command leaves the socket, before the remote reply arrives.
+    expect(mocks.playHaptic.mock.calls).toEqual([['read']]);
+    await act(async () => resolveRead());
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+
+    // Pre-send failure (e.g. offline/disconnected before write) stays silent.
+    mocks.playHaptic.mockClear();
+    mocks.invoke.mockImplementationOnce(async () => { throw new Error('NOT_CONNECTED'); });
+    await markRead();
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    // Schedule lookup failure suppresses read haptic even if attention write runs after.
+    resetScheduleIndexThrottleForTesting();
+    mocks.invoke.mockImplementation(async (
+      _device: string,
+      channel: string,
+      _args: unknown[],
+      options?: { onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'maker:schedule:list') throw new Error('schedule unavailable');
+      if (channel === 'notification:clear-session-attention') options?.onRequestWritten?.();
+      return [];
+    });
+    await markRead({ ...task, source: 'scheduler' });
+    expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.actionFailed', 'schedule unavailable');
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    // Superseded before write throws in preSend and never fires haptic.
+    resetScheduleIndexThrottleForTesting();
+    let flush!: () => void;
+    mocks.invoke.mockImplementation((
+      _device: string,
+      channel: string,
+      _args: unknown[],
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel !== 'notification:clear-session-attention') {
+        return Promise.resolve(channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : []);
+      }
+      return new Promise<void>((resolve, reject) => {
+        flush = () => {
+          try {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+            resolve();
+          } catch (error) {
+            reject(error);
+          }
+        };
+      });
+    });
+    await markRead();
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'running' });
+    await act(async () => flush());
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+  });
+
+  it('plays archive haptic on onRequestWritten once, never on cancelled alert, pre-send failure, or sheet archive', async () => {
+    const active = { ...task, id: 'archive-haptic', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', active);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let resolvePatch: ((value: RemoteSession) => void) | undefined;
+    let triggerWritten: (() => void) | undefined;
+    mocks.invoke.mockImplementation((
+      _host,
+      channel,
+      _args,
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        return new Promise<RemoteSession>((resolve) => {
+          triggerWritten = () => {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          };
+          resolvePatch = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    mount();
+    await act(async () => { actions.sessionSwipeControls.onArchive(active); });
+    await vi.waitFor(() => expect(triggerWritten).toBeDefined());
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    act(() => triggerWritten!());
+    expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+    await act(async () => { resolvePatch!({ ...active, status: 'archived' }); });
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+
+    // Cancelled automation confirmation prompt stays silent; confirming plays archive haptic on dispatch.
+    mocks.playHaptic.mockClear();
+    const scheduled = { ...task, id: 'sched-archive', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', scheduled);
+    mocks.invoke.mockImplementation(async (
+      _host,
+      channel,
+      _args,
+      options?: { onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'maker:schedule:list') {
+        return [{ id: 's1', name: 'Hourly', status: 'active', targetSessionId: 'sched-archive', cronExpr: '0 * * * *', manual: false }];
+      }
+      if (channel === 'local-db:sessions:patch-meta') {
+        options?.onRequestWritten?.();
+        return { ...scheduled, status: 'archived' };
+      }
+      return [];
+    });
+    await act(async () => { actions.sessionSwipeControls.onArchive(scheduled); });
+    const cancelBtn = vi.mocked(Alert.alert).mock.calls.at(-1)?.[2]?.find((b) => b.style === 'cancel');
+    await act(async () => { cancelBtn?.onPress?.(); });
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => { actions.sessionSwipeControls.onArchive(scheduled); });
+      const confirmBtn = vi.mocked(Alert.alert).mock.calls.at(-1)?.[2]?.find((b) => b.style !== 'cancel');
+      // Reading the confirmation dialog for 10s must not expire the haptic freshness window.
+      vi.advanceTimersByTime(10_000);
+      await act(async () => { confirmBtn?.onPress?.(); });
+      expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Archiving from the options sheet does not trigger the swipe haptic.
+    mocks.playHaptic.mockClear();
+    const sheetTask = { ...task, id: 'sheet-archive', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', sheetTask);
+    mocks.invoke.mockImplementation(async (
+      _host,
+      channel,
+      _args,
+      options?: { onRequestWritten?: () => void },
+    ) => {
+      options?.onRequestWritten?.();
+      return channel === 'local-db:sessions:patch-meta' ? { ...sheetTask, status: 'archived' } : [];
+    });
+    await act(async () => { actions.showSessionOptions(sheetTask); });
+    await act(async () => { actions.handleSessionSheetAction('archive'); });
+    await act(async () => { actions.handleSessionSheetClosed(); });
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    // Failed swipe archive before write rolls back without firing a haptic.
+    mocks.invoke.mockImplementation(async (_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') throw new Error('NOT_CONNECTED');
+      return [];
+    });
+    await act(async () => { actions.sessionSwipeControls.onArchive(active); });
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+  });
+
+  it('plays success haptic once on inbox swipe-complete dispatch across online, offline, pinned/automation, and failure paths', async () => {
+    const onlineTask = { ...task, id: 'inbox-ok', status: 'active' } as RemoteSession;
+    const pinnedTask = { ...task, id: 'inbox-pin', status: 'active', pinnedAt: '2026-12-01T00:00:00Z' } as RemoteSession;
+    const failedTask = { ...task, id: 'inbox-err', status: 'active' } as RemoteSession;
+    const offlineTask = { ...task, id: 'inbox-off', status: 'active' } as RemoteSession;
+    for (const item of [onlineTask, pinnedTask, failedTask, offlineTask]) {
+      remoteSessionStore.upsertDeviceSession('old-shard', 'Host', item);
+    }
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let deviceOffline = false;
+    function InboxHapticProbe() {
+      actions = useSessionListActions({
+        inboxMode: true,
+        userId: 'user-1',
+        isDeviceOffline: () => deviceOffline,
+      });
+      return null;
+    }
+    act(() => root.render(createElement(InboxHapticProbe)));
+
+    // Online archive completion plays 'success' immediately on onRequestWritten and marks clear celebration deduplicated.
+    let resolvePatch!: (value: RemoteSession) => void;
+    let triggerPatchWritten!: () => void;
+    let resolvePinnedRead!: () => void;
+    let triggerPinnedWritten!: () => void;
+    mocks.invoke.mockImplementation((
+      _host,
+      channel,
+      args,
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        if (args[0] === 'inbox-err') return Promise.reject(new Error('WRITE_FAILED'));
+        return new Promise<RemoteSession>((resolve) => {
+          triggerPatchWritten = () => {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          };
+          resolvePatch = resolve;
+        });
+      }
+      if (channel === 'notification:clear-session-attention') {
+        return new Promise<void>((resolve) => {
+          triggerPinnedWritten = () => {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          };
+          resolvePinnedRead = resolve;
+        });
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      return Promise.resolve([]);
+    });
+    await act(async () => { actions.sessionSwipeControls.onComplete?.(onlineTask); });
+    await vi.waitFor(() => expect(triggerPatchWritten).toBeDefined());
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    act(() => triggerPatchWritten());
+    expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
+    await act(async () => { resolvePatch({ ...onlineTask, status: 'archived' }); });
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+    expect(takeInboxClear([inboxCelebrationRowKey(onlineTask)])).toEqual({
+      status: 'success',
+      origin: null,
+      hapticPlayed: true,
+    });
+
+    // Pinned inbox Done plays 'success' once immediately when attention-clear writes out (never 'read').
+    mocks.playHaptic.mockClear();
+    await act(async () => { actions.sessionSwipeControls.onComplete?.(pinnedTask); });
+    await vi.waitFor(() => expect(triggerPinnedWritten).toBeDefined());
+    act(() => triggerPinnedWritten());
+    expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
+    await act(async () => resolvePinnedRead());
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+
+    // Failed inbox Done before write does not play a haptic.
+    mocks.playHaptic.mockClear();
+    await act(async () => { actions.sessionSwipeControls.onComplete?.(failedTask); });
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    // Offline inbox Done queues locally and plays 'success'; offline undo-complete plays 'archive'.
+    deviceOffline = true;
+    await act(async () => { actions.sessionSwipeControls.onComplete?.(offlineTask); });
+    expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
+
+    mocks.playHaptic.mockClear();
+    await act(async () => {
+      actions.sessionSwipeControls.onArchive({ ...offlineTask, status: 'archived' });
+    });
+    expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+  });
+
+  it('suppresses phantom swipe haptics when dispatch occurs after unmount or past the freshness window', async () => {
+    vi.useFakeTimers();
+    try {
+      const staleTask = { ...task, id: 'stale-read', status: 'active' } as RemoteSession;
+      let finishRead!: () => void;
+      let triggerWritten!: () => void;
+      mocks.invoke.mockImplementation((
+        _host,
+        channel,
+        _args,
+        options?: { onRequestWritten?: () => void },
+      ) => {
+        if (channel === 'notification:clear-session-attention') {
+          return new Promise<void>((resolve) => {
+            triggerWritten = () => options?.onRequestWritten?.();
+            finishRead = resolve;
+          });
+        }
+        if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+        return Promise.resolve([]);
+      });
+      mount();
+      await markRead(staleTask);
+      vi.advanceTimersByTime(5_000);
+      act(() => triggerWritten());
+      await act(async () => { finishRead(); });
+      expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+      // Unmounting before a fast write also suppresses the haptic.
+      await markRead(staleTask);
+      act(() => root.unmount());
+      act(() => triggerWritten());
+      await act(async () => { finishRead(); });
+      expect(mocks.playHaptic).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
