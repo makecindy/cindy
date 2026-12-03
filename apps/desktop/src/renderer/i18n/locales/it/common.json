@@ -1302,7 +1302,8 @@
       "resolutionMore": "Più spazio",
       "resolutionMax": "Massimo",
       "resolutionTierHint": "Le risoluzioni più basse mostrano testo più grande e consumano meno dati; quelle più alte permettono di visualizzare più finestre.",
-      "resolutionHint": "Le modifiche alla risoluzione hanno effetto sul monitor remoto effettivo."
+      "resolutionHint": "Le modifiche alla risoluzione hanno effetto sul monitor remoto effettivo.",
+      "showConnectionInfo": "Mostra le informazioni di connessione sull'immagine"
     },
     "settingUnsupported": "Questo computer non supporta ancora questa impostazione",
     "privacyScreen": "Schermo privacy durante la connessione",
@@ -1373,7 +1374,8 @@
     "lockOnExitHintPrivacy": "Mostra la schermata per la privacy quando ti allontani, così l'AI può continuare a lavorare; toccando il computer, lo blocchi.",
     "lockedEnablePrivacyHint": "Per consentire all'AI di continuare a usare questo computer quando non ci sei, attiva lo schermo privacy in Impostazioni → Generali → Quando non ci sei.",
     "revealCurrentApp": "Mostra {{app}} nel Finder",
-    "openPermissionInNewWindow": "Apri in una nuova finestra"
+    "openPermissionInNewWindow": "Apri in una nuova finestra",
+    "packetLoss": "Perdita {{value}}"
   },
   "ipcError": {
     "taskActionSourceControlOff": "Il controllo remoto è disattivato sul computer che ha avviato questa azione. Per continuare, apri l'attività di destinazione ed esegui l'azione lì.",
@@ -1748,7 +1750,10 @@
       "resetExpires": "Valido fino al {{date}}",
       "resetAtLimit": "Utilizzabile al raggiungimento del limite di utilizzo",
       "device": "Computer",
-      "deviceSub": "Uno dei tuoi altri computer"
+      "deviceSub": "Uno dei tuoi altri computer",
+      "full": "Completo",
+      "notStarted": "Si avvia all'utilizzo",
+      "fromDevice": "Da {{name}}"
     },
     "action": {
       "newTask": "Avvia un'attività con {{name}}",
@@ -2920,7 +2925,39 @@
         "errorFailed": "Caricamento dei log non riuscito. Controlla la connessione di rete e riprova",
         "unavailableNotConfigured": "Il caricamento dei log non è configurato in questa build.",
         "unavailableNoConsent": "Devi prima accettare l'informativa sulla privacy.",
-        "consentPrompt": "Prima di caricare, leggi l'<policy>Informativa sulla privacy</policy> e seleziona <accept>Accetto</accept>."
+        "consentPrompt": "Prima di caricare, leggi l'<policy>Informativa sulla privacy</policy> e seleziona <accept>Accetto</accept>.",
+        "previewButton": "Anteprima",
+        "previewTooltip": "Esamina i registri di esecuzione con i dati sensibili oscurati e i metadati del dispositivo prima di caricarli",
+        "errorPreviewExpired": "L'anteprima è scaduta o il tuo account è cambiato. L'anteprima è stata aggiornata — controllala prima di caricare i dati.",
+        "preview": {
+          "title": "Anteprima dei dati diagnostici",
+          "description": "Questi sono esattamente i registri e i metadati consentiti, con i dati sensibili oscurati, che verrebbero caricati. L'anteprima rimane locale e non invia nulla.",
+          "loading": "Raccolta dei registri di esecuzione e oscuramento dei dati sensibili…",
+          "loadFailed": "Impossibile caricare l'anteprima dei dati diagnostici",
+          "refresh": "Aggiorna",
+          "confirmUpload": "Carica questi log",
+          "summaryKept": "{{count}} registri",
+          "summaryLookback": "Ultimi {{days}} giorni",
+          "summaryFiltered": "{{count}} esclusi perché non consentiti",
+          "summaryTrimmed": "{{count}} esclusi per il limite massimo",
+          "metaAppVersion": "Versione dell'app",
+          "metaPlatform": "Piattaforma",
+          "metaOsVersion": "Versione del sistema operativo",
+          "metaRegion": "Regione",
+          "metaLanguage": "Lingua",
+          "metaDeviceId": "ID dispositivo",
+          "metaUserId": "ID account",
+          "metaSignedOut": "Disconnesso (vuoto)",
+          "readOnlyNotice": "Solo anteprima locale — il caricamento non è al momento disponibile.",
+          "empty": "Non sono stati trovati registri di esecuzione consentiti nel periodo recente.",
+          "searchPlaceholder": "Filtra per ambito, livello o testo…",
+          "levelFilterAria": "Filtra per livello di log",
+          "filterAll": "Tutti ({{count}})",
+          "filterWarn": "Avvisi ({{count}})",
+          "filterError": "Errori ({{count}})",
+          "noMatches": "Nessun registro corrispondente.",
+          "showMore": "Mostra altri ({{count}} rimanenti)"
+        }
       },
       "openLogsDirError": "Impossibile aprire la cartella dei log",
       "autoUpdateLabel": "Installa gli aggiornamenti durante l'inattività",
@@ -3138,7 +3175,13 @@
         "installFailed": "Installazione di Pi non riuscita. La versione precedente è ancora selezionata. Controlla la connessione e lo spazio disponibile su disco, poi riprova.",
         "openFailed": "Impossibile aprire le note di rilascio.",
         "restartRequired": "Pi {{version}} è installato. Riavvia Cindy per abilitare Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Fascia oraria per gli aggiornamenti automatici",
+      "autoUpdateWindowDescription": "Riavvia per applicare gli aggiornamenti solo durante questa fascia oraria, quando il computer è inattivo e non ci sono attività in esecuzione.",
+      "autoUpdateWindowDescriptionWithTimezone": "Usa l'ora locale ({{timeZone}}). Gli aggiornamenti vengono applicati solo durante questa fascia oraria, quando il computer è inattivo e non ci sono attività in esecuzione.",
+      "autoUpdateWindowAnytime": "In qualsiasi momento di inattività",
+      "autoUpdateWindowDailyRange": "Ogni giorno {{range}}",
+      "autoUpdateWindowSavedToast": "Finestra di aggiornamento automatico salvata"
     },
     "apiKey": {
       "showKey": "Mostra la chiave",
@@ -4305,6 +4348,12 @@
           "modelsBusy": "Completa il recupero o la selezione dei modelli prima di compilare i campi degli altri runtime",
           "noCompatibleFields": "Gli altri runtime non supportano i campi riutilizzabili del runtime attuale",
           "filledToast": "Compilati {{targets}}; ogni runtime rimane indipendente"
+        },
+        "keySync": {
+          "title": "Aggiorna anche gli altri motori di questa connessione",
+          "sameKey": "In precedenza usava la stessa chiave",
+          "differentKey": "Attualmente usa una chiave diversa",
+          "help": "Quando salvi, viene sostituita solo la chiave API. Gli indirizzi e le Impostazioni del modello restano invariati."
         }
       },
       "models": {
@@ -7549,6 +7598,13 @@
             "busy": "Pallino arancione: attività in esecuzione / macchina occupata",
             "error": "Rosso tratteggiato: non risponde o in pausa"
           }
+        },
+        "protocolInfo": {
+          "title": "Differenze tra i protocolli di rete",
+          "defaultTag": "Predefinito",
+          "agentNet": "Offre crittografia end-to-end (E2EE) e connessioni dirette LAN/P2P per ridurre la latenza, oltre a topologia delle connessioni, latenza e attività recenti in tempo reale.",
+          "deviceLink": "Instrada tutto il traffico attraverso il server relay senza crittografia end-to-end. Utile per risolvere problemi di rete o per dispositivi meno recenti; la vista della topologia non è disponibile.",
+          "interopNote": "Si applica solo a questo computer. Quando due dispositivi usano protocolli diversi, passano automaticamente a un protocollo condiviso."
         }
       },
       "sshAccess": {
@@ -7771,6 +7827,47 @@
         "deniedHint": "Senza questa autorizzazione, i computer e i telefoni sulla stessa rete non possono connettersi direttamente a questo computer. Passano attraverso il relay, che è più lento.",
         "promptedHint": "Fai clic su Consenti nella richiesta di macOS. Se non è apparsa alcuna richiesta, apri Impostazioni di Sistema per attivarlo manualmente.",
         "settingsHint": "In Privacy e sicurezza, apri Rete locale e attiva Cindy. Se non è nell'elenco, fai clic su + per aggiungere questa app: la modifica ha effetto non appena torni qui."
+      },
+      "actions": {
+        "settings": "Impostazioni remote",
+        "settingsAria": "Apri le Impostazioni remote di {{name}}",
+        "update": "Aggiornamenti",
+        "updateAria": "Controlla e gestisci gli aggiornamenti di {{name}}",
+        "offlineReason": "Il dispositivo è offline",
+        "controlOffReason": "Il controllo remoto per questo dispositivo è disattivato",
+        "notReadyReason": "Non disponibile nello stato attuale"
+      },
+      "updateDialog": {
+        "title": "Aggiornamenti · {{name}}",
+        "currentVersionSubtitle": "Versione attuale {{version}}",
+        "subtitleFallback": "Aggiornamenti del dispositivo remoto",
+        "versionSectionTitle": "Versione e aggiornamenti",
+        "statusChecking": "Verifica in corso",
+        "statusHostManaged": "Servizio in background di Cindy",
+        "statusAvailable": "Aggiorna a {{version}}",
+        "statusDownloading": "Download in corso",
+        "statusRelaunching": "Riavvio in corso",
+        "statusUpToDate": "Aggiornato",
+        "statusUnsupported": "Non supportato",
+        "statusUnavailable": "Non disponibile",
+        "recheck": "Controlla di nuovo",
+        "hostNote": "Aggiorna il servizio in background di Cindy tramite il gestore di pacchetti del computer o la riga di comando. Per aggiornare il kernel Pi, apri le Impostazioni remote.",
+        "openRemoteSettings": "Apri le Impostazioni remote",
+        "availableNote": "Aggiorna da {{current}} a {{target}}. Se aggiorni ora, la nuova versione verrà scaricata su questo dispositivo e Cindy verrà riavviata.",
+        "busyHint": "Su questo dispositivo sono attualmente in esecuzione attività o operazioni in background. Se aggiorni ora, verranno interrotte.",
+        "downloadingNote": "Download di {{version}} in corso su questo dispositivo. Cindy si riavvierà automaticamente quando sarà pronta. Puoi chiudere questa finestra di dialogo.",
+        "relaunchingNote": "Riavvio in corso per applicare {{version}}. La connessione si interromperà brevemente.",
+        "upToDateNote": "La versione {{version}} è già la più recente sul canale di questo dispositivo.",
+        "unsupportedNote": "Questo dispositivo usa una build di sviluppo o meno recente che non supporta gli aggiornamenti remoti.",
+        "unavailableNote": "Impossibile verificare lo stato degli aggiornamenti per questo dispositivo. Assicurati che sia online e riprova.",
+        "policySectionTitle": "Criteri di aggiornamento automatico",
+        "loadingPolicy": "Caricamento dei criteri di aggiornamento automatico…",
+        "windowTimezoneHint": "Usa l'ora locale del dispositivo ({{timeZone}}). Si applica solo quando il dispositivo è inattivo e non ci sono attività in esecuzione.",
+        "windowLocalHint": "Usa l'ora locale del dispositivo. Si applica solo quando il dispositivo è inattivo e non ci sono attività in esecuzione.",
+        "legacyPolicyNote": "Aggiorna Cindy su questo dispositivo a una versione più recente per gestire da remoto gli aggiornamenti automatici durante l'inattività e le fasce orarie di aggiornamento.",
+        "policySaveFailed": "Impossibile salvare le Impostazioni di aggiornamento automatico per questo dispositivo",
+        "installNow": "Aggiorna ora alla versione {{version}}",
+        "done": "Fatto"
       }
     },
     "imBot": {
@@ -10810,7 +10907,88 @@
     "viewControllers": "Visualizza",
     "collapseControlledNotice": "Comprimi avviso di controllo remoto",
     "expandControlledNotice": "Espandi l'avviso di controllo remoto: {{label}}",
-    "versionMismatch": "La versione non corrisponde a quella dell’altro dispositivo; alcune funzionalità potrebbero essere limitate"
+    "versionMismatch": "La versione non corrisponde a quella dell’altro dispositivo; alcune funzionalità potrebbero essere limitate",
+    "schedules": {
+      "title": "Attività pianificate",
+      "description": "Visualizza e gestisci le attività pianificate su questo dispositivo, mettile in pausa o riprendile, oppure eseguile una volta ora.",
+      "empty": "Non ci sono ancora attività pianificate su questo dispositivo.",
+      "loadFailedTitle": "Impossibile caricare le attività pianificate",
+      "loadFailed": "Assicurati che questo dispositivo sia online e che il controllo remoto sia abilitato, poi riprova.",
+      "actionFailed": "Azione non riuscita. Riprova.",
+      "triggered": "Avviata “{{name}}” su questo dispositivo",
+      "runNow": "Esegui ora",
+      "runNowAria": "Esegui “{{name}}” ora",
+      "toggleAria": "Abilita o metti in pausa “{{name}}”",
+      "everyMinutes": "Ogni {{minutes}} min",
+      "manualOnly": "Solo manualmente",
+      "nextRun": "Prossima esecuzione {{time}}",
+      "lastRun": "Ultima esecuzione {{time}}",
+      "expired": "Scaduta",
+      "resumed": "Ripresa “{{name}}”",
+      "paused": "Messa in pausa “{{name}}”"
+    },
+    "menu": {
+      "devicesStatus": "Dispositivi e stato"
+    },
+    "indicator": {
+      "tooltipOnline": "Dispositivi · {{count}} online",
+      "tooltipNone": "Dispositivi · Nessun altro dispositivo online",
+      "tooltipControllingOne": "{{name}} è connesso a questo computer",
+      "tooltipControllingMany": "{{name}} e {{count}} dispositivi sono connessi a questo computer",
+      "tooltipManage": "Fai clic per gestire i dispositivi collegati"
+    },
+    "newDeviceNotice": {
+      "title": "Nuovo dispositivo connesso",
+      "onceBadge": "Mostrato una sola volta",
+      "bodySingle": "“{{name}}” si è unito alla tua rete di dispositivi Cindy.",
+      "bodyControlling": "“{{name}}” si è connesso a questo computer. Puoi verificarne l'accesso in qualsiasi momento.",
+      "bodyMultiple": "“{{name}}” e {{count}} nuovi dispositivi si sono connessi.",
+      "dismiss": "Capito",
+      "view": "Visualizza dispositivi"
+    },
+    "statusModal": {
+      "title": "Stato",
+      "description": "Visualizza i dispositivi online, la topologia delle connessioni, le attività recenti e le autorizzazioni dei dispositivi.",
+      "nav": {
+        "devices": "Dispositivi",
+        "topology": "Topologia",
+        "topologyLive": "In tempo reale",
+        "activity": "Attività",
+        "thisDevice": "Questo dispositivo",
+        "thisDeviceOn": "Attivo",
+        "thisDeviceOff": "Disattivato"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "Questo dispositivo · {{name}}",
+      "advancedSettings": "Impostazioni di rete e SSH",
+      "connectNewDevice": "Connetti dispositivo",
+      "noOnlinePeers": "Al momento non ci sono altri dispositivi online.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Mostra meno dispositivi offline",
+      "expandOffline": "Mostra altri {{count}} dispositivi offline",
+      "card": {
+        "connected": "Connesso",
+        "revoked": "Accesso revocato",
+        "remoteControlOff": "Accesso remoto disattivato",
+        "controllingThisMac": "Connesso qui",
+        "newBadge": "Nuovo",
+        "controllingBadge": "Connesso qui"
+      },
+      "drawer": {
+        "ariaLabel": "Dettagli del dispositivo: {{name}}",
+        "close": "Chiudi dettagli",
+        "status": "Stato",
+        "permissions": "Autorizzazioni"
+      },
+      "thisDeviceTitle": "Questo dispositivo",
+      "thisDeviceDisabledHint": "Attiva il controllo remoto per questo computer qui sopra per configurare l'accesso tramite desktop remoto e SSH.",
+      "selfStrip": {
+        "allowControlShort": "Consenti il controllo",
+        "configure": "Impostazioni",
+        "openAria": "Apri le Impostazioni dettagliate per questo dispositivo (desktop remoto, SSH e percorso di inoltro)",
+        "controlOff": "Controllo disattivato"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "Elimina account",
@@ -18859,7 +19037,9 @@
         "description": "Eliminare questa sessione? Questa operazione non può essere annullata.",
         "dirtyWorktreeWarning": "Il worktree di questa sessione contiene modifiche senza commit; verranno salvate in un'istantanea git prima dell'eliminazione (il ramo viene conservato ed è recuperabile tramite git).",
         "confirm": "Elimina sessione",
-        "cancel": "Annulla"
+        "cancel": "Annulla",
+        "gitOperationWorktreeWarning": "Il worktree di questa sessione ha un'operazione Git in corso o conflitti irrisolti; questo stato verrà salvato come istantanea git prima dell'eliminazione (il ramo viene conservato ed è recuperabile tramite git).",
+        "unknownWorktreeWarning": "Non è stato possibile verificare lo stato del worktree di questa sessione; eventuali modifiche non salvate in un commit verranno protette prima dell'eliminazione."
       },
       "confirmArchive": {
         "title": "Archivia sessione",
@@ -18889,7 +19069,10 @@
         "discardDeleteAndArchive": "Scarta, elimina e archivia",
         "deleteScheduleFailed_one": "Attività archiviata, ma non è stato possibile eliminare l'automazione collegata. Eliminala in Automazioni.",
         "deleteScheduleFailed_other": "Attività archiviata, ma non è stato possibile eliminare {{count}} automazioni collegate. Eliminale in Automazioni.",
-        "deleteScheduleFailed_many": "Attività archiviata, ma non è stato possibile eliminare {{count}} automazioni collegate. Eliminale in Automazioni."
+        "deleteScheduleFailed_many": "Attività archiviata, ma non è stato possibile eliminare {{count}} automazioni collegate. Eliminale in Automazioni.",
+        "gitOperationWorktreeWarning": "Questa attività ha un'operazione Git in corso o conflitti irrisolti. L'archiviazione salva questo stato per impostazione predefinita, così potrai ripristinarlo dall'attività in seguito.",
+        "timedOutWorktreeWarning": "Non è stato possibile controllare in tempo lo stato del worktree di questa attività. L'archiviazione mantiene al sicuro il worktree per impostazione predefinita, così potrai ripristinarlo in seguito.",
+        "unknownWorktreeWarning": "Non è stato possibile verificare lo stato del worktree di questa attività. L'archiviazione mantiene al sicuro il worktree per impostazione predefinita, così potrai ripristinarlo in seguito."
       },
       "dialogueAction": {
         "search": "Cerca in questa chat di gruppo",
@@ -18971,7 +19154,9 @@
           "description": "Eliminare {{count}} sessioni selezionate? Questa operazione non può essere annullata.",
           "dirtyWorktreeWarning": "{{count}} di questi hanno worktree con modifiche non incluse in un commit; le modifiche verranno salvate come istantanee git prima dell'eliminazione.",
           "confirm": "Elimina",
-          "cancel": "Annulla"
+          "cancel": "Annulla",
+          "gitOperationWorktreeWarning": "{{count}} hanno worktree con un'operazione Git in corso o conflitti irrisolti; questo stato verrà salvato come istantanea git prima dell'eliminazione.",
+          "unverifiedWorktreeWarning": "{{count}} hanno worktree di cui non è stato possibile verificare lo stato; eventuali modifiche verranno protette prima dell'eliminazione."
         },
         "confirmArchive": {
           "title": "Archivia le sessioni selezionate",
@@ -18979,7 +19164,9 @@
           "descriptionWithSkip": "Archivia {{count}} sessioni selezionate; {{skip}} verranno ignorate. Le sessioni archiviate vengono rimosse dall'elenco.",
           "dirtyWorktreeWarning": "{{count}} di questi hanno worktree con modifiche non incluse in un commit; le modifiche verranno salvate come istantanee git prima dell'archiviazione e potranno essere ripristinate dalle rispettive sessioni in seguito.",
           "confirm": "Archivia",
-          "cancel": "Annulla"
+          "cancel": "Annulla",
+          "gitOperationWorktreeWarning": "{{count}} hanno worktree con un'operazione Git in corso o conflitti irrisolti; questo stato verrà salvato come istantanea git prima dell'archiviazione e potrà essere ripristinato dalle rispettive sessioni in seguito.",
+          "unverifiedWorktreeWarning": "{{count}} hanno worktree di cui non è stato possibile verificare lo stato; l'archiviazione mantiene al sicuro i rispettivi worktree per impostazione predefinita."
         }
       },
       "newProjectDialog": {
@@ -25453,6 +25640,114 @@
       "noAttentionTasks": "Nessuna attività richiede la tua attenzione al momento",
       "notificationsMuted": "Notifiche silenziate per questa attività",
       "notificationsUnmuted": "Notifiche riattivate per questa attività"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Computer cloud",
+    "defaultNameWithPlace": "Computer cloud · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB di RAM",
+      "disk": "{{gb}} GB di spazio su disco",
+      "bandwidth": "{{mbps}} Mbps di larghezza di banda",
+      "transfer": "{{gb}} GB/mese di trasferimento dati"
+    },
+    "status": {
+      "running": "In esecuzione",
+      "stopped": "Arrestato",
+      "starting": "Avvio in corso…",
+      "stopping": "Arresto in corso…",
+      "rebooting": "Riavvio in corso…",
+      "preparing": "Preparazione in corso…",
+      "reinstalling": "Reinstallazione in corso…",
+      "deleting": "Eliminazione in corso…",
+      "blocked": "Intervento necessario",
+      "reconnecting": "In attesa di riconnessione…",
+      "offline": "Offline",
+      "unknown": "Sconosciuto"
+    },
+    "menu": {
+      "aria": "Azioni del computer cloud",
+      "start": "Avvia",
+      "stop": "Spegni",
+      "reboot": "Riavvia",
+      "reconnect": "Riconnetti",
+      "billing": "Fatturazione e rinnovo",
+      "resize": "Modifica le specifiche",
+      "reinstall": "Reinstalla il sistema operativo…",
+      "delete": "Elimina il computer cloud"
+    },
+    "banner": {
+      "stopped": "Questo computer cloud è spento. Avvialo per riattivare il controllo remoto e le attività pianificate.",
+      "reconnecting": "È aperta una finestra di riconnessione di 15 minuti. In attesa che il computer cloud si colleghi (di solito 1–5 minuti)…",
+      "viewProgress": "Visualizza l'avanzamento",
+      "likelyLostAuth": "Questo computer cloud è acceso ma offline (l'accesso potrebbe essere scaduto). Le tue attività e i tuoi file sono intatti.",
+      "powerFailed": "L'ultima operazione di accensione o spegnimento non è stata completata. Aggiorna lo stato e riprova."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mese",
+      "companyFunded": "A carico dell'azienda",
+      "autoRenewWithDate": "Rinnovo automatico · si rinnova il {{date}}",
+      "autoRenewOn": "Rinnovo automatico attivato",
+      "manualRenewWithDate": "Rinnovo automatico disattivato · scade il {{date}}",
+      "autoRenewOff": "Non si rinnova automaticamente",
+      "monthly": "Fatturazione mensile"
+    },
+    "details": {
+      "expand": "Dettagli",
+      "collapse": "Comprimi",
+      "systemLabel": "Sistema",
+      "specsLabel": "Specifiche",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu (senza desktop)",
+      "sshReady": "Pronto",
+      "sshPending": "Configurazione in corso",
+      "sshUnavailable": "Non disponibile",
+      "sshNotConfigured": "Non configurato"
+    },
+    "power": {
+      "requested": {
+        "start": "Accensione richiesta; di solito online entro 1–2 minuti",
+        "stop": "Spegnimento richiesto",
+        "reboot": "Riavvio richiesto"
+      },
+      "stateChanged": "Lo stato del computer cloud è cambiato. Stato aggiornato — riprova.",
+      "permissionDenied": "Il tuo account non ha l'autorizzazione per gestire questo computer cloud.",
+      "failed": "Operazione di accensione o spegnimento non riuscita. Riprova."
+    },
+    "confirm": {
+      "stopTitle": "Spegnere “{{name}}”?",
+      "stopDescription": "Il desktop remoto, il controllo remoto, le attività pianificate e i bot di messaggistica istantanea saranno sospesi mentre il computer è spento. I file sul disco vengono conservati.",
+      "rebootTitle": "Riavviare “{{name}}”?",
+      "rebootDescription": "Il riavvio interrompe brevemente le attività in corso e le connessioni remote. Il computer cloud si riconnetterà automaticamente una volta avviato.",
+      "reinstallTitle": "Reinstallare il sistema operativo su “{{name}}”?",
+      "reinstallDescription": "La reinstallazione cancella il disco di sistema e ripristina l'immagine iniziale. Continua per aprire la console web e confermare.",
+      "reinstallAction": "Apri la console per reinstallare"
+    },
+    "reconnect": {
+      "title": "Riconnetti · {{name}}",
+      "readyIntro": "Non serve reinstallare—i tuoi file, l'ambiente e le attività pianificate restano intatti. L'avvio apre una finestra monouso di 15 minuti, così il computer cloud può accedere di nuovo al prossimo contatto.",
+      "waitingIntro": "La finestra di riconnessione è aperta. Il computer cloud di solito stabilisce un contatto e torna online entro 1–5 minuti. Puoi eseguire questa operazione in background.",
+      "doneIntro": "Il computer cloud si è riconnesso ed è di nuovo online. Il desktop remoto, i bot di messaggistica istantanea e le attività pianificate sono pronti.",
+      "startAction": "Avvia riconnessione",
+      "runInBackground": "Esegui in background",
+      "doneAction": "Fatto",
+      "errorUnavailable": "Questo computer cloud non può riconnettersi al momento (potrebbe essere spento o scaduto). Aggiorna e riprova.",
+      "errorPermission": "Il tuo account non ha l'autorizzazione per riconnettere questo computer cloud.",
+      "errorFailed": "Impossibile avviare la riconnessione. Riprova.",
+      "steps": {
+        "windowTitle": "Apri una finestra di riconnessione di 15 minuti",
+        "windowDetail": "Monouso e con scadenza automatica; valida solo per questo computer cloud.",
+        "checkinTitle": "Attendi il contatto del computer cloud",
+        "checkinDetail": "Il computer cloud verifica la connessione ogni pochi minuti (in genere 1–5 minuti).",
+        "checkinRemaining": "In attesa del contatto (~{{minutes}} min rimanenti nella finestra)…",
+        "verifyTitle": "Verifica l'identità dell'istanza e rilascia nuove credenziali",
+        "verifyDetail": "Verifica la chiave di avvio e aggiorna le credenziali del dispositivo senza modificare i tuoi file o le tue attività.",
+        "restoreTitle": "Ripristina il desktop remoto, i bot di messaggistica istantanea e le attività pianificate",
+        "restoreDetail": "I servizi riprendono automaticamente non appena il dispositivo torna online."
+      }
     }
   }
 }

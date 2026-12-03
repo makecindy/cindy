@@ -213,5 +213,6 @@
   "keySpace": "Spazio",
   "lockOnExitHintPrivacy": "Mostra la schermata privacy quando esci, così l'AI può continuare a lavorare; toccando il computer, lo blocchi.",
   "lockedEnablePrivacyHint": "Per consentire all'AI di continuare a usare questo computer quando non ci sei, attiva lo schermo privacy nelle sue Impostazioni → Generali → Quando non ci sei.",
-  "protectingOnExit": "Visualizzazione della schermata privacy…"
+  "protectingOnExit": "Visualizzazione della schermata privacy…",
+  "packetLoss": "Perdita {{value}}"
 }

@@ -121,7 +121,37 @@
         "failed": "Impossibile aggiornare Cindy su “{{name}}”."
       }
     },
-    "systemSection": "Sistema e versione"
+    "systemSection": "Sistema e versione",
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Computer cloud",
+      "unknown": "Computer"
+    },
+    "connection": {
+      "direct": "E2EE diretto",
+      "relay": "E2EE tramite relay",
+      "deviceLink": "Collegamento al dispositivo",
+      "offline": "Offline",
+      "pending": "Percorso sconosciuto"
+    },
+    "signal": {
+      "excellent": "Eccellente",
+      "good": "Buona",
+      "fair": "Discreta",
+      "slow": "Lenta",
+      "unavailable": "Latenza non disponibile",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Peer {{transport}}",
+      "turn": "WebRTC (TURN)"
+    }
   },
   "common": {
     "cancel": "Annulla",
