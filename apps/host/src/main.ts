@@ -1256,6 +1256,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    hostVersion: layout.version,
+    catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
+    hasScheduler: hostTools.hasScheduler,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
@@ -2518,8 +2521,7 @@ const serverDeps = {
       isBusyForArchive: isHostTaskBusyForArchive,
       restoreTaskToActive: taskRestore.restoreTaskToActive,
       publish: event => eventHub.publish(event),
-      setModel: (sessionId, model, providerId, revision, selection) =>
-        runtimeSelection.setModel(sessionId, model, providerId, revision, selection),
+      setModel: (...args) => runtimeSelection.setModel(...args),
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),

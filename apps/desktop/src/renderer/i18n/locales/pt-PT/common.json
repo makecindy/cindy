@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",
@@ -1894,6 +1895,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar a última seleção",
       "title": "Permissão predefinida para novas tarefas"
     },
     "imConnection": {
@@ -9678,8 +9680,8 @@
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo fornecido por ele, lê a primeira mensagem e escolhe um dos seus modelos ligados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Apresenta cartões de mensagens",
-        "cardExternalLink": "Os cartões podem declarar ligações externas que abrem o navegador após confirmação",
-        "cardExternalLinkDetail": "Clicar numa ligação de um cartão apresenta uma caixa de diálogo de confirmação; o URL só abre no navegador do sistema após a sua aprovação. Apenas são permitidos endereços http/https.",
+        "cardExternalLink": "Ao selecionar uma ligação externa num cartão, esta abre diretamente no navegador",
+        "cardExternalLinkDetail": "Clicar numa ligação de um cartão abre o URL diretamente no navegador do sistema. Apenas são permitidos endereços http/https.",
         "notify": "Pode mostrar dicas do sistema (faixa discreta no topo do ecrã)",
         "notifyDetail": "O texto das dicas é fornecido por este plugin e identificado com o seu nome; as dicas desaparecem automaticamente e nunca bloqueiam o seu trabalho.",
         "badge": "Pode acender um indicador de não lido na entrada Plugins",

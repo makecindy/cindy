@@ -48,7 +48,7 @@ export function createSelectSameAgentModel(ports: {
       // Preserve the exact window acknowledged by the picker until send.
       ...(intent.confirmedContextWindow ? { confirmedContextWindow: intent.confirmedContextWindow } : {}),
     }, { source: 'user', sessionLockHeld: true, applyingUserSelectionOnSend: applyNow,
-      ...(applyNow ? {} : { fromSameEngineSwitch: true }),
+      ...(applyNow ? {} : { useStoredRoute: true }),
       modelChoiceCommit: intent.modelChoiceCommit ?? (applyNow && intent.persistedModelChoice
         ? { expected: intent.persistedModelChoice, binding: null } : undefined),
       runtimeSource: intent.runtimeSource, configStaged: intent.configStaged === true,

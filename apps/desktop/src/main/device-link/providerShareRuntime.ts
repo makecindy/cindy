@@ -926,7 +926,9 @@ async function ownerState(range: ProviderShareUsageRange, includeUsage = true): 
   if (!running) return { ready: false, ...scope, shares: [] };
   const estimate = includeUsage ? createUsageEstimator() : null;
   const shares = getProviderShareHostSnapshot();
-  const usage = includeUsage ? getProviderShareUsageStore()?.query(new Set(shares.map((share) => share.shareId)), range) ?? [] : [];
+  const usageStore = includeUsage ? getProviderShareUsageStore() : null;
+  if (usageStore) await usageStore.preload?.();
+  const usage = usageStore ? usageStore.query(new Set(shares.map((share) => share.shareId)), range) : [];
   const reshares = listProviderShareReshares();
   const notes = providerShareMemberNotes.read();
   const runningTasks = new Map<string, number>();
@@ -1104,7 +1106,9 @@ async function usageHistory(providerId: string): Promise<ProviderUsageHistoryVie
   const shares = running ? getProviderShareHostSnapshot().filter((share) => share.providerId === providerId) : [];
   const memberKeys = new Set(shares.flatMap((share) => share.members.map((member) => JSON.stringify([share.shareId, member.memberId]))));
   // 多取一行作为裁剪哨兵，使上层知道历史未完整展开；删除的成员在展开前就排除。
-  const members = getProviderShareUsageStore()?.history(new Set(shares.map((share) => share.shareId)), {
+  const usageStore = getProviderShareUsageStore();
+  if (usageStore) await usageStore.preload?.();
+  const members = usageStore?.history(new Set(shares.map((share) => share.shareId)), {
     maxRows: USAGE_HISTORY_MAX_ROWS + 1,
     memberKeys,
   }) ?? [];

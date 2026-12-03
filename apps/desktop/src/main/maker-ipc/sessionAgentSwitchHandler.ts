@@ -1189,21 +1189,18 @@ export async function performSessionAgentSwitch(
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'agent switch is not supported for remote sessions');
   }
   const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
-  const activeScheduledBaseline = !params.applyNow
+  const scheduledBaseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
+  const currentAgentDeviceId = row.agentDeviceId ?? null;
+  const projectedAgentDeviceId = scheduledBaseline?.agentDeviceId === undefined
+    ? currentAgentDeviceId
+    : scheduledBaseline.agentDeviceId;
+  const activeScheduledBaseline = scheduledBaseline && !scheduledBaseline.pendingBotProfileVersion
+    && !params.applyNow
     && !params.scheduledModelSwitch
     && !params.configStaged
     && !params.runtimeSource
     && !params.modelChoiceCommit
-    ? (() => {
-        const parsed = parseScheduledModelBaseline(row.scheduledModelBaseline);
-        return parsed && !parsed.pendingBotProfileVersion ? parsed : null;
-      })()
-    : null;
-  const baselineAgentDeviceId = activeScheduledBaseline
-    ? (activeScheduledBaseline.agentDeviceId === undefined
-        ? (row.agentDeviceId ?? null)
-        : activeScheduledBaseline.agentDeviceId)
-    : null;
+    ? scheduledBaseline : null;
 
   // 停用轴准入(PR #744 review):意图登记与 applyNow 提交都要过裁决(applyNow 重入
   // 本函数时按最新目录再判一次)。目标路由被停用 → 抛错;隐式默认落点被停用而有
@@ -1212,7 +1209,7 @@ export async function performSessionAgentSwitch(
   // 定时临时覆盖期间省略 agentDeviceId 时按投影基线的电脑判定，不按临时 DB 行误判本机/远程。
   if (deps.assertModelRouteUsable && builtinTarget) {
     const routeCheckAgentDeviceId = requestedAgentDeviceId === undefined
-      ? (activeScheduledBaseline ? baselineAgentDeviceId : undefined)
+      ? (activeScheduledBaseline ? projectedAgentDeviceId : undefined)
       : requestedAgentDeviceId;
     const reroute = await readBeforeAgentSwitch(deps.assertModelRouteUsable(
       builtinTarget,
@@ -1231,7 +1228,7 @@ export async function performSessionAgentSwitch(
       ? activeScheduledBaseline.agentKind === builtinTarget
       : activeScheduledBaseline.agentKind === 'acp'
         && (activeScheduledBaseline.providerId ?? null) === (normalizedProviderId ?? null))
-    && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === baselineAgentDeviceId);
+    && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === projectedAgentDeviceId);
   const modelChoiceCommit = params.modelChoiceCommit && {
     ...params.modelChoiceCommit,
     scheduledBaseline: params.modelChoiceCommit.scheduledBaseline !== undefined
@@ -1247,8 +1244,14 @@ export async function performSessionAgentSwitch(
   // 本机可能没装这个插件，装了的话会把 Agent 悄悄从那台挪到本机。
   const stayingOnRemotePluginEngine = (!builtinTarget && sourceIsPluginEngine && !!row.agentDeviceId
     && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === row.agentDeviceId)
-    && (row.providerId ?? null) === (normalizedProviderId ?? null))
-    || (returningToScheduledBaseline && !builtinTarget && !!baselineAgentDeviceId);
+    && (row.providerId ?? null) === (normalizedProviderId ?? null)
+    && !(
+      params.scheduledModelSwitch !== true
+      && scheduledBaseline !== null
+      && (scheduledBaseline.agentKind !== 'acp'
+        || (scheduledBaseline.providerId ?? null) !== (normalizedProviderId ?? null)
+        || (requestedAgentDeviceId ?? row.agentDeviceId) !== projectedAgentDeviceId)
+    )) || (returningToScheduledBaseline && !builtinTarget && !!projectedAgentDeviceId);
   const pluginTargetDeviceId = builtinTarget ? null : requestedAgentDeviceId ?? null;
   if (!builtinTarget || (sourceIsPluginEngine && !returningToScheduledBaseline)) {
     // 从插件引擎换到内置引擎时目标位置照常：可以是另一台电脑或供应商组(下面按内置引擎换电脑裁决)。
@@ -1309,10 +1312,10 @@ export async function performSessionAgentSwitch(
   // 两个不同的插件引擎同为 'acp'，是不是同一个引擎看 providerId。
   const sameEngine = fromDbKind === toDbKind
     && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));
-  const currentAgentDeviceId = row.agentDeviceId ?? null;
-  const projectedAgentDeviceId = activeScheduledBaseline ? baselineAgentDeviceId : currentAgentDeviceId;
   let targetAgentDeviceId =
-    requestedAgentDeviceId === undefined ? projectedAgentDeviceId : requestedAgentDeviceId;
+    requestedAgentDeviceId === undefined
+      ? (activeScheduledBaseline ? projectedAgentDeviceId : currentAgentDeviceId)
+      : requestedAgentDeviceId;
   // 换到供应商组那一项、要换电脑：由组按它此刻的状态选一台能用的电脑，不直接落到组所在电脑本身
   // (docs/product-rules/provider-groups.md §6，2026-10-11 用户反馈)。登记意图时不选，真正提交时按那一刻的状态选。
   let groupResolvedToCurrentPosition = false;
@@ -1368,6 +1371,16 @@ export async function performSessionAgentSwitch(
     }
   }
   const agentDeviceChanges = targetAgentDeviceId !== currentAgentDeviceId;
+  const projectedAgentDeviceChanges = targetAgentDeviceId !== projectedAgentDeviceId;
+  // 未恢复的 scheduledModelBaseline 正向界面投影另一套路由时，界面不知道物理行已临时切到目标插件引擎，
+  // 因此发来的是 switchSessionAgent 而不是 SET_MODEL；不能按同引擎 no-op 吃掉用户的显式选择。
+  const scheduledBaselineHidesAcpTarget =
+    toDbKind === 'acp'
+    && params.scheduledModelSwitch !== true
+    && scheduledBaseline !== null
+    && (scheduledBaseline.agentKind !== 'acp'
+      || (scheduledBaseline.providerId ?? null) !== (normalizedProviderId ?? null)
+      || projectedAgentDeviceChanges);
   // 组内同一台电脑可有多个独立连接。换连接必须关闭旧原生会话并全量交接，不能落入同引擎 no-op，
   // 也不能把旧账号的停泊会话或原生历史交给新账号。只认组内立即执行／组选结果，不改变普通换模型语义。
   const providerConnectionChanges =
@@ -1430,7 +1443,7 @@ export async function performSessionAgentSwitch(
       ...(sameEngineRevision !== undefined ? { sameEngineRevision } : {}),
     };
   }
-  if (sameEngine && !rebuildingRoute && !orcaGroupReturnRebuild) {
+  if (sameEngine && !rebuildingRoute && !orcaGroupReturnRebuild && !scheduledBaselineHidesAcpTarget) {
     // Only picker calls stage a model choice here. Internal cross-engine apply/recovery
     // callers retain the existing same-engine no-op; send consumes staged choices below.
     // 同一个插件引擎内换模型直接走 SET_MODEL(立即生效，见 sessionRuntimeSelectionApply)，
@@ -1548,8 +1561,12 @@ export async function performSessionAgentSwitch(
       ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
       ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
       ...(typeof thinking === 'boolean' ? { thinking } : {}),
-      // 即使仍在同一台远端电脑，回放换引擎时也要知道读取哪台的插件目录。
-      ...((agentDeviceChanges || (!builtinTarget && targetAgentDeviceId !== null)) ? { targetAgentDeviceId } : {}),
+      // 即使物理行与目标在同一台电脑，若未恢复的 scheduledModelBaseline 正向界面投影另一台电脑，
+      // 或切到远端插件引擎需要回放目标目录，仍须显式携带 targetAgentDeviceId(含 null = 任务所在电脑)，
+      // 避免界面回落到被投影的旧设备而找不到本机插件引擎或错读远端目录。
+      ...((agentDeviceChanges || projectedAgentDeviceChanges || (!builtinTarget && targetAgentDeviceId !== null))
+        ? { targetAgentDeviceId }
+        : {}),
     };
     if (deps.pendingSwitches.canRememberRemoteSelection?.() && targetAgentDeviceId && isUserPendingAgentSwitchIntent(intent) &&
         (!isDeviceLinkInvoke() || readDeviceLinkModelSelectionOrigin() === 'owner') && !intent.localAutomationSwitch) {

@@ -23,6 +23,7 @@ import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists } from '../maker-host/custom-provider-store.js';
@@ -68,7 +69,6 @@ import type { Logger } from '../logger.js';
 import type { createColdPiRehydrationForWindowVerification } from './coldPiRehydration.js';
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
-import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
@@ -85,8 +85,8 @@ export type InternalRuntimeSelectionOptions = {
   beforeMutation?: () => Promise<void>;
   /** Internal calls from the send / switch transaction already own the route lock. */
   sessionLockHeld?: boolean;
-  /** True when called from switchSessionAgent's same-engine staging against the DB row rather than a direct picker SET_MODEL on the projected baseline. */
-  fromSameEngineSwitch?: boolean;
+  /** Stage against the stored route instead of editing the projected scheduled baseline. */
+  useStoredRoute?: boolean;
   applyingUserSelectionOnSend?: boolean;
   modelChoiceCommit?: SessionModelChoiceCommit;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
@@ -206,6 +206,7 @@ export interface AgentDeviceRuntimeSelectionInput {
     agentDeviceId: string | null;
     model: string | null;
     sdkSessionId: string | null;
+    scheduledModelBaseline?: string | null;
   };
   assertRuntimeOwnerCurrent(): void;
   assertSharedTaskCurrent: { admit(): void };
@@ -386,11 +387,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           providerId: sessions.providerId,
           effort: sessions.effort,
           fastMode: sessions.fastMode,
-          scheduledModelBaseline: sessions.scheduledModelBaseline,
           updatedAt: sessions.updatedAt,
           workingDir: sessions.workingDir,
           contextTokens: sessions.contextTokens,
           contextWindow: sessions.contextWindow,
+          scheduledModelBaseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
@@ -430,7 +431,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         internalOptions.source === 'user'
         && !internalOptions.applyingUserSelectionOnSend
         && !internalOptions.configStaged
-        && !internalOptions.fromSameEngineSwitch
+        && !internalOptions.useStoredRoute
         && !internalOptions.modelChoiceCommit
         && parsedScheduledBaseline
         && !parsedScheduledBaseline.pendingBotProfileVersion
@@ -798,6 +799,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           previousIntent.targetAgentKind === dbToMakerAgentKind(runtimeStatus.agentKind) &&
           previousIntent.providerId === selectedProviderId ? previousIntent.confirmedContextWindow : undefined);
         const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
+        const currentAgentDeviceId = runtimeStatus.agentDeviceId ?? null;
+        const projectedAgentDeviceId =
+          parsedScheduledBaseline?.agentDeviceId !== undefined
+            ? parsedScheduledBaseline.agentDeviceId
+            : currentAgentDeviceId;
         const intent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
           ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
@@ -811,6 +817,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           providerId: effectiveProviderId === undefined ? currentProviderId : effectiveProviderId,
           effort: atomicSelection ? atomicSelection.effort ?? undefined : runtimeStatus.effort ?? undefined,
           fastMode: atomicSelection?.fastMode ?? runtimeStatus.fastMode,
+          ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
         };

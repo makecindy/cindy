@@ -1130,7 +1130,7 @@ describe('scheduled baseline permissionMode preservation', () => {
 //   (2) 远端插件引擎基线走 admitRemotePluginEngineTarget；
 //   (3) 内置引擎基线（如 claude-code，临时行在 acp/codex）同样按基线引擎目录校验并更新基线；
 //   (4) 跨切到临时行同引擎（acp 基线 -> codex，经 switchSessionAgent -> selectSameAgentModel）
-//       走 fromSameEngineSwitch，不被拦截进 acp 基线，正确暂存 codex 意图。
+//       走存量路由，不被拦截进 acp 基线，正确暂存 codex 意图。
 // - Bug／规则依据：2026-12-03 线上回归（定时任务把 acp 任务临时切到 codex 后，任务界面显示
 //   acp 模型与推理强度，但调节推理强度或切换模型触发 maker:set-model 落入 codex 目录校验报错
 //   provider "acp-plugin:..." is unavailable / 未能切换模型）。
