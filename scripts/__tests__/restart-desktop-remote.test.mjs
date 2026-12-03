@@ -53,6 +53,7 @@ import {
 	inheritedUserDataBlocksNamedIsolation,
 	requestWindowsDesktopQuit,
 	stopWindowsDesktopDevProcesses,
+	stopHandoffDesktop,
 } from "../restart-desktop-remote.mjs";
 import {
 	DESKTOP_DEV_VERDICT_PREFIX,
@@ -88,6 +89,50 @@ import {
 	DesktopRestartStepError,
 	runDesktopRestart,
 } from "../desktop-restart-runner.mjs";
+
+// P2-1: the standard restart tests do not exercise the handoff's pinned
+// --kill-only identity. A replaced PID must receive no signal. Keep this in
+// the unit tier with an in-memory process table, signal recorder and clock.
+test("handoff final cleanup signals only the pinned browser through TERM and KILL", async (t) => {
+	const checkout = "/fixture/checkout";
+	const profile = "/fixture/private profile";
+	const launchId = "70645baa-639e-4f79-ae31-54222445c53f";
+	const command = checkout + "/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron "
+		+ "--use-mock-keychain --user-data-dir=" + profile + " --host-handoff-instance=" + launchId;
+	const original = { pid: 900001, started: "Thu Dec  3 20:12:01 2026", command };
+	const reused = { ...original, started: "Thu Dec  3 20:13:01 2026" };
+	const successor = { ...reused, pid: 900002 };
+	for (const scenario of [
+		{ name: "same PID reused before TERM", first: reused, expected: [], error: /identity changed/ },
+		{ name: "direct stop already refused", first: original, refused: true, expected: [], error: /direct stop/ },
+		{ name: "new PID appears after TERM", first: original, afterTerm: successor, expected: ["SIGTERM"], error: /unconfirmed process/ },
+		{ name: "same PID reused after TERM", first: original, afterTerm: reused, expected: ["SIGTERM"], error: /identity changed/ },
+		{ name: "original exits after TERM", first: original, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "original already exited before final cleanup", first: null, expected: [] },
+		{ name: "original survives TERM", first: original, afterTerm: original, expected: ["SIGTERM", "SIGKILL"] },
+		{ name: "startup failed before attach", first: original, unattached: true, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "startup failed with ambiguous ownership", first: original, extra: successor, unattached: true, expected: [], error: /multiple matching/ },
+	]) {
+		await t.test(scenario.name, async () => {
+			let live = scenario.first;
+			const signals = [];
+			const outcome = stopHandoffDesktop(checkout, profile, launchId,
+				{ identity: scenario.unattached ? null : original, refused: scenario.refused ?? false }, {
+					readProcess: pid => live?.pid === pid ? live : null,
+					scanProcesses: () => [live, scenario.extra].filter(Boolean),
+					sendSignal: (pid, signal) => {
+						assert.equal(pid, original.pid);
+						signals.push(signal);
+						live = signal === "SIGTERM" ? scenario.afterTerm : null;
+					},
+					waitForExit: async (_timeout, isAlive) => !isAlive(),
+				});
+			if (scenario.error) await assert.rejects(outcome, scenario.error);
+			else await outcome;
+			assert.deepEqual(signals, scenario.expected);
+		});
+	}
+});
 
 function appleScriptLines(args) {
 	const lines = [];
