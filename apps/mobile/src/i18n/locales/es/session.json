@@ -511,6 +511,12 @@
     "createRejectedResend": "Tu contenido se ha recuperado. Ajústalo si hace falta y vuelve a enviarlo."
   },
   "menu": {
+    "fork": "Crear una rama de la tarea",
+    "forkDescription": "Inicia una tarea con la conversación hasta la última respuesta completada.",
+    "forkFailed": "No se pudo crear la rama",
+    "forkNoReply": "No se encontró ninguna respuesta completa en el historial reciente. Abre la tarea para elegir una respuesta.",
+    "forkPending": "El equipo aún no ha confirmado la creación. Puedes volver a consultar esta solicitud.",
+    "forkCheckList": "Consulta la lista de tareas antes de crear otra rama. Es posible que el equipo ya la haya creado.",
     "moveToProject": "Mover tarea",
     "moveFailed": "No se pudo mover la tarea",
     "moveRunning": "Esta tarea está en ejecución. Muévela cuando termine.",

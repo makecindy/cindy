@@ -181,6 +181,8 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     expect(topLevel).toEqual(expect.arrayContaining(['platform']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMinimize']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMaximize']));
+    expect(topLevel).toEqual(expect.arrayContaining(['onWindowMaximizedChange']));
+    expect(topLevel).toEqual(expect.arrayContaining(['getWindowMaximizedState']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowClose']));
     expect(topLevel).toEqual(expect.arrayContaining(['logToMain']));
     expect(topLevel).toEqual(expect.arrayContaining(['appearanceSettings']));

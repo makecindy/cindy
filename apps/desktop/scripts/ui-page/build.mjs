@@ -181,8 +181,8 @@ function workerModules(definition, overlay, inputs, outputs) {
   return {
     name: 'ui-page-workers',
     setup(build) {
-      build.onResolve({ filter: /\?worker$/ }, args => ({
-        path: path.resolve(args.resolveDir, args.path.slice(0, -7)), namespace: 'ui-worker',
+      build.onResolve({ filter: /\?worker(?:&inline)?$/ }, args => ({
+        path: path.resolve(args.resolveDir, args.path.replace(/\?worker(?:&inline)?$/, '')), namespace: 'ui-worker',
       }));
       build.onLoad({ filter: /.*/, namespace: 'ui-worker' }, async args => {
         const result = await esbuild.build({
