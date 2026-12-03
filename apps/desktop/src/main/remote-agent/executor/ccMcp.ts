@@ -5,7 +5,7 @@
 import type { RemoteExecutor } from './executor';
 
 export const CINDY_EXEC_MCP_SERVER = 'cindy_exec';
-const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_BATCH = 32;
 
 export interface McpHttpResponse {

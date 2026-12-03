@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MAX_OFFLINE_INBOX_INTENTS } from '@cindy/maker-shared/offline-inbox-intent';
 import { createOfflineInboxIntentStore } from '../offlineInboxIntentStore';
 
 /**
@@ -80,6 +81,34 @@ describe('createOfflineInboxIntentStore', () => {
     await reopened.upsert(snooze);
     await reopened.clearAll();
     expect(await reopened.list()).toEqual([]);
+  });
+
+  // PR #14999: a full persisted queue must reject a new key without evicting accepted work.
+  // The existing replacement test only covered a queue with spare capacity (unit, one seeded file).
+  it('preserves queued actions at capacity and still allows replacement', async () => {
+    const filePath = path.join(tmpDir, 'full-queue.json');
+    const store = createOfflineInboxIntentStore(() => filePath);
+    const archive = {
+      deviceId: 'dev-1',
+      sessionId: 'sess-0',
+      kind: 'archive',
+      createdAt: '2026-11-26T10:00:00.000Z',
+    };
+    const intents = Array.from({ length: MAX_OFFLINE_INBOX_INTENTS }, (_, index) => ({
+      ...archive,
+      sessionId: `sess-${index}`,
+    }));
+    await fsp.writeFile(filePath, JSON.stringify({ schemaVersion: 1, intents }));
+    const before = await store.list();
+
+    await expect(
+      store.upsert({ ...archive, sessionId: 'overflow', createdAt: '2026-11-27T10:00:00.000Z' }),
+    ).rejects.toThrow('Offline inbox intent queue is full');
+    expect(await store.list()).toEqual(before);
+
+    const updated = await store.upsert({ ...archive, kind: 'complete' });
+    expect(updated).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
+    expect(updated.find((intent) => intent.sessionId === archive.sessionId)?.kind).toBe('complete');
   });
 
   it('rejects malformed payloads with INVALID_PARAMS', async () => {
