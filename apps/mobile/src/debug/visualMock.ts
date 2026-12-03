@@ -96,6 +96,7 @@ import { prCardVisualFixture } from '@/debug/prCardVisualFixture';
 import { mailDraftCardFixture, mailVisualFixture, VISUAL_MAIL_DRAFT_CALL_ID, VISUAL_MAIL_DRAFT_SESSION_ID } from '@/debug/mailVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
+import { providerShareVisualInvoke, providerShareVisualProviders } from '@/debug/providerShareVisualFixture';
 import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
@@ -702,6 +703,11 @@ async function visualMockInvoke<T = unknown>(
     }
     return visualMockPeerUpdateStatus(_deviceId) as T;
   }
+  // 「我分享的供应商」演示(另加开关才启用)：只接分享管理与组视图，其余 provider-group 请求照旧。
+  if (channel === 'provider-group:remote') {
+    const reply = providerShareVisualInvoke(_deviceId, args[0]);
+    if (reply !== undefined) return reply as T;
+  }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
     const readings = [
@@ -1178,7 +1184,16 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:list-available-agents':
       return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return { providers: realDataSnapshot ? [] : visualPickerProviders() } as T;
+      {
+        // 「我分享的供应商」演示(另加开关才启用)：用它建了组、允许被远程调用的 Anthropic 顶替示例里的同名供应商；
+        // 不开演示时与原来相同(真实数据快照下不放示例供应商)。
+        const listed = realDataSnapshot ? [] : visualPickerProviders();
+        const shared = providerShareVisualProviders() as Array<{ id: string }>;
+        return { providers: [
+          ...listed.map((provider) => shared.find((entry) => entry.id === provider.id) ?? provider),
+          ...shared.filter((entry) => !listed.some((provider) => provider.id === entry.id)),
+        ] } as T;
+      }
     case 'model-groups:get':
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
