@@ -289,7 +289,7 @@ export function SessionStatusIcon({
                 ? 'text-[var(--status-bar-accent)] session-status-breathing'
                 : isActive
                   ? 'text-sidebar-item-active-foreground/70'
-                  : 'text-[var(--cmd-palette-item-meta)] opacity-65',
+                  : 'text-[var(--cmd-palette-item-meta)]',
             )}
           >
             {identityIcon}

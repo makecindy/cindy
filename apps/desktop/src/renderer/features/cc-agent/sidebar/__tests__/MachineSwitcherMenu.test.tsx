@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -248,6 +249,28 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
 
     expect(mocks.openRemoteDesktop).toHaveBeenCalledTimes(1);
     expect(mocks.openRemoteDesktop).toHaveBeenCalledWith({
+      deviceId: 'mac-studio',
+      name: 'Dash的Mac Studio',
+    });
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('方向键可进入和退出「桌面」按钮，回车打开远程桌面且不切换设备', async () => {
+    const user = userEvent.setup();
+    const menu = await openMenu();
+    const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
+    const desktopButton = studioRow.querySelector('[data-machine-remote-desktop="true"]');
+    act(() => studioRow.focus());
+
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(desktopButton);
+    await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(studioRow);
+    await user.keyboard('{ArrowRight}{Enter}');
+
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledExactlyOnceWith({
       deviceId: 'mac-studio',
       name: 'Dash的Mac Studio',
     });

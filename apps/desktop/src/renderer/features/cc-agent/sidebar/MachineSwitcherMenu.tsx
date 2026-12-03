@@ -62,6 +62,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Tip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
@@ -357,12 +358,16 @@ function MachineMenuItem({
   const togglePointerDownRef = useRef(false);
   const remoteDesktopPointerDownRef = useRef(false);
   const remoteDesktopPointerHandledRef = useRef(false);
+  const remoteDesktopButtonRef = useRef<HTMLButtonElement>(null);
+  const machineRowRef = useRef<HTMLDivElement>(null);
   return (
     // Checkbox semantics (menuitemcheckbox + aria-checked) from the shared item; we draw
     // our interactive leading check/multi-select slot so all checkmarks stay on the left.
     <DropdownMenuCheckboxItem
+      ref={machineRowRef}
       indicator="none"
       checked={selected}
+      aria-keyshortcuts={onOpenRemoteDesktop ? 'ArrowRight' : undefined}
       className={cn(
         MENU_ITEM_CLASS,
         'group/machine-item cursor-pointer',
@@ -372,6 +377,12 @@ function MachineMenuItem({
         if (event.isTrusted) modifierHeldRef.current = event.metaKey || event.ctrlKey;
       }}
       onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'ArrowRight' && remoteDesktopButtonRef.current) {
+          event.preventDefault();
+          remoteDesktopButtonRef.current.focus();
+          return;
+        }
         if (event.key === 'Enter' || event.key === ' ') {
           modifierHeldRef.current = event.metaKey || event.ctrlKey;
         }
@@ -505,51 +516,60 @@ function MachineMenuItem({
       )}
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {onOpenRemoteDesktop && (
-        <button
-          type="button"
-          tabIndex={-1}
-          data-machine-remote-desktop="true"
-          aria-label={`${t('remoteDesktop.shortcut.open')}: ${label}`}
-          title={t('remoteDesktop.shortcut.open')}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            event.stopPropagation();
-            remoteDesktopPointerDownRef.current = true;
-          }}
-          onPointerUp={(event) => {
-            if (event.button !== 0 || !remoteDesktopPointerDownRef.current) return;
-            remoteDesktopPointerDownRef.current = false;
-            event.preventDefault();
-            event.stopPropagation();
-            remoteDesktopPointerHandledRef.current = true;
-            onOpenRemoteDesktop();
-          }}
-          onPointerCancel={() => {
-            remoteDesktopPointerDownRef.current = false;
-          }}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (remoteDesktopPointerHandledRef.current) {
-              remoteDesktopPointerHandledRef.current = false;
-              return;
-            }
-            onOpenRemoteDesktop();
-          }}
-          className={cn(
-            // 带文字的小按钮：只有图标时看不出是个动作（和左边的设备图标是同一类东西）。
-            // 用 invisible 而不是 hidden：位置一直留着，悬停时行宽和设备名的截断点都不跳。
-            'invisible ml-1 inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md pl-1.5 pr-2',
-            'bg-[var(--surface-chip)] text-12 text-[var(--text-secondary)]',
-            'hover:text-[var(--text-primary)]',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            'group-hover/machine-item:visible group-data-[highlighted]/machine-item:visible',
-          )}
-        >
-          <Monitor size={13} strokeWidth={1.8} aria-hidden className="shrink-0" />
-          <span>{t('remoteDesktop.shortcut.label')}</span>
-        </button>
+        <Tip text={t('remoteDesktop.shortcut.open')} shortcut="→">
+          <button
+            ref={remoteDesktopButtonRef}
+            type="button"
+            tabIndex={-1}
+            data-machine-remote-desktop="true"
+            aria-label={`${t('remoteDesktop.shortcut.open')}: ${label}`}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                machineRowRef.current?.focus();
+              }
+              if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+            }}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+              remoteDesktopPointerDownRef.current = true;
+            }}
+            onPointerUp={(event) => {
+              if (event.button !== 0 || !remoteDesktopPointerDownRef.current) return;
+              remoteDesktopPointerDownRef.current = false;
+              event.preventDefault();
+              event.stopPropagation();
+              remoteDesktopPointerHandledRef.current = true;
+              onOpenRemoteDesktop();
+            }}
+            onPointerCancel={() => {
+              remoteDesktopPointerDownRef.current = false;
+            }}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (remoteDesktopPointerHandledRef.current) {
+                remoteDesktopPointerHandledRef.current = false;
+                return;
+              }
+              onOpenRemoteDesktop();
+            }}
+            className={cn(
+              // 带文字的小按钮：只有图标时看不出是个动作（和左边的设备图标是同一类东西）。
+              // 用 invisible 而不是 hidden：位置一直留着，悬停时行宽和设备名的截断点都不跳。
+              'invisible ml-1 inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full pl-1.5 pr-2',
+              'bg-[var(--surface-chip)] text-12 text-[var(--text-secondary)]',
+              'hover:text-[var(--text-primary)]',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              'group-hover/machine-item:visible group-data-[highlighted]/machine-item:visible focus:visible',
+            )}
+          >
+            <Monitor size={13} strokeWidth={1.8} aria-hidden className="shrink-0" />
+            <span>{t('remoteDesktop.shortcut.label')}</span>
+          </button>
+        </Tip>
       )}
     </DropdownMenuCheckboxItem>
   );

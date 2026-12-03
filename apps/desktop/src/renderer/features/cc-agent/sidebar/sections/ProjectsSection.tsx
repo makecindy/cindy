@@ -1344,7 +1344,7 @@ export function ProjectsSection({
                         )}
                       >
                         {/* 设备段头去重：左侧保持纯文字对齐，不插前缀点或设备图标；收起时的运行态与提醒点统一放在右侧状态槽。 */}
-                        <span className="min-w-0 truncate text-11 font-semibold tracking-[0.01em]">{name}</span>
+                        <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
                         {sectionCollapsed ? (
                           <ChevronRight
                             size={11}

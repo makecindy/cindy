@@ -466,7 +466,8 @@ function groupHeader(root: HTMLElement = document.body) {
 }
 function deviceHeader(name: string) { return screen.getByText(name).closest('button')!; }
 function expectLamp(header: Element, phase: typeof phases[number] | null) {
-  expect(Boolean(header.querySelector('.session-status-breathing'))).toBe(phase === 'running');
+  const runningIndicator = '[data-sidebar-right-status="running"], .session-status-breathing';
+  expect(Boolean(header.querySelector(runningIndicator))).toBe(phase === 'running');
   for (const tone of ['awaiting', 'error', 'done']) {
     const expected = phase === 'needs-interaction' ? 'awaiting' : phase === 'completed' ? 'done' : phase;
     // All collapsed sidebar headers (project, session group, device) share SidebarRightStatusIndicator

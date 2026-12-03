@@ -331,7 +331,7 @@ export function TaskInbox({
               type="button"
               aria-expanded={!closed}
               className={cn(
-                'flex h-6 w-full items-center gap-1 rounded-full pl-3 text-11 font-semibold tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
+                'flex h-6 w-full items-center gap-1 rounded-full pl-3 text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
                 rows.sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
               )}
               onClick={() =>
