@@ -16,7 +16,9 @@ export function workspacePathMatchesQuery(workingDir: string, query: string): bo
   const windows = isWindowsPath(trimmed);
   const path = windows ? trimmed.replaceAll('\\', '/') : trimmed;
   const needle = windows ? query.replaceAll('\\', '/') : query;
-  return path.toLocaleLowerCase().includes(needle.toLocaleLowerCase());
+  // 路径身份与语言环境无关:土耳其语/阿塞拜疆语会把大写 I 折叠成点下加 ı,
+  // 用 toLocaleLowerCase() 会让 `D:\Istanbul` 与 `d:/istanbul` 永远匹配不上。
+  return path.toLowerCase().includes(needle.toLowerCase());
 }
 
 function isWindowsPath(value: string): boolean {
