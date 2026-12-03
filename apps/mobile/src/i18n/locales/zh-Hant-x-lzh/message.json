@@ -312,6 +312,7 @@
     "mediaDeviceLinkHint": "啟之前，手機將先請遠端裝置上呈此媒體。",
     "controlDelete": "刪訊",
     "controlEdit": "修",
+    "editQueuedBatchFollower": "此訊與前諸訊同輪發出，請退此輪而重發。",
     "controlRewind": "歸於此",
     "controlFork": "自此新開差事",
     "markdownDocAriaLabel": "訊之正文",

@@ -62,6 +62,7 @@ interface RewindPreviewDialogProps {
   clientId: string;
   /** Selects the stop-then-rewind confirmation while a turn is active. */
   sessionRunning: boolean;
+  queuedBatch?: boolean;
   /** Called after a successful commit with the updated session row. The
    *  callback is responsible for composer pre-fill, sidebar bus emit, and
    *  message reload — Dialog is intentionally agnostic. */
@@ -74,6 +75,7 @@ export function RewindPreviewDialog({
   sessionId,
   clientId,
   sessionRunning,
+  queuedBatch = false,
   onCommitted,
 }: RewindPreviewDialogProps) {
   const { t } = useTranslation();
@@ -81,14 +83,16 @@ export function RewindPreviewDialog({
     sessionRunning ? { kind: 'running' } : { kind: 'loading' },
   );
   const [committing, setCommitting] = useState(false);
+  const [batchMessages, setBatchMessages] = useState<RewindFilesResultPayload['queuedBatchMessages']>();
 
   // (Re-)run dryRun every time the dialog opens for a fresh (sessionId, clientId).
   // Dialog instance is re-created per open by parent (key={clientId}), but we
   // also defensively reset state on open transitions.
   useEffect(() => {
     if (!open || committing) return;
+    setBatchMessages(undefined);
     if (sessionRunning) {
-      setState({ kind: 'running' });
+      setState(queuedBatch ? { kind: 'error', errorText: t('chat.rewind.errors.sessionRunning') } : { kind: 'running' });
       setCommitting(false);
       return;
     }
@@ -98,6 +102,7 @@ export function RewindPreviewDialog({
     rewindPreview(sessionId, clientId)
       .then((result) => {
         if (cancelled) return;
+        setBatchMessages(result.queuedBatchMessages);
         const files = result.filesChanged ?? [];
         if (result.canRewind && files.length > 0) {
           setState({
@@ -134,7 +139,7 @@ export function RewindPreviewDialog({
         // Renderer running state can lag the authoritative main guard by one
         // event. Upgrade that race to the same stop-then-rewind confirmation.
         if (code === 'SESSION_RUNNING') {
-          setState({ kind: 'running' });
+          setState(queuedBatch ? { kind: 'error', errorText: t('chat.rewind.errors.sessionRunning') } : { kind: 'running' });
           return;
         }
         // Other preview-stage errors block confirmation with friendly text.
@@ -151,7 +156,7 @@ export function RewindPreviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, sessionId, clientId, sessionRunning, committing, t]);
+  }, [open, sessionId, clientId, sessionRunning, queuedBatch, committing, t]);
 
   const handleConfirm = useCallback(async () => {
     if (committing) return;
@@ -160,6 +165,7 @@ export function RewindPreviewDialog({
     try {
       const session = await rewindCommit(sessionId, clientId, {
         stopIfRunning: true,
+        ...(batchMessages?.length ? { confirmedBatchClientIds: batchMessages.map(row => row.clientId) } : {}),
         ...(state.kind === 'empty' ? { allowFileRestore: false } : {}),
       });
       onCommitted(session);
@@ -178,7 +184,7 @@ export function RewindPreviewDialog({
     } finally {
       setCommitting(false);
     }
-  }, [committing, state.kind, sessionId, clientId, onCommitted, onOpenChange, t]);
+  }, [committing, state.kind, sessionId, clientId, batchMessages, onCommitted, onOpenChange, t]);
 
   // Confirm button enabled on running + preview-confirmable states.
   const canConfirm =
@@ -223,6 +229,15 @@ export function RewindPreviewDialog({
             {state.kind === 'error' && <BodyError errorText={state.errorText} />}
           </div>
 
+
+          {batchMessages?.length ? (
+            <div className="mt-3 max-h-32 overflow-y-auto text-12 text-[var(--settings-section-desc)]">
+              <div className="font-medium">{t('chat.rewind.dialog.queuedBatchMessages')}</div>
+              <ol className="list-decimal pl-5">
+                {batchMessages.map(row => <li key={row.clientId} className="whitespace-pre-wrap break-all">{row.content || row.clientId}</li>)}
+              </ol>
+            </div>
+          ) : null}
 
           {/* Summary（仅 default 显示真实 stats） */}
           {state.kind === 'default' && (

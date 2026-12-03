@@ -181,6 +181,7 @@
     "readError": "Pratinjau pemunduran tidak dapat dibaca. Sinkronkan lagi lalu coba.",
     "noFilesNote": "Tidak ada perubahan berkas proyek yang terdeteksi setelah pesan ini. Melanjutkan akan menghapus obrolan berikutnya.",
     "conversationOnlyNote": "Berkas proyek tidak dapat dipulihkan karena tidak ada savepoint Git. Melanjutkan akan menghapus obrolan setelah pesan ini; berkas tidak akan kembali ke keadaan sebelumnya.",
+    "queuedBatchMessages": "Pesan dalam giliran ini yang akan ditarik bersama:",
     "gitSafetyDisabledNote": "Savepoint keamanan Git tidak aktif, jadi berkas proyek tidak dapat dipulihkan. Aktifkan di Pengaturan di komputer; melanjutkan akan menghapus obrolan setelah pesan ini.",
     "moreFiles": "{{count}} berkas lagi",
     "stats": "{{count}} berkas · +{{insertions}} / -{{deletions}} baris",

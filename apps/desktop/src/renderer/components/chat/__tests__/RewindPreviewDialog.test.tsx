@@ -69,6 +69,22 @@ describe('RewindPreviewDialog running-session flow', () => {
     mocks.rewindCommit.mockResolvedValue({ id: 'session-1' });
   });
 
+  // A grouped rewind must acknowledge the same visible members; old single
+  // message confirmation tests cannot catch an undisclosed prefix removal.
+  // Minimal two inputs, unit renderer contract.
+  it('lists every withdrawn batch message and acknowledges their identities', async () => {
+    mocks.rewindPreview.mockResolvedValue({ canRewind: true, filesChanged: [],
+      queuedBatchMessages: [{ clientId: 'head', content: 'first prompt' }, { clientId: 'tail', content: 'second prompt' }] });
+    render(<RewindPreviewDialog open sessionId="session-1" clientId="tail" sessionRunning={false}
+      queuedBatch onCommitted={vi.fn()} onOpenChange={vi.fn()} />);
+    expect(await screen.findByText('first prompt')).toBeTruthy();
+    expect(screen.getByText('second prompt')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.rewind.dialog.confirm' }));
+    await waitFor(() => expect(mocks.rewindCommit).toHaveBeenCalledWith('session-1', 'tail', {
+      stopIfRunning: true, allowFileRestore: false, confirmedBatchClientIds: ['head', 'tail'],
+    }));
+  });
+
   it('confirms stop-then-rewind without requesting a stale running preview', async () => {
     const onCommitted = vi.fn();
     const onOpenChange = vi.fn();
