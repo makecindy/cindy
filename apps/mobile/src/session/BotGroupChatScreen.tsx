@@ -166,6 +166,7 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
+import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
 import { BotGroupEmojiPickerSheet, BotGroupReactionBar, type BotGroupReactor } from './BotGroupReactions';
@@ -1535,6 +1536,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       {groupExecutionAvailable ? <View style={selectedImages ? styles.hiddenComposer : undefined} testID="botGroup.composerContainer">
         <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         quoteMessageId={replyTo?.messageId}
+        incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
         placeholder={threadRootId ? t('groupChat.thread.placeholder') : undefined}
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
         canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true

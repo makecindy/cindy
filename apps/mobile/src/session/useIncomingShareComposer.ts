@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
+  attachmentsSupported?: boolean;
   appendText(text: string): void;
   attachmentCount: number;
   enqueueUploads: ReturnType<typeof useMobileLocalAttachments>['enqueueUploads'];
@@ -39,17 +40,28 @@ export function useIncomingShareComposer(options: {
     if (!focused || !target.ready || !batch || !batch.destination || !targetDestinations.includes(batch.destination)
       || !auth.isAuthenticated || getMobileAuthOwner().accountId !== auth.user?.id) return;
     const selection = selectIncomingShareUploadCandidates(batch.payloads);
+    if (target.attachmentsSupported === false && selection.candidates.length > 0) {
+      target.onError(translate('composer.upload.noFileRead'));
+      return;
+    }
     if (selection.candidates.length + target.attachmentCount + target.getPendingUploadCount() > MOBILE_MAX_ATTACHMENTS) {
       // Retain the complete batch until the user frees space. Never silently drop files.
       target.onError(translate('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       return;
     }
-    try {
-      if (!consumeIncomingShareBatch(batch.id)) return;
-    } catch {
-      target.onError(translate('composer.upload.shareReceiveFailed'));
-      return;
+    let consumed = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        consumed = consumeIncomingShareBatch(batch.id);
+        break;
+      } catch {
+        if (attempt === 1) {
+          target.onError(translate('composer.upload.shareReceiveFailed'));
+          return;
+        }
+      }
     }
+    if (!consumed) return;
     const text = incomingShareText(batch.payloads);
     if (text) target.appendText(text);
     if (selection.candidates.length) target.enqueueUploads(selection.candidates.map((candidate, index) => ({
@@ -57,5 +69,5 @@ export function useIncomingShareComposer(options: {
     })), { token: auth.getAccessToken() });
     if (selection.rejectedUris.length) void deleteIncomingSharedFiles(selection.rejectedUris).catch(() => undefined);
     target.onError(selection.rejectedUris.length ? translate('composer.upload.noFileRead') : null);
-  }, [auth, batch, destinationKey, focused, options.ready, options.attachmentCount, pendingCount]);
+  }, [auth, batch, destinationKey, focused, options.ready, options.attachmentsSupported, options.attachmentCount, pendingCount]);
 }
