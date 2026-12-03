@@ -381,5 +381,27 @@ describe('model harness choices', () => {
         { source: 'builtin', auth: { native: 'xai' } },
       ),
     ).toEqual([]);
+
+    // Provider allowlist matches exact id or xAI subscription accounts, never arbitrary `xai-*` custom providers.
+    const xaiOnlyHarness = {
+      ...grokEngine,
+      hostModelRouting: { protocols: ['openai-responses' as const], providers: ['xai'] },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [xaiOnlyHarness],
+        { providerId: 'xai-api', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [xaiOnlyHarness],
+        { providerId: 'xai~acc2', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([xaiOnlyHarness]);
   });
 });

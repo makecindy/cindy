@@ -134,6 +134,9 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
     addProtocol(cap?.outboundApi);
   }
   if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
   return engines.filter((engine) => {
     if (!engine.hostModelRouting?.protocols.length) return false;
     if (engine.deviceId) return false;
@@ -141,8 +144,10 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
     const allowedProviders = engine.hostModelRouting.providers;
     if (allowedProviders?.length) {
+      // Match the exact allowlist rule enforced by `createPluginHarnessModelProxyOpener`:
+      // exact provider id, or xAI subscription account when the allowlist includes `'xai'`.
       const providerMatches = allowedProviders.some((slug) =>
-        entry.providerId === slug || entry.providerId.startsWith(`${slug}-`) || entry.providerId.startsWith(`${slug}~`));
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
       if (!providerMatches) return false;
     }
     return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
