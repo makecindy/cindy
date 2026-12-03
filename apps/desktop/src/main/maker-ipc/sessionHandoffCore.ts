@@ -1,5 +1,6 @@
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import type { AgentKind, Effort, PermissionMode } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
+import type { SessionRuntimeSnapshot } from '@cindy/mcps';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { z } from 'zod';
 import { remoteSessionCreationSchema, creationOperation, type RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
@@ -25,7 +26,10 @@ import type {
   SessionSteerResult,
   SessionStopResult,
 } from './sessionControlService.js';
-import type { SessionQueueMoveResult, SessionQueueSteerResult } from './sessionQueueControl.js';
+import type {
+  SessionQueueMoveResult,
+  SessionQueueSteerResult,
+} from './sessionQueueControl.js';
 
 /**
  * `maker:session:handoff` 的被控端业务体：同账号另一台电脑上的任务，把一条消息发给
@@ -76,7 +80,11 @@ type SessionHandoffHostFailure = {
 };
 
 export interface SessionHandoffControlDeps {
-  getSessionRuntime(params: { targetSessionId: string }): Promise<SessionRuntimeResult | SessionHandoffHostFailure>;
+  getSessionRuntime(params: { targetSessionId: string }): Promise<
+    | SessionRuntimeResult
+    | { ok: true; runtime: SessionRuntimeSnapshot<EngineKind> }
+    | SessionHandoffHostFailure
+  >;
   setSessionRuntime(params: {
     targetSessionId: string;
     expectedGeneration?: number;
@@ -146,6 +154,13 @@ export interface SessionHandoffControlDeps {
     remotePluginCaller?: SessionControlRemotePluginCaller;
     beforeMutation?: () => Promise<void>;
   }): Promise<SessionQueueMoveResult | { ok: false; errorCode: 'NOT_FOUND'; message: string } | SessionHandoffHostFailure>;
+  holdQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
   isSelfDeviceId?(deviceId: string): boolean;
 }
 
@@ -160,6 +175,7 @@ const SESSION_CONTROL_ACTIONS = new Set([
   'queue-cancel',
   'queue-steer',
   'queue-move',
+  'queue-hold',
 ]);
 
 const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
@@ -207,6 +223,25 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   };
 }
 
+export interface SessionHandoffHostDiagnosticsDeps {
+  getPluginRuntimeStatus(pluginId?: string): Promise<unknown>;
+  readHostLogs(options: {
+    date?: string;
+    lines?: number;
+    query?: string;
+    scope?: string;
+    level?: 'debug' | 'info' | 'warn' | 'error';
+  }): Promise<unknown>;
+}
+
+const hostDiagnosticsLogsOptionsSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  lines: z.number().int().min(1).max(200).optional(),
+  query: z.string().min(1).max(200).optional(),
+  scope: z.string().min(1).max(100).optional(),
+  level: z.enum(['debug', 'info', 'warn', 'error']).optional(),
+}).strict();
+
 export function createSessionHandoffHandler(deps: {
   send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult>;
   create?: ReturnType<typeof createRemoteSessionOpener>;
@@ -215,6 +250,7 @@ export function createSessionHandoffHandler(deps: {
   refineTitle?(sessionId: string, subject: string, initialTitle: string): void;
   listProjects?(options: { includeHidden: boolean; offset: number; limit: number }): Promise<unknown>;
   sessionControl?: SessionHandoffControlDeps;
+  hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
   captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
   validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void, explainSourceControlDisabled?: boolean): Promise<boolean>;
 }, sharedClaimed?: Map<string, number>) {
@@ -468,7 +504,7 @@ async function handleRemoteSessionControlAction(
     }
   }
 
-  if (action === 'queue-cancel' || action === 'queue-steer' || action === 'queue-move') {
+  if (action === 'queue-cancel' || action === 'queue-steer' || action === 'queue-move' || action === 'queue-hold') {
     const queuedMessageId = boundedString(request.queuedMessageId, 'queuedMessageId', 256);
     const parsed = parseHandoffSender(request.sender, false);
     const remotePluginCaller: SessionControlRemotePluginCaller | undefined = parsed.plugin
@@ -487,6 +523,9 @@ async function handleRemoteSessionControlAction(
       }
       if (action === 'queue-steer') {
         return await control.steerQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
+      }
+      if (action === 'queue-hold') {
+        return await control.holdQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
       }
       const position = request.position;
       if (typeof position !== 'number' || !Number.isInteger(position) || position < 0) {
@@ -642,7 +681,25 @@ export function registerSessionHandoffHandlers(
       ...(deps.create && deps.refineTitle ? { ordinaryCreateAutoTitle: 1 } : {}),
       ...(deps.listProjects ? { projectCatalogVersion: 1 } : {}),
       ...(deps.sessionControl ? { sessionControlVersion: 1 } : {}),
+      ...(deps.hostDiagnostics ? { hostDiagnosticsVersion: 1 } : {}),
     };
+    if (request.action === 'host-diagnostics-plugins') {
+      if (!deps.hostDiagnostics) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host diagnostics are unavailable');
+      const assertAccess = deps.captureAccess?.(context!.controllerDeviceId, false);
+      const pluginId = request.pluginId === undefined ? undefined : boundedString(request.pluginId, 'pluginId', 256);
+      const result = await deps.hostDiagnostics.getPluginRuntimeStatus(pluginId);
+      assertAccess?.();
+      return result;
+    }
+    if (request.action === 'host-diagnostics-logs') {
+      if (!deps.hostDiagnostics) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host diagnostics are unavailable');
+      const assertAccess = deps.captureAccess?.(context!.controllerDeviceId, false);
+      const parsed = hostDiagnosticsLogsOptionsSchema.safeParse(request.options ?? {});
+      if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid host diagnostics log options');
+      const result = await deps.hostDiagnostics.readHostLogs(parsed.data);
+      assertAccess?.();
+      return result;
+    }
     if (request.action === 'list-projects') {
       if (!deps.listProjects) throwIpcError('UNSUPPORTED_CAPABILITY', 'Project catalog is unavailable');
       const options = z.object({ includeHidden: z.boolean().default(true), offset: z.number().int().min(0).default(0),

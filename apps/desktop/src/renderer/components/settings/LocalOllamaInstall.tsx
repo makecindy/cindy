@@ -9,10 +9,16 @@ import {
 } from '../../../shared/localModelRuntime';
 import { LocalRuntimeInstallView } from './LocalModelDownloadUI';
 
-/** Mac / Windows 上，本机还没 Ollama 时默认给出 Cindy 内安装；主进程明确拒绝才藏。 */
+/** Mac / Windows / Linux 上，本机还没 Ollama 时默认给出 Cindy 内安装；主进程明确拒绝才藏。 */
 export function offersManagedOllamaInstall(platform: string, canInstallRuntime?: boolean): boolean {
-  if (platform !== 'darwin' && platform !== 'win32') return false;
+  if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux') return false;
   return canInstallRuntime !== false;
+}
+
+export function managedOllamaInstallSizeHint(platform: string): string {
+  if (platform === 'win32') return '1.4GB';
+  if (platform === 'linux') return '1.7GB';
+  return '150MB';
 }
 
 const DETECT_INTERVAL_MS = 2_000;
@@ -122,7 +128,7 @@ export function LocalOllamaInstall({
       description={
         canInstall
           ? t('settings.providers.local.installConsent', {
-              size: window.electronAPI.platform === 'win32' ? '1.4GB' : '150MB',
+              size: managedOllamaInstallSizeHint(window.electronAPI.platform),
             })
           : t('settings.providers.local.onboardingBody')
       }

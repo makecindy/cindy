@@ -75,6 +75,7 @@ import {
   moveManualProjectOrder,
   normalizeManualPinnedOrder,
   mergeVisibleReorder,
+  applyVisibleProjectReorder,
   snapshotManualProjectOrder,
   type FilterProjects,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
@@ -935,6 +936,72 @@ describe('项目拖拽(机器过滤态):mergeVisibleReorder + normalizeManualPro
     expect(merged).toEqual([p2, h1, p1, h2]);
     // setManualProjectOrder 内部会再归一化一次 → 必须幂等(不追加、不打乱)。
     expect(normalizeManualProjectOrder(merged, all)).toEqual([p2, h1, p1, h2]);
+  });
+
+  // 折叠溢出下的项目拖拽：非溢出保持原槽位；溢出时按单次移动插到相邻可见项前后，
+  // 防止豁免项拖到头部把原末位可见项推到隐藏项之后，或下拖错提豁免项。
+  it.each([
+    {
+      name: '非溢出态保持隐藏项原槽位',
+      full: ['a', 'h', 'b', 'c'],
+      before: ['a', 'b', 'c'],
+      after: ['c', 'a', 'b'],
+      collapsedScope: undefined,
+      move: { movedId: 'c', oldIndex: 2, newIndex: 0 },
+      expected: ['c', 'h', 'a', 'b'],
+    },
+    {
+      name: '溢出态上拖豁免项到顶部时，原末位可见项留在隐藏项之前',
+      full: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p5', 'p1', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p5', oldIndex: 2, newIndex: 0 },
+      expected: ['p5', 'p1', 'p2', 'h1', 'h2', 'h3'],
+    },
+    {
+      name: '溢出态下拖到豁免项之后时，保留范围外项目的槽位',
+      full: ['p1', 'p2', 'outside', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p1', 'p5', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p2', oldIndex: 1, newIndex: 2 },
+      expected: ['p1', 'h1', 'outside', 'h2', 'p5', 'p2', 'h3'],
+    },
+    {
+      name: '溢出态上拖豁免项到原末位可见项之前（带 move 方向）',
+      full: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p1', 'p5', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p5', oldIndex: 2, newIndex: 1 },
+      expected: ['p1', 'p5', 'p2', 'h1', 'h2', 'h3'],
+    },
+    {
+      name: '溢出态缺少 move 参数时自动从前后列表推导单次移动',
+      full: ['p1', 'p2', 'p3', 'h1', 'p5'],
+      before: ['p1', 'p2', 'p3', 'p5'],
+      after: ['p5', 'p1', 'p2', 'p3'],
+      collapsedScope: ['p1', 'p2', 'p3', 'h1', 'p5'],
+      move: undefined,
+      expected: ['p5', 'p1', 'p2', 'p3', 'h1'],
+    },
+    {
+      name: '溢出态含不在全量中的新项时回退到 mergeVisibleReorder',
+      full: ['p1', 'p2'],
+      before: ['p1', 'p2'],
+      after: ['p2', 'p1', 'p3'],
+      collapsedScope: ['p1', 'p2', 'p3'],
+      move: undefined,
+      expected: ['p2', 'p1', 'p3'],
+    },
+  ])('$name', ({ full, before, after, collapsedScope, move, expected }) => {
+    expect(
+      applyVisibleProjectReorder(full, before, after, {
+        collapsedScope,
+        move,
+      }),
+    ).toEqual(expected);
   });
 });
 

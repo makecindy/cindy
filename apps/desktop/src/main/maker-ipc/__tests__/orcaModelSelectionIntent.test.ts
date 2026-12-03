@@ -9,6 +9,8 @@ import { effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRou
 import { resolveSessionRuntimeAxes, acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch,
   sessionRuntimeControlOwnerEpochMatches, getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider,
   clearSessionRuntimeControlState, applySessionRuntimeOverrideForStart } from '../sessionRuntimeControl';
+import { resolveCatalogRuntimeAxes } from '../sessionControlRuntimeWriter';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
 
@@ -30,6 +32,7 @@ let archivedAdmission = '';
 let terminalGuard = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
+let workerRuntimeAdapter = '';
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readSubscriptionRuntimeSession') {
     subscriptionRuntimeRead = node.getText(source);
@@ -67,6 +70,7 @@ function visit(node: ts.Node) {
     terminalGuard = node.getText(source);
   }
   if (ts.isPropertyAssignment(node)) {
+    if (node.name.getText(source) === 'setWorkerRuntime') workerRuntimeAdapter = node.initializer.getText(source);
     if (node.name.getText(source) === 'confirmedTargetPressure' && node.initializer.getText(source).includes('localWindowRebuild')) {
       confirmationChecks.push(node.initializer.getText(source));
     }
@@ -98,6 +102,10 @@ function landingSelectionAdapter(): string {
   return adapter;
 }
 applySelectionAdapter = landingSelectionAdapter();
+// The agent-device branch runs in the shared Desktop/Host picker before the local branch.
+source = ts.createSourceFile('agentDeviceRuntimeSelection.ts',
+  readFileSync(new URL('../agentDeviceRuntimeSelection.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+visit(source);
 // handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts. Walking it after register.ts
 // collects its branches in the order they had there (everything else stays before its old place).
 source = ts.createSourceFile('sessionRuntimeSelectionApply.ts',
@@ -140,6 +148,58 @@ function axisCatalogBindings(row: object = {}) {
     throwIpcError: (code: string, message: string) => { throw new Error(`[${code}] ${message}`); },
   };
 }
+
+describe('Worker model-group account handoff', () => {
+  function setup() {
+    const settleAppliedModelChoice = vi.fn();
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true }));
+    const keepSessionTaskChoice = vi.fn();
+    const bindModelGroupSession = vi.fn();
+    const readChoice = vi.fn(async () => ({ choice: { kind: 'applied' } }));
+    const setWorkerRuntime = compile(workerRuntimeAdapter, {
+      ...axisCatalogBindings(),
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+      orcaRemoteWorkersForHost: undefined,
+      getSessionRowSnapshot: async () => ({ agentKind: 'codex' }),
+      getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+      sessionRuntimeGenerationMatches: () => true,
+      refreshAutoModelGroupRoutes: async () => {},
+      desktopModelGroupRuntime: { resolver: { resolve: async () => ({ outcome: 'routed', route: {
+        agentKind: 'codex', model: 'target', providerId: 'provider', accountId: 'next', effort: 'high',
+      } }) } },
+      withSendToSessionLock, readSessionBoundSubscriptionAccount: () => 'previous',
+      getMaker: () => ({ getSession: () => undefined }), isSessionInTurn: () => false,
+      modelChoiceStore: { read: readChoice }, settleAppliedModelChoice,
+      resolveCatalogRuntimeAxes, modelGroupCandidateKey, performSessionAgentSwitch,
+      routedLocalAccountStep: vi.fn(), keepSessionTaskChoice, bindModelGroupSession,
+      recordUserSessionRuntimeMutation: () => 2,
+    });
+    return { setWorkerRuntime, readChoice, settleAppliedModelChoice, performSessionAgentSwitch, keepSessionTaskChoice, bindModelGroupSession };
+  }
+
+  it.each([
+    { axes: { effort: 'max' }, reason: 'effort-unavailable' },
+    { axes: { fastMode: 'ultrafast' }, reason: 'fast-unavailable' },
+  ])('rejects $reason before touching the old choice or starting a handoff', async ({ axes, reason }) => {
+    const h = setup();
+    expect(await h.setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group', ...axes } }))
+      .toEqual({ ok: false, errorCode: 'INVALID_ARGS', message: `target model runtime axes unavailable: ${reason}` });
+    expect(h.readChoice).not.toHaveBeenCalled();
+    expect(h.performSessionAgentSwitch).not.toHaveBeenCalled();
+    expect(h.bindModelGroupSession).not.toHaveBeenCalled();
+  });
+
+  it('reports the same explicit axes it passes to the account handoff', async () => {
+    const h = setup();
+    const axes = { effort: 'low', fastMode: false };
+    expect(await h.setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group', ...axes } }))
+      .toMatchObject({ ok: true, status: 'applied', effectiveProfile: axes });
+    expect(h.performSessionAgentSwitch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining(axes));
+    expect(h.settleAppliedModelChoice).toHaveBeenCalledExactlyOnceWith('worker-s1');
+    expect(h.keepSessionTaskChoice).toHaveBeenCalledOnce();
+  });
+});
 
 describe('owner settings during an automatic turn', () => {
   it.each([{ effort: 'high' as const }, { fastMode: true }])('saves %j against the owner model', async (patch) => {
@@ -860,12 +920,15 @@ describe('Orca model-only picker intent admission', () => {
     for (const expression of confirmationChecks) {
       const check = new Function('internalOptions', 'isDeviceLinkInvoke',
         'confirmedContextWindow', 'targetContextWindow', 'finalPiWindow',
-        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', `return ${expression};`);
+        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild', `return ${expression};`);
       const applying = { source: 'user', applyingUserSelectionOnSend: true };
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false)).toBe(confirmed === 200000);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false)).toBe(true);
-      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false)).toBe(false);
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false)).toBe(confirmed === 200000);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
+      // A trusted saved automation route is accepted only on the local,
+      // non-Orca path; it is not a remote/IPC-confirmable window receipt.
+      expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);
     }
   });
 
