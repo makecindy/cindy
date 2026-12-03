@@ -48,6 +48,8 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
   modelGroupRouteEffort,
+  modelGroupSourceKey,
+  modelGroupUniformEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
   type ModelGroupException,
@@ -56,6 +58,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
+import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
@@ -68,7 +71,7 @@ import {
 } from './ModelGroupsAutoRoutes';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { RouteNameRow, RouteTypeSection, RowIconButton, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -554,6 +557,15 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                   ...selected,
                   ...(item.off ? { off: item.off } : {}),
                   ...(item.weight !== undefined ? { weight: item.weight } : {}),
+                  // 只在同供应商同位置同账号换模型时沿用自定义档位；改换其他来源时按新来源默认档重新归类，避免残留过期覆盖。
+                  ...(item.tier
+                    && selected.providerId === item.providerId
+                    && (selected.agentDeviceId ?? undefined) === (item.agentDeviceId ?? undefined)
+                    && (selected.accountId ?? undefined) === (item.accountId ?? undefined)
+                    ? { tier: item.tier }
+                    : {}),
+                  // 换模型时保留这个来源的推理强度；新模型不支持时选路自动就近钳位。
+                  ...(item.effort ? { effort: item.effort } : {}),
                 }
               : item)
             : [...current.candidates, selected];
@@ -648,7 +660,11 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
 
             <SettingsSection
               title={t('modelGroups.settings.sources')}
-              description={route.strategy === 'weighted' ? t('modelGroups.settings.weightHint') : undefined}
+              description={route.strategy === 'weighted'
+                ? t('modelGroups.settings.weightHint')
+                : route.strategy === 'expiring'
+                  ? t('modelGroups.settings.tierHint')
+                  : undefined}
             >
               <SettingsCard>
                 <SortableSettingsRows<ModelGroupCandidate>
@@ -666,6 +682,18 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                   const merged = mergedOf(candidate);
                   const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
                   const covered = coveredBy(candidate);
+                  const defaultTier = (() => {
+                    if (merged) return undefined;
+                    const option = sourceOptions.find((item) => item.key === modelGroupSourceKey(candidate))
+                      ?? (candidate.accountId ? sourceOptions.find((item) => item.key === modelGroupSourceKey({ providerId: candidate.providerId })) : undefined);
+                    return defaultModelGroupSourceTier({
+                      agentKind: candidate.agentKind,
+                      providerId: candidate.providerId,
+                      agentDeviceId: candidate.agentDeviceId,
+                      provider: names.provider ?? option?.provider,
+                      accountPayAsYouGo: option?.accountPayAsYouGo,
+                    });
+                  })();
                   return (
                     <SettingsRow
                       media
@@ -714,12 +742,26 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>}
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                       trailing={
-                        <span className="flex shrink-0 items-center gap-1">
+                        <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                           {mergedBalance && mergedBalance.left != null && (
-                            <span className="mr-3 flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
+                            <span className="flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
+                          )}
+                          {route.strategy === 'expiring' && (
+                            <span className="flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier ?? 'follow'}>
+                              <TierSelect
+                                value={candidate.tier}
+                                defaultTier={defaultTier}
+                                label={t('modelGroups.settings.tierAria', { name: label })}
+                                onChange={(tier) => void patchCandidate(key, (item) => {
+                                  const { tier: _tier, ...rest } = item;
+                                  void _tier;
+                                  return tier ? { ...rest, tier } : rest;
+                                })}
+                              />
+                            </span>
                           )}
                           {route.strategy === 'weighted' && (
-                            <span className="mr-2 flex items-center">
+                            <span className="flex items-center">
                               <WeightInput
                                 key={`${key}:${modelGroupWeight(candidate.weight)}`}
                                 value={modelGroupWeight(candidate.weight)}
@@ -732,19 +774,20 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                               />
                             </span>
                           )}
-                          <RowIconButton label={t('modelGroups.settings.remove')}
-                            onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                          <Switch
-                            data-setting-id={modelGroupsSettings.routes.id}
-                            className="ml-2"
-                            checked={!candidate.off}
-                            aria-label={t('modelGroups.settings.useSource', { name: label })}
-                            onCheckedChange={(on) => void patchCandidate(key, (item) => {
-                              const { off: _off, ...rest } = item;
-                              void _off;
-                              return on ? rest : { ...rest, off: true };
-                            })}
-                          />
+                          <span className="flex shrink-0 items-center gap-1">
+                            <RowIconButton label={t('modelGroups.settings.remove')}
+                              onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
+                            <Switch
+                              data-setting-id={modelGroupsSettings.routes.id}
+                              checked={!candidate.off}
+                              aria-label={t('modelGroups.settings.useSource', { name: label })}
+                              onCheckedChange={(on) => void patchCandidate(key, (item) => {
+                                const { off: _off, ...rest } = item;
+                                void _off;
+                                return on ? rest : { ...rest, off: true };
+                              })}
+                            />
+                          </span>
                         </span>
                       }
                     />

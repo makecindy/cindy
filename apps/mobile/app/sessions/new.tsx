@@ -1183,10 +1183,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   markNewSessionIncomingShare(incomingShareBatch, incomingShareReceivedRef);
   const isShareTargetFocused = useIsFocused();
   useAutoResumeNewSessionDraft({
-    enabled: !(params.recoverySessionId || params.editSessionId || params.draft || params.suggestion
+    enabled: isShareTargetFocused && !(params.recoverySessionId || params.editSessionId || params.draft || params.suggestion
       || visualInitialDraft || !newSessionPreferencesLoaded),
     deviceId: selectedDeviceId, workingDir: initialWorkingDir, owner: outboxOwner,
-    hasInput: hasRecoveryInput,
+    hasInput: hasRecoveryInput, getToken: auth.getAccessToken,
+    onError: error => setError(formatRemoteError(error)),
     onResume: (next) => router.setParams(next),
   });
   const pendingGoalSkillRef = useRef<string | null>(null);

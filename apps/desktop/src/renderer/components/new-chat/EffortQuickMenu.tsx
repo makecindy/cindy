@@ -44,6 +44,7 @@ export function EffortQuickMenu({
   hint = null,
   action = null,
   disabled = false,
+  externalDragPos = null,
   className,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高;不足两档时不画拉杆。 */
@@ -61,6 +62,8 @@ export function EffortQuickMenu({
   /** 可选底部右侧跳转入口（例如直达「智能路由设置」）。 */
   action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
+  /** 外部手势驱动的连续坐标(0..efforts.length-1),透传给内部拉杆同步预览。 */
+  externalDragPos?: number | null;
   /** 外层尺寸类;缺省是小浮层自己的固定宽度。 */
   className?: string;
 }) {
@@ -134,6 +137,7 @@ export function EffortQuickMenu({
             labelOf={labelOf}
             showBubble={false}
             endLabels="always"
+            externalDragPos={externalDragPos}
             onPreviewChange={setPreview}
             onChange={(next) => {
               const pending = { base: effort, next };

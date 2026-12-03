@@ -179,7 +179,9 @@
       "autoBalance": "Assumindo a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Balanceada por folga de cota e carga ({{left}}% de cota restante)",
       "lessBusy": "Outras fontes estão executando tarefas, então esta livre vai primeiro",
-      "paygFallback": "Assinaturas e fontes compartilhadas indisponíveis; usando pagamento por uso"
+      "paygFallback": "Assinaturas e fontes compartilhadas indisponíveis; usando pagamento por uso",
+      "secondaryFallback": "Fontes principais indisponíveis ou apertadas; usando fonte reserva",
+      "tierFallback": "Fontes principais e reservas indisponíveis; usando fonte de contingência"
     },
     "picker": {
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",

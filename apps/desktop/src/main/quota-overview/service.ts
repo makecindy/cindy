@@ -52,7 +52,7 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
 import { onProviderPresentationChanged } from '../maker-host/provider-presentation-store.js';
-import { onPluginEngineAccountsChanged, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
+import { onLocalPluginAccountQuotaModelsChanged, onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
@@ -92,6 +92,8 @@ import {
   type MenubarResetCredits,
   type MenubarSourceInput,
   type MenubarSubscriptionInput,
+  type QuotaRoutingPoolSummary,
+  type QuotaRoutingSnapshot,
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
@@ -140,6 +142,8 @@ export interface QuotaOverviewBuild {
   view: MenubarView;
   input: MenubarBuildInput;
   usage: MenubarCollected['usage'];
+  /** Pre-deduplication subscription readings and full per-account pool summaries for Smart Routing. */
+  routing?: QuotaRoutingSnapshot;
   /** Usage history was still being aggregated; a follow-up build is on its way. */
   stale: boolean;
   builtAtMs: number;
@@ -195,10 +199,10 @@ export class QuotaOverviewService {
   private usageOwnerId: string | null = null;
   /** Serializes history reads so the two ranges never recompute at the same time. */
   private usageChain: Promise<unknown> = Promise.resolve();
-  private remote: (TimedCache<MenubarSubscriptionInput[]> & { incomplete: boolean }) | null = null;
+  private remote: (TimedCache<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> & { incomplete: boolean }) | null = null;
   /** Last reading of every remote account, so an offline computer keeps showing it. */
   private remoteSeen: TimedCache<Map<string, RemoteSeen>> | null = null;
-  private readonly remoteInFlight = new OwnedInFlight<MenubarSubscriptionInput[]>();
+  private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }>();
   private readonly resets = new Map<string, TimedCache<MenubarResetCredits | null>>();
   private readonly pluginUsage = new Map<string, TimedCache<GhostHarnessUsage | null>>();
   private readonly pluginUsageInFlight = new Map<string, OwnedInFlight<GhostHarnessUsage | null>>();
@@ -212,7 +216,9 @@ export class QuotaOverviewService {
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
   private building = false;
   private rebuildQueued = false;
+  private collectionSeq = 0;
   private forceNext = false;
+  private remoteMaxAgeOverrideMs: number | null = null;
   private staleFollowUps = 0;
   private accountsRevision = 0;
   private disposers: (() => void)[] = [];
@@ -290,14 +296,30 @@ export class QuotaOverviewService {
     this.scheduleRebuild(0);
   }
 
+  private isPeerRemoteStale(maxAgeMs: number): boolean {
+    if (maxAgeMs <= 0 || !getAppCapabilities().canUseDeviceLink) return false;
+    const ownerId = getActiveAppSession().dataOwnerId;
+    const cached = this.remote?.ownerId === ownerId ? this.remote : null;
+    return !cached || Date.now() - cached.readAtMs >= maxAgeMs;
+  }
+
+  /** True when peer devices or active online received shares are missing or older than `maxAgeMs`. */
+  isRemoteStale(maxAgeMs: number): boolean {
+    if (maxAgeMs <= 0) return false;
+    return this.isPeerRemoteStale(maxAgeMs) || this.sharedReader?.isStale(maxAgeMs) === true;
+  }
+
   /**
    * A recent settled build, building one if needed; resolves with whatever exists after `timeoutMs`.
    * Received shares are read apart from the collection, so the same wait also covers the share batch
    * in flight (the first one when collection has just started) rather than answering without it.
    */
-  async fresh(timeoutMs: number): Promise<QuotaOverviewBuild | null> {
+  async fresh(timeoutMs: number, options?: { maxRemoteAgeMs?: number; maxBuildAgeMs?: number }): Promise<QuotaOverviewBuild | null> {
     const deadline = Date.now() + timeoutMs;
-    const build = await this.freshCollection(timeoutMs);
+    if (options?.maxRemoteAgeMs !== undefined && options.maxRemoteAgeMs > 0 && this.sharedReader?.isStale(options.maxRemoteAgeMs)) {
+      this.sharedReader.refresh();
+    }
+    const build = await this.freshCollection(timeoutMs, options);
     const shared = this.sharedReader?.settled();
     const remaining = deadline - Date.now();
     if (!build || !shared || remaining <= 0) return build;
@@ -308,10 +330,22 @@ export class QuotaOverviewService {
     return this.currentBuild();
   }
 
-  private async freshCollection(timeoutMs: number): Promise<QuotaOverviewBuild | null> {
+  private async freshCollection(timeoutMs: number, options?: { maxRemoteAgeMs?: number; maxBuildAgeMs?: number }): Promise<QuotaOverviewBuild | null> {
     const build = this.currentBuild();
-    if (build && !build.stale && Date.now() - build.builtAtMs < FRESH_BUILD_MS) return build;
+    const maxRemoteAgeMs = options?.maxRemoteAgeMs !== undefined && options.maxRemoteAgeMs > 0
+      ? options.maxRemoteAgeMs
+      : undefined;
+    const maxBuildAgeMs = options?.maxBuildAgeMs !== undefined && options.maxBuildAgeMs >= 0
+      ? Math.min(options.maxBuildAgeMs, FRESH_BUILD_MS)
+      : FRESH_BUILD_MS;
+    const peerRemoteStale = maxRemoteAgeMs !== undefined && this.isPeerRemoteStale(maxRemoteAgeMs);
+    const buildFresh = !!build && !build.stale && Date.now() - build.builtAtMs < maxBuildAgeMs;
+    if (buildFresh && !peerRemoteStale) return build;
     if (!this.started) return null;
+    if (peerRemoteStale && maxRemoteAgeMs !== undefined) {
+      this.remoteMaxAgeOverrideMs = Math.min(this.remoteMaxAgeOverrideMs ?? Number.POSITIVE_INFINITY, maxRemoteAgeMs);
+    }
+    const startSeq = this.collectionSeq;
     return await new Promise((resolve) => {
       const done = (value: QuotaOverviewBuild | null) => {
         clearTimeout(timer);
@@ -320,7 +354,10 @@ export class QuotaOverviewService {
       };
       const timer = setTimeout(() => done(this.currentBuild()), timeoutMs);
       const off = this.subscribe((next) => {
-        if (!next.stale && next.ownerId === getActiveAppSession().dataOwnerId) done(next);
+        if (next.stale || next.ownerId !== getActiveAppSession().dataOwnerId) return;
+        if (!buildFresh && this.collectionSeq === startSeq) return;
+        if (peerRemoteStale && maxRemoteAgeMs !== undefined && this.isPeerRemoteStale(maxRemoteAgeMs)) return;
+        done(next);
       });
       this.scheduleRebuild(0);
     });
@@ -378,6 +415,7 @@ export class QuotaOverviewService {
       onProviderDisableChange(() => this.scheduleRebuild()),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
+      onLocalPluginAccountQuotaModelsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
         this.accountsRevision += 1;
         this.pluginUsage.clear();
@@ -458,6 +496,7 @@ export class QuotaOverviewService {
     this.sharedReader?.setOpen(false);
     this.shared = null;
     this.lastBuild = null;
+    this.remoteMaxAgeOverrideMs = null;
     this.usageCache.clear();
     this.remote = null;
     this.resets.clear();
@@ -480,6 +519,12 @@ export class QuotaOverviewService {
       tasks: build.input.tasks,
       usage: build.usage,
       updatedAtMs: build.input.updatedAtMs,
+      ...(build.routing ? {
+        routing: {
+          subscriptions: build.routing.subscriptions.filter((source) => !isSharedSource(source)),
+          pools: build.routing.pools,
+        },
+      } : {}),
     }, Date.now(), build.stale);
   }
 
@@ -520,6 +565,8 @@ export class QuotaOverviewService {
     this.building = true;
     const force = this.forceNext;
     this.forceNext = false;
+    const remoteMaxAgeOverrideMs = this.remoteMaxAgeOverrideMs;
+    this.remoteMaxAgeOverrideMs = null;
     let stale = false;
     try {
       const nowMs = Date.now();
@@ -532,7 +579,7 @@ export class QuotaOverviewService {
       } else {
         await this.collectAndPublish(nowMs, force, () => {
           stale = true;
-        });
+        }, remoteMaxAgeOverrideMs);
       }
     } catch (error) {
       log.warn('quota overview rebuild failed', { error: errorMessage(error) });
@@ -547,7 +594,7 @@ export class QuotaOverviewService {
     }
     if (this.rebuildQueued) {
       this.rebuildQueued = false;
-      this.scheduleRebuild();
+      this.scheduleRebuild(this.remoteMaxAgeOverrideMs !== null ? 0 : REBUILD_DEBOUNCE_MS);
     }
   }
 
@@ -556,18 +603,29 @@ export class QuotaOverviewService {
     return currency === 'auto' ? undefined : currency;
   }
 
-  private async collectAndPublish(nowMs: number, force: boolean, markStale: () => void): Promise<void> {
+  private async collectAndPublish(
+    nowMs: number,
+    force: boolean,
+    markStale: () => void,
+    remoteMaxAgeOverrideMs: number | null = null,
+  ): Promise<void> {
     const generation = getActiveAppSession().generation;
     const accountsRevision = this.accountsRevision;
     const currency = this.usageCurrency();
     const quotaRevision = readClaudeAccountUsageRevision();
     let stale = false;
+    let remotePromise: Promise<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> | null = null;
+    const readRemoteOnce = () => {
+      remotePromise ??= this.readRemote(force, nowMs, remoteMaxAgeOverrideMs);
+      return remotePromise;
+    };
     const collected = await collectMenubarInputs({
       nowMs,
       now: Date.now,
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
+      readLocalPluginAccountQuotaModels,
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
@@ -577,7 +635,8 @@ export class QuotaOverviewService {
       readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
       readCodexResets: (providerId) => this.readCodexResets(providerId, force, nowMs),
-      readRemoteSubscriptions: () => this.readRemote(force, nowMs),
+      readRemoteSubscriptions: () => readRemoteOnce().then((result) => result.sources),
+      readRemoteRoutingPools: () => readRemoteOnce().then((result) => result.pools),
       readBalance: () => this.readBalance(force, nowMs),
       readUsage: async (scope: MenubarUsageScope) => {
         const payload = await this.readUsage(scope, force, nowMs, currency);
@@ -611,6 +670,7 @@ export class QuotaOverviewService {
       this.scheduleRebuild(0);
       return;
     }
+    this.collectionSeq += 1;
     this.publish(collected, nowMs, stale);
   }
 
@@ -618,13 +678,14 @@ export class QuotaOverviewService {
     const locale = getResolvedMainLocale();
     const raw = (key: string) => rawMainString(key, locale);
     const t = createMenubarTranslate(locale, raw);
+    const shared = gate ? [] : this.sharedSources(t);
     const input: MenubarBuildInput = {
       nowMs,
       locale,
       moneySymbol: (collected.usage.scopes[this.currentSettings.scope].currency ?? this.usageCurrency() ?? currentLedgerCurrency()) === 'CNY' ? '¥' : '$',
       settings: this.currentSettings,
       // Shares have no disclosed account identity, so they are never merged with other accounts.
-      sources: gate ? collected.sources : [...collected.sources, ...this.sharedSources(t)],
+      sources: gate ? collected.sources : [...collected.sources, ...shared],
       tasks: collected.tasks,
       usage: collected.usage,
       updatedAtMs: collected.updatedAtMs,
@@ -633,7 +694,21 @@ export class QuotaOverviewService {
       t,
       ...(gate ? { gate } : {}),
     };
-    const build: QuotaOverviewBuild = { view: buildMenubarView(input), input, usage: collected.usage, stale, builtAtMs: Date.now(), ownerId: getActiveAppSession().dataOwnerId };
+    const routing: QuotaRoutingSnapshot | undefined = !gate && collected.routing
+      ? {
+          subscriptions: [...collected.routing.subscriptions, ...shared],
+          pools: collected.routing.pools,
+        }
+      : undefined;
+    const build: QuotaOverviewBuild = {
+      view: buildMenubarView(input),
+      input,
+      usage: collected.usage,
+      ...(routing ? { routing } : {}),
+      stale,
+      builtAtMs: Date.now(),
+      ownerId: getActiveAppSession().dataOwnerId,
+    };
     this.lastBuild = build;
     for (const listener of [...this.listeners]) {
       try {
@@ -670,16 +745,21 @@ export class QuotaOverviewService {
   // ── Other computers and Codex resets ───────────────────────────────────────
 
   /** Subscription accounts on the user's other computers; deduplicated later against local ones. */
-  private async readRemote(force: boolean, nowMs: number): Promise<MenubarSubscriptionInput[]> {
+  private async readRemote(
+    force: boolean,
+    nowMs: number,
+    maxAgeOverrideMs: number | null = null,
+  ): Promise<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> {
     // Same gate as the device-link IPC: no device directory or peer link without an account.
     if (!getAppCapabilities().canUseDeviceLink) {
       this.remote = null;
       this.remoteSeen = null;
-      return [];
+      return { sources: [], pools: [] };
     }
     const ownerId = getActiveAppSession().dataOwnerId;
     const cached = this.remote?.ownerId === ownerId ? this.remote : null;
-    const maxAge = cached?.incomplete ? REMOTE_RETRY_MS : this.interactive ? REMOTE_FRESH_WHILE_OPEN_MS : REMOTE_FRESH_WHILE_CLOSED_MS;
+    const baseMaxAge = cached?.incomplete ? REMOTE_RETRY_MS : this.interactive ? REMOTE_FRESH_WHILE_OPEN_MS : REMOTE_FRESH_WHILE_CLOSED_MS;
+    const maxAge = maxAgeOverrideMs !== null ? Math.min(baseMaxAge, maxAgeOverrideMs) : baseMaxAge;
     if (cached && !force && nowMs - cached.readAtMs < maxAge) return cached.value;
     let incomplete = false;
     // Joined only by callers of the same account; after a switch the new account reads its own.
@@ -697,9 +777,9 @@ export class QuotaOverviewService {
       const previous = this.remoteSeen?.ownerId === ownerId ? this.remoteSeen.value : new Map<string, RemoteSeen>();
       const retained = retainRemoteSubscriptions(previous, read, Date.now());
       if (getActiveAppSession().dataOwnerId === ownerId) this.remoteSeen = { ownerId, value: retained.seen, readAtMs: Date.now() };
-      return retained.sources;
+      return { sources: retained.sources, pools: retained.pools };
     });
-    if (getActiveAppSession().dataOwnerId !== ownerId) return [];
+    if (getActiveAppSession().dataOwnerId !== ownerId) return { sources: [], pools: [] };
     this.remote = { ownerId, value, readAtMs: Date.now(), incomplete };
     if (incomplete && !this.remoteRetryTimer) {
       this.remoteRetryTimer = setTimeout(() => {
