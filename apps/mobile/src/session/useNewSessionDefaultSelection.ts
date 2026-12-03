@@ -1,7 +1,7 @@
 import { useEffect, useRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react';
 import type { UseDeviceProvidersResult } from '@/device-link/useDeviceProviders';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { isStoredAgentRestorePending, nextStoredAgentRestoreStep, canResolveStoredAgentRuntime, pickAgentDefaultRuntime, defaultPermissionModeForNewSessionAgent, resolveNewSessionAutoDefault, type NewSessionStoredPreferences, type StoredAgentRestoreState, type NewSessionAgentKind, type NewSessionRuntime, type NewSessionDraft } from './newSession';
+import { isStoredAgentRestorePending, nextStoredAgentRestoreStep, canResolveStoredAgentRuntime, pickAgentDefaultRuntime, defaultPermissionModeForNewSessionAgent, resolvePermissionModeForNewSessionAgent, resolveNewSessionAutoDefault, type NewSessionStoredPreferences, type StoredAgentRestoreState, type NewSessionAgentKind, type NewSessionRuntime, type NewSessionDraft } from './newSession';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable, type ProviderModelRow } from './providerModelSections';
 import type { MobileAgentCapabilities, MobileModelOption } from './agentCapabilities';
 import type { MobileModelMemoryAccessors } from './draftModelMemory';
@@ -103,11 +103,15 @@ export function useNewSessionDefaultSelection({
         agentKind: storedAgentKind,
         hostRuntime: hostRuntimeFor(storedAgentKind),
         modelRows: rowsNow,
+        providers: deviceProvidersRef.current.providers,
         currentEffort,
         catalogReady: catalogReadyRef.current,
         visibilityOverrides: deviceProvidersRef.current.modelVisibilityOverrides,
         flatModels: flatModelsForUnsupportedHost(selectedDeviceId, storedAgentKind, deviceProvidersRef.current.unsupported),
       });
+      const rememberedFast = next.providerId
+        ? draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false
+        : false;
       return {
         model: next.model,
         effort: next.effort,
@@ -118,8 +122,8 @@ export function useNewSessionDefaultSelection({
         // 能力表(codex review P1:此刻闭包里的 capabilities 属于切换前 agent 或
         // 为 null);目标 caps 未就绪 → false,由延迟恢复 effect 就绪后补评。
         fastMode: next.providerId
-          && isFastRestorable(next.agentKind, next.providerId, next.model, rowsNow, targetAgentHasFast(selectedDeviceId, next.agentKind))
-          ? (draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false)
+          && isFastRestorable(next.agentKind, next.providerId, next.model, rowsNow, targetAgentHasFast(selectedDeviceId, next.agentKind), rememberedFast)
+          ? rememberedFast
           : false,
       };
     };
@@ -140,7 +144,11 @@ export function useNewSessionDefaultSelection({
     const previousAutoDefaultDevice = autoDefaultDeviceRef.current;
     if (selectedDeviceId) autoDefaultDeviceRef.current = selectedDeviceId;
     let applied = false;
-    const storedPermissionMode = newSessionPreferences?.permissionModeByAgent[storedAgentKind];
+    const storedPermissionMode = (() => {
+      const preferred = newSessionPreferences?.lastPermissionMode
+        ?? newSessionPreferences?.permissionModeByAgent[storedAgentKind];
+      return preferred ? resolvePermissionModeForNewSessionAgent(storedAgentKind, preferred) : undefined;
+    })();
     const nextPermissionMode =
       storedPermissionMode ??
       defaultPermissionModeForNewSessionAgent(storedAgentKind);
@@ -201,7 +209,11 @@ export function useNewSessionDefaultSelection({
     appliedPermissionMemoryRef.current = true;
     // 有存储的 agent 时由上面的 agent 恢复 effect 统一处理，避免同一轮出现两个确认框。
     if (newSessionPreferences?.agentKind) return;
-    const remembered = newSessionPreferences?.permissionModeByAgent[draft.agentKind];
+    const rawRemembered =
+      newSessionPreferences?.lastPermissionMode ?? newSessionPreferences?.permissionModeByAgent[draft.agentKind];
+    const remembered = rawRemembered
+      ? resolvePermissionModeForNewSessionAgent(draft.agentKind, rawRemembered)
+      : undefined;
     if (!remembered || remembered === draft.permissionMode) return;
     let cancelled = false;
     const seqAtTrigger = runtimeActionSeqRef.current;
@@ -229,6 +241,7 @@ export function useNewSessionDefaultSelection({
       hostDefaultsSettled,
       hostRuntime: hostRuntimeFor(draft.agentKind),
       modelRows,
+      providers: deviceProviders.providers,
       rowsAgentKind: draft.agentKind,
       catalogReady: deviceProviders.ready,
       visibilityOverrides: deviceProviders.modelVisibilityOverrides,
@@ -247,9 +260,12 @@ export function useNewSessionDefaultSelection({
     autoDefaultSnapshotRef.current = hostDraftDefaults;
     let applied = false;
     const nextAgentKind = result.patch.agentKind ?? draft.agentKind;
-    const storedPermissionMode = appliedPermissionMemoryRef.current
+    const rawStoredPermissionMode = appliedPermissionMemoryRef.current
       ? undefined
-      : newSessionPreferences?.permissionModeByAgent[nextAgentKind];
+      : (newSessionPreferences?.lastPermissionMode ?? newSessionPreferences?.permissionModeByAgent[nextAgentKind]);
+    const storedPermissionMode = rawStoredPermissionMode
+      ? resolvePermissionModeForNewSessionAgent(nextAgentKind, rawStoredPermissionMode)
+      : undefined;
     const nextPermissionMode = appliedPermissionMemoryRef.current
       ? draft.permissionMode
       : storedPermissionMode ?? defaultPermissionModeForNewSessionAgent(nextAgentKind);
@@ -293,6 +309,6 @@ export function useNewSessionDefaultSelection({
         autoDefaultSnapshotRef.current = previousAutoDefaultSnapshot;
       }
     };
-  }, [capabilities?.availableModels, deviceProviders.loading, draft.effort, draft.permissionMode, draft.agentKind, modelRows, deviceProviders.ready, deviceProviders.modelVisibilityOverrides, deviceProviders.unsupported, modelSections.connected.length, newSessionPreferences, newSessionPreferencesLoaded, selectedDeviceId, hostDefaultsSettled, hostDraftDefaults, hostRuntimeFor]);
+  }, [capabilities?.availableModels, deviceProviders.providers, deviceProviders.loading, draft.effort, draft.permissionMode, draft.agentKind, modelRows, deviceProviders.ready, deviceProviders.modelVisibilityOverrides, deviceProviders.unsupported, modelSections.connected.length, newSessionPreferences, newSessionPreferencesLoaded, selectedDeviceId, hostDefaultsSettled, hostDraftDefaults, hostRuntimeFor]);
 
 }

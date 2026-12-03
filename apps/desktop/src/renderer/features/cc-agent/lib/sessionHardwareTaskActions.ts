@@ -1,7 +1,8 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useConfirmTaskArchive } from '../hooks/useConfirmTaskArchive';
+import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
@@ -10,6 +11,8 @@ import { toast } from '@/lib/toast';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
+import { markInboxDisposition, settleInboxDisposition } from '../sidebar/inboxClearCelebration';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
 
 const log = createLogger('sessionHardwareTaskActions');
 
@@ -28,12 +31,13 @@ export function useSessionHardwareTaskActions({
   archive: () => Promise<void>;
 } {
   const { t } = useTranslation();
-  const { confirm: confirmDialog } = useConfirmDialog();
+  const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction } = useSessionLifecycleActions();
   const { runningSessionIds } = useSessionRunningStatus(session?.id);
   const sessionId = session?.id ?? null;
   const pinnedAt = session?.pinnedAt ?? null;
   const deviceLinkDeviceId = session?.deviceLinkDeviceId;
+  const orcaRole = session?.orcaRole;
 
   const togglePin = useCallback(async () => {
     if (!sessionId) return;
@@ -66,36 +70,41 @@ export function useSessionHardwareTaskActions({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
-    const attached = await window.electronAPI.binding
-      .resolveSession(sessionId)
-      .then((binding) => binding.attached)
-      .catch(() => false);
-    if (attached) {
-      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-      return;
+    const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId });
+    const attempt = markInboxDisposition(rowKey);
+    let archived = false;
+    try {
+      archived = Boolean(await runSessionAction(sessionId, 'archive', {
+        activeSessionId: sessionId,
+        prepareArchive: async (isCurrent) => {
+          const attached = await window.electronAPI.binding
+            .resolveSession(sessionId)
+            .then((binding) => binding.attached)
+            .catch(() => false);
+          if (attached) {
+            toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+            return false;
+          }
+          const boundSchedules =
+            (await loadActiveBoundSchedules([
+              { id: sessionId, deviceLinkDeviceId, orcaRole },
+            ])).get(sessionId) ?? [];
+          // 远程列表先乐观换桶；确认前保留详情，取消后恢复行。
+          const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
+          if (!isCurrent()) return false;
+          return preflight === 'clean' && boundSchedules.length === 0
+            ? true
+            : confirmTaskArchive(preflight, boundSchedules);
+        },
+      }));
+    } finally {
+      settleInboxDisposition(rowKey, attempt, archived);
     }
-    // 预检与确认期间保留当前任务，确定归档后再隐藏并跳离。
-    const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
-    if (preflight !== 'clean') {
-      const ok = await confirmDialog({
-        title: t('ccAgent.sidebar.confirmArchive.title'),
-        description:
-          t('ccAgent.sidebar.confirmArchive.description') +
-          (preflight === 'dirty'
-            ? ' ' + t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-            : ''),
-        confirmText: t('ccAgent.sidebar.confirmArchive.confirm'),
-        cancelText: t('ccAgent.sidebar.confirmArchive.cancel'),
-      });
-      if (!ok) {
-        return;
-      }
-    }
-    await runSessionAction(sessionId, 'archive', { activeSessionId: sessionId });
   }, [
-    confirmDialog,
+    confirmTaskArchive,
     deviceLinkDeviceId,
     onRemoteWriteBlocked,
+    orcaRole,
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,

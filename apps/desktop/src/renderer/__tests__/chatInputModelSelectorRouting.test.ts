@@ -10,7 +10,7 @@ const chatInputSource = normalizeSourceText(
 
 describe('ChatInput model source switching wiring', () => {
   it('preserves an explicit connection for submission even when its catalog row is unavailable', () => {
-    expect(chatInputSource).toContain('const sendProviderId = activeProviderId || null;');
+    expect(chatInputSource).toContain('const sendProviderId = (sendCurrentSelection ? composerSelection.current.providerId : activeProviderId) || null;');
     expect(chatInputSource).toContain('providerId: sendProviderId');
     expect(chatInputSource).not.toContain('effectiveSourceIdForModel(sendProviders, activeProviderId');
   });
@@ -81,6 +81,55 @@ describe('ChatInput model source switching wiring', () => {
     expect(modelChange).toMatch(/maker\.setModel\(\s*sessionId,\s*newModelId,\s*undefined,/);
   });
 
+  it('snapshots the target model thinking intent into the atomic selection', () => {
+    const modelStart = chatInputSource.indexOf('const performModelChange = useCallback(');
+    const providerStart = chatInputSource.indexOf('const performProviderChange = useCallback(');
+    const handleStart = chatInputSource.indexOf(
+      'const handleProviderChange = useCallback(',
+      providerStart,
+    );
+    const modelChange = chatInputSource.slice(modelStart, providerStart);
+    const providerChange = chatInputSource.slice(providerStart, handleStart);
+
+    // 意图计算统一走 resolveModelThinkingIntent：缺记忆按 UI 默认开，来源/引擎未知时不猜。
+    expect(chatInputSource).toMatch(
+      /function resolveModelThinkingIntent\([\s\S]*?getThinking[\s\S]*?\?\?\s*true[\s\S]*?\n\}/,
+    );
+    // 换模型：本地 + 远程两条原子选择都带上；缺意图时不传（Pi 侧保持现状）。
+    expect(modelChange).toMatch(/const nextThinking = resolveModelThinkingIntent\(\{/);
+    expect(modelChange.match(/thinking: nextThinking/g)).toHaveLength(2);
+    // 失败回滚同样要带（与换来源分支对称）：否则回滚那次不下发档位，Pi 会停在
+    // 失败那次收敛后的档位上。
+    expect(modelChange).toMatch(/const rollbackThinking = resolveModelThinkingIntent\(\{/);
+    expect(modelChange.match(/thinking: rollbackThinking/g)).toHaveLength(1);
+    // 换来源（含失败回滚）同样要带，否则切到 Pi 新路由时旧档位会残留。
+    expect(
+      providerChange.match(/const targetThinking = resolveModelThinkingIntent\(\{/g),
+    ).toHaveLength(2);
+    expect(providerChange).toMatch(/const rollbackThinking = resolveModelThinkingIntent\(\{/);
+    expect(providerChange.match(/thinking: targetThinking/g)).toHaveLength(2);
+    expect(providerChange.match(/thinking: rollbackThinking/g)).toHaveLength(1);
+  });
+
+  it('replays the thinking intent through agent-switch staging and thinking toggles', () => {
+    const agentSwitchStart = chatInputSource.indexOf('const performAgentSwitch = useCallback(');
+    const agentSwitchEnd = chatInputSource.indexOf(
+      'const handleUnifiedDraftSelect = useCallback(',
+      agentSwitchStart,
+    );
+    const agentSwitch = chatInputSource.slice(agentSwitchStart, agentSwitchEnd);
+    // switchSessionAgent 的第 7 参必须带上目标 (引擎,来源,模型) 的思考意图。
+    expect(agentSwitch).toMatch(/const targetThinking =[\s\S]*?getThinking/);
+    expect(agentSwitch).toMatch(/switchSessionAgent\([\s\S]*?targetThinking,\s*\);/);
+
+    const toggleStart = chatInputSource.indexOf('onThinkingChange={async (enabled) => {');
+    const toggleEnd = chatInputSource.indexOf('modelMemory={modelMemory}', toggleStart);
+    const toggle = chatInputSource.slice(toggleStart, toggleEnd);
+    // 意图期内切开关必须写回 staged 意图（否则发送结算按旧快照把思考又打开）。
+    expect(toggle).toContain('getAgentSwitchIntent(sessionId)');
+    expect(toggle).toContain('thinking: enabled');
+  });
+
   it('keeps exact-window confirmation local and removes it from device-link calls', () => {
     const guardStart = chatInputSource.indexOf(
       'const confirmModelSwitchContextGuard = useCallback(',
@@ -91,7 +140,7 @@ describe('ChatInput model source switching wiring', () => {
     );
     const guard = chatInputSource.slice(guardStart, guardEnd);
     expect(guard).toContain(
-      'return accepted && targetContextWindow ? targetContextWindow : accepted',
+      'return targetContextWindow ?? true;',
     );
 
     const modelStart = chatInputSource.indexOf('const performModelChange = useCallback(');
@@ -169,7 +218,7 @@ describe('ChatInput model source switching wiring', () => {
     const piBypass = guard.indexOf("runtimeAgentKind === 'pi' &&");
     const sameOrExpand = guard.indexOf('targetContextWindow >= currentContextWindow');
     const localVerdictShortcut = guard.indexOf("verdict.level === 'ok'");
-    const confirmation = guard.indexOf('const accepted = await confirmDialog({');
+    const confirmation = guard.indexOf('modelSwitchContextGuard.condensedToast');
 
     expect(guard).toContain(
       'const contextTokens = requireDestructiveConfirmation\n        ? verifiedContextTokens',
@@ -207,7 +256,7 @@ describe('ChatInput model source switching wiring', () => {
     );
     const remoteBlock = guard.indexOf("verdict.level === 'danger' || verdict.level === 'overflow'");
     const warningPath = guard.indexOf("verdict.level === 'warn'");
-    const confirmPath = guard.indexOf('const accepted = await confirmDialog({');
+    const confirmPath = guard.indexOf('modelSwitchContextGuard.condensedToast');
 
     expect(piCapability).toBeGreaterThan(-1);
     expect(piCapability).toBeLessThan(piRuntimeBypass);
@@ -250,13 +299,10 @@ describe('ChatInput model source switching wiring', () => {
     expect(blocked).toContain('overflowDescriptionRemote');
     expect(blocked).toContain('toast.error(');
     expect(blocked).toContain('return false;');
-    const localConfirm = guard.slice(confirmPath);
-    expect(localConfirm).not.toContain('overflowDescriptionRemote');
-    expect(localConfirm).toContain('overflowDescription');
-    expect(localConfirm).toContain('confirmSwitch');
+    expect(guard.slice(confirmPath)).toContain('return targetContextWindow ?? true;');
   });
 
-  it('lets a disconnected source reselect the highlighted fallback provider row', () => {
+  it('lets a disconnected session or unavailable draft explicitly reselect the highlighted provider', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     expect(selectorStart).toBeGreaterThanOrEqual(0);
 
@@ -266,7 +312,8 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected}');
+    // A highlighted same-model replacement must still emit the user's explicit source choice.
+    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}');
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {
@@ -382,8 +429,10 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource).toContain(
       'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported;',
     );
-    // 已建任务换电脑的意图期内,目录跟随意图里的电脑(effectiveAgentDeviceId)。
-    expect(chatInputSource).toContain('const catalogDeviceId = effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined;');
+    // #8010：切换意图保留真实来源，但目录必须经任务宿主读取，不能绕回控制端权限。
+    expect(chatInputSource).toContain(
+      'const catalogDeviceId = modelCatalogKey(effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined, catalogHostDeviceId);',
+    );
   });
 
   /**
@@ -397,10 +446,6 @@ describe('ChatInput model source switching wiring', () => {
     const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
     expect(start).toBeGreaterThan(-1);
     const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
-    // 确认弹窗照旧(同一份 confirmAgentBrowseSwitch,含「不再提示」偏好);**有意变更**
-    // (Chris 2026-08-19):现在把**本次目标引擎**交给确认门 —— 「已确认过就不再问」的判据
-    // 收窄成「已有指向该目标的意图」,否则任何残留意图都会让确认框永久静默。
-    expect(block).toContain('confirmAgentBrowseSwitch(targetAgent)');
     // 切换事务照旧;effort 显式带上(用户看着点下去的档)。
     expect(block).toContain('performAgentSwitchRef.current(');
     expect(block).toContain('...(effort ? { effort } : {})');

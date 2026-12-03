@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
   codexLoginReadOnly: vi.fn(() => false),
   readClaudeStatus: vi.fn(),
   readNativeLogin: vi.fn(),
+  codexIdentity: undefined as string | undefined,
+  codexWorkspace: 'workspace-a',
 }));
 
 vi.mock('electron', () => ({
@@ -41,6 +43,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
   getActiveAppSession: () => ({
     mode: h.dataOwnerId ? ('local' as const) : ('signed-out' as const),
     dataOwnerId: h.dataOwnerId,
@@ -48,9 +51,21 @@ vi.mock('../../appSessionState.js', () => ({
   }),
   activeOwnerScopeKey: () => `local:${h.dataOwnerId ?? 'none'}:${h.generation}`,
   isAppSessionBoundaryPending: () => false,
+  ownerScopedUserDataPath: (...segments: string[]) => path.join(h.userDataDir, ...segments),
+  dataOwnerStorageKey: (ownerId: string) => ownerId,
+}));
+vi.mock('../../userDataPath.js', () => ({
+  userDataPath: (...segments: string[]) => path.join(h.userDataDir, ...segments),
+}));
+vi.mock('../../ownerContext.js', () => ({
+  configureOwnerContext: () => {},
+  activeDataOwnerId: () => h.dataOwnerId,
+  isOwnerBoundaryPending: () => false,
+  ownerGeneration: () => h.generation,
   // model-disable-store(经 createDesktopProviderService 引入)按 owner 定位 override
   // 文件;指到本用例的临时 userData 即可(store 是惰性读,文件缺席 = 全启用)。
-  ownerScopedUserDataPath: (...segments: string[]) => path.join(h.userDataDir, ...segments),
+  ownerScopedPath: (...segments: string[]) => path.join(h.userDataDir, ...segments),
+  hasCommittedOwner: () => Boolean(h.dataOwnerId),
 }));
 
 // 本机 CLI 登录态:*Unbound 是「CLI 登没登录」,无绑定语义;带绑定的读取叠加 owner 校验,
@@ -67,13 +82,16 @@ vi.mock('../claude-native-connection.js', () => ({
       : null;
   },
 }));
-vi.mock('../claude-native-cli.js', () => ({
+vi.mock('../claude-native-cli.desktop.js', () => ({
   readClaudeCliLoginStatus: async () => {
     h.readClaudeStatus();
     return { loggedIn: h.claudeCredentialPresent };
   },
 }));
-vi.mock('../grok-oauth-login.js', () => ({
+vi.mock('../claude-native-cli-status.js', () => ({
+  peekClaudeCliLoginStatus: () => ({ loggedIn: h.claudeCredentialPresent, email: 'claude@example.test' }),
+}));
+vi.mock('../grok-oauth-login.desktop.js', () => ({
   grokAccountIdentity: () => 'grok@example.test',
   hasGrokOAuthLoginUnbound: () => h.grokCredentialPresent,
   hasGrokOAuthLogin: () => h.grokCredentialPresent && isBoundToCurrentOwner('xai'),
@@ -114,9 +132,14 @@ vi.mock('../auth-adapters.js', () => ({
   desktopCodexAuthAdapter: {
     hasCodexOAuthLogin: h.codexLoginWithSideEffects,
     hasCodexOAuthLoginReadOnly: h.codexLoginReadOnly,
-    readAccountPresentationState: async () => ({ authenticated: h.codexLoginReadOnly() }),
+    readAccountPresentationState: async () => ({ authenticated: h.codexLoginReadOnly(), identity: h.codexIdentity }),
     hasCodexOAuthLoginUnbound: () => false,
   },
+}));
+
+vi.mock('../../subscription-accounts/nativeCli.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../subscription-accounts/nativeCli.js')>(),
+  readNativeCodexTokens: async () => ({ chatgptAccountId: h.codexWorkspace, canDispatch: () => true }),
 }));
 
 vi.mock('../../authManager.js', () => ({
@@ -187,7 +210,9 @@ beforeEach(() => {
   h.hasAnthropicModels = true;
   h.refreshAnthropicModelsFromProbe.mockClear();
   h.codexLoginWithSideEffects.mockClear();
-  h.codexLoginReadOnly.mockClear();
+  h.codexLoginReadOnly.mockReset().mockReturnValue(false);
+  h.codexIdentity = undefined;
+  h.codexWorkspace = 'workspace-a';
   h.readClaudeStatus.mockClear();
   h.readNativeLogin.mockClear();
 });
@@ -197,6 +222,18 @@ afterEach(() => {
 });
 
 describe('native provider connection claim on read', () => {
+  it('projects verified workspace identity for a native login without creating an account pool', async () => {
+    h.codexLoginReadOnly.mockReturnValue(true);
+    h.codexIdentity = 'same@example.test';
+    const first = (await listProviders(false)).find(provider => provider.id === 'openai')!;
+    expect(first.subscriptionAccountKeys).toHaveLength(1);
+    expect(first.subscriptionAccountPool).toBeUndefined();
+    h.codexWorkspace = 'workspace-b';
+    const second = (await listProviders(false)).find(provider => provider.id === 'openai')!;
+    expect(second.subscriptionAccountKeys).not.toEqual(first.subscriptionAccountKeys);
+    expect(second.subscriptionAccountKeys?.[0]).not.toContain('workspace');
+  });
+
   it('snapshot reads never probe CLI or account identity, while normal reads still refresh', async () => {
     const service = getDesktopProviderService({ allowSideEffects: false });
     for (const present of [false, true]) {
@@ -211,7 +248,7 @@ describe('native provider connection claim on read', () => {
     expect(h.codexLoginWithSideEffects).not.toHaveBeenCalled();
     await service.listProviders({ allowSideEffects: false });
     expect(h.readClaudeStatus).toHaveBeenCalledTimes(1);
-    expect(h.readNativeLogin).toHaveBeenCalledTimes(1);
+    expect(h.readNativeLogin).not.toHaveBeenCalled();
   });
   it('read-only service acquisition skips legacy migration even for eligible cloud owners', async () => {
     h.legacyCloudOwner = true;
@@ -239,12 +276,17 @@ describe('native provider connection claim on read', () => {
     expect(after.find((p) => p.id === 'xai')?.subscriptionAccount).toEqual({
       source: 'oauth', identity: 'grok@example.test',
     });
+    expect(after.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
+    // Snapshot reads used by model-groups resolver still project bound xAI account keys without probing CLI.
+    const snap = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
+    expect(snap.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
     h.dataOwnerId = 'owner-b';
     h.generation += 1;
     const switched = await listProviders(false);
     for (const id of ['anthropic', 'xai']) {
       expect(switched.find((p) => p.id === id)?.subscriptionAccount?.identity).toBeUndefined();
     }
+    expect(switched.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toBeUndefined();
   });
   it('认领本机 anthropic 登录并补载一次磁盘清单(修「已连接 + 零模型」)', async () => {
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);

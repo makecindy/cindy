@@ -1,6 +1,13 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({ readSnapshot: vi.fn(), clearSnapshot: vi.fn() }));
+const native = vi.hoisted(() => ({
+  readSnapshot: vi.fn(),
+  readSnapshotAsync: vi.fn(),
+  clearSnapshot: vi.fn(),
+  discardSnapshot: vi.fn(),
+  rejectUnreadableSnapshot: vi.fn(),
+  getShareContainerUri: vi.fn(),
+}));
 const fs = vi.hoisted(() => {
   const listings = new Map<string, Array<{ uri: string; name: string }> | Error>();
   class Directory {
@@ -20,10 +27,21 @@ const fs = vi.hoisted(() => {
 });
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
-import { getSharedPayloads, clearSharedPayloads } from '@/session/incomingShareNative';
+import {
+  getShareContainerUri,
+  getSharedPayloads,
+  getSharedPayloadsAsync,
+  getSharedPayloadId,
+  clearSharedPayloads,
+  discardSharedPayloads,
+  rejectUnreadableSharedPayloads,
+} from '@/session/incomingShareNative';
 
 beforeEach(() => {
   vi.resetAllMocks();
+  native.readSnapshot.mockReturnValue(null);
+  getSharedPayloads();
+  native.readSnapshot.mockReset();
   fs.listings.clear();
   native.clearSnapshot.mockReturnValue(true);
 });
@@ -155,4 +173,89 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   // A new explicit share of the same file remains receivable.
   slot = snapshot;
   expect(restarted.getSharedPayloads()).toHaveLength(1);
+});
+
+// A shared string that looks like a managed path is still content, not a file capability.
+it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
+  fs.listings.set(root, []);
+  native.readSnapshot.mockReturnValue(JSON.stringify([{ type: 'text', value: uri }]));
+  expect(getSharedPayloads()).toEqual([{ shareType: 'text', value: uri, mimeType: undefined }]);
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+});
+
+// Only account-boundary discards tombstone; normal failed consumption stays retryable.
+it('discards the exact captured snapshot through the durable rejection API', () => {
+  const snapshot = '[ { "type":"text", "value":"account A private text" } ]';
+  native.readSnapshot.mockReturnValue(snapshot);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
+  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
+  expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+});
+
+it('fences old text before filtering files that account cleanup deleted', () => {
+  fs.listings.set(root, [directory]);
+  fs.listings.set(directory.uri, [{ uri, name: 'report.pdf' }]);
+  const mixed = JSON.stringify([{ type: 'file', value: uri }, { type: 'text', value: 'private A text' }]);
+  native.readSnapshot.mockReturnValue(mixed);
+  const raw = getSharedPayloads();
+  native.discardSnapshot.mockImplementation(() => { throw new Error('storage unavailable'); });
+  expect(() => discardSharedPayloads(raw)).toThrow();
+  fs.listings.set(root, []);
+  native.clearSnapshot.mockReturnValue(false);
+  expect(getSharedPayloads()).toEqual([]);
+  expect(getSharedPayloads()).toEqual([]);
+  native.clearSnapshot.mockReturnValue(true);
+  expect(getSharedPayloads()).toEqual([]);
+  native.readSnapshot.mockReturnValue(null);
+  expect(getSharedPayloads()).toEqual([]);
+  native.readSnapshot.mockReturnValue('[{"type":"text","value":"private A text"}]');
+  expect(getSharedPayloads()).toEqual([{ shareType: 'text', value: 'private A text', mimeType: undefined }]);
+});
+
+// The boundary must be persisted without a second read of the unavailable slot.
+it('persists unknown snapshot rejection without App Group reads', () => {
+  native.readSnapshot.mockImplementation(() => { throw new Error('App Group I/O'); });
+  rejectUnreadableSharedPayloads();
+  expect(native.rejectUnreadableSnapshot).toHaveBeenCalledOnce();
+  expect(native.readSnapshot).not.toHaveBeenCalled();
+  native.rejectUnreadableSnapshot.mockImplementation(() => { throw new Error('rejection flush failed'); });
+  expect(() => rejectUnreadableSharedPayloads()).toThrow('rejection flush failed');
+});
+
+// Foreground receipt must not use the synchronous native lock path.
+it('reads asynchronously but still acknowledges the exact snapshot', async () => {
+  const snapshot = '[{"type":"text","value":"Shared asynchronously"}]';
+  native.readSnapshotAsync.mockResolvedValue(snapshot);
+  const raw = await getSharedPayloadsAsync();
+  expect(raw).toEqual([{ shareType: 'text', value: 'Shared asynchronously', mimeType: undefined }]);
+  expect(native.readSnapshot).not.toHaveBeenCalled();
+  clearSharedPayloads(raw);
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+});
+
+it('preserves per-share identity while accepting legacy arrays after upgrading', () => {
+  const payloads = [{ type: 'url', value: 'https://example.com' }];
+  const first = JSON.stringify({ version: 1, id: 'first-share', payloads });
+  const second = JSON.stringify({ version: 1, id: 'second-share', payloads });
+  native.readSnapshot.mockReturnValueOnce(first).mockReturnValueOnce(second).mockReturnValueOnce(JSON.stringify(payloads));
+  const a = getSharedPayloads(), b = getSharedPayloads(), legacy = getSharedPayloads();
+  expect(a).toEqual(b); expect(b).toEqual(legacy);
+  expect(getSharedPayloadId(a)).toBe('first-share');
+  expect(getSharedPayloadId(b)).toBe('second-share');
+  expect(getSharedPayloadId(legacy)).toBeUndefined();
+  clearSharedPayloads(a);
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(first);
+});
+
+// 入口/结果：真实 getShareContainerUri 校验原生返回的共享目录 URI；依据：双端过期清理依赖此入口，非法/非 file:// 路径不得进入清理；
+// 缺口：原测试未覆盖容器 URI 入口；最小反例：合法 file:// 返回原值，https:// 或异常返回 null。
+it('returns only valid file:// share container URIs from the native module', () => {
+  native.getShareContainerUri.mockReturnValueOnce('file:///data/user/0/com.xd.cindy/files/cindy-incoming-share');
+  expect(getShareContainerUri()).toBe('file:///data/user/0/com.xd.cindy/files/cindy-incoming-share');
+  native.getShareContainerUri.mockReturnValueOnce('https://example.invalid/not-local');
+  expect(getShareContainerUri()).toBeNull();
+  native.getShareContainerUri.mockImplementationOnce(() => { throw new Error('unavailable'); });
+  expect(getShareContainerUri()).toBeNull();
 });

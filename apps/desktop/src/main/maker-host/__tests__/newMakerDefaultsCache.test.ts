@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   getNewTaskDraftSelection,
+  setWorkerCreationPrefsCache,
+  getWorkerCreationSelection,
   getSelectedNewMakerRoute,
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
@@ -11,6 +13,7 @@ import {
   syncNewMakerDraftCache,
   getNewMakerModelTuning,
   setProviderModelMemoryCache,
+  setThinkingEnabledInMemory,
   type NewMakerDraftSnapshot,
 } from '../newMakerDefaultsCache.js';
 
@@ -83,6 +86,18 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getRemoteNewMakerDefaults('codex')).toEqual({ worktreeEnabled: true });
   });
 
+  it('每个 vendor 槽都带被控端新建任务当前的引擎，控制端据此跟随', () => {
+    // 控制端按自己的引擎(Pi)来问时，也要告诉它被控端自己用的是 Claude。
+    seed({
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high', fastMode: false },
+      lastByVendor: { cc: { model: 'claude-opus-4-8' }, pi: { model: 'qwen3' } },
+      fastModeByModel: {},
+      effortByModel: {},
+    });
+    expect(getRemoteNewMakerDefaults('pi').selectedAgentKind).toBe('claude-code');
+    expect(getRemoteNewMakerDefaultsByVendor().codex.selectedAgentKind).toBe('claude-code');
+  });
+
   it('镜像每个 vendor 的显式模型选择状态，供控制端决定是否应用区域默认', () => {
     seed({
       lastByVendor: {
@@ -133,6 +148,78 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     ).toBe(false);
     expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'gpt-oss:20b')).toBeUndefined();
     expect(getThinkingEnabledFromMemory('pi', null, 'qwen3.8:27b-mxfp8')).toBeUndefined();
+  });
+
+  it('writes a single thinking switch into the mirror without dropping other entries', () => {
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': {
+        effortByModel: { 'qwen3.8:27b-mxfp8': 'high' },
+        fastByModel: { 'qwen3.8:27b-mxfp8': true },
+        thinkingByModel: { 'qwen3.8:27b-mxfp8': false },
+      },
+      'codex:openai': { effortByModel: {}, fastByModel: {} },
+    });
+
+    // 跨引擎切换提交后主进程局部写入：普通 send 的 lazy-create 只读该镜像。
+    setThinkingEnabledInMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8', true);
+
+    expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(true);
+    expect(getThinkingEnabledFromMemory('codex', 'openai', 'gpt-5')).toBeUndefined();
+
+    // renderer 随后追上该选择（快照带上同一个值）：钉子撤销，不再是压住后续改动。
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': {
+        effortByModel: { 'qwen3.8:27b-mxfp8': 'high' },
+        fastByModel: { 'qwen3.8:27b-mxfp8': true },
+        thinkingByModel: { 'qwen3.8:27b-mxfp8': true },
+      },
+    });
+    expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(true);
+  });
+
+  it('keeps a committed thinking switch across a stale full-snapshot push until the renderer catches up', () => {
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': {
+        effortByModel: {},
+        fastByModel: {},
+        thinkingByModel: { 'qwen3.8:27b-mxfp8': true },
+      },
+    });
+    // 跨引擎提交写入 off，而 renderer 的全量快照可能仍基于尚未学习到该选择的状态。
+    setThinkingEnabledInMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8', false);
+
+    // 迟到的旧快照不得抹掉刚提交的选择。
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': {
+        effortByModel: {},
+        fastByModel: {},
+        thinkingByModel: { 'qwen3.8:27b-mxfp8': true },
+      },
+    });
+    expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(false);
+
+    // 快照连该模型的键都还没带上，也不能抹掉。
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': { effortByModel: {}, fastByModel: {} },
+    });
+    expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(false);
+
+    // renderer 追上该选择后撤钉：之后 renderer 的新改动重新生效。
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': {
+        effortByModel: {},
+        fastByModel: {},
+        thinkingByModel: { 'qwen3.8:27b-mxfp8': false },
+      },
+    });
+    setProviderModelMemoryCache({
+      'pi:cindy-local-ollama': {
+        effortByModel: {},
+        fastByModel: {},
+        thinkingByModel: { 'qwen3.8:27b-mxfp8': true },
+      },
+    });
+    expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(true);
   });
 
   it('providerModelMemory 镜像就绪时随返回(device-link 草稿列表行的真实读源)', () => {
@@ -228,4 +315,15 @@ it('reads remembered tuning only from the matching owner snapshot, with preset-f
   expect(getNewMakerModelTuning('B:4', 'codex', 'provider', 'target')).toEqual({});
   expect(syncNewMakerDraftCache(payload, { dataOwnerId: 'B', ownerGeneration: 4 }, 'B:4', false)).toBe(false);
   expect(getNewMakerModelTuning('B:4', 'codex', 'provider', 'target')).toEqual({});
+});
+
+// Unit: route mirrors must not cross owner boundaries or disappear on permission-only writes.
+it('retains a submitted worker route across permission updates and fences old owners', () => {
+  const ownerStamp = { dataOwnerId: 'worker-owner', ownerGeneration: 4 };
+  const selection = { agent: 'pi' as const, model: 'test', providerId: 'provider', agentDeviceId: null, effort: 'high', fast: false };
+  setWorkerCreationPrefsCache({ workerPermissionMode: 'auto', ownerStamp, selection });
+  setWorkerCreationPrefsCache({ workerPermissionMode: 'bypassPermissions' });
+  expect(getWorkerCreationSelection(ownerStamp)).toEqual(selection);
+  expect(getWorkerCreationSelection({ ...ownerStamp, ownerGeneration: 5 })).toBeNull();
+  expect(getWorkerCreationSelection({ ...ownerStamp, dataOwnerId: 'other' })).toBeNull();
 });

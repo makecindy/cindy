@@ -31,10 +31,16 @@ export function cloudCompanionAt(cloud: CompanionCloudSnapshot, deviceId: string
   return cloud.actors.find((actor) => actor.externalId === botId && actor.homeDeviceId === deviceId) ?? null;
 }
 
-/** A remote companion homed on that computer: its connection is not announced (cloud-companions.md §3.1). */
+/** A local home is not runnable while this installation is shadowed or its restore was rejected. */
+export function localCompanionNeedsRecovery(cloud: CompanionCloudSnapshot, botId: string | undefined): boolean {
+  const actor = cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId);
+  return !!actor && (cloud.demotedBotIds.includes(actor.externalId) || !!actor.profileFailure);
+}
+
+/** Read-only cloud rows do not announce a connection, including a pending local restore. */
 export function isCloudCompanionRemote(cloud: CompanionCloudSnapshot, bot: Pick<RemoteBot, 'id' | 'deviceId'>): boolean {
   const actor = cloudCompanionAt(cloud, bot.deviceId, bot.id);
-  return !!actor && actor.homeDeviceId !== cloud.selfDeviceId;
+  return !!actor && (actor.homeDeviceId !== cloud.selfDeviceId || localCompanionNeedsRecovery(cloud, bot.id));
 }
 
 /**
@@ -45,7 +51,8 @@ export function cloudOnlyRemoteBots(cloud: CompanionCloudSnapshot, remoteBots: r
   if (!cloud.enabled) return [];
   return cloud.actors.flatMap((actor) => {
     const home = actor.homeDeviceId;
-    if (!home || home === cloud.selfDeviceId) return [];
+    // Same-device install shadows also need a route to explicit take-over.
+    if (!home || (home === cloud.selfDeviceId && !localCompanionNeedsRecovery(cloud, actor.externalId))) return [];
     if (remoteBots.some((bot) => bot.deviceId === home && bot.id === actor.externalId)) return [];
     return [{
       id: actor.externalId,
@@ -90,4 +97,19 @@ export function companionRunsHere(cloud: CompanionCloudSnapshot, localBotIds: re
   if (!localBotIds.includes(botId) || cloud.demotedBotIds.includes(botId)) return false;
   const home = cloud.enabled ? cloud.actors.find((actor) => actor.externalId === botId)?.homeDeviceId : undefined;
   return !home || home === cloud.selfDeviceId;
+}
+
+/**
+ * The main computer is online but has not allowed remote control. Read from the live device list
+ * (what the devices page shows), since the snapshot's copy of the presence is only rebuilt when a
+ * home changes and goes stale; the snapshot answers only for a computer the list does not have.
+ */
+export function homeControlOff(
+  actor: CompanionCloudActor | undefined,
+  devices: ReadonlyArray<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }> | null,
+): boolean {
+  if (!actor?.homeDeviceId) return false;
+  const live = devices?.find((device) => device.deviceId === actor.homeDeviceId);
+  if (live) return live.online && live.remoteControlEnabled === false;
+  return actor.homeDevice?.online === true && actor.homeDevice.remoteControlEnabled === false;
 }

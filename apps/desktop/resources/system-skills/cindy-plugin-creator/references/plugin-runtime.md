@@ -48,7 +48,8 @@ cindy.send({ type: 'tool-result', callId: msg.callId, ok: true, result: {
   note: "干完了"
 }});
 // 失败交卷：errorCode 是可选的插件业务错误码；主机保留码
-// (GHOST_NOT_FOUND / GHOST_ASLEEP / GHOST_CRASHED / TIMEOUT / INTERNAL 等)不可由插件写入。
+// (GHOST_NOT_FOUND / GHOST_NAMESPACE_MISMATCH / GHOST_ASLEEP / GHOST_CRASHED / TIMEOUT / INTERNAL 等)
+// 不可由插件写入；GHOST_NAMESPACE_MISMATCH 只由主机在派发前产生，插件交卷时已执行，不能冒用。
 // message 必须包含用户可执行的恢复指引；不要把失败对象 JSON.stringify 到 message。
 cindy.send({
   type: 'tool-result',
@@ -58,11 +59,31 @@ cindy.send({
   message: '删除需要确认，请传 confirm:true 后重试',
 });
 
+// 给模型看的图片：工具的用途就是让当前 Agent「看一眼」时(截图、渲染预览、
+// 图表快照),在 tool-result **顶层**(与 result 平级,不要放进 result)附 images,
+// 主机把它们作为图片内容放在结果文字之后交给模型,省掉模型再去读文件的一步:
+cindy.send({ type: 'tool-result', callId: msg.callId, ok: true,
+  result: { path: '/…/shot.jpg', width: 402, height: 874 },   // 文字照常给
+  images: [{ data: '<base64>' }],                              // 最多 2 张
+});
+// - 格式由主机按字节判定,只收 PNG / JPEG / WebP / GIF(不收 SVG),单张解码后
+//   ≤6MB;无效项静默丢弃。一次结果里所有图合计约 140KB:小于份额的原样交给
+//   模型,超出的由主机重新编码(可能缩小像素尺寸),仍放不下的不附,结果里会多
+//   images_omitted:N。图上的像素若有含义(例如可直接点击的坐标),自己先压到
+//   份额以内,别让主机替你缩放。
+// - 每张图都占模型上下文(几百到一千多 token)且留在对话里:只在 Agent 明确要看
+//   时附,自动附带的观察结果给路径即可。
+// - 图片只交给模型和本次工具步骤展示,不入媒体库、不进产物账本、不会自动发到
+//   IM;要交付给用户的产物仍走上面的 xdt_image_urls 等媒体字段。
+// - 旧版 Cindy 不认这个字段,会直接忽略:result 里仍要给出够用的文字或路径。
+
 // 长任务续命(超时窗口默认 330s,从派发起算绝对上限 30 分钟):
 // - 经 cindy-request 请主机代办且带 callId 的署名单(出图/视频)在途时,
 //   主机**自动**替这份卷续命,你不用做任何事;
 // - 自己经 network 能力轮询外部长任务时,期间定期(建议 ≤60s 一次)发心跳:
 //   cindy.send({ type: 'tool-progress', callId: msg.callId });
+// 可选 progress / total / message；页面可通过 SDK onprogress 接收。
+// cindy.send({ type: 'tool-progress', callId: msg.callId, progress: 1, total: 3, message: '处理中' });
 //   每次心跳把窗口重新续满一个 330s 档;callId 不是派给你的会被静默丢弃。
 // - 预计超过 30 分钟天花板的超长任务,不要吊着一次 tool-call 等:视频代办用
 //   mode:'submit' 异步提交(见下),自己的外部任务拆成"提交 + 查询"两个工具。
@@ -101,6 +122,17 @@ const search = await cindy.send({
   callerTool: msg.tool,            // 与 callId 配对验身,必须逐字透传
 });
 // search = { ok:true, provider:'cindy', results:[{ title, url, snippet }] }
+// 失败 = { ok:false, message, errorCode },errorCode 怎么处理:
+//   'UPSTREAM_UNAVAILABLE' = 暂时不可用(上游故障、账号切换中,或刚登录凭证
+//     还在下发 / 同步暂时失败:这段窗口里"未配置"会改报成它)。仅能确认未出网的
+//     凭证准备失败时,才允许同一个 tool-call 的原请求受控重试一次。已出网后的
+//     超时、传输故障或账号切换不能复用该调用;不要只凭错误码自动重试,无法确认时
+//     如实告知用户,必要时由 Agent 发起新的工具调用;
+//   'NOT_CONFIGURED' = 主机或服务端确实没配好搜索,重试没用,如实告诉用户;
+//   'QUOTA_EXHAUSTED' / 'AUTH_REJECTED' = 额度或账号问题,提示用户处理,别重试;
+//   'RATE_LIMITED' = 退避后再试;'INVALID_PARAMS' / 'PERMISSION_DENIED' = 调用
+//     本身不对(参数、callId / callerTool 没透传),改代码;'RESPONSE_INVALID' /
+//     'INTERNAL' = 主机侧异常,别轰炸,报给用户即可。
 // 改图(需详单含 "edit";源图必须是本插件名下的,1–4 张——含用户过户给你的
 // args.attachments 指纹):
 //   { kind: 'edit_image', prompt, hashes: ['<指纹>'] }
@@ -173,6 +205,10 @@ const search = await cindy.send({
 // 主机模型目录暂时不可用时(返回 ok:false 且 message 含"模型目录暂时取不到"):
 //   这是主机侧临时状态,不代表本插件缺这项能力——**不要频繁重试**,
 //   如实告诉用户"当前模型不可用,稍后再试或重启应用",然后结束本次操作。
+// 返回 ok:false 且 errorCode === 'NO_CANDIDATE' 时:Cindy 模型服务未登录,
+//   其他已连接的供应商也没有这类模型。这不是临时状态,重试和重启都没用——
+//   **不要重试**,如实告诉用户去登录 Cindy,或在设置里连接、启用支持这项能力
+//   的模型,然后结束本次操作。判断请用 errorCode,不要匹配 message 文案。
 ```
 
 ### 4.0.1 寄存:让"用户自己的图"也能被 AI 改(deposit_media)
@@ -237,8 +273,7 @@ const r = await cindy.send({
   kind: 'oneshot_text',
   prompt: '把下面的反馈按情绪分成 正面/负面/中性,只回类别词:\n' + feedback,
   // expectJson: true,     // 可选:要求只输出 JSON,主机校验可解析
-  // maxTokens: 256,       // 可选:插件自限输出(正整数)。快问快答不设输出上限——
-                          // 与宿主会话一致,按所选供应商/模型的自然输出,60s 超时兜底
+  // maxTokens: 256,       // 可选正整数;缺省按模型自然输出,60s 超时兜底
   callId: msg.callId,      // tool-call 触发时务必带上(归因)
 });
 // 成功:{ ok:true, text:'…', model:'…' }(model = 实际应答的通道/型号,仅诊断)
@@ -260,12 +295,16 @@ const r = await cindy.send({
   (cindy 详单未知类目硬拒),
   声明前确认目标用户群的主机版本;
 - `errorCode:'NO_CANDIDATE'` = 用户当前没有可用的快速通道(未配置或凭证
-  不可用)。**这是正常失败面**:如实提示用户,不要重试轰炸;
+  不可用)。**这是正常失败面**:如实提示用户,不要重试轰炸。账号切换、刚登录
+  凭证还在下发或同步暂时失败时主机回 `'INTERNAL'` 而不是它,稍后可以再试。
+  例外:用户在详情页把这个插件钉在非 Cindy 的供应商上时,Cindy 凭证下发救不回
+  那条路由,这段窗口里无候选照样回 `'NO_CANDIDATE'`(账号切换期间仍回 `'INTERNAL'`);
 - `expectJson: true` 时主机会剥掉代码围栏并校验 JSON.parse,解析失败返回
   `errorCode:'BAD_MODEL_OUTPUT'`(message 带原始输出开头供排查)。字段结构
   在 prompt 里自己描述,主机不做逐字段 schema 校验;
 - prompt ≤32768 字符;同步返回,没有异步单;每插件在途上限与媒体代办共用
   (用户可配);详情页会单列一行「可向 Cindy 的快速通道提问」。
+- 工具透传在途 `callId` 以联动取消（`CANCELLED`）；自主请求可省略，详见[取消](plugin-host-ui.md#动作调度与取消)。
 
 ### 4.0.3 文本转向量:把文字算成向量做语义检索(embed_text)
 
@@ -364,7 +403,8 @@ const r = await cindy.send({
   给你另一个长度;
 - `errorCode:'NO_CANDIDATE'` = 当前没有可用的向量型号(用户在设置里停用了、
   该版本/该区域不提供,或主机侧凭证不可用)。**这是正常失败面**,如实提示,别
-  重试轰炸;
+  重试轰炸。账号切换、刚登录凭证还在下发或同步暂时失败时主机回 `'INTERNAL'`
+  而不是它;
 - 失败码是分档的,按它决定下一步,别一律重试:`'INVALID_PARAMS'` = 你的请求
   本身要改(型号不在白名单、维度不支持、texts/documents 同时传、不支持上下文化
   的型号收到 documents),原样重试永远失败;`'RATE_LIMITED'` = 退避后可再来;
@@ -374,3 +414,47 @@ const r = await cindy.send({
   不会让你的 `await` 永久悬着;
 - 同步返回,没有异步单;每插件在途上限与媒体代办共用;详情页会单列一行
   「可把文字送去算成向量」并写明单次条数上限。
+
+页面用 SDK onprogress 接收工具进度；文件选择、上传、下载会自动报告自身进度。
+进度值保持递增，成功、失败、取消都应结束等待。完整写法见[§4.23](plugin-interactive-pages.md)。
+
+### 决策与重排模型
+
+在 `cindy.models` 声明 `decisions` 或 `rerank`，并在安装或更新时确认相应权限后，可通过 `cindy.send` 同步调用。
+旧版本中作为未知字段保存的声明不会随宿主升级自动获得权限，插件原有能力照常可用。
+这些接口使用主人的 Cindy AI 模型额度，不经过媒体生成 Guide，也不创建媒体任务。
+请用 `minCindyVersion` 声明完成验收的最低客户端版本，并处理旧客户端不支持的响应。
+
+```js
+const models = await cindy.send({ type: 'cindy-request', kind: 'list_models', api: 'rerank' });
+const ranked = await cindy.send({
+  type: 'cindy-request', kind: 'rerank', model: models.models[0].model,
+  providerId: models.models[0].providerId, query: '用户的问题',
+  documents: ['候选内容一', '候选内容二'], top_n: 1,
+});
+```
+
+`list_models` 只列当前账号可用且未停用、插件已声明的接口模型。
+省略 `model` 时仅在恰好一个模型可用时自动选择，否则返回 `MODEL_REQUIRED`。
+决策请求使用 `kind: 'decisions'`、`questions`、`state`；问题按 ID 映射到
+`{ type: 'noul' | 'choice' | 'score' | 'box', instructions, criteria? }`。
+`criteria` 按题型提供：`noul` 可省略，或写 `{ true: '成立的标准', false: '不成立的标准' }`；
+`choice` 必须写 `{ 选项ID: '选项说明' }`；`score` 必须写按从低到高排列的等级说明数组；`box` 省略。
+图片放在 state 顶层数组的 `{ type: 'image_url', image_url: { url } }`，url 只能使用
+图片 data URL 或本插件名下的受管媒体。每次最多 16 张、图片总大小和请求体分别不超过
+32 MiB；`typesafe/` 模型要求图片每边至少 256 像素。主机会校正方向、缩放并转成 PNG/JPEG。
+题型支持由所选模型决定，`box` 需要图片且仅支持该题型的模型可用。
+
+成功结果包含 `model`、原始 `usage`、`estimatedCost: { amount, currency } | null`，
+决策另含 `answers`，重排另含 `results: [{ index, relevance_score }]`，不重复返回文档原文。
+`answers` 以问题 ID 为键：`noul` 是成立的概率（0–1）；`choice` 是概率最高的选项 ID，
+`probabilities` 是各选项概率；`score` 是等级序号（从 0 开始）按概率加权的平均值，不是百分制，
+最可能的等级看 `probabilities`，序号含义看 `legend`；`box` 是相对图片宽高的 0–1 比例
+`{ left, top, right, bottom }`。答案是概率而不是确定结论，需要是/否或分档时由插件按业务设阈值。
+重排的 `index` 是 `documents` 的下标，`relevance_score` 越高越相关，只适合在同一次请求内比较。
+估算费用计入任务和当天费用；缺价时不猜测金额。失败返回
+`{ ok: false, errorCode, message }`；模型提交的失败还带 `retryable` 和 `outcomeKnown`。
+超时或断网后的 `SUBMISSION_OUTCOME_UNKNOWN`，以及 HTTP 5xx 返回的 `outcomeKnown: false`，
+表示请求可能已执行，不得自动重提付费请求。HTTP 429 表示明确限流，可稍后重试。
+
+`media_request`：见 [§4.0.4](plugin-media.md)。

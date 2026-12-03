@@ -10,6 +10,8 @@ import type {
 } from '../../shared/botLifecycle.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { deleteBotProfileAndDetachSessionsInDb } from '../localDb/ipc/sessions.js';
+import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
+import { readBotDeletionSessions } from '../localDb/botDeletionSessions.js';
 import {
   botLifecycleEvents,
   botProfiles,
@@ -17,14 +19,15 @@ import {
 } from '../localDb/schema.js';
 import { removeBotProfileFolder } from './botProfileFolder.js';
 import { withBotProfileLocks } from './botProfileLock.js';
+import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
+import { deleteCompanionWallpaper } from '../custom-wallpaper.js';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import type { BotDelegationService } from './botDelegationService.js';
 import { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
 import { broadcastBotRemoteResourceChanged } from './botRemoteResourceInvalidation.js';
-import { signalBotAutonomyBotsChanged } from '../bot-autonomy/botsChangedSignal.js';
+import { signalBotProfilesChanged } from './botProfilesChangedSignal.js';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
@@ -35,11 +38,11 @@ const log = createLogger('maker-ipc:bot-lifecycle');
 
 export interface BotLifecycleServiceDeps {
   maker: Maker;
-  getDelegationService: () => BotDelegationService | null;
   deleteProfileAndDetachSessions?: (
     botId: string,
     sessionIds: string[],
     keepTaskHistory: boolean,
+    projectSessionIds?: string[],
   ) => Promise<void>;
   /** Rebuild only the canonical runtime; retain the product task and all Bot data. */
   restartRuntime?: (sessionId: string, assertOwnerCurrent: () => void) => Promise<void>;
@@ -81,7 +84,7 @@ function broadcastBotLifecycleChanged(payload: {
   action: BotLifecycleActionRequest['action'];
 }): void {
   // 伙伴自主跟进：暂停 / 恢复 / 归档后立即重算跟进者。
-  signalBotAutonomyBotsChanged();
+  signalBotProfilesChanged();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
@@ -174,12 +177,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       eventId: randomUUID(),
     });
 
-    const delegationService = deps.getDelegationService();
-    const [delegations, closed] = await Promise.all([
-      delegationService?.cancelDelegationsForBot(
-        botId,
-        'The Bot was paused by the user.',
-      ) ?? Promise.resolve(0),
+    const [closed] = await Promise.all([
       closeBotSessions(botId),
       deps.onPaused?.(botId),
     ]);
@@ -197,10 +195,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       botId,
       'pause',
       'paused',
-      {
-        sessions: closed.count,
-        delegations,
-      },
+      { sessions: closed.count },
       warnings,
     );
     await notifyLifecycleChanged(botId, 'pause');
@@ -318,8 +313,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       throwIpcError('PRECONDITION_FAILED', 'Bot 已在永久删除流程中');
     }
     // Hold the profile lock before pausing so a concurrent message cannot land halfway.
-    // Active delegations are cancelled while their target id is still intact. Historical
-    // foreign keys are detached only inside the final delete transaction.
+    // Historical foreign keys are detached only inside the final delete transaction.
     await getDbClient().tx('bots.prepareProfileDeletion', { botId: request.botId });
     assertOwnerUnchanged();
     let preparationWarnings: string[] = [];
@@ -331,19 +325,13 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       preparationWarnings = prepared.warnings;
     }
 
-    const db = getDbClient().drizzle;
-    const links = await db
-      .select({ sessionId: botSessionLinks.sessionId })
-      .from(botSessionLinks)
-      .where(eq(botSessionLinks.botId, request.botId));
-    const sessionIds = [...new Set(links.map((row) => row.sessionId))];
-    const [delegations, closed] = await Promise.all([
-      deps.getDelegationService()?.cancelDelegationsForBot(
-        request.botId,
-        'The Bot was permanently deleted by the user.',
-      ) ?? Promise.resolve(0),
-      closeBotSessions(request.botId),
-    ]);
+    const { sessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      getDbClient().drizzle, ownerRootAtEntry, request.botId,
+    );
+    const closed = await closeBotSessions(request.botId);
+    const projectClosed = await Promise.allSettled(projectSessionIds.map((sessionId) => deps.maker.closeSession(sessionId)));
+    closed.warnings.push(...projectClosed.flatMap((result, index) => result.status === 'rejected'
+      ? [`SESSION_CLOSE_FAILED:${projectSessionIds[index]}:${String(result.reason)}`] : []));
 
     assertOwnerUnchanged();
     await deps.onBeforeDelete?.(request.botId);
@@ -352,6 +340,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       request.botId,
       sessionIds,
       request.keepTaskHistory === true,
+      projectSessionIds,
     );
     try {
       assertOwnerUnchanged();
@@ -384,9 +373,25 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       });
     }
 
+    try {
+      if ((await removeRecentWorkdir(projectDir)).deleted) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send('local-db:recent-workdirs:changed', { path: projectDir });
+        }
+      }
+    } catch (cause) {
+      log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
+    }
+
+    try {
+      const nextWallpapers = await deleteCompanionWallpaper(request.botId);
+      broadcastCompanionWallpapers(nextWallpapers);
+    } catch (cause) {
+      log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
+    }
+
     const result = lifecycleResult(request.botId, 'delete', 'deleted', {
-      sessions: sessionIds.length,
-      delegations,
+      sessions: sessionIds.length + projectSessionIds.length,
     }, [...preparationWarnings, ...closed.warnings]);
     await notifyLifecycleChanged(request.botId, 'delete');
     return result;

@@ -24,7 +24,7 @@ vi.mock('../byokCredentials.js', () => ({
     state.managedProviderReader = reader;
   },
 }));
-vi.mock('../../serverApiClient.js', () => ({ serverApiFetch: state.fetch }));
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.fetch }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: state.debug, warn: vi.fn() }) }));
 vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://api.example.invalid',
@@ -74,6 +74,26 @@ beforeEach(() => {
   state.gate.mockImplementation(() => Object.assign(vi.fn(), { commit: vi.fn() }));
 });
 describe('BYOK Main runtime', () => {
+  // Unit: a display-only update for an existing enterprise connection is visible
+  // to the provider registry without forcing a route generation change.
+  it('publishes artwork while pending and ready, then clears it on removal', async () => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const icon = '<svg/>';
+    const v2 = { ...directory, schemaVersion: 2 };
+    state.fetch.mockResolvedValueOnce({ ...v2, providers: [{ ...provider, icon }] })
+      .mockResolvedValueOnce(credentials)
+      .mockResolvedValueOnce(v2)
+      .mockResolvedValueOnce(credentials);
+    await runtime.sync();
+    const projected = state.publish.mock.calls.map(([providers]) => providers[0]).filter(Boolean);
+    expect(projected).toMatchObject([{ customIcon: icon, agents: [] }, { customIcon: icon, agents: ['pi'] }]);
+    state.gate.mockClear();
+    await runtime.sync();
+    expect(state.publish.mock.lastCall?.[0][0]).not.toHaveProperty('customIcon');
+    expect(state.gate).not.toHaveBeenCalled();
+  });
+
   it('labels both sync requests and logs success without credentials', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
@@ -81,7 +101,7 @@ describe('BYOK Main runtime', () => {
     await runtime.sync();
     for (const [index, endpoint] of ['providers', 'credentials'].entries()) {
       const path = `/api/model-access/byok/${endpoint}`;
-      expect(state.fetch).toHaveBeenNthCalledWith(index + 1, `${path}?schemaVersion=1`, expect.objectContaining({
+      expect(state.fetch).toHaveBeenNthCalledWith(index + 1, `${path}?schemaVersion=${endpoint === 'providers' ? 3 : 1}`, expect.objectContaining({
         logLabel: path,
         redactErrorDetails: true,
         allowedRedactedErrorCodes: expect.arrayContaining(['ORG_AI_GATEWAY_ERROR', 'BYOK_UNAVAILABLE']),
@@ -470,5 +490,56 @@ describe('BYOK Main runtime', () => {
     runtime.setOwner(null);
     expect(state.gate.mock.results.at(-1)?.value.commit).toHaveBeenCalledOnce();
     expect(reloadCodex).toHaveBeenCalledTimes(5);
+  });
+});
+describe('Cindy Auto moving between Cindy AI and the enterprise pool', () => {
+  function withModels(revision: string, ...ids: string[]) {
+    const next = structuredClone(directory);
+    next.revision = revision;
+    next.providers[0].models = ids.map((id) => ({
+      ...structuredClone(provider.models[0]),
+      id,
+      name: id,
+    }));
+    return next;
+  }
+  async function syncTwice(first: typeof directory, second: typeof directory) {
+    const onCindyAutoModelsChanged = vi.fn();
+    const runtime = createByokRuntime(undefined, undefined, undefined, onCindyAutoModelsChanged);
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    state.fetch.mockResolvedValueOnce(first).mockResolvedValueOnce(credentials);
+    await runtime.sync();
+    onCindyAutoModelsChanged.mockClear();
+    state.fetch.mockResolvedValueOnce(second).mockResolvedValueOnce(credentials);
+    await runtime.sync();
+    return onCindyAutoModelsChanged;
+  }
+
+  it('platform → pool: a newly listed pool Auto asks Cindy AI to refresh too', async () => {
+    const notify = await syncTwice(
+      withModels('1', 'byok/a/chat'),
+      withModels('2', 'byok/a/chat', 'auto/group-a'),
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('pool → platform: a pool Auto that disappeared asks Cindy AI to refresh too', async () => {
+    const notify = await syncTwice(
+      withModels('1', 'byok/a/chat', 'auto/group-a'),
+      withModels('2', 'byok/a/chat'),
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask when only ordinary pool models change or nothing changes', async () => {
+    expect(
+      await syncTwice(
+        withModels('1', 'byok/a/chat', 'auto/group-a'),
+        withModels('2', 'byok/a/other', 'auto/group-a'),
+      ),
+    ).not.toHaveBeenCalled();
+    expect(
+      await syncTwice(withModels('1', 'auto/group-a'), withModels('1', 'auto/group-a')),
+    ).not.toHaveBeenCalled();
   });
 });

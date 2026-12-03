@@ -72,6 +72,16 @@ const validReq = {
 };
 
 describe('GhostScheduleSlot 资格审', () => {
+  it('suggests only the calling instance’s approved check and never adopts an existing schedule', () => {
+    const ghost = scheduleGhost({ namespace: null });
+    ghost.manifest.subscribe = { hooks: ['will-schedule-run'] };
+    const { slot, pushes } = makeSlot({ getGhost: () => ghost });
+    expect(slot.handleRequest('sched-ghost', { ...validReq, preRunCheck: true })).toMatchObject({ ok: false });
+    expect(pushes).toHaveLength(0);
+    ghost.approvedControlPoints = ['will-schedule-run'];
+    expect(slot.handleRequest('sched-ghost', { ...validReq, preRunCheck: true })).toEqual({ ok: true });
+    expect(pushes[0].preRunPlugin).toEqual({ pluginId: 'sched-ghost', onFailure: 'allow' });
+  });
   it('声明了 agent.schedule:true 才放行', () => {
     const { slot, pushes } = makeSlot();
     expect(slot.handleRequest('sched-ghost', validReq)).toEqual({ ok: true });
@@ -207,6 +217,14 @@ describe('GhostScheduleSlot 骚扰钳制', () => {
 });
 
 describe('GhostScheduleSlot 推送内容', () => {
+  it('binds a mobile draft to its installed instance rather than a same-named root plugin', () => {
+    const ghost = scheduleGhost({ namespace: 'acme', namespaceState: 'confirmed' });
+    ghost.instanceKey = '_ns__acme__sched-ghost';
+    const sendToMobile = vi.fn(() => true);
+    const { slot } = makeSlot({ getGhost: () => ghost, sendToMobile });
+    expect(slot.handleRequest('sched-ghost', { ...validReq, mobilePageId: 'phone' })).toEqual({ ok: true });
+    expect(sendToMobile).toHaveBeenCalledWith('phone', expect.objectContaining({ ghostId: 'sched-ghost' }), '_ns__acme__sched-ghost');
+  });
   it('企业实例的预填提示带上 namespace', () => {
     const { slot, pushes } = makeSlot({
       getGhost: () => scheduleGhost({ namespace: 'acme', namespaceState: 'confirmed' }),
@@ -226,6 +244,34 @@ describe('GhostScheduleSlot 推送内容', () => {
     expect(slot.handleRequest('sched-ghost', validReq)).toEqual({ ok: true });
     expect(pushes[0].namespace).toBeUndefined();
     expect(pushes[0].prompt).toContain('不要传 namespace');
+  });
+
+  it('derives the execution binding from an approved device-sync plugin, never from draft input', () => {
+    const ghost = scheduleGhost({ namespace: 'acme', namespaceState: 'confirmed' });
+    const sendToMobile = vi.fn(() => true);
+    const { slot, pushes } = makeSlot({ getGhost: () => ghost, sendToMobile });
+    expect(slot.handleRequest('sched-ghost', { ...validReq, primaryDeviceOnly: true })).toMatchObject({ ok: false });
+    ghost.manifest.deviceSync = true;
+    expect(slot.handleRequest('sched-ghost', { ...validReq, primaryDeviceOnly: true, mobilePageId: 'controller', primaryHostKey: 'public/other' })).toEqual({ ok: true });
+    expect(pushes[0].primaryHostKey).toBe('org.acme/sched-ghost');
+    expect(sendToMobile).not.toHaveBeenCalled();
+  });
+
+  it('retains both the primary-computer binding and the approved no-model check', () => {
+    const ghost = scheduleGhost({ namespace: null, namespaceState: 'confirmed' });
+    ghost.manifest.deviceSync = true;
+    ghost.manifest.subscribe = { hooks: ['will-schedule-run'] };
+    ghost.approvedControlPoints = ['will-schedule-run'];
+    const sendToMobile = vi.fn(() => true);
+    const { slot, pushes } = makeSlot({ getGhost: () => ghost, sendToMobile });
+    expect(slot.handleRequest('sched-ghost', {
+      ...validReq, primaryDeviceOnly: true, preRunCheck: true, mobilePageId: 'controller',
+    })).toEqual({ ok: true });
+    expect(pushes[0]).toMatchObject({
+      primaryHostKey: 'public/sched-ghost',
+      preRunPlugin: { pluginId: 'sched-ghost', onFailure: 'allow' },
+    });
+    expect(sendToMobile).not.toHaveBeenCalled();
   });
 
   it('已确认 root 显式带上 namespace null', () => {
@@ -351,10 +397,10 @@ describe('GhostScheduleSlot 硬约束:只能开面板,不能建任务', () => {
  * 否则取 candidates[0]。这里用判据函数复现那条规则,验证**无论窗口列表顺序如何**,
  * 回落都只会落到真正的主窗口 —— 副窗被判据挡在 candidates 之外,所以它排第几都不影响。
  */
-describe('选窗回落:插件面板聚焦时只能落到主窗口', () => {
+describe('选窗回落:右侧栏弹出窗口聚焦时只能落到主窗口', () => {
   const MAIN = 'file:///app/index.html#/cc-agent';
   const SECONDARY = 'file:///app/index.html?secondaryWindow=1&bootSession=s1#/cc-agent';
-  const PANEL = 'file:///app/index.html?ghostPanelWindow=codex-reset-planner#/ghost-panel-window';
+  const PANEL = 'file:///app/index.html?sidebarWindow=1&sidebarTabWindow=1#/sidebar-window';
 
   /** 复刻 index.ts 装配处的选窗规则(那里拿的是 BrowserWindow,这里用 URL 代表窗口)。 */
   const pick = (all: string[], focused: string | null): string | undefined => {
@@ -367,7 +413,7 @@ describe('选窗回落:插件面板聚焦时只能落到主窗口', () => {
     ['副窗在前', [SECONDARY, MAIN, PANEL]],
     ['面板窗在前', [PANEL, SECONDARY, MAIN]],
     ['副窗夹在中间', [PANEL, SECONDARY, MAIN, SECONDARY]],
-  ])('%s:focused=插件面板窗 → 回落到主窗口而不是副窗', (_label, all) => {
+  ])('%s:focused=弹出窗 → 回落到主窗口而不是副窗', (_label, all) => {
     expect(pick(all, PANEL)).toBe(MAIN);
   });
 
@@ -387,6 +433,15 @@ describe('选窗回落:插件面板聚焦时只能落到主窗口', () => {
 });
 
 describe('isMainShellWindowUrl（投给哪个窗口的判据）', () => {
+  it.each(['direct', 'files', 'recording'])('excludes the %s transport renderer', mode => {
+    expect(isMainShellWindowUrl(`http://localhost:5175/index.html?mode=${mode}`)).toBe(false);
+  });
+  it.each(['cloudLoginWindow', 'recordingPreview', 'remoteDesktopViewer', 'resourceUsageWindow',
+    'regionScreenshot', 'regionScreenshotEditor', 'regionScreenshotPin', 'quotaTray'])(
+    'does not send a native draft into the %s renderer', key => {
+      expect(isMainShellWindowUrl(`http://localhost:5173/?${key}=1#/resource-usage-window`)).toBe(false);
+    },
+  );
   it.each([
     ['主窗口', 'file:///app/index.html#/cc-agent'],
     ['主窗口带其它 query', 'file:///app/index.html?foo=1#/cc-agent/scheduled'],
@@ -399,8 +454,7 @@ describe('isMainShellWindowUrl（投给哪个窗口的判据）', () => {
 
   it.each([
     // 这两类窗口与 MainLayout 平级,没有草稿订阅、也去不了自动化页。
-    ['插件面板独立窗(query)', 'file:///app/index.html?ghostPanelWindow=sign#/ghost-panel-window'],
-    ['插件面板独立窗(仅 hash)', 'file:///app/index.html#/ghost-panel-window'],
+    ['右侧栏页签弹出窗(query)', 'file:///app/index.html?sidebarWindow=1&sidebarTabWindow=1#/sidebar-window'],
     ['右侧栏独立窗(query)', 'file:///app/index.html?sidebarWindow=1#/sidebar-window'],
     ['右侧栏独立窗(仅 hash)', 'file:///app/index.html#/sidebar-window'],
     // utility 窗:统一带 ?view=<名字>,一律接不住草稿(review 第三轮)。
@@ -424,10 +478,12 @@ describe('isMainShellWindowUrl（投给哪个窗口的判据）', () => {
 
   /**
    * 这条是本能力的主使用路径:编写手册 §4.11.2 第 1 步就是「用户在你的插件面板上
-   * 点一下」,而面板可以被拉成独立窗口。那一刻 focused 是面板窗——若判据把它当成
-   * 可投窗口,草稿就投给了一个接不住它的窗口,用户点了什么都不会发生。
+   * 点一下」,而面板(右侧栏插件视图页签)可以被弹成独立窗口。那一刻 focused 是弹出窗——
+   * 若判据把它当成可投窗口,草稿就投给了一个接不住它的窗口,用户点了什么都不会发生。
    */
-  it('插件面板独立窗绝不能被当作可投窗口(本能力的主使用路径)', () => {
-    expect(isMainShellWindowUrl('file:///app/index.html?ghostPanelWindow=codex-reset-planner#/ghost-panel-window')).toBe(false);
+  it('右侧栏页签弹出窗绝不能被当作可投窗口(本能力的主使用路径)', () => {
+    expect(
+      isMainShellWindowUrl('file:///app/index.html?sidebarWindow=1&sidebarTabWindow=1#/sidebar-window'),
+    ).toBe(false);
   });
 });

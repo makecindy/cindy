@@ -202,18 +202,18 @@ describe('user rename notification ordering', () => {
     for (const [note, write] of [
       // local-db:sessions:update(本机重命名框)
       [
-        "if (typeof p.title === 'string') noteUserTitleWritten(sid);",
+        "if (typeof p.title === 'string') noteUserTitleWritten(sid, titleOwner);",
         'await withStatusWriteLock(',
       ],
       // patchSessionMetaInDb(device-link 远程改名)
       [
-        'if (patch.title !== undefined) noteUserTitleWritten(sessionId);',
+        'if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());',
         'withStatusWriteLock(db, sessionId, patch.status, async () => {',
       ],
       // renameSessionTitlesInDb(MCP 批量改名)
       [
-        'for (const change of changes) noteUserTitleWritten(change.sessionId);',
-        "getDbClient()\n    .tx('sessions.renameTitles'",
+        'for (const change of changes) noteUserTitleWritten(change.sessionId, titleOwner);',
+        "dbClient.tx('sessions.renameTitles'",
       ],
     ] as const) {
       const noteAt = sessionsSource.indexOf(note);
@@ -221,6 +221,14 @@ describe('user rename notification ordering', () => {
       const writeAt = sessionsSource.indexOf(write, noteAt);
       expect(writeAt).toBeGreaterThan(noteAt);
     }
+    // 批量改名的两个分支都要执行记号，插件在同步发送复验通过后记号。
+    expect(sessionsSource).toMatch(new RegExp([
+      String.raw`if \(!preSend\) markTitles\(\);`,
+      String.raw`const applied = await \(preSend\s*\? dbClient\.tx\(`,
+      String.raw`'sessions\.renameTitles', \{ changes \}, undefined, \(\) => \{`,
+      String.raw`preSend\(\);\s*assertTitleOwner\(\);\s*markTitles\(\);\s*\}\)`,
+      String.raw`: dbClient\.tx\('sessions\.renameTitles', \{ changes \}\)\)`,
+    ].join(String.raw`\s*`)));
   });
 
   it('自动起名自己的写入不发改名记号(否则一起名就自我禁用)', () => {

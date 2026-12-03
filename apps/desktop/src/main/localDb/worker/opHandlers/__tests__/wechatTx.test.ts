@@ -392,6 +392,44 @@ describe('WeChat reliable worker transactions', () => {
     );
   });
 
+  // #6492 unit regression through the real worker transaction: deleting a
+  // companion cancels pending/dispatching input and releases staged attachments.
+  // Restart recovery is covered separately and must continue requeuing input.
+  it('cancels deleted companion work without closing authorization or removing final replies', () => {
+    const db = createDb();
+    activate(db, 'epoch-1', null);
+    for (const id of ['pending', 'dispatching', 'accepted', 'reply']) {
+      db.prepare('INSERT INTO sessions (id) VALUES (?)').run(`session-${id}`);
+    }
+    commitBatch(db, {
+      messages: ['pending', 'dispatching', 'accepted', 'reply'].map((id) => message(id, id, `session-${id}`)),
+      mediaBlobs: [{ hash: HASH, ext: '.png', mimeType: 'image/png', bytes: 4,
+        isCache: false, createdAt: 100, lastAccessAt: 100 }],
+      mediaRefs: [{ id: 'pending-media', hash: HASH, taskId: 'pending', label: 'image', createdAt: 100 }],
+      fileAttachments: [{ id: 'pending-file', taskId: 'pending', sessionId: 'session-pending',
+        absPath: '/tmp/wechat-delete-fixture.pdf', originalName: 'fixture.pdf', mimeType: 'application/pdf',
+        bytes: 4, createdAt: 100 }],
+    });
+    db.prepare("UPDATE wechat_inbox SET status = 'dispatching' WHERE id = 'dispatching'").run();
+    db.prepare("UPDATE wechat_inbox SET status = 'accepted_running' WHERE id IN ('accepted', 'reply')").run();
+    runTx(db, 'wechatCommitTerminal', { bindingEpoch: 'epoch-1', taskId: 'reply', now: 200,
+      outbox: [outbox('reply-outbox', 'reply-client', 0, 'already finished')] });
+    expect(runTx(db, 'wechatStopAll', { bindingEpoch: 'epoch-1', now: 201,
+      errorCode: 'COMPANION_DELETED', cancelPending: true,
+    })).toMatchObject({ requeued: 0, cancelled: 2, interrupted: 1 });
+    expect(readTaskStatus(db, 'pending')).toBe('cancelled');
+    expect(readTaskStatus(db, 'dispatching')).toBe('cancelled');
+    expect(readTaskStatus(db, 'accepted')).toBe('interrupted');
+    expect(readTaskStatus(db, 'reply')).toBe('delivery_pending');
+    expect(count(db, 'media_refs')).toBe(0);
+    expect(db.prepare('SELECT status FROM wechat_file_attachments').pluck().get()).toBe('released');
+    expect(count(db, 'wechat_outbox')).toBe(1);
+    expect(db.prepare('SELECT is_active FROM wechat_sync_state').pluck().get()).toBe(1);
+    runTx(db, 'wechatStopAll', { bindingEpoch: 'epoch-1', now: 202, errorCode: 'PROCESS_RESTARTED' });
+    expect(lease(db, 'epoch-1', 203)).toBeNull();
+    expect(readTaskStatus(db, 'pending')).toBe('cancelled');
+  });
+
   it('replays only pre-accepted work and interrupts accepted work after recovery', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
@@ -495,35 +533,81 @@ describe('WeChat reliable worker transactions', () => {
     expect(readTaskStatus(db, 'task-1')).toBe('accepted_running');
   });
 
-  it('commits a pre-dispatch rejection without crossing the accepted barrier', () => {
+  // Regression: beforeProviderStart marks accepted before Pi rejects image input.
+  // Exercise the real worker transaction (db tier); the old dispatching-only CAS
+  // silently left accepted_running blocking all later messages in this session.
+  it.each(['dispatching', 'accepted_running', 'waiting_desktop'] as const)(
+    'settles a rejected send from %s exactly once and releases the session queue', (status) => {
+      const db = createDb();
+      activate(db, 'epoch-1', null);
+      commitBatch(db, {
+        bindingEpoch: 'epoch-1',
+        expectedCursor: '',
+        nextCursor: 'cursor-1',
+        messages: [message('task-1', 'platform-1', 'session-1')],
+      });
+      lease(db, 'epoch-1', 200);
+      if (status !== 'dispatching') {
+        runTx(db, 'wechatMarkAccepted', { bindingEpoch: 'epoch-1', taskId: 'task-1' });
+      }
+      if (status === 'waiting_desktop') {
+        runTx(db, 'wechatSetWaitingDesktop', { bindingEpoch: 'epoch-1', taskId: 'task-1', waiting: true });
+      }
+
+      expect(
+        runTx(db, 'wechatCommitPreDispatchFailure', {
+          bindingEpoch: 'epoch-1',
+          taskId: 'task-1',
+          now: 201,
+          errorCode: 'UNSUPPORTED_PERMISSION_MODE',
+          outbox: [
+            {
+              ...outbox('outbox-error', 'client-error', 0, '请修改权限模式。'),
+              kind: 'error',
+            },
+          ],
+        }),
+      ).toBe(true);
+      expect(readTaskStatus(db, 'task-1')).toBe('delivery_pending');
+      expect(
+        db.prepare('SELECT kind, text FROM wechat_outbox WHERE task_id = ?').get('task-1'),
+      ).toEqual({ kind: 'error', text: '请修改权限模式。' });
+      expect(runTx(db, 'wechatCommitPreDispatchFailure', {
+        bindingEpoch: 'epoch-1', taskId: 'task-1', now: 202,
+        errorCode: 'PIIMAGEINPUTUNSUPPORTEDERROR',
+        outbox: [{ ...outbox('duplicate-error', 'duplicate-client', 0, 'duplicate'), kind: 'error' }],
+      })).toBe(false);
+      expect(count(db, 'wechat_outbox')).toBe(1);
+      runTx(db, 'wechatMarkOutboxDelivered', {
+        bindingEpoch: 'epoch-1', outboxId: 'outbox-error', deliveredAt: 203,
+      });
+      expect(readTaskStatus(db, 'task-1')).toBe('completed');
+      commitBatch(db, {
+        bindingEpoch: 'epoch-1', expectedCursor: 'cursor-1', nextCursor: 'cursor-2',
+        messages: [message('task-2', 'platform-2', 'session-1')],
+      });
+      expect(lease(db, 'epoch-1', 204)).toMatchObject({ id: 'task-2' });
+    },
+  );
+
+  it('does not overwrite an interrupted task with a late send rejection', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
     commitBatch(db, {
-      bindingEpoch: 'epoch-1',
-      expectedCursor: '',
-      nextCursor: 'cursor-1',
+      bindingEpoch: 'epoch-1', expectedCursor: '', nextCursor: 'cursor-1',
       messages: [message('task-1', 'platform-1', 'session-1')],
     });
     lease(db, 'epoch-1', 200);
-
-    expect(
-      runTx(db, 'wechatCommitPreDispatchFailure', {
-        bindingEpoch: 'epoch-1',
-        taskId: 'task-1',
-        now: 201,
-        errorCode: 'UNSUPPORTED_PERMISSION_MODE',
-        outbox: [
-          {
-            ...outbox('outbox-error', 'client-error', 0, '请修改权限模式。'),
-            kind: 'error',
-          },
-        ],
-      }),
-    ).toBe(true);
-    expect(readTaskStatus(db, 'task-1')).toBe('delivery_pending');
-    expect(
-      db.prepare('SELECT kind, text FROM wechat_outbox WHERE task_id = ?').get('task-1'),
-    ).toEqual({ kind: 'error', text: '请修改权限模式。' });
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch: 'epoch-1', taskId: 'task-1' });
+    runTx(db, 'wechatCommitInterrupted', {
+      bindingEpoch: 'epoch-1', taskId: 'task-1', now: 201, errorCode: 'STOPPED_BY_USER',
+    });
+    expect(runTx(db, 'wechatCommitPreDispatchFailure', {
+      bindingEpoch: 'epoch-1', taskId: 'task-1', now: 202, errorCode: 'SEND_REJECTED',
+      outbox: [{ ...outbox('late-error', 'late-client', 0, 'late'), kind: 'error' }],
+    })).toBe(false);
+    expect(readTaskStatus(db, 'task-1')).toBe('interrupted');
+    expect(count(db, 'wechat_outbox')).toBe(0);
   });
 
   it('lets a stop command interrupt its peer without consuming the command task', () => {

@@ -1,39 +1,95 @@
+import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
+import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
+import { SettingsLinkSpan } from './SettingsLinkSpan';
+import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
+import type { ViewInstance } from 'react-native';
+import { resolveAttachmentPreviewSource } from './messagePayload';
+import {
+  PreviewHeader,
+  PreviewFooter,
+} from "./PreviewChrome";
+import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
+import { segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
+import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
+import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
 import { VideoSitePreview } from './VideoSitePreview';
+import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { LegendListRowContext, useRowStateHook } from './listRowState';
+import { MessageContentOpenButton } from './MessageContentOpenButton';
+import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
+import {
+  CompanionStartedTasks,
+  CompanionTaskLetterOpen,
+  CompanionTaskLetterPill,
+} from './CompanionTaskLinks';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
+import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import { AgentErrorDetails } from './AgentErrorDetails';
-import { ErrorNotice } from '@/components/ErrorNotice';
+import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
+import { localizeAgentError } from './agentErrorI18n';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
+import { CompanionThreadSummary, type CompanionThreads } from './CompanionThreads';
+import { companionTimeGroupRows, companionTurnContinuations } from './companionConversationPresentation';
 import { CompanionMessageActions } from './CompanionMessageActions';
+import { compactMessageBubble, messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
+import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
+import { BotGroupQuote } from './BotGroupQuote';
+import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionReplyQuote';
+import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
-import { messageReadingPosition } from './messageReadingPosition';
+import {
+  messageReadingPosition,
+  shouldRestoreMobileReadingPosition,
+  type MessageReadingPosition,
+} from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isScopedPeer } from '@cindy/device-link';
+import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
+import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
+import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { AuthorizationMessageCard } from './AuthorizationMessageCard';
-import { collectBotMessageTimeGroups, formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
+import { AskUserHistoryCard, type AskUserFollowUpSubmission } from './AskUserHistoryCard';
+import {
+  findAskQuestionContextTarget,
+  type AskQuestionContextMessage,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
+import { collectBotMessageTimeGroups, formatBotMessageGroupTime, type BotTimelineMessage } from '@cindy/maker-shared/botTimeline';
+import { VoiceCallHistoryCard } from './VoiceCallHistoryCard';
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
 import { CompanionEntering } from '@/session/CompanionEntering';
+import { LOCAL_SEND_FRESH_MS, localSendStartedAt } from '@/session/localSendMotion';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
 import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
-import { createContext, Fragment, memo, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
+import { ChatMediaTintColor } from './ChatMediaTint';
+import {
+  ATTACHMENT_INTRINSIC_CACHE_MAX,
+  attachmentIntrinsicSizeCache,
+} from './attachmentIntrinsicSizeCache';
 import { InputHandoffRecordRow } from '@/inputHandoff/InputHandoffRecordRow';
 import {
   ArrowLeftRight,
@@ -52,10 +108,10 @@ import {
   Ghost,
   Layers,
   ListTodo,
-  LoaderCircle,
   MessageSquare,
   Monitor,
   RefreshCw,
+  Pencil,
   PencilLine,
   Share as ShareIcon,
   Send,
@@ -64,12 +120,10 @@ import {
   Sparkles,
   Timer,
   Trash2,
-  TriangleAlert,
   Undo2,
   X,
 } from 'lucide-react-native';
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
@@ -92,7 +146,6 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import { UITextView } from 'react-native-uitextview';
 import {
   LegendList,
   useRecyclingState,
@@ -100,9 +153,10 @@ import {
   type OnViewableItemsChangedInfo,
   type LegendListRef,
 } from '@legendapp/list/react-native';
-import { tokenizeCode, type CodeTokenKind } from '@/session/codeHighlight';
+import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
+import { CompactActivityIndicator, ToolActivityRow, ToolRowStatusIcon, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
   parseChatQuoteSegments,
@@ -110,8 +164,8 @@ import {
 } from '@cindy/maker-shared/chat-quotes';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { QuoteCapsule } from '@/session/QuoteCapsule';
-import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
-import { motionDuration, motionEasing } from '@/theme/tokens';
+import { MessageListActionButton } from './MessageListActionButton';
+import { MessageScrollToBottomButton, SCROLL_TO_BOTTOM_FAB_SIZE } from './MessageScrollToBottomButton';
 import { mobileAgentLabelFromUnknown } from '@/session/sessionAgentSwitch';
 import {
   NativePullDownMenu,
@@ -120,15 +174,19 @@ import {
   usesSystemActionMenu,
 } from '@/platform/chrome';
 import { MessageActionSheet } from '@/session/MessageActionSheet';
+import { MessageUsageCost } from '@/session/MessageUsageCost';
+import { FailedSamplingNotice } from '@/session/FailedSamplingNotice';
+import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
+import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
+import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
+import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import {
   ShareMessageCheckbox,
-  useCancelShareSelectionRowTap,
   MessageBodyText,
 } from '@/session/ShareMessageCheckbox';
 import { SentInlineAtomBody } from '@/session/SentInlineAtomBody';
-import { selectableTextVerticalOffset } from '@/session/selectableTextAlignment';
 import {
   composerDocumentFromSerializedMessage,
   type ComposerDocument,
@@ -138,16 +196,19 @@ import {
   sentInlineTokensDisplayText,
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
-import {
-  selectionQuoteMenuLabel,
-  SelectionQuoteContext,
-  handleSelectionQuoteMenuAction,
-} from '@/session/selectionQuote';
+import { SelectionQuoteContext } from '@/session/selectionQuote';
+import { InlineReferenceChip } from './InlineReferenceChip';
+import { CornerDownRight } from 'lucide-react-native';
+import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
+import { MarkdownListParagraph } from './MarkdownListParagraph';
+// Passive formatting inside a selectable iOS block stays a raw UITextView child without the share-row gesture context.
+import { UITextView } from 'react-native-uitextview';
 import {
   MOBILE_COMPOSER_CONTROL_SIZE,
   MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT,
 } from '@/session/MobileComposerInputRow';
 import { MAX_FONT_SIZE_MULTIPLIER, Text } from '@/components/AppText';
+import { pluginCardPlainText } from '@/plugins/pluginCardText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type {
   NormalizedAttachment,
@@ -190,6 +251,7 @@ import {
   galleryImageIndexForPayload,
   isLightboxMediaKind,
   lightboxImagesForPayload,
+  collectMobileMessageAttachmentPayloads,
   type MobileMessageGalleryImage,
 } from '@/session/messageGallery';
 import {
@@ -205,7 +267,6 @@ import {
   formatMessageRelativeTime,
   formatMessageTurnCost,
   formatMessageTurnTokens,
-  formatModelShortLabel,
   mobileMessageShowsActionBar,
   writeClipboardText,
   type MobileMessageControlActionId,
@@ -219,13 +280,18 @@ import {
 } from '@/session/filePreview';
 import {
   groupMobileMarkdownSelectableBlocks,
+  safeUtf16SliceEnd,
+  mobileMarkdownListMarkerText,
+  mobileMarkdownTableToTsv,
   mobileMarkdownManagedImagePreviewUrl,
   isMobileMarkdownImageDirectUrl,
   mobileMarkdownImageAltChipText,
   mobileMarkdownImageTitle,
   mobileMarkdownImageUrlForWorkdir,
   mobileMarkdownInlineImageSize,
+  cachedMobileMarkdownDocument,
   parseMobileMarkdownIncremental,
+  rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
@@ -244,31 +310,24 @@ import {
   type SessionDeepLinkTarget,
 } from '@/session/sessionLinks';
 import {
-  canOpenChatPathChip,
   chatPathLabelReadsAsFileReference,
   classifyChatPathLinkTarget,
   classifyInlineCodePathCandidate,
-  resolveChatAbsPath,
-  toWorkdirRel,
-  type ChatPathCandidate,
 } from '@/session/chatPathCandidate';
-import { ChatFilePathContext, type ChatFilePathTarget } from '@/session/chatFilePathContext';
+import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
-import {
-  peekRemotePathVerdict,
-  peekRemotePathVerdictForRender,
-  remotePathVerdictKey,
-  subscribeRemotePathVerdictChange,
-  verifyRemotePathCached,
-  type RemotePathVerdict,
-} from '@/session/remotePathVerdict';
+import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
+import { useMarkdownSessionLink } from '@/session/useMarkdownSessionLink';
+import { TableMessageDocument, TableDocumentListContext, TableDocumentRow, useTableDocumentList } from '@/session/TableMessageDocument';
+import { supportsTableMessageDocument } from '@/session/tableMessageHtml';
 import {
   useRemoteDeviceIdentity,
-  useRemoteSessionMessages,
-  useRemoteSessions,
 } from '@/session/remoteSessionStore';
 import {
-  isCrossDeviceSourceSessionId,
+  parseSourceSessionTarget,
+  readMessageDispatchRoute,
+  messageDispatchRouteMismatch,
+  messageDispatchRouteLabel,
   shouldShowSourceDevice,
   type MessageSourceDevice,
   type MessageSourcePlugin,
@@ -281,10 +340,6 @@ import {
   sourceIdText,
   sourcePluginLabel,
 } from '@/session/messageSourceLabels';
-import {
-  mobileSessionMessageDisplayText,
-  sentSessionMessageChipLabel,
-} from '@/session/sessionMessageText';
 import { buildMobileMarkdownTableColumnWidths } from '@/session/messageTableLayout';
 import { buildPayloadHeaderLayout, buildPayloadModalSafeArea } from '@/session/payloadHeaderLayout';
 import { buildPayloadBodyLayout, type PayloadBodyLayout } from '@/session/payloadBodyLayout';
@@ -312,6 +367,7 @@ import {
   type MobileWorkGroupItem,
 } from '@/session/messageRenderModel';
 import {
+  OutboxHistoryConfirmationRow,
   PendingSendBubble,
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
@@ -334,7 +390,6 @@ import {
   todoStatusPresentation,
   type MessageActionBarItemId,
   type ToolRowPresentation,
-  type ToolRowStatus,
 } from '@/session/messagePresentation';
 import {
   formatRemoteMediaSize,
@@ -356,7 +411,7 @@ import type {
   MobileMediaPlayerKind,
   MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
-import { formatAgentSwitchLocationLabel, formatMobileSystemCard } from '@/session/systemCard';
+import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
 import {
   getMobileAutoResumePresentation,
@@ -366,6 +421,7 @@ import {
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   projectMobileWorkActivities,
+  projectRecentMobileWorkActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -373,7 +429,9 @@ import { logUnhandledRenderItem } from '@/session/assertNever';
 import type { OrcaCollabCard as OrcaCollabCardModel } from '@/session/orcaCollab';
 import {
   buildMessageLoadEarlierAction,
+  DEFAULT_NEAR_BOTTOM_THRESHOLD,
   evaluateMessageWindowUpdate,
+  isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -386,6 +444,7 @@ import {
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldPreserveMobileHistoryBrowseIntent,
+  shouldRepinMobileFollowOnViewportExpand,
   shouldUnpinMobileFollowOnDrag,
   mobileMessageListNearBottomThreshold,
 } from '@/session/messageScroll';
@@ -416,20 +475,29 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
+  recordMobileMarkdownCacheHit,
   recordMobileMarkdownParse,
   recordMobileMessageRenderItem,
 } from '@/session/mobileMarkdownRenderMetrics';
-import { latexToUnicodeApproximation } from '@cindy/maker-shared/math-markdown';
+import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { iconSize, iconStroke, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { isOwnUserBubble } from './userBubbleOwnership';
 import { i18n } from '@/i18n';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
-import type { HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import { useStableValue } from '@/utils/useStableValue';
+import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
+import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
+
+// The message list is imported by history renderers that never open this sheet.
+const PiSubagentControlSheet = lazy(async () => ({
+  default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
+}));
 
 const MESSAGE_CONTROL_HIT_SLOP = { bottom: 10, left: 10, right: 10, top: 10 };
 const MESSAGE_CONTROL_TOUCH_SIZE = 44;
@@ -438,8 +506,28 @@ const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 
 // Heavy Markdown blocks inherit the visibility of their outer list cell. Nested
 // work/sub-agent cards should not create a second visibility window of their own.
-const MessageHeavyContentVisibilityContext = createContext(true);
+export const MessageHeavyContentVisibilityContext = createContext(true);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+/**
+ * Teammate progress titles change with every running step. Only the running work row reads
+ * them, so they travel by context: putting them in row actions re-rendered every visible row.
+ */
+const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
+
+/**
+ * Row event handler with a fixed identity. The task page rebuilds most handlers whenever the
+ * task summary changes (each activity push); passing those through row actions re-rendered
+ * every visible row. Calls reach the latest handler, and presence still follows the prop so
+ * menus keep the same entries.
+ */
+function useLatestHandler<A extends unknown[], R>(
+  handler: ((...args: A) => R) | undefined,
+): ((...args: A) => R) | undefined {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+  const stable = useCallback((...args: A) => handlerRef.current?.(...args) as R, []);
+  return handler ? stable : undefined;
+}
 
 /** 分享模式吸顶 check 与行内 check 共用 44px 触达高度。 */
 const SHARE_STICKY_CHECK_HEIGHT = 44;
@@ -466,11 +554,11 @@ const MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR = mobileHistoryPrependUsesApp
 );
 const MOBILE_SCROLL_HISTORY_EVALUATION_INTERVAL_MS = 64;
 const ANDROID_SELECTABLE_TEXT_RUN_MAX_BLOCKS = 12;
-const ANDROID_SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH = 1800;
+const SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH = 1800;
 const ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS = 20;
 const ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS: MobileMarkdownTextRunGroupingOptions = {
   maxTextRunBlocks: ANDROID_SELECTABLE_TEXT_RUN_MAX_BLOCKS,
-  maxTextRunUtf16Length: ANDROID_SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
+  maxTextRunUtf16Length: SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
   maxTextRunInlineFragments: ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS,
 };
 // LegendList 预渲距离(px,视口外每侧):约 1 屏,挂载集小 → 滚动 mount 帧压进一帧内(见 listperf 实测)。
@@ -478,7 +566,10 @@ const MOBILE_MESSAGE_DRAW_DISTANCE = 800;
 const FOLDABLE_HEADER_HIT_SLOP = { bottom: 10, left: 4, right: 4, top: 10 };
 
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
-  return item.type;
+  // A confirmed local send keeps the same logical row as its optimistic bubble.
+  // Reusing the message pool preserves the measured height while the item data
+  // changes from pending_send to the persisted message.
+  return item.type === 'pending_send' ? 'message' : item.type;
 }
 
 function resolveMobileMessageHistoryAnchorOffset(
@@ -514,13 +605,7 @@ interface MobileHistoryPrependTransaction {
   userHandoffPending: boolean;
   verifyDeadlineAt: number;
 }
-// 「跳到底部」浮标直径:比 composer 里的语音按钮(28)大一档但不压过它,Telegram 同款层级感。
-const SCROLL_TO_BOTTOM_FAB_SIZE = 36;
 const stylesStatic = StyleSheet.create({
-  compactActivityIndicator: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   workActivityIconSlot: {
     alignItems: 'center',
     height: lineHeight.bodySmall,
@@ -529,111 +614,6 @@ const stylesStatic = StyleSheet.create({
   },
 });
 
-/**
- * 消息正文可选中文本块的双端实现:
- * - iOS:RN 官方 Text 底层是 UILabel,selectable 只有「长按拷贝整块」、没有系统选择手柄
- *   (部分选择做不到,facebook/react-native#13938)。换用 react-native-uitextview
- *   (Bluesky 开源,真 UITextView):长按出系统手柄、支持块内部分选择,嵌套 span 样式与 onPress 保留。
- * - Android:RN Text selectable 本身就有系统选择手柄,维持 AppText(带全局字体缩放限幅)。
- * 选中高亮双端都刻意**不**覆写 selectionColor,交给系统:iOS UITextView 本就用系统高亮;
- * Android 不传则回落 Activity 主题的 textColorHighlight(accent 色 ~26% 透明度的半透明
- * tint),选区可见性与选中文字可读性天然兼得。历史教训(#1427):曾逐 view 覆写不透明
- * token —— surfaceChip 近白,浅色主题选区与底色仅 1.04:1,选了看不见;换 inputCaret 纯蓝,
- * 选中文字对比度跌到 2.6:1,看得见但读不了 —— 不透明覆写两头都讨不到好。props 类型
- * Omit 掉 selectionColor 挡编译期,messageSelectionHighlight.test.ts 锁文件级不再覆写。
- */
-type MarkdownSelectableTextProps = Omit<ComponentProps<typeof Text>, 'selectionColor'> & {
-  /**
-   * iOS 是否使用可部分选中的 UITextView。超长展开正文禁用它并回退 RN Text:
-   * UITextView 在折叠→展开时骤增为超高复用视图会偶发只留下巨高空白容器。
-   */
-  allowIosUITextView?: boolean;
-  /** Decorated table cells must stay on the row grid, including their borders. */
-  adjustVerticalAlignment?: boolean;
-  /** Include larger inline headings when aligning a combined text run. */
-  alignmentTextStyles?: readonly StyleProp<TextStyle>[];
-};
-
-function MarkdownSelectableText({
-  allowIosUITextView = true,
-  adjustVerticalAlignment = true,
-  alignmentTextStyles,
-  selectable,
-  ...rest
-}: MarkdownSelectableTextProps) {
-  // chat-text-quote:宿主(MessageRenderer)启用采集时,给 iOS UITextView 传
-  // menuActionLabel(系统选择菜单里插入「添加到对话」项,iOS 16+)并挂
-  // onTextLayout(缓存逐行渲染文本)+ onMenuAction(菜单点按时按选区偏移切
-  // 文本提交)。context 为 null(宿主未启用 / 非会话场景)时零开销走原路径。
-  const quoteCtx = useContext(SelectionQuoteContext);
-  const renderedLinesRef = useRef<readonly string[]>([]);
-  const { fontScale } = useWindowDimensions();
-  if (selectable && allowIosUITextView && Platform.OS === 'ios') {
-    const typography = [rest.style, ...(alignmentTextStyles ?? [])]
-      .map((style) => StyleSheet.flatten(style) ?? {});
-    const top = selectableTextVerticalOffset(typography, rest.allowFontScaling === false ? 1 : fontScale);
-    // Position only the selectable root. RN Text already centers its leading;
-    // shifting the bubble itself would also shift pending/Android text and chips.
-    const alignedStyle: StyleProp<TextStyle> = adjustVerticalAlignment ? [rest.style, { top }] : rest.style;
-    if (!quoteCtx) {
-      return (
-        <UITextView
-          maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
-          selectable
-          uiTextView
-          {...rest}
-          style={alignedStyle}
-        />
-      );
-    }
-    return (
-      <UITextView
-        maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
-        selectable
-        uiTextView
-        {...rest}
-        style={alignedStyle}
-        onTextLayout={(e) => {
-          // uitextview 自定义 spec 的 lines 是 string[](RN 核心 Text 是对象数组),
-          // 双形态防御:确保缓存的是纯字符串行。
-          const rawLines = e.nativeEvent.lines as unknown as readonly (string | { text: string })[];
-          renderedLinesRef.current = rawLines.map((line) => (typeof line === 'string' ? line : line.text));
-          rest.onTextLayout?.(e);
-        }}
-        // menuActionLabel / onMenuAction 是 uitextview patch 的扩展 prop,不在
-        // RN Text props 里,组件内部私有附加(经 {...rest} 透传到原生组件)。
-        {...{
-          menuActionLabel: selectionQuoteMenuLabel(),
-          onMenuAction: (event: { nativeEvent: { target: number; start: number; end: number } }) => {
-            handleSelectionQuoteMenuAction(event, renderedLinesRef.current, quoteCtx);
-          },
-        }}
-      />
-    );
-  }
-  return <Text selectable={selectable} {...rest} />;
-}
-
-/**
- * iOS 可选中块里的嵌套 span:必须也是 UITextView(经库内祖先上下文渲染为原生 child),
- * 混入 RN Text 会破坏原生文本树。仅由 renderInline 在「块可选中且 iOS」时使用。
- */
-function MarkdownSelectableSpan(props: ComponentProps<typeof Text>) {
-  const cancelShareSelectionRowTap = useCancelShareSelectionRowTap();
-  const handlePress = props.onPress
-    ? (event: GestureResponderEvent) => {
-      cancelShareSelectionRowTap?.();
-      props.onPress?.(event);
-    }
-    : undefined;
-  return (
-    <UITextView
-      maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
-      {...props}
-      onPress={handlePress}
-    />
-  );
-}
 
 function isTextRunContinuationGroup(group: MobileMarkdownBlockGroup): boolean {
   return group.type === 'text_run' && group.textRunContinuation === true;
@@ -650,29 +630,57 @@ export interface MobileMessageDraft {
 
 export type MobileMessageActionBusyKind = 'fork' | 'rewind' | 'delete';
 
+/** 编辑最后一条用户消息:载入 composer 的正文 + 原消息附件(重发时原样带回)。 */
+export interface MobileMessageEditDraft extends MobileMessageDraft {
+  attachments: readonly NormalizedAttachment[];
+}
+
 /** Desktop BotAvatar `sm` beside teammate replies; exported so the host renders a matching portrait. */
 export const COMPANION_AVATAR_SIZE = 28;
 const COMPANION_AVATAR_GAP = 10;
 
+/** 伙伴私聊引用回复与「回复对应的消息」（docs/product-rules/cindy-bots-runtime.md）。 */
+export interface CompanionQuoteOptions {
+  names: { owner: string; companion: string };
+  /** 「显示回复对应的消息」本机偏好。 */
+  showReplyTargets: boolean;
+  /** Put a quote of this message above the composer. */
+  onQuote: (quote: ChatReplyQuote) => void;
+  /** Scroll to and highlight a message of this chat, loading it first when needed. */
+  onLocate: (clientId: string) => void;
+}
+
+interface CompanionQuoteActions extends CompanionQuoteOptions {
+  /** The message as this chat has it loaded; reads the latest list without re-rendering every row. */
+  getMessage: (clientId: string) => NormalizedRemoteMessage | undefined;
+  /** Whether `assistantClientId` is the last loaded reply of the turn it answers. */
+  isLastReplyFor: (assistantClientId: string) => boolean;
+}
+
 interface MessageActions {
+  onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
+  intermediateProcess?: boolean;
+  companionQuoteActions?: CompanionQuoteActions;
+  companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
-  companionWorkingLabel?: string | null;
   /** Teammate portrait beside its replies (Desktop withAssistantAvatar). */
   companionAvatar?: ReactNode;
+  /** Top-level rows continuing the same teammate turn retain only the avatar inset. */
+  companionTurnContinuation?: boolean;
   /** First visible message of each five-minute teammate time group → its timestamp. */
   companionTimeGroups?: ReadonlyMap<string, number>;
   companionPluginWork?: ReturnType<typeof companionPluginWorkEntries>;
-  /** Partner chats keep the user's bubble plain; result and authorization cards remain independent. */
-  showPluginInvocations?: boolean;
   /** Device hosting plugin results; independent of a filesystem workdir. */
   remoteDeviceId?: string;
   /** 长按/操作条「复制消息链接」:复制该消息的会话深链(带 ?message= 锚点)。 */
   onCopyMessageLink?: (clientId: string) => void;
   /** Insert this message's anchored link as an atom in the active composer. */
   onAddMessageToComposer?: (clientId: string) => void;
+  onSideChatMessage?: (text: string) => void;
+  onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   /**
    * chat-text-quote:选中消息文字 → 系统选择菜单「添加到对话」项的采集回调
    * (会话页写入 chatQuoteStore)。未传时选区采集整体关闭(context 为 null,
@@ -703,8 +711,12 @@ interface MessageActions {
   /** 正文里会话深链 chip(xdt-maker://session/…)点击回调,app 内跳转。 */
   onOpenSessionLink?: (url: string) => void;
   onPreviewRewind?: (clientId: string, draft: MobileMessageDraft) => void;
+  /** 编辑最后一条用户消息(对齐桌面铅笔入口);未传时不显示。 */
+  onEditMessage?: (clientId: string, draft: MobileMessageEditDraft) => void;
+  /** 正在 composer 里编辑的消息:它的编辑按钮保持禁用。 */
+  editingMessageClientId?: string | null;
   onEnterShareSelection?: (clientId: string) => void;
-  onShareableMessageViewChange?: (clientId: string, view: View | null) => void;
+  onShareableMessageViewChange?: (clientId: string, view: ViewInstance | null) => void;
   shareSelectionActive?: boolean;
   shareSelectionBusy?: boolean;
   /** 待发送气泡(pending_send 项)的展开态与队列操作回调。 */
@@ -713,6 +725,10 @@ interface MessageActions {
   onReadTextFilePreview?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<RemoteTextFilePreviewResult>;
   onReleaseRemoteMedia?: (sourceUrl: string, media: MobileResolvedRemoteMedia) => void;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
+  onFollowUpAskUser?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
+  askUserFollowUpIndex?: ReadonlyMap<string, AskUserFollowUpEntry>;
+  askUserContextMessages?: readonly AskQuestionContextMessage[];
+  onJumpToMessage?: (clientId: string) => void;
   busyClientId?: string | null;
   busyAction?: MobileMessageActionBusyKind | null;
   canLoadEarlier?: boolean;
@@ -728,23 +744,50 @@ interface MessageActions {
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   /** 含自动续跑合成行、排除 steer 的最后一条用户输入。 */
   lastUserInputClientId?: string | null;
+  /** 已加载窗口里最后一条用户消息(含 steer):只有它挂编辑入口。 */
+  lastUserMessageClientId?: string | null;
+  /** 已关闭提示、仍是任务结尾的临时故障:只有这一行历史错误卡显示「重试」。 */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => void;
+  retryErrorBusy?: boolean;
+}
+
+/** Optional-Map content equality for useStableValue: both absent, or same keys with equal values. */
+function sameMapEntries<V>(
+  a: ReadonlyMap<string, V> | undefined,
+  b: ReadonlyMap<string, V> | undefined,
+  valueEqual: (x: V, y: V) => boolean,
+): boolean {
+  return a === b || (!!a && !!b && mapContentEqual(a, b, valueEqual));
 }
 
 export function MessageRenderer({
+  sessionId,
+  parentIsPi = false,
   companion = false,
+  companionQuote,
+  companionThreads,
+  conversationHeader,
   companionWorkingLabel,
+  companionAttentionLabel,
   onOpenCompanionSettings,
   companionAvatar,
   companionPluginInvocations,
-  showPluginInvocations = true,
   remoteDeviceId,
   topOverlayHeight,
   focusedItemKey,
   followLatestRequestKey,
   items,
   itemsStructureKey,
+  readingTail,
+  readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
+  onSideChatMessage,
+  onDiagnoseError,
+  retryErrorClientId,
+  onRetryError,
+  retryErrorBusy,
   onForkMessage,
   onDeleteMessage,
   onLoadEarlier,
@@ -756,6 +799,8 @@ export function MessageRenderer({
   onOpenSourceDevice,
   onOpenSessionLink,
   onPreviewRewind,
+  onEditMessage,
+  editingMessageClientId,
   onEnterShareSelection,
   shareSelectionActive,
   shareSelectionBusy,
@@ -766,6 +811,10 @@ export function MessageRenderer({
   onReadTextFilePreview,
   onReleaseRemoteMedia,
   onResolveRemoteMedia,
+  onFollowUpAskUser,
+  askUserFollowUpIndex,
+  askUserContextMessages,
+  onJumpToMessage,
   onShareImage,
   imageAnnotation,
   busyClientId,
@@ -792,9 +841,17 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  /** Data-owning task identity for the durable Pi Subagent detail and control channels. */
+  sessionId?: string;
+  parentIsPi?: boolean;
   companion?: boolean;
+  /** Companion private chats only; ordinary tasks keep their existing message actions. */
+  companionQuote?: CompanionQuoteOptions;
+  companionThreads?: CompanionThreads;
+  conversationHeader?: ReactNode;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
   companionWorkingLabel?: string | null;
+  companionAttentionLabel?: string;
   companionAvatar?: ReactNode;
   companionPluginInvocations?: ReadonlyMap<string, PluginInvocation[]>;
   /** Offscreen preload and disappearing native screens must not replace the user's bookmark. */
@@ -814,6 +871,10 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   /** Stable while streaming only changes row content; structural list derivations key off this. */
   itemsStructureKey?: unknown;
+  /** Latest source message or lazy history endpoint, independent of loaded details. */
+  readingTail?: HistoryReadingTail;
+  /** A cached outline can position the list but cannot consume the entry check. */
+  readingTailFresh?: boolean | (() => boolean);
   /** Oldest loaded host cursor; synthetic cards must not mask successful history prepends. */
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -842,7 +903,8 @@ export function MessageRenderer({
   /** DEV-only:把内部列表控制器暴露给性能 harness 驱动自动滚动(临时,profiling/回归测量用)。 */
   devExposeList?: (api: {
     scrollTo: (y: number) => void;
-    getMetrics: () => { contentHeight: number; offsetY: number; viewportHeight: number };
+    getMetrics: () => { contentHeight: number; offsetY: number; viewportHeight: number;
+    };
     getWebViewMetrics: typeof getMobileMessageWebViewMetrics;
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
@@ -852,11 +914,15 @@ export function MessageRenderer({
   const styles = useThemedStyles(makeStyles);
   const historyActive = useMessageHistoryActive();
   const { accountGeneration } = useAuth();
-  const richContent = useMemo(() => Platform.OS === 'android' ? new RichContentRuntime() : null,
+  const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useEffect(() => () => richContent?.clear(), [richContent]);
   // Match LegendList's key: a new list must never inherit old visibility.
-  const messageListVisibility = useMemo(() => new MessageListVisibility(), [scrollResetKey]);
+  const listRef = useRef<LegendListRef>(null);
+  const messageListVisibility = useMemo(() => new MessageListVisibility(
+    () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
+  ), [scrollResetKey]);
+  const tableDocuments = useTableDocumentList(richContent);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
@@ -870,6 +936,31 @@ export function MessageRenderer({
   const itemStructureIdentity = itemsStructureKey ?? items;
   const itemsForStructureRef = useRef(items);
   itemsForStructureRef.current = items;
+  const readingTailRef = useRef(readingTail);
+  readingTailRef.current = readingTail;
+  const canUseReadingTail = useCallback(
+    () => typeof readingTailFresh === 'function' ? readingTailFresh() : readingTailFresh, [readingTailFresh],
+  );
+  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
+    reopeningPosition, canUseReadingTail() ? readingTailRef.current : undefined,
+  );
+  // undefined = new activation; null = consumed or yielded to a user action.
+  const entryBookmarkRef = useRef<MessageReadingPosition | null | undefined>(undefined);
+  const lastActiveTailRef = useRef<HistoryReadingTail>(undefined);
+  useLayoutEffect(() => {
+    if (historyActive && historyPositioning && canUseReadingTail() && readingTail) {
+      lastActiveTailRef.current = readingTail;
+    }
+  }, [historyActive, historyPositioning, readingPosition, readingTail, canUseReadingTail]);
+  useLayoutEffect(() => {
+    if (!historyActive || !readingPosition) return;
+    return () => {
+      const saved = readingPosition.read();
+      const tail = lastActiveTailRef.current;
+      lastActiveTailRef.current = undefined;
+      if (saved && !saved.atEnd && tail) readingPosition.write({ ...saved, readingTail: tail });
+    };
+  }, [historyActive, readingPosition]);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -878,13 +969,16 @@ export function MessageRenderer({
     () => findLastUserInputClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
   );
+  const lastUserMessageClientId = useMemo(
+    () => findLastUserMessageClientId(itemsForStructureRef.current),
+    [itemStructureIdentity],
+  );
   const focusedItemKeyRef = useRef(focusedItemKey);
   focusedItemKeyRef.current = focusedItemKey;
-  const listRef = useRef<LegendListRef>(null);
   const listMetricsRef = useRef<LegendListMetrics>({ footerSize: 0, headerSize: 0 });
   const listTopPaddingRef = useRef(0);
   const listBottomPaddingRef = useRef(0);
-  const shareableMessageViewsRef = useRef(new Map<string, View>());
+  const shareableMessageViewsRef = useRef(new Map<string, ViewInstance>());
   const windowDimensions = usePaneViewport();
   const viewportLayout = useMemo(() => buildMobileReadableViewportLayout({
     screenHeight: windowDimensions.height,
@@ -893,7 +987,7 @@ export function MessageRenderer({
   const wideContentInset = viewportLayout.wideViewport
     ? Math.max(0, (windowDimensions.width - viewportLayout.contentMaxWidth) / 2)
     : 0;
-  const nearBottomRef = useRef(reopeningPosition?.atEnd ?? true);
+  const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   // ── 拖动手势追踪(贴底跟随的意图解除用)──
   // 拖动期间(onScrollBeginDrag ~ onScrollEndDrag)相对起点累计上移超过死区
   // → 立即解除跟随(shouldUnpinMobileFollowOnDrag),不看近底距离阈值——
@@ -902,6 +996,10 @@ export function MessageRenderer({
   const isDraggingRef = useRef(false);
   const isMomentumScrollingRef = useRef(false);
   const dragStartOffsetYRef = useRef<number | null>(null);
+  // Keyboard dismissal can expand the viewport while the native drag is still active. Keep
+  // that candidate until endDrag, when the final geometry can be evaluated without the drag
+  // ownership guard masking an automatic return to the tail.
+  const pendingViewportExpandPreviousHeightRef = useRef(0);
   // 用户是否主动拖动过(区分「冷开初始布局」与「用户上翻」):自动加载更早只在用户真拖过之后才允许,
   // 否则短会话(只加载了少量最新消息但 hasOlderMessages)冷开时会落在 onStartReachedThreshold 内、
   // 未经用户操作就自动拉历史(review P2)。切会话重置。
@@ -959,10 +1057,30 @@ export function MessageRenderer({
     viewportHeight: 0,
   });
   const tailFollowerRef = useRef<MobileTailFollower | null>(null);
+  const inlineEditorCountRef = useRef(0);
+  const [processLeadingSpace, setProcessLeadingSpace] = useState<number | null>(null);
+  const processViewport = useProcessDisclosureViewport(() => scrollMetricsRef.current, () => {
+    // Short lists normally align to the bottom. Freeze that existing leading space while
+    // inspecting; otherwise opening a fold removes it a frame at a time and lifts the header.
+    const listState = listRef.current?.getState();
+    // LegendList removes its last row gap with a negative container margin. In a short
+    // bottom-aligned list, flex-end turns that gap into additional leading space.
+    const trailingGapSpace = !conversationHeader && listState
+      && listState.contentLength <= listState.scrollLength + 1 ? spacing.lg : 0;
+    const leading = trailingGapSpace + Math.max(0, getCurrentHistoryTopOffsetAdjustment()
+      - listTopPaddingRef.current - listMetricsRef.current.headerSize);
+    setProcessLeadingSpace(previous => previous ?? leading);
+    nearBottomRef.current = false;
+    tailFollowerRef.current?.reset();
+    clearProgrammaticScroll();
+    userScrollForOlderRef.current = true;
+    setIsAwayFromBottom(true);
+  }, () => setProcessLeadingSpace(null));
   // 实际定位完成就直接显示；UI 线程只负责 300ms 兜底，不让繁忙 JS 无限延长隐藏。
   // 揭示沿用唯一 tail follower 的位置校验，不再额外等待或对旧消息做淡入。
   const initialAnchorDoneRef = useRef(false);
-  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number } | null>(null);
+  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number;
+  } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
   const initialRevealAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
@@ -971,9 +1089,22 @@ export function MessageRenderer({
     [scrollResetKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
-  // Once revealed, detach opacity from the native animation. Its delayed stop callback
-  // may still update the Animated.Value; later keyboard/layout renders must stay visible.
-  const initialRevealOpacity = listRevealed ? 1 : initialRevealProgress;
+  // Animate a disposable cover, never the retained list. Fabric can restore an
+  // old native opacity on a later layout even after JS switched the prop to 1.
+  // Removing the cover on reveal makes delayed animation writes harmless.
+  const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
+    inputRange: [0, 1], outputRange: [1, 0],
+  }), [initialRevealProgress]);
+  // Data/scroll readiness cannot prove that the native list is visible. Record the
+  // JS visibility gate independently, including retained histories on reentry.
+  useEffect(() => {
+    mobileDebugLog('debug', 'recovery', 'message list visibility gate', {
+      hostRef: remoteDeviceId?.slice(0, 8), sessionRef: scrollResetKey?.slice(0, 8),
+      revealed: listRevealed, active: historyActive, positioning: historyPositioning,
+      initialAnchorDone: initialAnchorDoneRef.current,
+      revealAnimationPending: initialRevealAnimationRef.current !== null,
+    });
+  }, [remoteDeviceId, scrollResetKey, listRevealed, historyActive, historyPositioning]);
   // Re-evaluate the near-start predicate after a prepend request releases its ref-only lock.
   // Without a render tick, a user who remains at the top can stall after one page because the
   // page commit effect ran while readingOlderRef was still true.
@@ -990,9 +1121,10 @@ export function MessageRenderer({
   const prevScrollResetKeyRef = useRef(scrollResetKey);
   if (prevScrollResetKeyRef.current !== scrollResetKey) {
     prevScrollResetKeyRef.current = scrollResetKey;
+    processViewport.resume();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
-    nearBottomRef.current = reopeningPosition?.atEnd ?? true;
+    nearBottomRef.current = !shouldRestoreSavedPosition;
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
@@ -1036,7 +1168,12 @@ export function MessageRenderer({
     tailFollowerRef.current?.reset();
     tailFollowerRef.current = null;
     initialAnchorDoneRef.current = false;
+    entryBookmarkRef.current = undefined;
     reopeningAnchorRef.current = null;
+    if (reopeningFrameRef.current !== null) {
+      cancelAnimationFrame(reopeningFrameRef.current);
+      reopeningFrameRef.current = null;
+    }
     initialRevealGenerationRef.current += 1;
     initialRevealAnimationRef.current?.stop();
     initialRevealAnimationRef.current = null;
@@ -1081,7 +1218,7 @@ export function MessageRenderer({
   const acknowledgeCompanionReadRef = useRef(acknowledgeCompanionRead);
   acknowledgeCompanionReadRef.current = acknowledgeCompanionRead;
   const handleCompanionViewableItems = useCallback(({ viewableItems }: OnViewableItemsChangedInfo<MobileMessageRenderItem>) => {
-    visibleCompanionReplyKeysRef.current = new Set(viewableItems.filter(item => item.isViewable).map(item => item.key));
+    visibleCompanionReplyKeysRef.current = new Set(viewableItems.filter((item) => item.isViewable).map((item) => item.key));
     acknowledgeCompanionReadRef.current();
   }, []);
   const handleViewableItemsChanged = useCallback((info: OnViewableItemsChangedInfo<MobileMessageRenderItem>) => {
@@ -1093,17 +1230,64 @@ export function MessageRenderer({
     const frame = requestAnimationFrame(acknowledgeCompanionRead);
     return () => cancelAnimationFrame(frame);
   }, [acknowledgeCompanionRead, companion, onCompanionReadThrough, isAwayFromBottom]);
+  const chatFilePathContext = useContext(ChatFilePathContext);
+  const [attachmentPayloads, setAttachmentPayloads] = useState<
+    MessagePayload[]
+  >([]);
+  const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
+  const [subagentDetailTarget, setSubagentDetailTarget] = useState<SubagentDetailTarget | null>(null);
+  const [subagentDetailVisible, setSubagentDetailVisible] = useState(false);
+  const openSubagent = useCallback((provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => {
+    if (!sessionId || !remoteDeviceId || isScopedPeer(remoteDeviceId)) return;
+    setSubagentDetailTarget({ provider, deviceId: remoteDeviceId, sessionId, runIdOrAlias });
+    setSubagentDetailVisible(true);
+  }, [remoteDeviceId, sessionId]);
+  useEffect(() => {
+    // A retained message list must not carry controls across a task, device, or account switch.
+    setSubagentDetailVisible(false);
+    setSubagentDetailTarget(null);
+  }, [sessionId, remoteDeviceId, accountGeneration]);
   /** 当前 payload 的点击来源(顶层 render item key);看图器按它取同一条消息的图集。 */
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
   const openPayload = useCallback((next: MessagePayload) => {
     setPayloadSourceGroupKey(null);
+    setAttachmentPayloads([]);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
     setPayloadSourceGroupKey(sourceGroupKey);
-    setPayload(next);
-  }, []);
+      const item = listDataRef.current.find(
+        (item) => item.key === sourceGroupKey,
+      );
+      const entries = item
+        ? collectMobileMessageAttachmentPayloads(
+            item,
+            chatFilePathContext?.workdir,
+            chatFilePathContext?.remoteHostId,
+            chatFilePathContext?.sessionId,
+          )
+        : [];
+      const at = entries.findIndex((entry) =>
+        entry.kind === "media" && next.kind === "media"
+          ? entry.media.url === next.media.url
+          : entry.kind === "file" &&
+            next.kind === "file" &&
+            entry.sourcePath === next.sourcePath,
+      );
+      setAttachmentPayloads(
+        at >= 0 &&
+          entries.some(
+            (entry) =>
+              entry.kind === "file" ||
+              (entry.kind === "media" && entry.media.kind === "audio"),
+          )
+          ? entries
+          : [],
+      );
+      setAttachmentIndex(Math.max(0, at));
+      setPayload(next);
+  }, [chatFilePathContext]);
   useEffect(() => {
     if (!historyActive) setPayload(null);
   }, [historyActive, payload]);
@@ -1150,11 +1334,10 @@ export function MessageRenderer({
     );
   }, []);
 
-  const isUserControllingScroll = useCallback(() => (
-    historyTouchStartYRef.current !== null
+  const isUserControllingScroll = useCallback(() =>
+      historyTouchStartYRef.current !== null
     || isDraggingRef.current
-    || isMomentumScrollingRef.current
-  ), []);
+    || isMomentumScrollingRef.current, []);
 
   const revealPositionedHistory = useCallback(() => {
     // The fallback handle also gates repeated settle notifications. Stop before
@@ -1170,15 +1353,26 @@ export function MessageRenderer({
   const getTailFollower = useCallback(() => {
     if (!tailFollowerRef.current) {
       tailFollowerRef.current = createMobileTailFollower({
-        read: () => ({
-          metrics: scrollMetricsRef.current,
-          stickToLatest: nearBottomRef.current,
-          userControllingScroll: isUserControllingScroll(),
-          preservingHistory: readingOlderRef.current || !historyPositioningRef.current,
-          layoutSettleAt: mvcpSettleAtRef.current,
-          animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
-            ? programmaticScrollSettleAtRef.current : 0,
-        }),
+        read: () => {
+          const nativeMetrics = scrollMetricsRef.current;
+          // A delayed native onScroll from a transiently shorter layout can overwrite
+          // scrollMetricsRef.contentHeight after LegendList has already expanded. Cross-check
+          // with LegendList's laid-out contentLength so the verifier does not falsely settle.
+          const listContentLength = listRef.current?.getState()?.contentLength;
+          const metrics = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
+            && listContentLength > nativeMetrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+            ? { ...nativeMetrics, contentHeight: listContentLength }
+            : nativeMetrics;
+          return {
+            metrics,
+            stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
+            userControllingScroll: isUserControllingScroll(),
+            preservingHistory: readingOlderRef.current || !historyPositioningRef.current,
+            layoutSettleAt: mvcpSettleAtRef.current,
+            animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
+              ? programmaticScrollSettleAtRef.current : 0,
+          };
+        },
         seekEnd: (animated) => {
           markProgrammaticScroll(animated);
           return listRef.current?.scrollToEnd({ animated });
@@ -1202,12 +1396,13 @@ export function MessageRenderer({
   ) => {
     // Only an explicit destination supersedes a pending final drag sample.
     if (intent === 'explicit') {
+      processViewport.resume();
       reopeningAnchorRef.current = null;
       dragStartOffsetYRef.current = null;
       readingPosition?.write({ anchor: null, atEnd: true });
     }
     getTailFollower().requestEnd(animated, intent === 'explicit');
-  }, [getTailFollower, readingPosition]);
+  }, [getTailFollower, readingPosition, processViewport.resume]);
 
   const scrollToOffsetProgrammatically = useCallback((offset: number, animated: boolean) => {
     markProgrammaticScroll(animated);
@@ -1267,9 +1462,9 @@ export function MessageRenderer({
       const state = listRef.current?.getState();
       if (!state || state.scrollLength <= 0) return;
       const key = pending.anchor.identityKey
-        ? mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key
+        ? (mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key)
         : pending.anchor.key;
-      const index = state.data.findIndex(item => item.key === key);
+      const index = state.data.findIndex((item) => item.key === key);
       if (index < 0 || !Number.isFinite(state.sizeAtIndex(index))) return;
       const target = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
@@ -1360,7 +1555,7 @@ export function MessageRenderer({
   }, []);
 
   const scheduleHistoryAnchorRestore = useCallback((generation: number) => {
-    if (!MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) return;
+    if (!historyPositioningRef.current || !MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) return;
     const transaction = historyPrependTransactionRef.current;
     if (
       !transaction
@@ -1384,7 +1579,8 @@ export function MessageRenderer({
     ) => {
       const currentTransaction = historyPrependTransactionRef.current;
       if (
-        !currentTransaction
+        !historyPositioningRef.current
+        || !currentTransaction
         || currentTransaction.generation !== generation
         || currentTransaction.userControlledAfterCommit
       ) return;
@@ -1494,7 +1690,7 @@ export function MessageRenderer({
   ]);
 
   const restoreHistoryAnchorOnce = useCallback((generation: number) => {
-    if (!MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) return;
+    if (!historyPositioningRef.current || !MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) return;
     const transaction = historyPrependTransactionRef.current;
     if (
       !transaction
@@ -1518,7 +1714,7 @@ export function MessageRenderer({
   }, [getCurrentHistoryTopOffsetAdjustment, scrollToOffsetProgrammatically]);
 
   const scheduleHistoryPrependUserHandoffSettle = useCallback(() => {
-    if (!MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) return;
+    if (!historyPositioningRef.current || !MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR) return;
     const transaction = historyPrependTransactionRef.current;
     if (!transaction || !transaction.userHandoffPending) return;
     if (historyAnchorVerifyFrameRef.current !== null) return;
@@ -1529,7 +1725,8 @@ export function MessageRenderer({
       historyAnchorVerifyFrameRef.current = null;
       const currentTransaction = historyPrependTransactionRef.current;
       if (
-        !currentTransaction
+        !historyPositioningRef.current
+        || !currentTransaction
         || currentTransaction.generation !== generation
         || isDraggingRef.current
         || isMomentumScrollingRef.current
@@ -1576,6 +1773,10 @@ export function MessageRenderer({
   // LegendList 虚拟化/回收。不能用业务尾窗代替完整数据，否则短尾窗未撑满首屏时
   // Android 无法产生有效滚动，运行中任务会重现“上半屏空白且历史不可拖动”。
   const listData = items;
+  const companionContinuationKeys = useStableValue(
+    useMemo(() => companion ? companionTurnContinuations(items) : new Set<string>(), [companion, items]),
+    (previous, next) => previous.size === next.size && [...previous].every(key => next.has(key)),
+  );
   const listDataRef = useRef(listData);
   listDataRef.current = listData;
   const prevListLengthRef = useRef(listData.length);
@@ -1662,19 +1863,21 @@ export function MessageRenderer({
   // 本地缩略兜底映射版本:collect 内部对 cindy-oss-attach:// 附件读全局 store 做 overlay,
   // hydrate / 新注册后 gallery 需要重建,否则点开气泡本地图时 initialUrl 对不上图集条目。
   const sentThumbsVersion = useSentAttachmentThumbsVersion();
-  const chatFilePathContext = useContext(ChatFilePathContext);
   // 图片与视频都进全屏查看器,两者在同一图集里横滑互翻;音频等仍走通用查看器。
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
   const galleryImages = useMemo(
-    () => (imageLightboxOpen
+    () =>
+      imageLightboxOpen
       ? collectMobileMessageGalleryImages(
-          listData,
+            payloadSourceGroupKey
+              ? listData.filter((item) => item.key === payloadSourceGroupKey)
+              : [],
           chatFilePathContext?.workdir,
           chatFilePathContext?.remoteHostId,
           chatFilePathContext?.sessionId,
           getSentImagePreview,
         )
-      : null),
+      : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sentThumbsVersion 是 collect 内部读的全局 store 的失效信号
     [
       chatFilePathContext?.remoteHostId,
@@ -1682,6 +1885,7 @@ export function MessageRenderer({
       chatFilePathContext?.workdir,
       getSentImagePreview,
       imageLightboxOpen,
+      payloadSourceGroupKey,
       listData,
       sentThumbsVersion,
     ],
@@ -1701,12 +1905,14 @@ export function MessageRenderer({
     const next = lightboxImagesForPayload(galleryImages, payload, payloadSourceGroupKey, prev, sourceGroupPresent, retainPendingSnapshot);
     if (prev && prev.length === next.length && prev.every((p, i) => {
       const n = next[i];
-      return p.key === n.key
+      return (
+          p.key === n.key
         && p.url === n.url
         && p.payload.media.url === n.payload.media.url
         && p.payload.media.previewable === n.payload.media.previewable
         && p.payload.galleryImageSlot === n.payload.galleryImageSlot
-        && p.previewUri === n.previewUri;
+        && p.previewUri === n.previewUri
+        );
     })) {
       return prev;
     }
@@ -1740,7 +1946,7 @@ export function MessageRenderer({
     loading: loadingEarlier === true,
     visibleMessageCount: listData.length,
   });
-  const handleShareableMessageViewChange = useCallback((clientId: string, view: View | null) => {
+  const handleShareableMessageViewChange = useCallback((clientId: string, view: ViewInstance | null) => {
     if (view) {
       shareableMessageViewsRef.current.set(clientId, view);
     } else {
@@ -1748,37 +1954,130 @@ export function MessageRenderer({
     }
     if (shareSelectionActiveRef.current) scheduleStickyShareCheckRef.current?.(true);
   }, []);
-  const companionPluginWork = useMemo(() => companion ? companionPluginWorkEntries(items, companionPluginInvocations) : undefined, [companion, items, companionPluginInvocations]);
+  // `items` is rebuilt on every streaming flush, but these two maps only change when a turn,
+  // its plugin calls or its five-minute stamp changes. Keep the previous instance when the
+  // entries are equal: both sit in `actions` / `extraData`, so a fresh Map re-renders every row.
+  const companionPluginWork = useStableValue(
+    useMemo(() => companion ? companionPluginWorkEntries(items, companionPluginInvocations) : undefined, [companion, items, companionPluginInvocations]),
+    (previous, next) => sameMapEntries(previous, next, (a, b) =>
+      a.sessionId === b.sessionId && a.running === b.running && sameArrayIdentity(a.plugins, b.plugins)),
+  );
   // Desktop MessageStream groups the visible teammate conversation (not hidden work) into five-minute stamps.
-  const companionTimeGroups = useMemo(() => companion ? collectBotMessageTimeGroups(items.flatMap((item) =>
-    item.type === 'message' && (item.message.kind === 'user' || item.message.kind === 'assistant' || item.message.companion)
-      ? [{ clientId: item.key, createdAt: item.message.createdAt }] : [])) : undefined, [companion, items]);
+  // Your own send is grouped by its send time from the moment its bubble appears, and its echo
+  // (same key) keeps that time, so a phone/computer clock skew cannot add or move a stamp on
+  // confirmation. Outbox rows carry the time across restarts.
+  const pendingSentAtRef = useRef(new Map<string, number>());
+  const companionTimeGroups = useStableValue(
+    useMemo(() => {
+      if (!companion) return undefined;
+      const groups = collectBotMessageTimeGroups(items.flatMap((item): BotTimelineMessage[] => {
+        if (item.type === 'pending_send') {
+          const sentAt = item.sentAt ?? localSendStartedAt(item.key);
+          if (sentAt === null) return [];
+          pendingSentAtRef.current.set(item.key, sentAt);
+          return [{ clientId: item.key, createdAt: sentAt }];
+        }
+        return item.type === 'message' && (item.message.kind === 'user' || item.message.kind === 'assistant' || item.message.companion)
+          ? [{ clientId: item.key, createdAt: pendingSentAtRef.current.get(item.key) ?? localSendStartedAt(item.key) ?? item.message.createdAt }] : [];
+      }));
+      return companionTimeGroupRows(items, groups, companionContinuationKeys);
+    }, [companion, items, companionContinuationKeys]),
+    (previous, next) => sameMapEntries(previous, next, (a, b) => a === b),
+  );
+  const quoteItemsRef = useRef(items);
+  quoteItemsRef.current = items;
+  const showCompanionReplyTargets = !!(companion && companionQuote?.showReplyTargets);
+  // The last reply of each turn, as a stable key: rows re-render when a later reply of the same turn
+  // arrives (so the earlier one drops its reply target), not on every streaming update.
+  const lastCompanionReplyKey = useMemo(() => {
+    if (!showCompanionReplyTargets) return '';
+    const answered = new Set<string>();
+    const lastReplies: string[] = [];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const entry = items[index];
+      if (entry.type !== 'message' || entry.message.kind !== 'assistant') continue;
+      const target = readReplyToClientId(entry.message);
+      if (!target || answered.has(target)) continue;
+      answered.add(target);
+      lastReplies.push(messageClientId(entry));
+    }
+    return lastReplies.join('\n');
+  }, [items, showCompanionReplyTargets]);
+  const companionQuoteActions = useMemo<CompanionQuoteActions | undefined>(() => {
+    if (!companion || !companionQuote) return undefined;
+    const lastReplies = new Set(lastCompanionReplyKey ? lastCompanionReplyKey.split('\n') : []);
+    return {
+    ...companionQuote,
+    getMessage: (clientId) => {
+      for (const entry of quoteItemsRef.current) {
+        if (entry.type === 'message' && messageClientId(entry) === clientId) return entry.message;
+      }
+      return undefined;
+    },
+    isLastReplyFor: (assistantClientId) => lastReplies.has(assistantClientId),
+    };
+  }, [companion, companionQuote, lastCompanionReplyKey]);
+  const subagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
+    ? openSubagent : undefined;
+  const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
+  const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
+  const stableSideChatMessage = useLatestHandler(onSideChatMessage);
+  const stableDiagnoseError = useLatestHandler(onDiagnoseError);
+  const stableRetryError = useLatestHandler(onRetryError);
+  const stableCopyMessageLink = useLatestHandler(onCopyMessageLink);
+  const stableForkMessage = useLatestHandler(onForkMessage);
+  const stableDeleteMessage = useLatestHandler(onDeleteMessage);
+  const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
+  const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
+  const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
+  const stablePreviewRewind = useLatestHandler(onPreviewRewind);
+  const stableEditMessage = useLatestHandler(onEditMessage);
+  const stableEnterShareSelection = useLatestHandler(onEnterShareSelection);
+  const stableLoadToolInput = useLatestHandler(onLoadToolInput);
+  const stableRetryImageDelivery = useLatestHandler(onRetryImageDelivery);
+  const companionChatContext = useMemo(
+    () => ({ active: companion, working: companionWorkingLabel, attention: companionAttentionLabel }),
+    [companion, companionAttentionLabel, companionWorkingLabel],
+  );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
+    onOpenSubagent: subagentOpenAction,
     companion,
-    companionWorkingLabel,
-  onOpenCompanionSettings,
+    companionQuoteActions,
+    companionThreads,
+    onOpenCompanionSettings: stableOpenCompanionSettings,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
-    showPluginInvocations,
     remoteDeviceId,
-    onAddMessageToComposer,
-    onCopyMessageLink,
-    onForkMessage,
-    onDeleteMessage,
-    onOpenForkOrigin,
-    onOpenOriginSession,
+    onAddMessageToComposer: stableAddMessageToComposer,
+    onSideChatMessage: stableSideChatMessage,
+    onDiagnoseError: stableDiagnoseError,
+    retryErrorClientId,
+    onRetryError: stableRetryError,
+    retryErrorBusy,
+    onCopyMessageLink: stableCopyMessageLink,
+    onForkMessage: stableForkMessage,
+    onDeleteMessage: stableDeleteMessage,
+    onOpenForkOrigin: stableOpenForkOrigin,
+    onOpenOriginSession: stableOpenOriginSession,
     viewerDeviceId,
-    onOpenSourceDevice,
-    onOpenSessionLink,
-    onPreviewRewind,
-    onEnterShareSelection,
+    onOpenSourceDevice: stableOpenSourceDevice,
+    onOpenSessionLink: stableOpenSessionLink,
+    onPreviewRewind: stablePreviewRewind,
+    onEditMessage: stableEditMessage,
+    editingMessageClientId,
+    onEnterShareSelection: stableEnterShareSelection,
     onShareableMessageViewChange: handleShareableMessageViewChange,
     onOpenPayload: openPayload,
     onOpenPayloadFromItem: openPayloadFromItem,
-    onLoadToolInput,
-    onRetryImageDelivery,
+    onLoadToolInput: stableLoadToolInput,
+    onRetryImageDelivery: stableRetryImageDelivery,
     onResolveRemoteMedia,
+    onFollowUpAskUser,
+    askUserFollowUpIndex,
+    askUserContextMessages,
+    onJumpToMessage,
     // 待发送气泡(pending_send 项)的展开态与队列操作:漏了这一项 actions.pendingSend 就是
     // undefined,渲染分支直接 null —— 气泡整个不画,乐观显示消失。
     pendingSend,
@@ -1789,19 +2088,21 @@ export function MessageRenderer({
     busyAction,
     firstUserMessageClientId,
     lastUserInputClientId,
+    lastUserMessageClientId,
     makerTurnRunning,
     continuationTurnClientId,
     continuationInFlightProjectionCapability,
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
+    subagentOpenAction,
     companion,
-    companionWorkingLabel,
-  onOpenCompanionSettings,
+    companionQuoteActions,
+    companionThreads,
+    stableOpenCompanionSettings,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
-    showPluginInvocations,
     remoteDeviceId,
     busyClientId,
     busyAction,
@@ -1810,22 +2111,34 @@ export function MessageRenderer({
     firstUserMessageClientId,
     isSessionStreaming,
     lastUserInputClientId,
+    lastUserMessageClientId,
     makerTurnRunning,
-    onCopyMessageLink,
-    onAddMessageToComposer,
-    onDeleteMessage,
-    onForkMessage,
-    onOpenForkOrigin,
-    onOpenOriginSession,
+    stableCopyMessageLink,
+    stableAddMessageToComposer,
+    stableSideChatMessage,
+    stableDiagnoseError,
+    retryErrorClientId,
+    stableRetryError,
+    retryErrorBusy,
+    stableDeleteMessage,
+    stableForkMessage,
+    stableOpenForkOrigin,
+    stableOpenOriginSession,
     viewerDeviceId,
-    onOpenSourceDevice,
-    onLoadToolInput,
-    onRetryImageDelivery,
-    onOpenSessionLink,
-    onPreviewRewind,
-    onEnterShareSelection,
+    stableOpenSourceDevice,
+    stableLoadToolInput,
+    stableRetryImageDelivery,
+    stableOpenSessionLink,
+    stablePreviewRewind,
+    stableEditMessage,
+    editingMessageClientId,
+    stableEnterShareSelection,
     handleShareableMessageViewChange,
     onResolveRemoteMedia,
+    onFollowUpAskUser,
+    askUserFollowUpIndex,
+    askUserContextMessages,
+    onJumpToMessage,
     openPayload,
     openPayloadFromItem,
     pendingSend,
@@ -1834,16 +2147,16 @@ export function MessageRenderer({
     shareSelectionBusy,
     viewportLayout.contentWidth,
   ]);
-  // chat-text-quote:选区采集 context。仅「会话页传了采集回调 + iOS」时启用
-  // (Android RN Text 无系统菜单扩展点,v1 降级只读系统复制;只读宿主不传回调,
-  // context 为 null,MarkdownSelectableText 零开销)。菜单点按 → 直接提交,
-  // 无浮层状态。
-  const selectionQuoteEnabled = !!onQuoteSelection && Platform.OS === 'ios';
+  // Native selection menus share the host's action availability. Read-only hosts
+  // keep the system menu; side-chat tasks do not recursively offer side chats.
+  const selectionQuoteEnabled = !!onQuoteSelection;
+  const commitSelectionQuote = useCallback((text: string) => onQuoteSelection?.({ text }), [onQuoteSelection]);
   const selectionQuoteContextValue = useMemo(
-    () => (selectionQuoteEnabled && onQuoteSelection
-      ? { commitQuote: (text: string) => onQuoteSelection({ text }) }
-      : null),
-    [onQuoteSelection, selectionQuoteEnabled],
+    () =>
+      selectionQuoteEnabled
+      ? { commitQuote: commitSelectionQuote, askInSideChat: stableSideChatMessage }
+      : null,
+    [stableSideChatMessage, selectionQuoteEnabled, commitSelectionQuote],
   );
   const showJumpToLatest = isAwayFromBottom && !hasNewMessages;
   const focusRunKey = focusedItemKey
@@ -1857,6 +2170,31 @@ export function MessageRenderer({
   shareSelectionActiveRef.current = shareSelectionActive;
   const topOverlayHeightRef = useRef(topOverlayHeight);
   topOverlayHeightRef.current = topOverlayHeight;
+  const bottomOverlayHeightRef = useRef(bottomOverlayHeight);
+  bottomOverlayHeightRef.current = bottomOverlayHeight;
+  const revealWindowRect = useCallback(async (rect: { top: number; bottom: number }) => {
+    const list = listRef.current;
+    const frame = list ? await measureInWindow(list.getNativeScrollRef()) : null;
+    if (!frame || !listRef.current) return;
+    const top = frame.y + (topOverlayHeightRef.current ?? 0) + spacing.sm;
+    const bottom = frame.y + frame.height - (bottomOverlayHeightRef.current ?? 0) - spacing.sm;
+    const delta = rect.bottom > bottom ? Math.min(rect.bottom - bottom, rect.top - top) : rect.top < top ? rect.top - top : 0;
+    if (Math.abs(delta) < 1) return;
+    scrollToOffsetProgrammatically(Math.max(0, scrollMetricsRef.current.offsetY + delta), true);
+  }, [scrollToOffsetProgrammatically]);
+  const revealContextValue = useCallback((rect: { top: number; bottom: number }) => { void revealWindowRect(rect); }, [revealWindowRect]);
+  const [inlineEditorCount, setInlineEditorCount] = useState(0);
+  const keepInlineKeyboard = useCallback(() => {
+    inlineEditorCountRef.current++;
+    nearBottomRef.current = false;
+    tailFollowerRef.current?.reset();
+    setIsAwayFromBottom(true);
+    setInlineEditorCount(count => count + 1);
+    return () => {
+      inlineEditorCountRef.current--;
+      setInlineEditorCount(count => count - 1);
+    };
+  }, [setIsAwayFromBottom]);
   const [stickyShareClientId, setStickyShareClientId] = useState<string | null>(null);
   const stickyCheckSeqRef = useRef(0);
   const stickyCheckLastRunAtRef = useRef(0);
@@ -1923,14 +2261,34 @@ export function MessageRenderer({
   }, []);
   // 贴底跟随由 handleContentSize 的手动补滚承担(nearBottomRef 是跟随意图的唯一真相);
   // 跳底先命令式 scrollToEnd,随后复用同一轮有界落底校验。
-  const scrollToBottom = useCallback(() => {
+  const scrollToBottom = useCallback((animated = true) => {
+    entryBookmarkRef.current = null;
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
     setIsAwayFromBottom(false);
     setHasNewMessages(false);
-    scrollToEndProgrammatically(true, 'explicit');
+    scrollToEndProgrammatically(animated, 'explicit');
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
+
+  // The send-time follow runs before the local bubble exists, so the bubble would then land through
+  // the instant tail correction. Follow once more, animated, the moment it is in the list: the list
+  // carries the bubble up while it eases in.
+  const followedLocalSendKeysRef = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    if (!historyActive) return;
+    const now = Date.now();
+    for (let index = listData.length - 1; index >= Math.max(0, listData.length - 3); index--) {
+      const item = listData[index];
+      if (item.type !== 'pending_send' && item.type !== 'message') continue;
+      const sentAt = localSendStartedAt(item.key);
+      if (sentAt === null || now - sentAt >= LOCAL_SEND_FRESH_MS) continue;
+      if (followedLocalSendKeysRef.current.has(item.key)) return;
+      followedLocalSendKeysRef.current.add(item.key);
+      scrollToBottom();
+      return;
+    }
+  }, [historyActive, listData, scrollToBottom]);
 
   // A retained list must not replay requests issued while another task was active.
   const followRequestWasActiveRef = useRef(historyActive);
@@ -2019,7 +2377,7 @@ export function MessageRenderer({
   }, [getCurrentHistoryTopOffsetAdjustment, historyProgressKey, onLoadEarlier]);
 
   const flushQueuedLoadEarlier = useCallback(() => {
-    if (!queuedLoadEarlierRef.current) return;
+    if (!historyActiveRef.current || !historyPositioningRef.current || !queuedLoadEarlierRef.current) return;
     // Native MVCP can prepend while iOS is scrolling. Only the app-owned Android anchor
     // needs a quiet gesture boundary; delaying both platforms defeats near-start prefetch.
     if (MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR && (
@@ -2176,9 +2534,61 @@ export function MessageRenderer({
   ]);
   attemptAutoLoadEarlierRef.current = attemptAutoLoadEarlier;
 
+  const repinAfterViewportExpand = useCallback(() => {
+    const previousViewportHeight = pendingViewportExpandPreviousHeightRef.current;
+    pendingViewportExpandPreviousHeightRef.current = 0;
+    if (!previousViewportHeight || !historyActiveRef.current || nearBottomRef.current
+      || readingOlderRef.current
+      || programmaticScrollInFlightRef.current || processViewport.inspecting.current
+      || inlineEditorCountRef.current > 0) {
+      return;
+    }
+    const metrics = scrollMetricsRef.current;
+    if (shouldRepinMobileFollowOnViewportExpand({
+      previousViewportHeight,
+      nextViewportHeight: metrics.viewportHeight,
+      contentHeight: metrics.contentHeight,
+      offsetY: metrics.offsetY,
+    })) {
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+      setHasNewMessages(false);
+    }
+  }, [processViewport.inspecting, setHasNewMessages, setIsAwayFromBottom]);
+
   // 近底/跟随态迁移 + 「跳到底部」浮标与新消息红点;metrics 也供 DEV harness 读取。
   // 「解除跟随」的主路径是拖动意图(shouldUnpinMobileFollowOnDrag):拖动中相对起点
   // 上移超过死区立即解除(nearBottomRef 翻 false 即关掉 handleContentSize 的贴底补滚)。
+  const saveCurrentReadingPosition = useCallback(() => {
+    if (!readingPosition || !historyActiveRef.current || !initialAnchorDoneRef.current
+      || programmaticScrollInFlightRef.current || readingOlderRef.current || reopeningAnchorRef.current
+      || !(readingPositionActiveRef.current?.() ?? true)) return;
+    const metrics = scrollMetricsRef.current;
+    const atEnd = nearBottomRef.current || (metrics.viewportHeight > 0 && metrics.contentHeight > 0
+      && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD));
+    const anchor = captureCurrentHistoryAnchor(true);
+    if (!anchor) return;
+    const tail = !atEnd ? readingTailRef.current : undefined;
+    readingPosition.write({ anchor, atEnd, ...(tail ? { readingTail: tail } : {}) });
+  }, [captureCurrentHistoryAnchor, readingPosition]);
+
+  const refreshReadingPositionAfterResize = useCallback((previous: typeof scrollMetricsRef.current) => {
+    // Content can grow (e.g. an image loads) without moving the native offset.
+    // Reclassify the provisional bookmark only if the near-bottom boundary changed.
+    if (!nearBottomRef.current && previous.contentHeight > 0 && previous.viewportHeight > 0
+      && scrollMetricsRef.current.contentHeight > 0
+      && isNearMessageListBottom(previous, DEFAULT_NEAR_BOTTOM_THRESHOLD)
+        !== isNearMessageListBottom(scrollMetricsRef.current, DEFAULT_NEAR_BOTTOM_THRESHOLD)) {
+      saveCurrentReadingPosition();
+    }
+  }, [saveCurrentReadingPosition]);
+
+  const takeOverEntryPosition = useCallback(() => {
+    entryBookmarkRef.current = null;
+    reopeningAnchorRef.current = null;
+  }, []);
+
   // 「恢复跟随」走 resolveMobileNearBottomOnScroll:距离 + 明确向下方向。读历史
   // (readingOlderRef)期间禁止方向性恢复——load-earlier prepend 的 mVCP 补偿会产生
   // 程序化向下增量,短会话里会被误判成「用户滑回底部」。
@@ -2186,6 +2596,7 @@ export function MessageRenderer({
     event: NativeSyntheticEvent<NativeScrollEvent>,
     isFinalDragSample = false,
   ) => {
+    messageListVisibility.viewportChanged();
     richContent?.onScroll();
     if (!historyPositioningRef.current) return;
     // Cancellation releases ownership immediately. Only endDrag may still consume its final
@@ -2198,7 +2609,20 @@ export function MessageRenderer({
       offsetY: event.nativeEvent.contentOffset.y,
       viewportHeight: event.nativeEvent.layoutMeasurement.height,
     };
-    const previousOffsetY = scrollMetricsRef.current.offsetY;
+    const previous = scrollMetricsRef.current;
+    const previousOffsetY = previous.offsetY;
+    const previousViewportHeight = previous.viewportHeight;
+    if (isDragSample && !nearBottomRef.current
+      && shouldRepinMobileFollowOnViewportExpand({
+        previousViewportHeight,
+        nextViewportHeight: metrics.viewportHeight,
+        contentHeight: metrics.contentHeight,
+        offsetY: metrics.offsetY,
+      })) {
+      pendingViewportExpandPreviousHeightRef.current = previousViewportHeight;
+    }
+    const resumedProcessFollow = processViewport.scroll(metrics.offsetY, previousOffsetY, isDragSample || isMomentumScrollingRef.current,
+      metrics.contentHeight - metrics.offsetY - metrics.viewportHeight <= 1);
     scrollMetricsRef.current = metrics;
     // A native acknowledgment ends reopening, not merely its reveal animation.
     // Otherwise later measurements keep replaying the old bookmark after the
@@ -2215,6 +2639,17 @@ export function MessageRenderer({
     }
     // Preloads need real geometry, but must not publish bookmarks or trigger user work.
     if (!historyActiveRef.current) return;
+    // Controller and accessibility scrolling can move the native list without a drag.
+    // Ignore seek/anchor corrections, layout changes and overscroll, which do not imply takeover.
+    if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
+      && Date.now() >= mvcpSettleAtRef.current
+      && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
+      && metrics.contentHeight === previous.contentHeight
+      && Math.min(metrics.offsetY, previousOffsetY) >= 0
+      && Math.max(metrics.offsetY, previousOffsetY) <= metrics.contentHeight - metrics.viewportHeight
+      && Math.abs(metrics.offsetY - previousOffsetY) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      takeOverEntryPosition();
+    }
     const debugFlags = Number(isDragSample) | (Number(isMomentumScrollingRef.current) << 1)
       | (Number(readingOlderRef.current) << 2) | (Number(nearBottomRef.current) << 3);
     if (mobileDebugEnabled() && sampleScrollDebug(debugFlags, isFinalDragSample)) mobileDebugLog('debug', 'scroll', 'list scroll', {
@@ -2238,7 +2673,8 @@ export function MessageRenderer({
           && !programmaticScrollInFlightRef.current
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
-          if (anchor) readingPosition?.write({ anchor, atEnd: false });
+          const tail = readingTailRef.current;
+          if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
         }
       }
       // Prepend layout can transiently report an empty/short content range. Never feed those
@@ -2261,10 +2697,23 @@ export function MessageRenderer({
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
     } else {
-      const preserveHistoryBrowseIntent = shouldPreserveMobileHistoryBrowseIntent({
+      const repinnedByViewportExpand = !nearBottomRef.current
+        && !isDragSample
+        && !isMomentumScrollingRef.current
+        && historyTouchStartYRef.current === null
+        && !programmaticScrollInFlightRef.current
+        && !processViewport.inspecting.current
+        && inlineEditorCountRef.current === 0
+        && shouldRepinMobileFollowOnViewportExpand({
+          previousViewportHeight,
+          nextViewportHeight: metrics.viewportHeight,
+          contentHeight: metrics.contentHeight,
+          offsetY: metrics.offsetY,
+        });
+      const preserveHistoryBrowseIntent = !repinnedByViewportExpand && shouldPreserveMobileHistoryBrowseIntent({
         // Only preserve an actual unpin. A dead-zone drag also enables pagination, but its
         // final native event must not turn a temporary follow suspension into an unpin.
-        historyBrowseIntent: userScrollForOlderRef.current && !nearBottomRef.current,
+        historyBrowseIntent: (userScrollForOlderRef.current || processViewport.inspecting.current) && !nearBottomRef.current,
         userControllingScroll: isDragSample
           || isMomentumScrollingRef.current
           || historyTouchStartYRef.current !== null,
@@ -2273,9 +2722,9 @@ export function MessageRenderer({
       // Outside a drag, layout/MVCP corrections cannot prove user intent. Preserve follow;
       // actual momentum retains the existing direction/distance fallback.
       const preserveFollowIntent = nearBottomRef.current && !isMomentumScrollingRef.current;
-      const nearBottom = preserveHistoryBrowseIntent
+      const nearBottom = preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
         ? false
-        : preserveFollowIntent || resolveMobileNearBottomOnScroll({
+        : repinnedByViewportExpand || resumedProcessFollow || preserveFollowIntent || resolveMobileNearBottomOnScroll({
           wasNearBottom: nearBottomRef.current,
           metrics,
           programmaticScrollInFlight: programmaticScrollInFlightRef.current,
@@ -2283,14 +2732,27 @@ export function MessageRenderer({
           bottomOverlayHeight,
         });
       nearBottomRef.current = nearBottom;
-      // A genuine downward false→true transition means the user manually returned to the
-      // latest edge. The old history-browsing intent no longer owns follow verification;
-      // a later drag will set it again before any new upward browse.
-      if (!wasNearBottom && nearBottom && scrollDelta > 0) {
+      // A genuine downward false→true transition (or a viewport expansion that clamps the
+      // list back to its end, e.g. dismissing the keyboard) returns to the latest edge.
+      if (!wasNearBottom && nearBottom && (scrollDelta > 0 || repinnedByViewportExpand)) {
         userScrollForOlderRef.current = false;
       }
       setIsAwayFromBottom(!nearBottom);
       if (nearBottom) setHasNewMessages(false);
+    }
+    // Native size anchoring can arrive after a retained history resizes and the
+    // tail verifier has already settled. That late scroll may be the last event:
+    // no subsequent layout/content-size callback will wake follow again. Use the
+    // same bounded controller, never an immediate scroll from onScroll. Its
+    // gesture/history guards and pending-seek ownership still take precedence.
+    const listContentLength = listRef.current?.getState()?.contentLength;
+    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
+      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+      ? listContentLength : metrics.contentHeight;
+    if (nearBottomRef.current && !isDragSample && !isUserControllingScroll()
+      && effectiveContentHeight > 0 && metrics.viewportHeight > 0
+      && effectiveContentHeight - metrics.viewportHeight - metrics.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      runStickToLatestVerify();
     }
     acknowledgeCompanionReadRef.current();
     // 拖动进近顶区时 onStartReached 边沿可能早已被消费(见 attemptAutoLoadEarlier 注释),
@@ -2298,17 +2760,16 @@ export function MessageRenderer({
     attemptAutoLoadEarlier(metrics);
     // 分享模式:滚动驱动吸顶 check 的几何重判(内部节流,非分享模式直接返回)。
     if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
-    if (initialAnchorDoneRef.current && !programmaticScrollInFlightRef.current && !readingOlderRef.current
-      && (readingPositionActiveRef.current?.() ?? true)) {
-      const anchor = captureCurrentHistoryAnchor(true);
-      if (anchor && !reopeningAnchorRef.current) readingPosition?.write({ anchor, atEnd: nearBottomRef.current });
-    }
+    saveCurrentReadingPosition();
   }, [
+    isUserControllingScroll,
+    runStickToLatestVerify,
     captureCurrentHistoryAnchor,
-    reopeningPosition,
+    saveCurrentReadingPosition,
     getCurrentHistoryTopOffsetAdjustment,
     revealPositionedHistory,
     readingPosition,
+    takeOverEntryPosition,
     remoteDeviceId,
     scrollResetKey,
     attemptAutoLoadEarlier,
@@ -2316,20 +2777,24 @@ export function MessageRenderer({
     handoffHistoryPrependToUser,
     scheduleStickyShareCheck,
     richContent,
+    messageListVisibility,
+    processViewport.scroll,
+    processViewport.inspecting,
   ]);
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
-    reopeningAnchorRef.current = null;
+    if (!historyPositioningRef.current) return;
+    takeOverEntryPosition();
     // Android may omit momentum-end when a new finger stops a fling. The new touch owns the
     // ScrollView now, so the old momentum flag must not keep a queued history request suspended.
     isMomentumScrollingRef.current = false;
     historyTouchStartYRef.current = event.nativeEvent.pageY;
     historyTouchTriggeredRef.current = false;
     clearProgrammaticScroll();
-    // Touch-start only means the finger holds the ScrollView; it is not a viewport takeover yet.
+    // Touch-start pauses entry positioning, but does not take over a prepend transaction.
     // maybeTriggerHistoryTouch / onScrollBeginDrag report the real move once it clears the dead zone.
     handoffHistoryPrependToUser(false);
-  }, [clearProgrammaticScroll, handoffHistoryPrependToUser]);
+  }, [clearProgrammaticScroll, handoffHistoryPrependToUser, takeOverEntryPosition]);
 
   const maybeTriggerHistoryTouch = useCallback((pageY: number) => {
     const startY = historyTouchStartYRef.current;
@@ -2380,8 +2845,9 @@ export function MessageRenderer({
   // 程序化 scrollToEnd 不会触发,故不会误置);同时记录拖动起点 offset,供
   // shouldUnpinMobileFollowOnDrag 判「相对起点累计上移」。
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!historyPositioningRef.current) return;
+    takeOverEntryPosition();
     richContent?.onScroll();
-    reopeningAnchorRef.current = null;
     const nativeMetrics = {
       contentHeight: event.nativeEvent.contentSize.height,
       offsetY: event.nativeEvent.contentOffset.y,
@@ -2391,6 +2857,7 @@ export function MessageRenderer({
     isMomentumScrollingRef.current = false;
     isDraggingRef.current = true;
     dragStartOffsetYRef.current = event.nativeEvent.contentOffset.y;
+    pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = true;
     // 新手势 = 允许重新尝试一次自动加载(上次失败 / 无进展的去重记录随手势作废)。
     lastAutoLoadEarlierKeyRef.current = null;
@@ -2401,7 +2868,7 @@ export function MessageRenderer({
     // 翻完 refs 立即补一次电平评估:列表已顶死时(Android 无 bounce 尤甚)这次拖动不产生
     // offset 变化,不会有 onScroll / onStartReached,ref 写入也不驱动 effect——没有这一刀,
     // 「失败后停在顶部再拖一下重试」的信号会整体丢失(review P2)。
-  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent]);
+  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
 
   // 原生 endDrag 自带最终位置，不依赖最后一帧 onScroll 的投递顺序。
   // 先结算本次拖动再清理起点，避免把后续 MVCP 布局校正误判成用户上翻。
@@ -2409,18 +2876,21 @@ export function MessageRenderer({
     handleScroll(event, true);
     isDraggingRef.current = false;
     dragStartOffsetYRef.current = null;
+    repinAfterViewportExpand();
     // Wait one frame so Android can report whether this drag transitioned into momentum.
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
     runStickToLatestVerify();
   }, [
     handleScroll,
+    repinAfterViewportExpand,
     runStickToLatestVerify,
     scheduleHistoryPrependUserHandoffSettle,
     scheduleQueuedLoadEarlierFlush,
   ]);
 
   const handleMomentumScrollBegin = useCallback(() => {
+    if (!historyPositioningRef.current) return;
     isMomentumScrollingRef.current = true;
   }, []);
 
@@ -2441,10 +2911,34 @@ export function MessageRenderer({
   useEffect(() => {
     if (!historyPositioning) {
       tailFollowerRef.current?.reset();
+      // Detached native surfaces may never deliver touch/drag/momentum end.
+      // Release only transient gesture ownership; keep deliberate history intent.
+      isDraggingRef.current = false;
+      isMomentumScrollingRef.current = false;
+      dragStartOffsetYRef.current = null;
+      pendingViewportExpandPreviousHeightRef.current = 0;
+      historyTouchStartYRef.current = null;
+      historyTouchTriggeredRef.current = false;
+      clearProgrammaticScroll();
+      if (historyAnchorVerifyFrameRef.current !== null) {
+        cancelAnimationFrame(historyAnchorVerifyFrameRef.current);
+        historyAnchorVerifyFrameRef.current = null;
+      }
       return;
     }
+    // Returning substitutes for a native gesture-end that never arrived. Keep
+    // the existing transaction owner and resume the same handoff/verification,
+    // including a page committed while hidden or a request queued before blur.
+    const transaction = historyPrependTransactionRef.current;
+    if (transaction?.userHandoffPending) scheduleHistoryPrependUserHandoffSettle();
+    else if (transaction?.pageCommitted && !transaction.anchorStable) {
+      transaction.verifyDeadlineAt = 0;
+      scheduleHistoryAnchorRestore(transaction.generation);
+    }
+    if (queuedLoadEarlierRef.current) scheduleQueuedLoadEarlierFlush();
     getTailFollower().reconcile();
-  }, [historyPositioning, getTailFollower]);
+  }, [historyPositioning, getTailFollower, clearProgrammaticScroll,
+    scheduleHistoryPrependUserHandoffSettle, scheduleHistoryAnchorRestore, scheduleQueuedLoadEarlierFlush]);
 
   const handleStartReached = useCallback(() => {
     attemptAutoLoadEarlier();
@@ -2458,13 +2952,53 @@ export function MessageRenderer({
   }, [attemptAutoLoadEarlier, loadEarlierEvaluationVersion]);
 
   const handleListLayout = useCallback((event: LayoutChangeEvent) => {
+    messageListVisibility.viewportChanged();
     const viewportHeight = event.nativeEvent.layout.height;
     if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
-    scrollMetricsRef.current = { ...scrollMetricsRef.current, viewportHeight };
+    const previous = scrollMetricsRef.current;
+    scrollMetricsRef.current = { ...previous, viewportHeight };
+    if (isDraggingRef.current && !nearBottomRef.current
+      && shouldRepinMobileFollowOnViewportExpand({
+        previousViewportHeight: previous.viewportHeight,
+        nextViewportHeight: viewportHeight,
+        contentHeight: previous.contentHeight,
+        offsetY: previous.offsetY,
+      })) {
+      pendingViewportExpandPreviousHeightRef.current = previous.viewportHeight;
+    }
+    if (
+      !nearBottomRef.current
+      && !readingOlderRef.current
+      && !isUserControllingScroll()
+      && !programmaticScrollInFlightRef.current
+      && !processViewport.inspecting.current
+      && inlineEditorCountRef.current === 0
+      && shouldRepinMobileFollowOnViewportExpand({
+        previousViewportHeight: previous.viewportHeight,
+        nextViewportHeight: viewportHeight,
+        contentHeight: previous.contentHeight,
+        offsetY: previous.offsetY,
+      })
+    ) {
+      nearBottomRef.current = true;
+      userScrollForOlderRef.current = false;
+      setIsAwayFromBottom(false);
+      setHasNewMessages(false);
+    }
     markMobileMvcpSettle();
     if (nearBottomRef.current) runStickToLatestVerify();
+    else refreshReadingPositionAfterResize(previous);
     acknowledgeCompanionReadRef.current();
-  }, [markMobileMvcpSettle, runStickToLatestVerify]);
+  }, [
+    isUserControllingScroll,
+    messageListVisibility,
+    markMobileMvcpSettle,
+    processViewport.inspecting,
+    refreshReadingPositionAfterResize,
+    runStickToLatestVerify,
+    setHasNewMessages,
+    setIsAwayFromBottom,
+  ]);
 
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
     listMetricsRef.current = metrics;
@@ -2489,9 +3023,11 @@ export function MessageRenderer({
   // 上翻历史时 nearBottomRef=false,不打断。animated:false → 即时跟随、不排队动画。
   // LegendList 内置 maintainScrollAtEnd 已弃用(见 LegendList props 注释),不存在双机制叠加。
   const handleContentSize = useCallback((_width: number, height: number) => {
+    messageListVisibility.viewportChanged();
     reconcileReopeningAnchor();
     markMobileMvcpSettle();
-    scrollMetricsRef.current = { ...scrollMetricsRef.current, contentHeight: height };
+    const previous = scrollMetricsRef.current;
+    scrollMetricsRef.current = { ...previous, contentHeight: height };
     // readingOlderRef:load-earlier 的 prepend 也会撑高 contentHeight,但那是顶部增长、不该贴底(review P1)。
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
@@ -2510,12 +3046,15 @@ export function MessageRenderer({
       }
       return;
     }
+    refreshReadingPositionAfterResize(previous);
     getTailFollower().contentChanged();
     acknowledgeCompanionReadRef.current();
   }, [
     getTailFollower,
+    messageListVisibility,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
+    refreshReadingPositionAfterResize,
     restoreHistoryAnchorOnce,
     scheduleHistoryAnchorRestore,
   ]);
@@ -2524,6 +3063,7 @@ export function MessageRenderer({
   // 没有淡入阶段；持续 resize 或复杂 cell 占满 JS 也不能无限延长隐藏。
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;
+    if (!historyPositioning) return;
     if (listData.length === 0) {
       initialRevealProgress.setValue(1);
       setListRevealed(true);
@@ -2561,23 +3101,24 @@ export function MessageRenderer({
     // Seek once, then reconcile the bookmark as estimated row heights become measured.
     const saved = !focusedItemKeyRef.current ? reopeningPosition : undefined;
     const savedKey = saved?.anchor?.identityKey
-      ? mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key
+      ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
-    const savedIndex = savedKey ? listData.findIndex(item => item.key === savedKey) : -1;
+    const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, canUseReadingTail() ? readingTailRef.current : undefined);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
-    } else if (saved && !saved.atEnd && savedIndex >= 0) {
-      reopeningAnchorRef.current = { anchor: saved.anchor!, expires: Date.now() + 1500, corrections: 0 };
+    } else if (saved?.anchor && restoreSaved && savedIndex >= 0) {
+      reopeningAnchorRef.current = { anchor: saved.anchor, expires: Date.now() + 1500, corrections: 0 };
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
       markProgrammaticScroll(false);
       // One positioning command, using the same list-owned measurement path as message links.
       // Do not enable initialScrollIndex: it conflicts with this list's dynamic measurement.
       void listRef.current?.scrollToIndex({ animated: false, index: savedIndex,
-        viewPosition: 0, viewOffset: saved.anchor!.viewportOffset });
+        viewPosition: 0, viewOffset: saved.anchor.viewportOffset });
       reconcileReopeningAnchor();
     } else {
       nearBottomRef.current = true;
@@ -2585,7 +3126,9 @@ export function MessageRenderer({
       scrollToEndProgrammatically(false);
     }
   }, [
+    historyPositioning,
     reopeningPosition,
+    canUseReadingTail,
     reconcileReopeningAnchor,
     markProgrammaticScroll,
     initialRevealProgress,
@@ -2594,14 +3137,29 @@ export function MessageRenderer({
     scrollToEndProgrammatically,
   ]);
 
-  // 会话切换(scrollResetKey):重置浮标/近底等 UI 状态;LegendList 本体完整重挂并重新落底。
-  // 滚动/自动加载相关的 ref 复位已在渲染期同步块完成(见 prevScrollResetKeyRef,防切会话
-  // 竞态误触发自动拉历史),此处不重复。
+  // The initial or retained list may already be positioned on cached rows.
+  // Consume this activation's bookmark at the first fresh tail, not on the
+  // next live update. User gestures and explicit navigation take precedence.
+  useLayoutEffect(() => {
+    if (!historyActive) {
+      entryBookmarkRef.current = undefined;
+      return;
+    }
+    if (!historyPositioning || !initialAnchorDoneRef.current) return;
+    if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
+    if (!canUseReadingTail() && !focusedItemKeyRef.current) return;
+    const saved = entryBookmarkRef.current;
+    entryBookmarkRef.current = null;
+    if (!saved || focusedItemKeyRef.current || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
+    if (!nearBottomRef.current) scrollToBottom(false);
+    else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
+  }, [historyActive, historyPositioning, canUseReadingTail, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
+
+  // 会话切换(scrollResetKey):清掉上一条对话的定位与新消息提示。
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
-    setIsAwayFromBottom(!(reopeningPosition?.atEnd ?? true));
     setHasNewMessages(false);
-  }, [scrollResetKey, reopeningPosition]);
+  }, [scrollResetKey]);
   // 卸载时清掉在飞的定时器/rAF(闭包引用 listRef,卸载后触发是无害 no-op,
   // 但不留悬挂句柄)。
   useEffect(() => () => {
@@ -2626,6 +3184,7 @@ export function MessageRenderer({
   // 补滚被 readingOlderRef 挡住,即便被判近底(短会话)也必须在这里补,否则 topPadding
   // 变化两边都不处理、可见消息仍跳(review P1 L683)。
   useEffect(() => {
+    if (!historyPositioning) return;
     const prev = prevTopPaddingRef.current;
     prevTopPaddingRef.current = topPadding;
     const delta = topPadding - prev;
@@ -2639,7 +3198,7 @@ export function MessageRenderer({
     if (!initialAnchorDoneRef.current || nativeScrollEventSequenceRef.current === 0) return;
     const { offsetY } = scrollMetricsRef.current;
     scrollToOffsetProgrammatically(Math.max(0, offsetY + delta), false);
-  }, [reconcileReopeningAnchor, scrollToOffsetProgrammatically, topPadding]);
+  }, [historyPositioning, reconcileReopeningAnchor, scrollToOffsetProgrammatically, topPadding]);
 
   // 深链/搜索:滚到指定消息(LegendList scrollToIndex 自带 offscreen 处理,无需 rAF/失败兜底)。
   useEffect(() => {
@@ -2647,6 +3206,7 @@ export function MessageRenderer({
       lastAppliedFocusKeyRef.current = null;
       return;
     }
+    if (!historyPositioning) return;
     if (lastAppliedFocusKeyRef.current === focusRunKey) return;
     const index = listData.findIndex((item) => item.key === focusedItemKey);
     if (index < 0) return;
@@ -2667,6 +3227,7 @@ export function MessageRenderer({
       }
     }, () => { /* The existing bounded reveal fallback handles a failed native seek. */ });
   }, [
+    historyPositioning,
     focusRunKey,
     focusedItemKey,
     listData,
@@ -2695,11 +3256,14 @@ export function MessageRenderer({
     if (!focusedItemKey && decision.shouldAutoFollow && decision.autoFollowTarget === 'content-end') {
       setHasNewMessages(false);
       setIsAwayFromBottom(false);
+      if (initialAnchorDoneRef.current && historyPositioningRef.current && nearBottomRef.current) {
+        runStickToLatestVerify();
+      }
     } else if (decision.showNewMessageIndicator) {
       setHasNewMessages(true);
     }
     previousItemKeysRef.current = itemKeys;
-  }, [focusedItemKey, itemKeys]);
+  }, [focusedItemKey, itemKeys, runStickToLatestVerify]);
 
   const handleLoadEarlierPress = useCallback(() => {
     userScrollForOlderRef.current = true;
@@ -2712,11 +3276,12 @@ export function MessageRenderer({
     return (
       <RenderListItemView
         actions={actions}
+        companionTurnContinuation={companionContinuationKeys.has(item.key)}
         focused={item.key === focusedItemKey}
         item={item}
       />
     );
-  }, [actions, focusedItemKey]);
+  }, [actions, focusedItemKey, companionContinuationKeys]);
   // pending_send 的展开态不改变 listData；LegendList 会复用现有行，单靠 renderItem
   // 闭包更新不足以保证可见行重绘。把选中项显式纳入 extraData，确保轻点气泡后
   // 「取消 / 编辑 / 插话」操作行立即出现，不依赖滚动触发回收重渲染。
@@ -2729,11 +3294,18 @@ export function MessageRenderer({
       // Resource discovery can complete after history has already populated the list.
       // Update visible cells when a task is identified as a companion chat.
       companion,
-      companionWorkingLabel,
-      showPluginInvocations,
       companionPluginWork,
+      // Topic capabilities, busy state and reply counts can arrive without new messages.
+      companionThreads,
+      // Cross-row state a kept row reads through `actions`: which reply is the last for its message,
+      // and the five-minute stamps. Both keep their identity until they really change.
+      lastCompanionReplyKey,
+      companionTimeGroups,
+      companionContinuationKeys,
+      contentWidth: viewportLayout.contentWidth,
     }),
-    [pendingSend?.selectedClientId, shareSelectionActive, companion, companionWorkingLabel, showPluginInvocations, companionPluginWork],
+    [pendingSend?.selectedClientId, shareSelectionActive, companion, companionPluginWork, companionThreads,
+      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, viewportLayout.contentWidth],
   );
   // Keep production and regular DEV screens on keyed remounts. With Fabric,
   // recycling an Android container across heterogeneous message trees can race
@@ -2752,9 +3324,15 @@ export function MessageRenderer({
     // chat-text-quote:Provider 恒挂载(值可为 null),避免启用态翻转时整棵消息树
     // 因 Provider 增删而重挂;value 稳定(useMemo),不触发订阅方重渲。
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
+    <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
     <RichContentContext.Provider value={richContent}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
+    <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
+    <MessageListRevealContext.Provider value={revealContextValue}>
+    <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <CompanionChatContext.Provider value={companionChatContext}>
+    <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
       style={styles.messageFrame}
       onTouchStart={handleHistoryTouchStart}
@@ -2762,9 +3340,11 @@ export function MessageRenderer({
       onTouchEnd={handleHistoryTouchEnd}
       onTouchCancel={handleHistoryTouchCancel}
     >
-      <Animated.View style={[styles.messageList, { opacity: initialRevealOpacity }]}>
+      <View style={styles.messageList} accessibilityElementsHidden={!listRevealed}
+        importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
       <LegendList
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={inlineEditorCount > 0 ? 'none' : 'on-drag'}
         // 与 main 一致：每个任务用完整历史重挂；首次命令式落底在 opacity 遮罩下完成。
         key={scrollResetKey}
         data={listData}
@@ -2774,13 +3354,15 @@ export function MessageRenderer({
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
+        alwaysRender={tableDocuments.alwaysRender}
+        viewabilityConfigCallbackPairs={Platform.OS === 'android' && !companion ? tableDocuments.viewability : undefined}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         // initialScrollAtEnd / initialScrollIndex 的程序化滚动在特定
         // 内容形态下会与布局结算互相触发,形成无限 onScroll 风暴把 JS 线程打满——表现为
         // 冷开会话消息区空白、无 loading、返回键无响应,只能杀 App(2026-07 模拟器逐项
         // 二分实锤,3.3.2 / 3.3.3 均复现)。
-        alignItemsAtEnd
+        alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
         maintainScrollAtEnd={false}
         // iOS uses LegendList/RN's atomic data/size anchoring while reading history. Android history
         // prepends temporarily disable the whole prop because RN exposes one native switch: leaving
@@ -2790,15 +3372,22 @@ export function MessageRenderer({
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[
           styles.messages,
+          conversationHeader || processLeadingSpace !== null ? styles.messagesWithRoot : undefined,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
         ]}
         ListEmptyComponent={syncingWhileEmpty
-          ? <SyncingMessages />
-          : <EmptyMessages testID={emptyTestID} copy={emptyMessage} />}
-        ListHeaderComponent={
-          loadEarlierAction.visible ? (
+          ? (
+                        <SyncingMessages />
+                      ) : (
+                        <EmptyMessages testID={emptyTestID} copy={emptyMessage} />
+                      )
+                    }
+        ListHeaderComponent={<>
+          {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
+          {conversationHeader}
+          {loadEarlierAction.visible ? (
             <MessageListActionButton
               accessibilityLabel={loadEarlierAction.accessibilityLabel}
               disabled={loadEarlierAction.disabled}
@@ -2808,9 +3397,10 @@ export function MessageRenderer({
             >
               <Text style={styles.loadEarlierText}>{loadEarlierAction.label}</Text>
             </MessageListActionButton>
-          ) : null
-        }
-        ListFooterComponent={queueFooter ? <>{queueFooter}</> : null}
+          ) : null}
+        </>}
+        ListFooterComponent={(queueFooter || processViewport.footerHeight > 0
+          ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</> : null) ?? undefined}
         onLayout={handleListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
@@ -2829,7 +3419,10 @@ export function MessageRenderer({
         onViewableItemsChanged={handleViewableItemsChanged}
         renderScrollComponent={renderScrollComponent}
       />
-      </Animated.View>
+      {!listRevealed ? <Animated.View pointerEvents="none" accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants" testID="message.entryCover"
+        style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: initialRevealCoverOpacity }]} /> : null}
+      </View>
       {shareSelectionActive && stickyShareClientId ? (
         // 与分享消息行同构，保持吸顶 check 和行内 check 水平对齐。
         <View
@@ -2848,24 +3441,40 @@ export function MessageRenderer({
           </View>
         </View>
       ) : null}
-      {hasNewMessages || showJumpToLatest ? (
-        // 跳到底部浮标(Telegram 风):右下角半透明圆形 chevron,弱存在感;
-        // 有未读新消息时不换样式,只在圆标右上角加一颗 CTA 色小圆点提示。
-        <MessageListActionButton
-          accessibilityLabel={hasNewMessages ? t('message.renderer.newMessagesToBottom') : t('message.renderer.jumpToBottom')}
-          onPress={scrollToBottom}
-          style={[styles.scrollToBottomFab, { bottom: floatingBottomOffset, right: scrollToBottomFabRight }]}
+      {inlineEditorCount === 0 && (hasNewMessages || showJumpToLatest) ? (
+        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={() => scrollToBottom()}
+          style={{ position: 'absolute', bottom: floatingBottomOffset, right: scrollToBottomFabRight }}
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
-        >
-          <ChevronDown color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-          {hasNewMessages ? <View style={styles.scrollToBottomDot} testID="message.newMessageDot" /> : null}
-        </MessageListActionButton>
+          dotTestID="message.newMessageDot" />
       ) : null}
-      {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
+      {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
+        key={`${accountGeneration}:${subagentDetailTarget.deviceId}:${subagentDetailTarget.sessionId}:${subagentDetailTarget.provider}:${subagentDetailTarget.runIdOrAlias}`}
+        renderMessage={(text, id) => <MarkdownBody text={text} markdownImageCacheKey={id}
+          layout={buildMessageContentLayout({ screenWidth: windowDimensions.width })} selectable />}
+        target={subagentDetailTarget} visible={subagentDetailVisible} parentIsPi={parentIsPi}
+        onClose={() => setSubagentDetailVisible(false)}
+        onClosed={() => setSubagentDetailTarget(current => current === subagentDetailTarget ? null : current)} /></Suspense> : null}
+                <>
+                  {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         // 图片 / 视频走 IM 级全屏查看器(手势缩放/下滑关闭/横滑翻页);其余 payload 走通用查看器。
         <ImageLightbox
           annotation={imageAnnotation}
-          images={lightboxImages}
+                      key={
+                        attachmentPayloads.length > 1
+                          ? attachmentIndex
+                          : undefined
+                      }
+                      images={
+                        attachmentPayloads.length > 1
+                          ? [
+                              {
+                                key: String(attachmentIndex),
+                                title: payload.title,
+                                url: payload.media.url,
+                                payload,
+                              },
+                            ]
+                          : lightboxImages}
           initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}
           initialUrl={initialLightboxImage?.url ?? payload.media.url}
           onClose={closePayload}
@@ -2884,20 +3493,29 @@ export function MessageRenderer({
           payload={historyActive ? payload : null}
         />
       )}
-    </View>
+                </>
+              </View>
+    </ChatMediaTintColor.Provider>
+    </CompanionChatContext.Provider>
+    </MessageListKeepKeyboardContext.Provider>
+    </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
+    </TableDocumentListContext.Provider>
     </MessageListVisibilityContext.Provider>
     </RichContentContext.Provider>
+    </ProcessDisclosureViewport.Provider>
     </SelectionQuoteContext.Provider>
   );
 }
 
 const RenderItemView = memo(function RenderItemView({
   item,
+  groupTimestamp,
   actions,
   focused = false,
 }: {
   item: MobileMessageRenderItem | MobileWorkChildItem;
+  groupTimestamp?: number;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused?: boolean;
 }) {
@@ -2909,39 +3527,46 @@ const RenderItemView = memo(function RenderItemView({
   // 语义,review P2)。只是渲染拷贝,normalize 层 kind='user' 的 turn 边界不受影响;
   // useMemo 保引用稳定,不破坏 MessageBubble 的 memo。
   const systemCardUserItem = useMemo(
-    () => (
+    () =>
       item.type === 'message'
         && !item.message.orcaCard
         && item.message.kind === 'user'
         && item.message.systemCardType
         ? { ...item, message: { ...item.message, kind: 'system' as const } }
-        : null
-    ),
+        : null,
     [item],
   );
   // 旧 Hook(落库正文是拼好的 Agent prompt)降级为左对齐系统卡,不挂 fork / rewind /
   // delete 等用户操作;本机 IM 落库的是用户原文(userTextContent),保持 user kind 与普通
   // 用户消息的全部操作,只在 MessageBubble 里换成左对齐的「Cindy · 来自 X」卡片。
   const hookSourceUserItem = useMemo(
-    () => (
+    () =>
       item.type === 'message'
         && item.message.kind === 'user'
         && item.message.hookSource
         && !item.message.hookSource.userTextContent
         ? { ...item, message: { ...item.message, kind: 'system' as const, align: 'agent' as const } }
-        : null
-    ),
+        : null,
     [item],
   );
   let node: ReactNode;
   switch (item.type) {
     case 'message':
+      if (item.message.voiceCall) {
+        node = <VoiceCallHistoryCard record={item.message.voiceCall} />;
+        break;
+      }
       node = item.message.authorization
-        ? <AuthorizationMessageCard message={item.message} />
-        : item.message.companion
-        ? <CompanionMessageCard message={item.message}
-            renderMarkdown={(text) => <CompanionCardMarkdown messageKey={item.key} text={text} actions={actions} />} />
-        : item.message.orcaCard
+        ? (
+        <AuthorizationMessageCard message={item.message} />
+      ) : item.message.companion
+        ? (
+        <CompanionMessageCard message={item.message} deviceId={actions.remoteDeviceId ?? ''}
+            renderMarkdown={(text) => (
+            <CompanionCardMarkdown messageKey={item.key} text={text} actions={actions} />
+          )}
+        />
+      ) : item.message.orcaCard
         ? (
           <>
             {item.message.sessionOrigin ? (
@@ -2951,7 +3576,9 @@ const RenderItemView = memo(function RenderItemView({
               blockKey={JSON.stringify([actions.remoteDeviceId, item.key])} />
           </>
         )
-        : <MessageBubble item={hookSourceUserItem ?? systemCardUserItem ?? item} actions={actions} />;
+        : (
+        <MessageBubble item={hookSourceUserItem ?? systemCardUserItem ?? item} actions={actions} />
+      );
       break;
     case 'thinking':
       node = (
@@ -2978,16 +3605,30 @@ const RenderItemView = memo(function RenderItemView({
       );
       break;
     case 'agent_task':
-      node = <AgentTaskCard item={item} screenWidth={actions.screenWidth} />;
+      node = <AgentTaskCard item={item} actions={actions} screenWidth={actions.screenWidth} />;
       break;
     case 'work_group':
-      node = <WorkGroupCard item={item} actions={actions} />;
+      node = item.teammateJournal ? (
+        <TeammateProcessCard item={item} actions={actions} />
+      ) : (
+        <WorkGroupCard item={item} actions={actions} />
+      );
       break;
     case 'subagent_group':
       node = <SubagentCard item={item} actions={actions} />;
       break;
     case 'fork_origin':
       node = <ForkOriginMarker onOpenForkOrigin={actions.onOpenForkOrigin} />;
+      break;
+    case 'bot_started_tasks':
+      node = (
+        <CompanionStartedTasks standalone
+          tasks={item.tasks}
+          hostDeviceId={actions.remoteDeviceId}
+          onOpenSession={actions.onOpenOriginSession}
+          onOpenSessionLink={actions.onOpenSessionLink}
+        />
+      );
       break;
     case 'pending_send':
       // 待发送气泡。actions.pendingSend 由会话页恒传;真缺失时**跳过这一项**(不渲染),
@@ -2998,6 +3639,13 @@ const RenderItemView = memo(function RenderItemView({
           <PendingSendBubble
             actions={actions.pendingSend}
             item={item}
+            renderReplyQuote={actions.companionQuoteActions ? (quote) => (
+              <View style={styles.companionQuote}>
+                <BotGroupQuote display={companionReplyQuoteDisplay(quote,
+                  actions.companionQuoteActions!.getMessage(quote.clientId), actions.companionQuoteActions!.names)}
+                  onPress={() => actions.companionQuoteActions!.onLocate(quote.clientId)} />
+              </View>
+            ) : undefined}
             onOpenImage={actions.onOpenPayload}
             screenWidth={actions.screenWidth}
             viewerDeviceId={actions.viewerDeviceId}
@@ -3018,9 +3666,17 @@ const RenderItemView = memo(function RenderItemView({
               <FileChip key={`${name}:${index}`} name={name} presentationOnly
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
-            renderText={(text, index) => (
+            renderText={(text, index, longMessage) => (
+              // 排队/待发送正文仍是可读内容:待答 ask 卡锁住输入框时,主人要能长按
+              // 选中并复制刚排队的话,再粘到自定义答案里。发送锁不能降级为阅读锁。
+              // 长正文展开后沿用完成态同款有界保护:普通任务回退可选中的 RN Text,
+              // 伙伴用有界文本分组保留部分选字,避免巨型 iOS UITextView 展开后空白。
+              // longMessage 由真实气泡按整条正文实测透传,结构化 atom 与普通正文共用,
+              // 避免在此按单块 token 再判一次长度(单一状态所有者)。
               <MarkdownBody key={`text:${index}`} text={text} streaming={false}
-                selectable={false} pinContentWidth={false}
+                selectable pinContentWidth={false}
+                allowIosUITextView={!longMessage || actions.companion === true}
+                boundTextRuns={longMessage && actions.companion === true}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             resolveRemoteMedia={actions.onResolveRemoteMedia}
@@ -3034,21 +3690,52 @@ const RenderItemView = memo(function RenderItemView({
       logUnhandledRenderItem(item);
       break;
   }
-  const groupTimestamp = actions.companion && item.type === 'message'
-    ? actions.companionTimeGroups?.get(item.key) : undefined;
-  // K1: every companion card (task, result, teammate-message pill) hangs on the replies' column,
-  // left-aligned with the reply text behind an invisible avatar.
-  const alignWithReplies = !!actions.companionAvatar && actions.companion && item.type === 'message'
-    && !!item.message.companion;
-  const aligned = alignWithReplies ? <View style={styles.companionAvatarInset}>{node}</View> : node;
-  // Companion chats: a new message or finished reply eases in once (M4 / M5); everything else stays still.
-  const entering = actions.companion && item.type === 'message' && !item.message.systemCardType
+  // Only the first top-level row owns the turn's portrait. Nested details clear
+  // companionAvatar, so expanding them cannot repeat it.
+  const processAvatar = actions.companion && item.type === 'work_group' && !actions.companionTurnContinuation
+    ? actions.companionAvatar : undefined;
+  // Cards still share the reply text column without repeating the portrait.
+  const alignWithReplies = !!actions.companionAvatar && actions.companion
+    && ((item.type === 'message' && !!item.message.companion)
+      || item.type === 'bot_started_tasks'
+      || (item.type === 'work_group' && actions.companionTurnContinuation));
+  const aligned = processAvatar ? (
+    <View style={styles.companionAvatarRow} testID="companion.processRow">
+      <View style={styles.companionProcessAvatarSlot}>{processAvatar}</View>
+      <View style={[styles.companionAvatarContent, styles.companionProcessContent]}>{node}</View>
+    </View>
+  ) : alignWithReplies ? (
+    <View style={styles.companionAvatarInset}>{node}</View>
+  ) : (
+    node
+  );
+  // Your own send eases in once, as its local bubble (both chats). Its echo keeps the same key and
+  // wrapper, so it neither remounts nor replays. Companion chats also ease in a new message or
+  // finished reply (M4 / M5).
+  const localSendAt = item.type === 'pending_send' || item.type === 'message'
+    ? localSendStartedAt(item.key) : null;
+  const entering = localSendAt !== null
+    ? (
+      <CompanionEntering key={item.key} id={item.key} createdAt={localSendAt} kind="send">{aligned}</CompanionEntering>
+    ) : actions.companion && item.type === 'message' && !item.message.systemCardType
     && (item.message.kind === 'user' || item.message.kind === 'assistant')
-    ? <CompanionEntering key={item.key} id={item.key} createdAt={item.message.createdAt} kind={item.message.kind === 'user' ? 'send' : 'reply'}>{aligned}</CompanionEntering>
-    : aligned;
+    ? (
+      <CompanionEntering
+        key={item.key}
+        id={item.key}
+        createdAt={item.message.createdAt}
+        kind={item.message.kind === 'user' && !isCompanionTaskLetterOrigin(item.message) ? 'send' : 'reply'}
+      >
+        {aligned}
+      </CompanionEntering>
+    ) : (
+      aligned
+    );
   return (
     <View style={focused ? styles.focusedItem : undefined} testID={focused ? 'message.focusedItem' : undefined}>
-      {groupTimestamp !== undefined ? <CompanionTimeGroupStamp timestamp={groupTimestamp} /> : null}
+      {groupTimestamp !== undefined ? (
+        <CompanionTimeGroupStamp timestamp={groupTimestamp} />
+      ) : null}
       {entering}
     </View>
   );
@@ -3058,23 +3745,33 @@ const RenderListItemView = memo(function RenderListItemView({
   item,
   actions,
   focused,
+  companionTurnContinuation,
 }: {
   item: MobileMessageRenderItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused: boolean;
+  companionTurnContinuation: boolean;
 }) {
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = focused || isViewable;
   // 本项(含 work_group / subagent 内层)点开的 payload 都带上顶层 key 作来源:
   // 看图器按它取「同一条消息」的图集,不靠 url 反查(同一 url 会再出现在后面的消息里)。
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
-  const itemActions = useMemo(() => (openPayloadFromItem
-    ? { ...actions, onOpenPayload: (next: MessagePayload) => openPayloadFromItem(next, item.key) }
-    : actions), [actions, item.key, openPayloadFromItem]);
+  const itemActions = useMemo(() => ({
+    ...actions,
+    companionTurnContinuation,
+    ...(openPayloadFromItem ? { onOpenPayload: (next: MessagePayload) => openPayloadFromItem(next, item.key) } : {}),
+  }), [actions, companionTurnContinuation, item.key, openPayloadFromItem]);
   return (
+    <LegendListRowContext.Provider value>
+    <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
-      <RenderItemView actions={itemActions} focused={focused} item={item} />
+    <TableDocumentRow rowKey={item.key}>
+      <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
+    </TableDocumentRow>
     </MessageHeavyContentVisibilityContext.Provider>
+    </MessageListItemViewableContext.Provider>
+    </LegendListRowContext.Provider>
   );
 });
 
@@ -3152,7 +3849,7 @@ function SessionOriginLabel({
       idText={sourceIdText(sourceMeta)
         ?? (senderSessionId ? t('message.renderer.sourceSessionId', { id: senderSessionId }) : undefined)}
       label={sessionOriginLabel(origin)}
-      onPress={onOpen && senderSessionId && !isCrossDeviceSourceSessionId(senderSessionId)
+      onPress={onOpen && senderSessionId && parseSourceSessionTarget(senderSessionId)
         ? () => onOpen(senderSessionId)
         : undefined}
       openHint={t('message.renderer.openSessionOrigin')}
@@ -3219,7 +3916,8 @@ function SourceDeviceLabel({
 }
 
 /** 插件任务派发的消息:气泡外的来源标签;与气泡内的本轮插件调用头(PluginInvocationHeader)是两回事。 */
-function SourcePluginLabel({ align, plugin }: { align: 'user' | 'agent'; plugin: MessageSourcePlugin }) {
+function SourcePluginLabel({ align, plugin }: { align: 'user' | 'agent'; plugin: MessageSourcePlugin;
+}) {
   const { colors } = useTheme();
   const { i18n: i18nInstance } = useTranslation();
   const label = useMemo(() => sourcePluginLabel(plugin), [plugin, i18nInstance.language]);
@@ -3234,7 +3932,8 @@ function SourcePluginLabel({ align, plugin }: { align: 'user' | 'agent'; plugin:
   );
 }
 
-function ForkOriginMarker({ onOpenForkOrigin }: { onOpenForkOrigin?: () => void }) {
+function ForkOriginMarker({ onOpenForkOrigin }: { onOpenForkOrigin?: () => void;
+}) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -3277,75 +3976,6 @@ function SyncingMessages() {
   );
 }
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-function MessageListActionButton({
-  accessibilityLabel,
-  children,
-  disabled = false,
-  onPress,
-  style,
-  testID,
-}: {
-  accessibilityLabel: string;
-  children: ReactNode;
-  disabled?: boolean;
-  onPress?: () => void;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const interactionDisabled = disabled || !onPress;
-  // mount 入场:150ms 淡入 + 0.92→1 轻缩放(浮标条件挂载,此前瞬间硬现)。
-  // 单 Value 同驱 opacity/scale,native driver 一次性动画;reduce-motion
-  // (含 null 未知态)从 1 起步不播。消失走 unmount 直接卸,不做 exit。
-  const reduceMotionEnabled = useReduceMotionEnabled();
-  const appear = useRef(new Animated.Value(reduceMotionEnabled === false ? 0 : 1)).current;
-  useEffect(() => {
-    if (reduceMotionEnabled !== false) {
-      appear.setValue(1);
-      return;
-    }
-    Animated.timing(appear, {
-      duration: motionDuration.fast,
-      easing: Easing.bezier(...motionEasing.out),
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }).start();
-    // 仅 mount 播一次:reduceMotionEnabled 运行中翻转不重放入场。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const appearStyle = {
-    opacity: appear,
-    transform: [{ scale: appear.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) }],
-  };
-  // pressed 用受控 state 而非函数型 style:createAnimatedComponent 只解析
-  // 静态 props 里的 AnimatedNode,函数型 style 的返回值不会被解析,
-  // Animated.Value 会以原始对象漏进底层 View 的 style(非法 prop)。
-  const [pressed, setPressed] = useState(false);
-  return (
-    <AnimatedPressable
-      accessibilityLabel={accessibilityLabel}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: interactionDisabled }}
-      disabled={interactionDisabled}
-      onPress={interactionDisabled ? undefined : onPress}
-      onPressIn={() => setPressed(true)}
-      onPressOut={() => setPressed(false)}
-      style={[
-        style,
-        appearStyle,
-        pressed && !interactionDisabled && styles.pressed,
-        interactionDisabled && styles.disabled,
-      ]}
-      testID={testID}
-    >
-      {children}
-    </AnimatedPressable>
-  );
-}
-
 function MessageBubble({
   item,
   actions,
@@ -3355,7 +3985,8 @@ function MessageBubble({
 }) {
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { user: viewer } = useAuth();
-  const styles = useThemedStyles(makeStyles);
+  const { selected: wallpaper } = useWallpaper();
+  const styles = useMessageReadingStyles();
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const [copyState, setCopyState] = useRecyclingState<CopyMessageStatus | 'idle' | 'copying'>('idle');
@@ -3372,12 +4003,13 @@ function MessageBubble({
   // ComposerDocument，无损恢复 quote、pasted-text 与 Slash。orca 协同消息已走
   // orcaCard 分支,不进本路径。
   const quoteSegments = useMemo(
-    () => (item.message.kind === 'user'
+    () =>
+      item.message.kind === 'user'
       && item.message.quotesEncoded === true
       && !item.message.systemCardType
       && item.message.body
       ? parseChatQuoteSegments(item.message.body)
-      : []),
+      : [],
     [
       item.message.body,
       item.message.kind,
@@ -3385,14 +4017,15 @@ function MessageBubble({
       item.message.systemCardType,
     ],
   );
-  const messageQuotes = quoteSegments.flatMap((segment) => (
+  const messageQuotes = quoteSegments.flatMap((segment) =>
     segment.kind === 'quote' ? [segment.quote] : []
-  ));
+  );
   const bubbleBody = messageQuotes.length > 0
     ? joinChatQuoteTextSegments(quoteSegments)
     : item.message.errorSummaryKey ? t(item.message.errorSummaryKey) : item.message.body;
   const sentInlineTokens = useMemo(
-    () => (item.message.kind === 'user'
+    () =>
+      item.message.kind === 'user'
       ? buildVisibleSentInlineTokens(
           item.message.body,
           quoteSegments.length > 0
@@ -3401,7 +4034,7 @@ function MessageBubble({
           item.message.pastedTextRanges,
           item.message.slashCommandRanges,
         )
-      : []),
+      : [],
     [
       item.message.body,
       item.message.kind,
@@ -3415,17 +4048,20 @@ function MessageBubble({
   const displayBubbleBody = hasSentInlineAtoms
     ? sentInlineTokensDisplayText(sentInlineTokens)
     : bubbleBody;
+  const draftBody = item.message.draftBody ?? item.message.body;
+  const draftText = item.message.draftBody ?? bubbleBody;
   const composerDraftDocument = useMemo(
-    () => (item.message.kind === 'user'
-      ? composerDocumentFromSerializedMessage(item.message.body, {
+    () =>
+      item.message.kind === 'user'
+      ? composerDocumentFromSerializedMessage(draftBody, {
           quotesEncoded: item.message.quotesEncoded,
           agentReferences: item.message.agentReferences,
           pastedTextRanges: item.message.pastedTextRanges,
           slashCommandRanges: item.message.slashCommandRanges,
         })
-      : null),
+      : null,
     [
-      item.message.body,
+      draftBody,
       item.message.agentReferences,
       item.message.kind,
       item.message.pastedTextRanges,
@@ -3447,21 +4083,32 @@ function MessageBubble({
   const isUser = presentation.isUserAligned && !item.message.hookSource;
   const isStreamingAssistant = item.message.kind === 'assistant' && item.message.isStreaming === true;
   const clientId = messageClientId(item);
+  // 关掉结尾提示后，仍是任务结尾的临时故障：这一行历史错误卡显示「重试」。
+  const showErrorRetry = item.message.role === 'error'
+    && !!actions.onRetryError && !!clientId && clientId === actions.retryErrorClientId;
   const shareableMessage = isShareableMessage(item.message);
-  const handleShareableMessageViewChange = useCallback((view: View | null) => {
+  const handleShareableMessageViewChange = useCallback((view: ViewInstance | null) => {
     actions.onShareableMessageViewChange?.(clientId, view);
   }, [actions.onShareableMessageViewChange, clientId]);
   const shareSelectionActive = actions.shareSelectionActive === true
     && shareableMessage;
   const isFirstUserMessage = item.message.kind === 'user' && clientId === actions.firstUserMessageClientId;
-  const rawCopyText = buildMobileMessageCopyText(item.message);
-  const copyText = item.message.kind === 'assistant' ? richAnswerText(rawCopyText) : rawCopyText;
   const canUseCompletedActions = !isStreamingAssistant;
+  // Copy / side-chat text is only reachable once the row has settled (every consumer below is
+  // gated on `canUseCompletedActions` or `showCompletedActionBar`). Skip the rich-answer re-parse
+  // while this row streams, and key the settled value on the message object (plus the UI language,
+  // which localizes the attachment prefix) so a re-render that did not change the row does not redo it.
+  const copyText = useMemo(() => {
+    if (isStreamingAssistant) return '';
+    const raw = buildMobileMessageCopyText(item.message);
+    return item.message.kind === 'assistant' ? richAnswerText(raw) : raw;
+  }, [isStreamingAssistant, item.message, i18nInstance.language]);
   // 操作行只挂在每轮收尾正文、且该行确实是一条发言(判据见
   // mobileMessageShowsActionBar):中间句不再逐条带复制/分叉/时间,系统边界卡整行
   // 不挂。分享态只保留与导出图片一致的消息内容,不显示操作图标、时间或费用。
-  // 流式回复不挂操作行或状态占位；任务运行状态由底部状态栏展示。
+  // 流式回复不显示操作，但保留最终操作行的占位，收尾时不把正在看的正文推走。
   const showCompletedActionBar = !shareSelectionActive && mobileMessageShowsActionBar({
+    role: item.message.role,
     hasSystemCard: !!item.message.systemCardType,
     isStreamingAssistant,
     isTurnFinalAssistant: item.message.isTurnFinalAssistant === true,
@@ -3470,9 +4117,13 @@ function MessageBubble({
   const canCopy = showCompletedActionBar && copyText.trim().length > 0;
   const canSelectVisibleText = canUseCompletedActions && copyText.trim().length > 0;
   const relativeTime = showCompletedActionBar ? formatMessageRelativeTime(item.message.createdAt) : '';
-  const absoluteTime = formatMessageAbsoluteTime(item.message.createdAt);
-  const turnCost = showCompletedActionBar && item.message.kind === 'assistant'
-    ? formatMessageTurnCost(item.message.turnMoney)
+  // Locale-independent (fixed yyyy-MM-dd HH:mm:ss), so the timestamp alone is the key.
+  const absoluteTime = useMemo(() => formatMessageAbsoluteTime(item.message.createdAt), [item.message.createdAt]);
+  const costParts = showCompletedActionBar && item.message.kind === 'assistant' && item.message.turnMoney
+    ? messageCostParts(item.message.turnMoney, item.message.source.agentMeta?.turnUsageDetails)
+    : null;
+  const turnCost = costParts
+    ? [...costParts.conversation, ...costParts.additional].map(formatMessageTurnCost).join(' + ')
     : '';
   // 金额缺席时退回显示本轮 token(桌面算不出模型报价的轮次):这一格不留空。
   const turnTokens = !turnCost && showCompletedActionBar && item.message.kind === 'assistant'
@@ -3491,6 +4142,18 @@ function MessageBubble({
     && item.message.kind === 'user'
     && !isFirstUserMessage
   );
+  // 对齐桌面 edit-last-message:只在最后一条用户消息开放,首条同样可编辑。
+  // 任务运行中不外显、收进「…」菜单(点编辑不中断任务,发送时才中断);停下后回到操作行。
+  const canEditMessage = !!(
+    showCompletedActionBar
+    && clientId
+    && actions.onEditMessage
+    && item.message.kind === 'user'
+    && clientId === actions.lastUserMessageClientId
+  );
+  const editInMenu = canEditMessage && actions.isSessionStreaming === true;
+  const canEdit = canEditMessage && !editInMenu;
+  const editing = canEditMessage && clientId === actions.editingMessageClientId;
   // 对齐桌面:任务运行中也保留删除入口,点了由页面提示等回复结束,不让菜单项时有时无。
   const canDelete = !!(
     showCompletedActionBar
@@ -3500,6 +4163,7 @@ function MessageBubble({
   );
   const canCopyLink = !!(showCompletedActionBar && clientId && actions.onCopyMessageLink);
   const canAddToChat = !!(showCompletedActionBar && clientId && actions.onAddMessageToComposer);
+  const canSideChat = !!(showCompletedActionBar && copyText.trim() && actions.onSideChatMessage);
   const canShare = !!(
     showCompletedActionBar
     && clientId
@@ -3564,25 +4228,47 @@ function MessageBubble({
   // label 走 i18n.t,所以语言必须进依赖:否则用户在任务页挂载期间切语言,菜单会一直
   // 停在切换前的语言,直到 capability 变化或组件重挂。
   const messageMenu = useMemo(() => buildMobileMessageMenu({
+    canSideChat,
     canAddToChat,
     canCopyLink,
     canDelete,
+    canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [canAddToChat, canCopyLink, canDelete, canRewind, i18nInstance.language]);
+  }), [canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
     align: isUser ? 'user' : 'agent',
     canCopy,
+    canEdit,
     canFork,
     hasMoreActions: messageMenu.length > 0,
     hasTime: !!relativeTime,
     // 金额与 token 回退占同一格,任一有值就保留该位置。
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
-  const hasActions = actionBar.items.length > 0 || canShare;
+  }), [canCopy, canEdit, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
+  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
+  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
+    && !isBotLetter && !!companionReplyQuoteFor(item.message);
+  const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
+  const reserveActionSlot = !actions.intermediateProcess && !shareSelectionActive
+    && !actions.companion
+    && isStreamingAssistant
+    && !item.message.systemCardType
+    && !hasActions;
   const actionBusy = !!clientId && actions.busyClientId === clientId;
   const forkBusy = actionBusy && actions.busyAction === 'fork';
   const disabled = !!actions.busyClientId;
+  // 伙伴与普通任务都保留正文原生长按选字；消息操作由气泡下方按钮承接。
+  const companionQuote = actions.companionQuoteActions;
+  const bubbleTextSelectable = canSelectVisibleText;
+  const replyQuote = companionQuote && item.message.kind === 'user' ? item.message.replyQuote : undefined;
+  const replyTargetId = companionQuote?.showReplyTargets && item.message.kind === 'assistant' && clientId
+    ? readReplyToClientId(item.message) : null;
+  const replyTargetMessage = replyTargetId ? companionQuote?.getMessage(replyTargetId) : undefined;
+  const replyTarget = replyTargetId && isOwnerTypedMessage(replyTargetMessage)
+    && companionQuote?.isLastReplyFor(clientId)
+    ? companionReplyQuoteFor(replyTargetMessage) : null;
 
   useEffect(() => {
     if (copyState === 'idle' || copyState === 'copying') return;
@@ -3607,10 +4293,20 @@ function MessageBubble({
     }
     if (id === 'rewind' && clientId) {
       actions.onPreviewRewind?.(clientId, {
-        document: composerDraftDocument ?? composerDocumentFromSerializedMessage(item.message.body),
-        text: bubbleBody,
+        document: composerDraftDocument ?? composerDocumentFromSerializedMessage(draftBody),
+        text: draftText,
         quotes: messageQuotes,
-        ...(item.message.quotesEncoded === true ? { orderedBody: item.message.body } : {}),
+        ...(item.message.quotesEncoded === true ? { orderedBody: draftBody } : {}),
+      });
+      return;
+    }
+    if (id === 'edit' && clientId) {
+      actions.onEditMessage?.(clientId, {
+        document: composerDraftDocument ?? composerDocumentFromSerializedMessage(draftBody),
+        text: draftText,
+        quotes: messageQuotes,
+        ...(item.message.quotesEncoded === true ? { orderedBody: draftBody } : {}),
+        attachments: item.message.attachments ?? [],
       });
       return;
     }
@@ -3619,10 +4315,10 @@ function MessageBubble({
         clientId,
         item.message.kind === 'user'
           ? {
-              document: composerDraftDocument ?? composerDocumentFromSerializedMessage(item.message.body),
-              text: bubbleBody,
+              document: composerDraftDocument ?? composerDocumentFromSerializedMessage(draftBody),
+              text: draftText,
               quotes: messageQuotes,
-              ...(item.message.quotesEncoded === true ? { orderedBody: item.message.body } : {}),
+              ...(item.message.quotesEncoded === true ? { orderedBody: draftBody } : {}),
             }
           : undefined,
       );
@@ -3633,11 +4329,12 @@ function MessageBubble({
     }
   }, [
     actions,
-    bubbleBody,
+    draftText,
     clientId,
     composerDraftDocument,
     copyMessage,
-    item.message.body,
+    draftBody,
+    item.message.attachments,
     item.message.kind,
     item.message.quotesEncoded,
     messageQuotes,
@@ -3645,14 +4342,16 @@ function MessageBubble({
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
     if (id === 'rewind') return selectControlAction('rewind');
+    if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
+    if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, selectControlAction]);
+  }, [actions, clientId, copyText, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     if (usesSystemActionMenu()) {
       const disabled = actionBusy
-        ? new Set<MobileMessageMenuActionId>(['rewind', 'delete'])
+        ? new Set<MobileMessageMenuActionId>(['edit', 'rewind', 'delete'])
         : null;
       void showActionMenu({
         cancelLabel: t('session.common.cancel'),
@@ -3682,16 +4381,12 @@ function MessageBubble({
     </Text>
   ) : null;
   const costText = turnCost ? (
-    <Text
+    <MessageUsageCost key="cost" label={turnCost} style={styles.messageActionMeta}
       accessibilityLabel={item.message.turnMoney?.kind === 'value-estimate'
         ? t('message.renderer.turnCostEstimate', { cost: turnCost })
         : t('message.renderer.turnCost', { cost: turnCost })}
-      key="cost"
-      style={styles.messageActionMeta}
-      testID="message.turnCostText"
-    >
-      {turnCost}
-    </Text>
+      deviceId={actions.remoteDeviceId} sessionId={item.message.source.sessionId}
+      clientId={item.message.source.clientId} />
   ) : turnTokens ? (
     <Text
       accessibilityLabel={t('message.renderer.turnTokens', { tokens: turnTokens })}
@@ -3702,11 +4397,11 @@ function MessageBubble({
       {turnTokens}
     </Text>
   ) : null;
-  // 附件条对齐桌面版:渲染在气泡外、文字气泡上方(用户消息右对齐);
+  // 附件条对齐桌面版:渲染在气泡外、文字气泡上方(用户消息右对齐,伙伴回信左对齐);
   // 纯图片消息(无正文)不再渲染空气泡背景。
   const attachmentStripNode = item.message.attachments?.length ? (
     <AttachmentStrip
-      align={isUser ? 'right' : 'left'}
+      align={isUser && !isBotLetter ? 'right' : 'left'}
       attachments={item.message.attachments}
       messageKey={item.message.key}
       clientId={item.message.source.clientId ?? item.message.source.id}
@@ -3716,11 +4411,19 @@ function MessageBubble({
       onResolveRemoteMedia={actions.onResolveRemoteMedia}
     />
   ) : null;
-  const hasPluginInvocations = isUser && actions.showPluginInvocations !== false
-    && Boolean(item.message.pluginInvocations?.length);
   const hasBubbleContent = !!(
-    item.message.systemCardType || displayBubbleBody || item.message.secondaryBody || hasPluginInvocations
+    hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody ||
+    (item.message.kind === 'ask_user' && item.message.askUserCard) ||
+    // A quote or reply target alone still needs the bubble, e.g. an attachment-only reply.
+    (companionQuote && (replyQuote || replyTarget))
   );
+  const bubbleShown = item.message.role !== 'error'
+    && (hasBubbleContent || (!attachmentStripNode && messageQuotes.length === 0));
+  const ownBubbleColors = isUser && !item.message.systemCardType && userBubbleColors
+    && isOwnUserBubble(item.message, { accountId: viewer?.id, remoteDeviceId: actions.remoteDeviceId })
+    ? userBubbleColors : undefined;
+  const tableFallbackBackground = ownBubbleColors?.background
+    ?? (isUser || hookSource ? colors.surfaceElevated : colors.surface);
   // 气泡是纯 View,不承接任何手势:文本选择走正文原生 Text selectable(长按文字就地选择复制),
   // 气泡上不能挂 Pressable——它会参与触摸协商,干扰正文里表格/代码块横向 ScrollView 的拖动。
   const bubble = (
@@ -3731,27 +4434,23 @@ function MessageBubble({
         presentation.density === 'rich' && styles.bubbleRich,
         isUser ? styles.userBubble : styles.agentBubble,
         actions.companion && !isUser && !item.message.systemCardType && styles.companionAnswer,
+        !isUser && !item.message.systemCardType && wallpaper !== 'none' && { backgroundColor: 'transparent' },
+        actions.companionTurnContinuation && !isUser && item.message.kind === 'assistant' && styles.companionContinuedAnswer,
+        actions.intermediateProcess && { paddingVertical: 0 },
         hookSource && styles.hookSourceBubble,
-        isUser && !item.message.systemCardType && userBubbleColors
-          && isOwnUserBubble(item.message, { accountId: viewer?.id, remoteDeviceId: actions.remoteDeviceId })
-          && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border },
+        (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode) },
+        ownBubbleColors && { backgroundColor: ownBubbleColors.background, borderColor: ownBubbleColors.border },
       ]}
       testID={isUser ? 'message.userBubble' : 'message.agentBubble'}
     >
-      {hasPluginInvocations ? (
-        <PluginInvocationHeader
-          key={clientId}
-          plugins={item.message.pluginInvocations!}
-          deviceId={actions.remoteDeviceId}
-          sessionId={item.message.source.sessionId}
-          running={actions.isSessionStreaming === true && clientId === actions.lastUserInputClientId}
-        />
-      ) : null}
       {hookSource ? (
         <View style={styles.hookSourceHeader} testID="message.hookSource">
           {hookSource.im === 'telegram'
-            ? <Send color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-            : <MessageSquare color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
+            ? (
+            <Send color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          ) : (
+            <MessageSquare color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          )}
           <Text numberOfLines={1} style={styles.hookSourceTitle}>
             {imSourceHeaderTitle(hookSource.im)}
           </Text>
@@ -3762,9 +4461,21 @@ function MessageBubble({
           ) : null}
         </View>
       ) : null}
+      {replyQuote && companionQuote ? (
+        <View style={styles.companionQuote}>
+          <BotGroupQuote display={companionReplyQuoteDisplay(replyQuote, companionQuote.getMessage(replyQuote.clientId), companionQuote.names)}
+            onPress={() => companionQuote.onLocate(replyQuote.clientId)} />
+        </View>
+      ) : replyTarget && replyTargetId && companionQuote ? (
+        <View style={styles.companionQuote} testID="message.replyTarget">
+          <BotGroupQuote display={companionReplyQuoteDisplay(replyTarget, replyTargetMessage, companionQuote.names)}
+            onPress={() => companionQuote.onLocate(replyTargetId)} />
+        </View>
+      ) : null}
       {item.message.systemCardType === 'mcp-app' ? (
         <ViewabilityGatedMcpAppCard deviceId={actions.remoteDeviceId} sessionId={item.message.source.sessionId}
           clientId={item.message.source.clientId} title={String(item.message.systemCardData?.title ?? '')}
+          plugin={item.message.systemCardData?.plugin} customMcp={item.message.systemCardData?.customMcp} initialHeight={item.message.systemCardData?.initialHeight}
           fallbackText={String(item.message.systemCardData?.fallbackText ?? '')} />
       ) : item.message.systemCardType ? (
         <MobileSystemCard
@@ -3778,6 +4489,29 @@ function MessageBubble({
           data={item.message.systemCardData}
           type={item.message.systemCardType}
         />
+      ) : item.message.kind === 'ask_user' && item.message.askUserCard ? (
+        <AskUserHistoryCard
+          classification={item.message.askUserCard.classification}
+          followUpEntry={
+            item.message.askUserCard.requestId
+              ? actions.askUserFollowUpIndex?.get(item.message.askUserCard.requestId) ?? null
+              : null
+          }
+          onFollowUp={actions.onFollowUpAskUser}
+          onJumpToMessage={actions.onJumpToMessage}
+          requestId={item.message.askUserCard.requestId}
+          sourceContextTarget={
+            actions.askUserContextMessages
+              ? findAskQuestionContextTarget(actions.askUserContextMessages, {
+                  messageClientId: item.message.source.clientId,
+                  persistId: item.message.source.id,
+                  requestId: item.message.askUserCard.requestId,
+                  questions: item.message.askUserCard.classification.items.map((entry) => entry.question),
+                  isPending: false,
+                })
+              : null
+          }
+        />
       ) : displayBubbleBody ? (
         longMessageCollapsed ? (
           rendersSentInlineBody ? (
@@ -3785,7 +4519,7 @@ function MessageBubble({
               interactiveAtoms={false}
               maxVisibleLines={collapsedLineCount}
               numberOfLines={collapsedLineCount}
-              selectable={canSelectVisibleText}
+              selectable={bubbleTextSelectable}
               testID="message.collapsedSentInlineAtoms"
               textStyle={styles.messageText}
               tokens={sentInlineTokens}
@@ -3796,7 +4530,7 @@ function MessageBubble({
             // MarkdownSelectableText(iOS UITextView 原生支持 numberOfLines)。
             <MarkdownSelectableText
               numberOfLines={collapsedLineCount}
-              selectable={canSelectVisibleText}
+              selectable={bubbleTextSelectable}
               style={styles.messageText}
               testID="message.collapsedBody"
             >
@@ -3809,12 +4543,16 @@ function MessageBubble({
             renderText={(text, index) => (
               <View key={`text:${index}`} style={styles.sentInlineTextChunk}>
                 <MarkdownBody
+                  androidTableSelection={actions.companion !== true && !shareSelectionActive}
+                  tableFallbackBackground={tableFallbackBackground}
+                  richStateKey={`${item.message.source.clientId ?? item.message.key}:text:${index}`}
+                  codeCopyEnabled={!shareSelectionActive}
                   layout={contentLayout}
                   markdownImageCacheKey={item.message.key}
                   onOpenPayload={actions.onOpenPayload}
                   onOpenSessionLink={actions.onOpenSessionLink}
                   pinContentWidth={!isUser}
-                  selectable={canSelectVisibleText}
+                  selectable={bubbleTextSelectable}
                   streaming={false}
                   text={text}
                 />
@@ -3824,15 +4562,19 @@ function MessageBubble({
           />
         ) : (
           <MarkdownBody
+            androidTableSelection={actions.companion !== true && !shareSelectionActive}
+            tableFallbackBackground={tableFallbackBackground}
+            codeCopyEnabled={!shareSelectionActive}
             renderRichAnswers={item.message.kind === 'assistant'}
             richStateKey={item.message.source.clientId ?? item.message.key}
-            allowIosUITextView={!shouldCollapseLongMessage}
+            allowIosUITextView={!shouldCollapseLongMessage || actions.companion === true}
+            boundTextRuns={shouldCollapseLongMessage && actions.companion === true}
             markdownImageCacheKey={item.message.key}
             layout={contentLayout}
             onOpenPayload={actions.onOpenPayload}
             onOpenSessionLink={actions.onOpenSessionLink}
             pinContentWidth={!isUser}
-            selectable={canSelectVisibleText}
+            selectable={bubbleTextSelectable}
             streaming={isStreamingAssistant}
             text={bubbleBody}
           />
@@ -3843,8 +4585,8 @@ function MessageBubble({
         // 纯文本,absolute 不占布局、opacity 0 不可见、pointerEvents none 不挡
         // 触摸。这里只需知道行数是否越过阈值,因此最多排到 threshold + 1 行:
         // 不让不可见节点为超长消息完整排版,避免 iOS 产生额外的超高原生
-        // 文本布局,Android 也不用承担无意义的完整排版开销。展开态的巨高
-        // 空白由上方 MarkdownBody 的 RN Text fallback 单独处理。
+        // 文本布局,Android 也不用承担无意义的完整排版开销。伙伴展开态复用有界
+        // 文本分组保留部分选字，普通任务继续使用 RN Text fallback。
         // 无障碍两端都要屏蔽:accessibilityElementsHidden 管 iOS VoiceOver
         // (opacity 0 不会让 VoiceOver 跳过,漏了会把正文重复朗读一遍),
         // importantForAccessibility 管 Android TalkBack。
@@ -3883,14 +4625,76 @@ function MessageBubble({
         </Text>
       ) : null}
       {item.message.secondaryBody ? (
-        <MarkdownSelectableText selectable={canSelectVisibleText} style={styles.detailText}>
+        <MarkdownSelectableText selectable={bubbleTextSelectable} style={styles.detailText}>
           {item.message.secondaryBody}
         </MarkdownSelectableText>
       ) : null}
     </View>
   );
 
-  const messageNode = (
+  const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
+  const companionActionsNode = hasActions && actions.companion ? (
+    <CompanionMessageActions user={isUser && !isBotLetter} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
+      onCopy={canCopy ? copyMessage : undefined}
+      actions={[
+        ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
+        ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
+        ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
+        // Desktop's teammate action bar omits fork and per-turn cost/tokens: the Bot owns its one timeline.
+        ...messageMenu.map((item) => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
+        ...(absoluteTime ? [{ id: 'time', title: absoluteTime.slice(0, 16), disabled: true }] : []),
+      ]}
+      onAction={(id) => {
+        // Reply quotes what can be quoted; other rows (errors, system cards) keep inserting their link.
+        const quote = id === 'add-to-chat' && companionQuote ? companionReplyQuoteFor(item.message) : null;
+        if (id === 'thread') actions.companionThreads?.open(item.message);
+        else if (quote) companionQuote?.onQuote(quote);
+        else if (id === 'copy') selectControlAction(id);
+        else if (id === 'share') actions.onEnterShareSelection?.(clientId);
+        else if (messageMenu.some((item) => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
+      }} />
+  ) : null;
+
+  const messageNode = isBotLetter ? (
+    <View
+      ref={shareableMessage ? handleShareableMessageViewChange : undefined}
+      style={[
+        styles.messageItem,
+        styles.agentMessageItem,
+        actions.companionAvatar ? styles.companionAvatarInset : null,
+      ]}
+      testID="companion.taskLetterRow"
+    >
+      <CompanionTaskLetterPill
+        senderSessionId={item.message.sessionOrigin?.senderSessionId}
+        senderTitle={item.message.sessionOrigin?.senderBotName ?? item.message.sessionOrigin?.senderSessionTitle ?? null}
+        hostDeviceId={actions.remoteDeviceId}
+        preview={letterExpanded ? '' : displayBubbleBody.trimStart().split('\n', 1)[0]!.trimEnd()}
+        expanded={letterExpanded}
+        onToggle={() => setLetterExpanded((value) => !value)}
+      />
+      {letterExpanded ? (
+        <View style={styles.companionLetterExpanded} testID="companion.taskLetterBody">
+          {displayBubbleBody ? (
+            <CompanionTaskLetterText text={displayBubbleBody} selectable={bubbleTextSelectable} style={styles.companionLetterBody} />
+          ) : null}
+          <CompanionTaskLetterOpen
+            senderSessionId={item.message.sessionOrigin?.senderSessionId}
+            onOpenSession={actions.onOpenOriginSession}
+          />
+        </View>
+      ) : null}
+      {attachmentStripNode}
+      {letterExpanded ? companionActionsNode : null}
+      <MessageActionSheet
+        disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
+        items={messageMenu}
+        onAction={selectMenuAction}
+        onClose={() => setActionSheetOpen(false)}
+        visible={historyActive && actionSheetOpen}
+      />
+    </View>
+  ) : (
     <View
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
       style={[
@@ -3947,61 +4751,108 @@ function MessageBubble({
         />
       ) : null}
       {attachmentStripNode}
-      {item.message.failedSamplingAttempt ? (
-        <Text style={styles.failedSamplingAttemptText}>
-          {t('message.renderer.failedSamplingAttempt')}
-        </Text>
-      ) : null}
-      {item.message.role === 'error' ? (
-        <ErrorNotice message={displayBubbleBody}>
-          {item.message.rawError ? <AgentErrorDetails key={item.message.key} message={item.message.rawError} /> : null}
+      {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+        <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
+          actual: messageDispatchRouteLabel(
+            dispatchRoute,
+            t('models.pluginEngines.genericName'),
+            t('models.pluginEngines.defaultModel'),
+          ),
+          target: messageDispatchRouteLabel(
+            dispatchRoute.selected,
+            t('models.pluginEngines.genericName'),
+            t('models.pluginEngines.defaultModel'),
+          ),
+        })}>
+          {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
         </ErrorNotice>
-      ) : hasBubbleContent || (!attachmentStripNode && messageQuotes.length === 0) ? bubble : null}
+      ) : null}
+      {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
+      {item.message.role === 'error' ? (
+        <ErrorNotice message={showErrorRetry && item.message.rawError
+          ? localizeAgentError(item.message.errorReason, null, item.message.rawError, undefined, undefined, {
+              providerId: item.message.errorProviderId,
+              retry: true,
+            }) ?? displayBubbleBody
+          : displayBubbleBody}>
+          {item.message.rawError ? (() => {
+            const explain = resolveMobileErrorExplain(
+              {
+                message: item.message.rawError,
+                reason: item.message.errorReason,
+                providerId: item.message.errorProviderId,
+              },
+              t,
+            );
+            return (
+              <AgentErrorDetails
+                key={item.message.key}
+                message={item.message.rawError}
+                actions={showErrorRetry ? (
+                  <ErrorNoticeAction
+                    primary
+                    disabled={actions.retryErrorBusy}
+                    busy={actions.retryErrorBusy}
+                    label={t('session.tail.retry')}
+                    onPress={() => actions.onRetryError?.()}
+                    testID="message.errorRetry"
+                  />
+                ) : undefined}
+                explainButton={explain ? <NoticeExplainButton content={explain} /> : undefined}
+                onDiagnose={actions.onDiagnoseError ? () => actions.onDiagnoseError!({
+                  message: displayBubbleBody, details: item.message.rawError!,
+                }) : undefined}
+              />
+            );
+          })() : null}
+        </ErrorNotice>
+      ) : bubbleShown ? (
+        bubble
+      ) : null}
+      {actions.companion && item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
+        <CompanionStartedTasks
+          tasks={item.message.botStartedTasks}
+          hostDeviceId={actions.remoteDeviceId}
+          onOpenSession={actions.onOpenOriginSession}
+          onOpenSessionLink={actions.onOpenSessionLink}
+        />
+      ) : null}
+      {threadEligible && actions.companionThreads ? (
+        <View style={styles.companionThreadSummary}>
+        <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
+      </View>
+      ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
           onOpenSettings={actions.onOpenCompanionSettings} />
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.turnCompleted === true
-        && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(meta => (
+        && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(
+            (meta) => (
           <CompanionTaskResultCard key={botTaskResultKey(meta)} meta={meta} attached
             deviceId={actions.remoteDeviceId ?? ''} parentSessionId={item.message.source.sessionId}
-            renderMarkdown={text => <CompanionCardMarkdown messageKey={`${item.key}:${botTaskResultKey(meta)}`} text={text} actions={actions} />} />
+            renderMarkdown={(text) => (
+                  <CompanionCardMarkdown messageKey={`${item.key}:${botTaskResultKey(meta)}`} text={text} actions={actions} />
+                )} />
         )) : null}
       {item.message.kind === 'assistant' && item.message.modelMismatch ? (
-        // 模型降级提示(对齐桌面 AssistantMessage):所选模型本轮被上游静默替换,
-        // 常显在气泡下方,icon 用 warning 橙、文字保持 tertiary 灰阶。
-        <View style={styles.modelMismatchRow} testID="message.modelMismatch">
-          <TriangleAlert color={colors.statusAccent} size={iconSize.xs} strokeWidth={iconStroke.thin} />
-          <Text numberOfLines={2} style={styles.modelMismatchText}>
-            {t('message.renderer.modelMismatch', {
-              actual: formatModelShortLabel(item.message.modelMismatch.actual) || item.message.modelMismatch.actual,
-              selected: formatModelShortLabel(item.message.modelMismatch.selected) || item.message.modelMismatch.selected,
-            })}
-          </Text>
-        </View>
+        <ModelMismatchNotice mismatch={item.message.modelMismatch} />
       ) : null}
-      {hasActions && actions.companion ? <CompanionMessageActions user={isUser} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
-        onCopy={canCopy ? copyMessage : undefined}
-        actions={[
-          ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
-          ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
-          // Desktop's teammate action bar omits fork and per-turn cost/tokens: the Bot owns its one timeline.
-          ...messageMenu.map(item => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
-          ...(absoluteTime ? [{ id: 'time', title: t('message.renderer.sentTime', { time: absoluteTime }), disabled: true }] : []),
-        ]}
-        onAction={id => {
-          if (id === 'copy') selectControlAction(id);
-          else if (id === 'share') actions.onEnterShareSelection?.(clientId);
-          else if (messageMenu.some(item => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
-        }} /> : hasActions ? (
+      {item.historyConfirmation && actions.pendingSend ? (
+        <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
+          onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
+      ) : companionActionsNode ? (
+        companionActionsNode
+      ) : hasActions || reserveActionSlot ? (
         <View
           style={[
             styles.messageActionBar,
+            reserveActionSlot && styles.messageActionSlot,
             actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
           ]}
-          testID="message.actionBar"
+          testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
         >
-          {actionBar.items.map((id) => {
+          {hasActions ? actionBar.items.map((id) => {
             if (id === 'time') return timeText;
             if (id === 'cost') return costText;
             if (id === 'more') {
@@ -4011,7 +4862,7 @@ function MessageBubble({
                   actions={messageMenu.map((item) => ({
                     image: item.image,
                     destructive: item.destructive,
-                    disabled: actionBusy && (item.id === 'rewind' || item.id === 'delete'),
+                    disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
                     id: item.id,
                     title: item.label,
                   }))}
@@ -4037,7 +4888,7 @@ function MessageBubble({
                     buttonSize={actionBar.buttonSize}
                     busy={id === 'fork' && forkBusy}
                     copyState={copyState}
-                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying')}
+                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && editing)}
                     id={id}
                     iconSize={actionBar.iconSize}
                     onPress={() => selectControlAction(id)}
@@ -4053,8 +4904,8 @@ function MessageBubble({
               );
             }
             return null;
-          })}
-          {canShare && !actionBar.items.includes('copy') ? (
+          }) : null}
+          {hasActions && canShare && !actionBar.items.includes('copy') ? (
             <MessageShareButton
               buttonSize={actionBar.buttonSize}
               iconSize={actionBar.iconSize}
@@ -4064,7 +4915,7 @@ function MessageBubble({
         </View>
       ) : null}
       <MessageActionSheet
-        disabledActions={actionBusy ? ['rewind', 'delete'] : undefined}
+        disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
         onAction={selectMenuAction}
         onClose={() => setActionSheetOpen(false)}
@@ -4077,11 +4928,15 @@ function MessageBubble({
   const companionAvatar = actions.companion && !isUser && item.message.kind === 'assistant'
     && !item.message.systemCardType ? actions.companionAvatar : undefined;
   const rowNode = companionAvatar ? (
-    <View style={styles.companionAvatarRow} testID="companion.replyRow">
-      <View style={styles.companionAvatarSlot}>{companionAvatar}</View>
+    <View style={[styles.companionAvatarRow, actions.companionTurnContinuation && styles.companionContinuedRow]} testID="companion.replyRow">
+      <View style={styles.companionAvatarSlot}>
+        {actions.companionTurnContinuation ? <View style={styles.companionAvatarPlaceholder} /> : companionAvatar}
+      </View>
       <View style={styles.companionAvatarContent}>{messageNode}</View>
     </View>
-  ) : messageNode;
+  ) : (
+    messageNode
+  );
   if (!shareSelectionActive) return rowNode;
   return (
     <ShareMessageCheckbox
@@ -4140,10 +4995,14 @@ function ThinkingInlineText({ content }: { content: string }) {
     <>
       {tokens.map((token, index) => {
         if (token.kind === 'strong') {
-          return <Text key={`strong-${index}`} style={styles.thinkingStrong}>{token.value}</Text>;
+          return (
+            <Text key={`strong-${index}`} style={styles.thinkingStrong}>{token.value}</Text>
+          );
         }
         if (token.kind === 'code') {
-          return <Text key={`code-${index}`} style={styles.thinkingCode}>{token.value}</Text>;
+          return (
+            <Text key={`code-${index}`} style={styles.thinkingCode}>{token.value}</Text>
+          );
         }
         return token.value;
       })}
@@ -4190,8 +5049,11 @@ function ThinkingCard({
       <Rail layout={layout}>
         <Text style={[styles.detailText, styles.italicText]}>
           {item.redacted
-            ? t('message.renderer.thinkingEmpty')
-            : <ThinkingInlineText content={item.message.body || t('message.renderer.thinkingNoContent')} />}
+            ? (
+            t('message.renderer.thinkingEmpty')
+          ) : (
+            <ThinkingInlineText content={item.message.body || t('message.renderer.thinkingNoContent')} />
+          )}
         </Text>
       </Rail>
     </FoldablePanel>
@@ -4238,8 +5100,12 @@ function ToolGroupCard({
       title={header.title}
       subtitle={header.subtitle ?? undefined}
       leadingIcon={presentation.hasRunning
-        ? <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
-        : <Bot color={colors.textTertiary} size={header.iconSize} strokeWidth={iconStroke.regular} />}
+        ? (
+          <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
+        ) : (
+          <Bot color={colors.textTertiary} size={header.iconSize} strokeWidth={iconStroke.regular} />
+        )
+      }
       layout={layout}
       testID="message.toolGroupToggle"
       variant={header.variant}
@@ -4267,78 +5133,87 @@ function ToolGroupCard({
  * 媒体条 / 结果预览,再点收起。展开态走共享进程内记忆(blockId 前缀 `toolrow-`,
  * 与组级 `tools-` key 空间天然隔离)。无详情可展的行不显示 chevron、不可点击。
  */
-type ToolDetailActions = Pick<MessageActions, 'onRetryImageDelivery' | 'onLoadToolInput' | 'onOpenPayload' | 'onResolveRemoteMedia'>;
+type ToolDetailActionKey = 'onRetryImageDelivery' | 'onLoadToolInput' | 'onOpenPayload' | 'onResolveRemoteMedia';
+type ToolDetailActions = Pick<MessageActions, ToolDetailActionKey>;
+/** Hand-picked tool actions must list every key: a dropped optional callback
+ * silently disables it for those rows (process images stopped auto-loading). */
+type ListedToolDetailActions = { [K in ToolDetailActionKey]: MessageActions[K] };
 
 function ToolActionRow({
   actions,
   contentLayout,
+  onOpenInput,
+  repeatCount,
   row,
   rowKey,
   tool,
 }: {
   actions: ToolDetailActions;
   contentLayout: MessageContentLayout;
+  onOpenInput?: () => void;
+  repeatCount?: number;
   row: ToolRowPresentation;
   rowKey?: string;
   tool: NormalizedRemoteMessage;
 }) {
-  const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   // 明确交付媒体仍由 ToolMediaBlock 承载；原生过程媒体留在所属工具步骤内。
-  const hasDetails = !!(row.detail || tool.body || tool.diff || tool.secondaryBody);
-  const [expanded, toggleExpanded] = useFoldableExpandedState(`toolrow-${rowKey ?? tool.key}`, false);
-  const showDetails = expanded && hasDetails;
-  const chevronNode = hasDetails
-    ? (expanded
-      ? <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      : <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />)
-    : null;
+  const isCollabTool = typeof tool.label === 'string' && tool.label.startsWith('collab:');
+  const visibleSecondaryBody = isCollabTool && typeof tool.secondaryBody === 'string'
+    ? (formatCollabToolResultText(readToolProcessText(tool.secondaryBody) ?? '', (state) => {
+      if (state === 'completed') return t('message.renderer.statusCompleted');
+      if (state === 'failed') return t('message.renderer.statusFailed');
+      if (state === 'running') return t('message.renderer.statusRunning');
+      return t('message.renderer.statusStopped');
+    }) ?? undefined)
+    : tool.secondaryBody;
+  const displayTool = isCollabTool
+    ? { ...tool, label: row.label || tool.label, secondaryBody: visibleSecondaryBody }
+    : tool;
+  const visibleBody = isCollabTool && tool.body === `${tool.label}()` ? '' : tool.body;
+  const hasDetails = !!(row.detail || visibleBody || tool.diff || visibleSecondaryBody || onOpenInput);
   return (
-    <View style={styles.toolRow} testID="message.toolRow">
-      <Pressable
-        accessibilityLabel={expanded ? t('message.renderer.collapseRow', { label: row.label }) : t('message.renderer.expandRow', { label: row.label })}
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        disabled={!hasDetails}
-        hitSlop={{ bottom: 10, top: 10 }}
-        onPress={toggleExpanded}
-        style={({ pressed }) => [
-          styles.toolRowHeader,
-          pressed && hasDetails && styles.pressed,
-        ]}
-        testID="message.toolRowToggle"
-      >
-        <ToolRowStatusIcon hasError={row.hasError} status={row.status} />
-        <Text style={[styles.toolName, styles.toolNameFlex]} numberOfLines={1}>{row.label}</Text>
-        {chevronNode}
-      </Pressable>
-      {readToolProcessMedia(tool.secondaryBody).map((entry) => (
+    <ToolActivityRow label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
+      blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
+      preview={readToolProcessMedia(tool.secondaryBody).map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
             { ...entry, previewable: false }, mediaLabel({ ...entry, previewable: false }),
           )) : undefined}
+          onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-      ))}
-      {showDetails ? (
-        <View style={styles.toolRowDetails}>
-          {row.detail || tool.body ? (
-            <Text style={styles.toolRowDetailText}>{row.detail ?? tool.body}</Text>
-          ) : null}
-          {tool.toolInputProjection ? (
-            <ProjectedToolInputButton
-              key={tool.toolInputProjection.toolUseMessageId}
-              actions={actions}
-              projection={tool.toolInputProjection}
-            />
-          ) : null}
-          {tool.diff ? <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} /> : null}
-          {tool.secondaryBody ? <ToolResultPreview layout={contentLayout} tool={tool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} /> : null}
-        </View>
+        ))}>
+      {row.detail || visibleBody ? (
+        <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
-    </View>
+      {tool.toolInputProjection ? (
+        <ProjectedToolInputButton
+          key={tool.toolInputProjection.toolUseMessageId}
+          actions={actions}
+          projection={tool.toolInputProjection}
+        />
+      ) : onOpenInput ? (
+        <MessageContentOpenButton
+          accessibilityLabel={t('message.renderer.viewToolInput')}
+          onPress={onOpenInput}
+          style={styles.toolInputPreview}
+          testID="message.toolInputPayloadButton"
+        >
+          <View style={styles.toolInputActionRow}>
+            <Text style={styles.toolInputActionText}>{t('message.renderer.viewToolInput')}</Text>
+          </View>
+        </MessageContentOpenButton>
+      ) : null}
+      {tool.diff ? (
+        <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} />
+      ) : null}
+      {visibleSecondaryBody ? (
+        <ToolResultPreview layout={contentLayout} tool={displayTool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
+      ) : null}
+    </ToolActivityRow>
   );
 }
 
@@ -4485,81 +5360,6 @@ function TodoRow({
   );
 }
 
-/** 桌面同款紧凑 spinner：LoaderCircle 弧形图标、1 秒一圈。
- * 固定外框避免运行态/完成态切换时发生布局位移。 */
-function CompactActivityIndicator({ color, size }: { color: string; size: number }) {
-  const [reduceMotionEnabled, setReduceMotionEnabled] = useState<boolean | null>(null);
-  const rotation = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .then((enabled) => {
-        if (active) setReduceMotionEnabled(enabled);
-      })
-      .catch(() => {
-        if (active) setReduceMotionEnabled(false);
-      });
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReduceMotionEnabled,
-    );
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, []);
-  useEffect(() => {
-    if (reduceMotionEnabled !== false) {
-      rotation.stopAnimation();
-      rotation.setValue(0);
-      return;
-    }
-    const loop = Animated.loop(Animated.timing(rotation, {
-      duration: 1000,
-      easing: Easing.linear,
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }));
-    loop.start();
-    return () => {
-      loop.stop();
-      rotation.setValue(0);
-    };
-  }, [reduceMotionEnabled, rotation]);
-  const rotate = rotation.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
-  return (
-    <View style={[stylesStatic.compactActivityIndicator, { height: size, width: size }]}>
-      <Animated.View style={reduceMotionEnabled === false ? { transform: [{ rotate }] } : undefined}>
-        <LoaderCircle color={color} size={size} strokeWidth={iconStroke.regular} />
-      </Animated.View>
-    </View>
-  );
-}
-
-/** 工具动作图标优先表达运行态；结束后再区分失败与成功。 */
-function ToolRowStatusIcon({
-  hasError,
-  status,
-}: {
-  hasError: boolean;
-  status: ToolRowStatus;
-}) {
-  const { colors } = useTheme();
-  return (
-    <View style={stylesStatic.workActivityIconSlot}>
-      {status === 'running'
-        ? <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
-        : hasError
-          ? <CircleAlert color={colors.errorText} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          : <Check color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
-    </View>
-  );
-}
-
 function TodoStatusIcon({
   animated,
   status,
@@ -4569,15 +5369,23 @@ function TodoStatusIcon({
 }) {
   const { colors } = useTheme();
   if (status === 'completed') {
-    return <CircleCheck color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />;
+    return (
+      <CircleCheck color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+    );
   }
   if (status === 'in_progress' && animated) {
-    return <CompactActivityIndicator color={colors.textPrimary} size={iconSize.lg} />;
+    return (
+      <CompactActivityIndicator color={colors.textPrimary} size={iconSize.lg} />
+    );
   }
   if (status === 'in_progress') {
-    return <CircleDashed color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />;
+    return (
+      <CircleDashed color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+    );
   }
-  return <Circle color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />;
+  return (
+    <Circle color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+  );
 }
 
 // 在调用点求值,避免模块顶层把 i18n.t 结果冻结成常量(冻结语言)。
@@ -4595,34 +5403,37 @@ function agentTaskStatusLabel(status: AgentTaskStatus): string {
 }
 
 const AGENT_TASK_PROVIDER_LABEL: Record<AgentTaskCardModel['provider'], string> = {
+  acp: 'ACP',
   'claude-code': 'Claude Code',
   codex: 'Codex',
   pi: 'Pi',
 };
 
-function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTaskStatus; size?: number }) {
+function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTaskStatus; size?: number;
+}) {
   const { colors } = useTheme();
-  // Black/white reverse design: status reads from the icon SHAPE, not colour (no reds).
-  if (status === 'completed') return <CircleCheck color={colors.textPrimary} size={size} strokeWidth={iconStroke.regular} />;
-  if (status === 'failed') return <CircleAlert color={colors.errorText} size={size} strokeWidth={iconStroke.regular} />;
-  if (status === 'stopped') return <CircleStop color={colors.textTertiary} size={size} strokeWidth={iconStroke.regular} />;
-  if (status === 'running') return <CompactActivityIndicator color={colors.textTertiary} size={size} />;
-  return <CircleDashed color={colors.textTertiary} size={size} strokeWidth={iconStroke.regular} />;
+  if (status === 'completed') return (
+      <CircleCheck color={colors.taskDone} size={size} strokeWidth={iconStroke.regular} />
+    );
+  if (status === 'failed') return (
+      <CircleAlert color={colors.toolError} size={size} strokeWidth={iconStroke.regular} />
+    );
+  if (status === 'stopped') return (
+      <CircleStop color={colors.textTertiary} size={size} strokeWidth={iconStroke.regular} />
+    );
+  if (status === 'running') return <CompactActivityIndicator color={colors.toolRunning} size={size} />;
+  return (
+    <CircleDashed color={colors.textTertiary} size={size} strokeWidth={iconStroke.regular} />
+  );
 }
 
 function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], agentTaskStatusLabel(model.status)];
+  const reported = subagentActivityLabelKey(model.reportedActivity);
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
   return parts;
-}
-
-function readAgentTaskToolInput(toolCall: MobileAgentTaskItem['toolCall']): unknown {
-  const content = toolCall?.source.content;
-  return content && typeof content === 'object' && !Array.isArray(content)
-    ? (content as Record<string, unknown>).input
-    : undefined;
 }
 
 /**
@@ -4633,24 +5444,27 @@ function readAgentTaskToolInput(toolCall: MobileAgentTaskItem['toolCall']): unkn
  */
 function AgentTaskCard({
   item,
+  actions,
   screenWidth,
 }: {
   item: MobileAgentTaskItem;
+  actions: MessageActions;
   screenWidth?: number;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const tool = useMemo(() => item.toolCall ? parseMessageToolUse(item.toolCall.source) : undefined, [item.toolCall]);
   const model = useMemo(
     () => buildAgentTaskCardModel({
       toolName: item.toolCall?.label,
-      toolInput: readAgentTaskToolInput(item.toolCall),
+      toolInput: tool?.input,
       update: item.update,
       // 重连后 live update 为空：协议级子任务错误结果必须恢复为 failed。
       result: item.toolCall?.secondaryBody,
       persistedStatus: item.toolCall?.agentTaskStatus,
     }),
-    [item.toolCall, item.update],
+    [item.toolCall, item.update, tool],
   );
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
@@ -4660,40 +5474,181 @@ function AgentTaskCard({
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
   );
+  const liveActivityLine = useMemo(() => {
+    if (model.status !== 'running') return undefined;
+    const recent = model.recentActivities;
+    if (recent && recent.length > 0) {
+      let current = recent[recent.length - 1];
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        if (recent[i].status === 'running') {
+          current = recent[i];
+          break;
+        }
+      }
+      const parts = [current.toolName, current.detail, current.error].filter(Boolean);
+      return parts.length > 0 ? parts.join(' · ') : undefined;
+    }
+    if (model.lastToolName) {
+      return [model.lastToolName, model.lastToolSummary].filter(Boolean).join(' · ');
+    }
+    return undefined;
+  }, [model.lastToolName, model.lastToolSummary, model.recentActivities, model.status]);
   const hasDetails = !!(
-    model.description || model.summary || model.spawnedAgentName || model.lastToolName || model.outputFile
+    model.description
+    || model.summary
+    || model.spawnedAgentName
+    || model.recentActivities?.length
+    || model.lastToolName
+    || model.outputFile
   );
+  const detailProvider = model.provider;
+  const openLabel = model.provider !== 'pi' ? t('message.payloadPresentation.viewDetails') : t('message.piSubagentControl.open');
+  const runAlias = tool?.toolUseId ?? item.update?.parentToolUseId ?? item.update?.taskId;
   return (
     <FoldablePanel
       blockId={item.key}
       title={title}
       subtitle={subtitle || undefined}
+      collapsedBody={liveActivityLine ? (
+        <Text numberOfLines={1} style={styles.toolInputActionText}>{liveActivityLine}</Text>
+      ) : undefined}
       chevronPosition="trailing"
       chevronSize={14}
       leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
-      trailingMeta={<AgentTaskStatusIcon status={model.status} />}
+      trailingMeta={subagentActivityLabelKey(model.reportedActivity) ? undefined : <AgentTaskStatusIcon status={model.status} />}
       layout={layout}
       variant="card"
+      footer={detailProvider && runAlias && actions.onOpenSubagent ? (
+        <MessageListActionButton
+          accessibilityLabel={openLabel}
+          onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
+          style={[styles.payloadOpenButton, { minHeight: MESSAGE_CONTROL_TOUCH_SIZE }]}
+          testID="message.subagentDetailOpen"
+        >
+          <Text style={styles.payloadOpenButtonText}>{openLabel}</Text>
+        </MessageListActionButton>
+      ) : null}
       testID="message.agentTaskToggle"
     >
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
-          {model.description ? <Text style={styles.detailText}>{model.description}</Text> : null}
+          {model.description ? (
+            <Text style={styles.detailText}>{model.description}</Text>
+          ) : null}
           {/* codex spawn 启动回执:shared model 只给结构化名字,句子按 locale 组装。 */}
           {model.spawnedAgentName ? (
             <Text style={styles.detailText}>
               {t('message.renderer.subagentStarted', { name: model.spawnedAgentName })}
             </Text>
           ) : null}
-          {model.summary ? <Text style={styles.detailText}>{model.summary}</Text> : null}
-          {model.lastToolName ? <Text style={styles.detailText}>{t('message.renderer.recentTool', { name: model.lastToolName })}</Text> : null}
-          {model.outputFile ? <Text style={styles.detailText}>{t('message.renderer.outputFile', { file: model.outputFile })}</Text> : null}
+          {model.summary ? (
+            <Text style={styles.detailText}>{model.summary}</Text>
+          ) : null}
+          {model.recentActivities?.length ? (
+            <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
+              <Text style={styles.toolInputActionText}>{t('message.renderer.recentActivity')}</Text>
+              {model.recentActivities.map((activity) => {
+                const label = [activity.toolName, activity.detail].filter(Boolean).join(' · ');
+                return (
+                  <Text key={activity.id} style={styles.detailText} numberOfLines={2}>
+                    {activity.error ? `${label} — ${activity.error}` : label}
+                  </Text>
+                );
+              })}
+            </View>
+          ) : model.lastToolName ? (
+            <Text style={styles.detailText}>
+              {t('message.renderer.recentTool', {
+                name: [model.lastToolName, model.lastToolSummary].filter(Boolean).join(' · '),
+              })}
+            </Text>
+          ) : null}
+          {model.outputFile ? (
+            <Text style={styles.detailText}>{t('message.renderer.outputFile', { file: model.outputFile })}</Text>
+          ) : null}
         </View>
       ) : (
         <Text style={styles.detailText}>{t('message.renderer.noMoreDetail')}</Text>
       )}
     </FoldablePanel>
   );
+}
+
+/** Teammate-specific presentation; ordinary task folds keep their existing contract. */
+function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
+}) {
+  const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
+  const attentionLabel = useContext(CompanionChatContext).attention;
+  return (
+    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
+    <TeammateProcessContents item={item} actions={actions} />
+  </TeammateProcess>
+  );
+}
+
+function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const flattened = useMemo(() => {
+    const leaves: MobileWorkGroupItem['children'] = [];
+    const loaders: NonNullable<MobileWorkGroupItem['deferred']>[] = [];
+    const walk = (group: MobileWorkGroupItem) => {
+      if (group.deferred) loaders.push(group.deferred);
+      group.children.forEach((child) => child.type === 'work_group' ? walk(child) : leaves.push(child));
+    };
+    walk(item);
+    return { leaves, loaders };
+  }, [item]);
+  const loadersRef = useRef(flattened.loaders);
+  loadersRef.current = flattened.loaders;
+  const loaderKey = flattened.loaders.map((loader) => `${loader.owner}:${loader.key}`).join('|');
+  useLayoutEffect(() => {
+    const loaders = loadersRef.current;
+    const releases = loaders.map((loader) => {
+      if (loader.setVisible) return loader.setVisible(true, false);
+      if (!loader.expanded) loader.toggle();
+      return undefined;
+    });
+    return () => releases.forEach((release) => release?.());
+  }, [loaderKey]);
+  const childActions = useMemo(() => ({ ...actions, companionAvatar: undefined, intermediateProcess: true }), [actions]);
+  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
+        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
+  return (
+    <>
+    {segments.map((segment, index) => segment.kind === 'content'
+      ? (
+          <RenderItemView key={segment.key} item={segment.item} actions={childActions} />
+        ) : (
+          <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
+          streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
+      )}
+    {/* Live turns already spin in the header; a detail-read row would come and go and shift the list. */}
+    {!item.isStreaming && flattened.loaders.some((loader) => loader.loading) && (
+          <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
+        )}
+    {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
+          <Pressable key={loader.key} accessibilityRole="button"
+      onPress={loader.retry} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.textSecondary }}>{t('message.renderer.retryPreview')}</Text></Pressable>))}
+  </>
+  );
+}
+function TeammateProcessActivities({ id, items, actions, streaming, last }: {
+  id: string; items: MobileWorkGroupItem['children']; actions: MessageActions; streaming: boolean; last: boolean;
+}) {
+  const { t } = useTranslation();
+  const projection = useMemo(() => projectMobileWorkActivities(items, streaming, true), [items, streaming]);
+  const summary = useMemo(() => summarizeTeammateWork(projection.activities), [projection]);
+  const title = teammateWorkSummaryText({ ...summary, thinking: summary.thinking || items.some(child => child.type === 'thinking') }, streaming, t, mobileToolRowWording);
+  const layout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
+  return <TeammateWorkSegment id={id} title={title} running={streaming && (summary.running || !summary.toolCount)} last={last}
+    hasTools={summary.toolCount > 0}>
+    {items.map(child => child.type === 'tool_group' ? <View key={child.key}>
+      {(projection.toolActivitiesByChildKey.get(child.key) ?? []).map(activity => <WorkToolActivityRow key={activity.key}
+        activity={activity} actions={actions} contentLayout={layout} />)}
+    </View> : null)}
+  </TeammateWorkSegment>;
 }
 
 function WorkGroupCard({
@@ -4712,36 +5667,46 @@ function WorkGroupCard({
   );
   const header = presentation.header;
   const isStreaming = item.isStreaming === true;
+  const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
-  const expanded = item.deferred?.setVisible ? rememberedExpanded : item.deferred?.expanded ?? rememberedExpanded;
+  const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
+  const lines = isStreaming ? item.deferred?.lines : undefined;
+  const lineMode = lines !== undefined;
   const deferredRef = useRef(item.deferred);
   deferredRef.current = item.deferred;
-  useEffect(() => {
-    const current = deferredRef.current;
-    current?.setVisible?.(expanded, false);
-    return () => current?.setVisible?.(false, false);
-  }, [item.deferred?.owner, item.deferred?.key, expanded]);
+  // The read tail regroups this item, so its own isStreaming must not drive the read.
+  useLayoutEffect(
+    () => deferredRef.current?.setVisible?.(expanded, true),
+    [item.deferred?.owner, item.deferred?.key, item.deferred?.livePreview, expanded],
+  );
   const layout = useMemo(() => buildMessageHierarchyLayout({
     screenWidth: actions.screenWidth,
     summaryCount: header.summaryCount,
   }), [actions.screenWidth, header.summaryCount]);
-  const contentLayout = useMemo(() => (expanded
-    ? buildMessageContentLayout({ screenWidth: actions.screenWidth })
-    : null), [actions.screenWidth, expanded]);
+  const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
+  const liveActivities = useMemo(() => isStreaming && !lineMode
+    ? projectRecentMobileWorkActivities(item.children, true, 5) : [], [item.children, isStreaming, lineMode]);
+  // The outer group already occupies the reply column. Keep companion actions,
+  // but neither repeat its portrait nor indent nested work groups a second time.
+  const childActions = useMemo(() => actions.companion && actions.companionAvatar
+    ? { ...actions, companionAvatar: undefined } : actions, [actions]);
   const activityProjection = useMemo(
-    () => (expanded
+    () =>
+      expanded
       ? projectMobileWorkActivities(item.children, isStreaming)
-      : null),
+      : null,
     [expanded, isStreaming, item.children],
   );
   // Tool detail rows do not consume message action/queue/share busy state.
   // Keep their callbacks and streaming flag stable across those unrelated updates.
-  const toolActions = useMemo(() => ({
+  const toolActions = useMemo((): ListedToolDetailActions & Pick<MessageActions, 'isSessionStreaming'> => ({
     onLoadToolInput: actions.onLoadToolInput,
     onRetryImageDelivery: actions.onRetryImageDelivery,
     onOpenPayload: actions.onOpenPayload,
+    onResolveRemoteMedia: actions.onResolveRemoteMedia,
     isSessionStreaming: actions.isSessionStreaming,
-  }), [actions.onRetryImageDelivery, actions.onLoadToolInput, actions.onOpenPayload, actions.isSessionStreaming]);
+  }), [actions.onRetryImageDelivery, actions.onLoadToolInput, actions.onOpenPayload,
+    actions.onResolveRemoteMedia, actions.isSessionStreaming]);
   const startedAtIso = isStreaming && item.startedAtMs !== undefined
     ? new Date(item.startedAtMs).toISOString()
     : undefined;
@@ -4759,26 +5724,38 @@ function WorkGroupCard({
       ].filter((value): value is string => value !== null).join(' · ')
     : '';
   const title = [
-    actions.companion && isStreaming && actions.companionWorkingLabel ? actions.companionWorkingLabel : presentation.title,
+    actions.companion && isStreaming && companionWorkingLabel ? companionWorkingLabel : presentation.title,
     explorationSummary,
   ].filter(Boolean).join(' · ');
-  const onToggle = item.deferred?.setVisible ? toggleExpanded : item.deferred?.toggle ?? toggleExpanded;
+  const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   // The Host projects running lines for this view; folded groups render them as they are,
   // without building the hidden activity tree or reading any work details.
-  const lines = isStreaming ? item.deferred?.lines : undefined;
   // Expanding keeps these lines on screen until the detail read has rows to replace them.
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
   const lineRows = lines?.length ? (
     <View style={styles.workActivityStack}>
-      {lines.map((line) => <WorkLineRow key={line.key} line={line} onPress={onToggle} />)}
+      {lines.map((line) => (
+        <WorkLineRow key={line.key} line={line} onPress={onToggle} />
+      ))}
+    </View>
+  ) : !lineMode && liveActivities.length ? (
+    <View style={styles.workActivityStack}>
+      {liveActivities.map((activity) => activity.kind === 'tool'
+        ? (
+          <WorkToolActivityRow key={activity.key} activity={activity} actions={toolActions} contentLayout={contentLayout} />
+        ) : (
+          <WorkLineRow key={activity.key} line={{ kind: 'thinking', key: activity.key, text: activity.content }} onPress={onToggle} />),
+      )}
     </View>
   ) : null;
   return (
     <>
-    {pluginWork ? <PluginInvocationHeader plugins={pluginWork.plugins} running={pluginWork.running}
+    {pluginWork ? (
+        <PluginInvocationHeader plugins={pluginWork.plugins} running={pluginWork.running}
       showCompletionBadge={false}
-      deviceId={actions.remoteDeviceId} sessionId={pluginWork.sessionId} /> : null}
+      deviceId={actions.remoteDeviceId} sessionId={pluginWork.sessionId} />
+      ) : null}
     <FoldablePanel
       chevronPosition={header.chevronPosition}
       chevronSize={header.chevronSize}
@@ -4791,8 +5768,12 @@ function WorkGroupCard({
         ? <WorkGroupElapsed sinceIso={startedAtIso} />
         : undefined}
       leadingIcon={isStreaming
-        ? <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
-        : <Layers color={colors.textTertiary} size={header.iconSize} strokeWidth={iconStroke.regular} />}
+        ? (
+            <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
+          ) : (
+            <Layers color={colors.textTertiary} size={header.iconSize} strokeWidth={iconStroke.regular} />
+          )
+        }
       layout={layout}
       testID="message.workGroupToggle"
       variant={header.variant}
@@ -4801,7 +5782,9 @@ function WorkGroupCard({
         <Rail layout={layout}>
           <View style={styles.workGroupStack}>
             {holdLines && lineRows}
-            {item.deferred?.loading && <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />}
+            {item.deferred?.loading && (
+                <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
+              )}
             {item.deferred?.failed && (
               <MessageListActionButton
                 accessibilityLabel={t('message.renderer.retryPreview')}
@@ -4815,7 +5798,9 @@ function WorkGroupCard({
             )}
             {!holdLines && item.children.map((child) => {
               if (child.type === 'thinking') {
-                return <ExpandedWorkThinkingRow key={child.key} item={child} />;
+                return (
+                      <ExpandedWorkThinkingRow key={child.key} item={child} />
+                    );
               }
               if (child.type === 'tool_group') {
                 return (
@@ -4831,7 +5816,9 @@ function WorkGroupCard({
                   </View>
                 );
               }
-              return <RenderItemView key={child.key} item={child} actions={actions} />;
+              return (
+                    <RenderItemView key={child.key} item={child} actions={childActions} />
+                  );
             })}
           </View>
         </Rail>
@@ -4853,7 +5840,8 @@ const WorkLineRow = memo(function WorkLineRow({
   const { i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const label = useMemo(
-    () => (line.kind === 'tool' ? formatToolRowText(line.descriptor, mobileToolRowWording).label || line.toolName : line.text),
+    () =>
+      line.kind === 'tool' ? formatToolRowText(line.descriptor, mobileToolRowWording).label || line.toolName : line.text,
     [i18n.language, line],
   );
   return (
@@ -4868,6 +5856,9 @@ const WorkLineRow = memo(function WorkLineRow({
         <>
           <ToolRowStatusIcon hasError={line.hasError === true} status={line.status} />
           <Text numberOfLines={1} style={[styles.toolName, styles.toolNameFlex]}>{label}</Text>
+          {line.repeatCount && line.repeatCount > 1 ? (
+            <Text style={styles.toolInputActionText}>×{line.repeatCount}</Text>
+          ) : null}
         </>
       ) : (
         <>
@@ -4889,17 +5880,21 @@ function WorkGroupElapsed({ sinceIso }: { sinceIso: string | undefined }) {
   const elapsedMs = useLiveElapsedMs(true, sinceIso);
   return elapsedMs === null
     ? null
-    : <Text style={styles.workGroupElapsed}>{formatLocalizedDuration(elapsedMs)}</Text>;
+    : (
+    <Text style={styles.workGroupElapsed}>{formatLocalizedDuration(elapsedMs)}</Text>
+  );
 }
 
-const WorkToolActivityRow = memo(function WorkToolActivityRow({
+export const WorkToolActivityRow = memo(function WorkToolActivityRow({
   actions,
   activity,
   contentLayout,
+  onOpenInput,
 }: {
   actions: ToolDetailActions & Pick<MessageActions, 'isSessionStreaming'>;
   activity: MobileProjectedToolActivity;
   contentLayout: MessageContentLayout;
+  onOpenInput?: () => void;
 }) {
   const { i18n } = useTranslation();
   const tool = activity.message.normalized;
@@ -4913,16 +5908,18 @@ const WorkToolActivityRow = memo(function WorkToolActivityRow({
     <ToolActionRow
       actions={actions}
       contentLayout={contentLayout}
+      onOpenInput={onOpenInput}
+      repeatCount={activity.repeatCount}
       row={row}
       rowKey={activity.key}
       tool={tool}
     />
   );
-}, (previous, next) => (
-  previous.actions === next.actions
+}, (previous, next) =>
+    previous.actions === next.actions
   && previous.contentLayout === next.contentLayout
-  && sameMobileWorkToolActivity(previous.activity, next.activity)
-));
+  && previous.onOpenInput === next.onOpenInput
+  && sameMobileWorkToolActivity(previous.activity, next.activity));
 
 const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   item,
@@ -4979,10 +5976,13 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
         ) : null}
       </View>
       {canExpand
-        ? expanded
-          ? <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          : <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-        : null}
+        ? (
+        expanded ? (
+          <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        ) : (
+          <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        )
+      ) : null}
     </Pressable>
   );
 });
@@ -5002,10 +6002,9 @@ function SubagentCard({
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
   const deferred = item.deferred;
-  useEffect(() => {
-    deferred?.setVisible?.(expanded, false);
-    return () => deferred?.setVisible?.(false, false);
-  }, [deferred?.owner, deferred?.key, expanded]);
+  useEffect(() => deferred?.setVisible?.(expanded, false), [deferred?.owner, deferred?.key, expanded]);
+  // Subagent work is detail content, not another reply from the main partner.
+  const childActions = useMemo(() => ({ ...actions, companionAvatar: undefined }), [actions]);
   const title = item.header.subagentType
     ? t('message.renderer.subagentTyped', { type: item.header.subagentType })
     : t('message.renderer.subagent');
@@ -5026,7 +6025,15 @@ function SubagentCard({
     >
       {(layout) => (
         <View style={[styles.stack, { gap: layout.stackGap }]}>
-          {deferred?.loading ? <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} /> : null}
+          {item.runAlias && actions.onOpenSubagent ? <MessageListActionButton
+            accessibilityLabel={t('message.payloadPresentation.viewDetails')}
+            onPress={() => actions.onOpenSubagent?.('claude-code', item.runAlias!)}
+            style={styles.payloadOpenButton}>
+            <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
+          </MessageListActionButton> : null}
+          {deferred?.loading ? (
+            <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
+          ) : null}
           {deferred?.failed ? (
             <MessageListActionButton
               accessibilityLabel={t('message.renderer.retryPreview')}
@@ -5040,7 +6047,7 @@ function SubagentCard({
           ) : null}
           {/* 两级展开(与 WorkGroupCard 同规则):内层子卡保持各自折叠头行,按需下钻。 */}
           {item.childItems.map((child) => (
-            <RenderItemView key={child.key} item={child} actions={actions} />
+            <RenderItemView key={child.key} item={child} actions={childActions} />
           ))}
           {item.summary ? (
             <View style={styles.stackSmall}>
@@ -5150,7 +6157,9 @@ function FoldablePanel({
           >
             {title}
           </Text>
-          {subtitle ? <Text style={styles.foldSubtitle} numberOfLines={1}>{subtitle}</Text> : null}
+          {subtitle ? (
+            <Text style={styles.foldSubtitle} numberOfLines={1}>{subtitle}</Text>
+          ) : null}
         </View>
         {trailingMeta}
         {chevronPosition === 'trailing' ? chevron : null}
@@ -5222,9 +6231,12 @@ function FoldableHeaderButton({
   );
 }
 
-function Rail({ children, layout }: { children: ReactNode; layout: MessageHierarchyLayout }) {
+function Rail({ children, layout }: { children: ReactNode; layout: MessageHierarchyLayout;
+}) {
   const styles = useThemedStyles(makeStyles);
-  return <View style={[styles.rail, { paddingLeft: layout.railPaddingLeft }]}>{children}</View>;
+  return (
+    <View style={[styles.rail, { paddingLeft: layout.railPaddingLeft }]}>{children}</View>
+  );
 }
 
 // 协同卡片统一外壳:FoldablePanel(card 变体)+ leadingIcon + title + 可折叠 body(经 Rail 缩进)。
@@ -5293,21 +6305,33 @@ function isEnglishSourceHandoff(handoff: string): boolean {
 
 // session-agent-switch 边界卡 —— 1:1 对齐桌面 SystemCard.tsx 的 AgentSwitchCard:
 // 「分隔线 + 居中药丸」语言(⇄ + 已从 X 切换到 Y + · 目标模型 + 可选 · 已续接原会话),
-// 而非通用盒子卡片。药丸可点展开交接摘要面板(切换时发给新引擎的上下文全文,数据来自
+// 而非通用盒子卡片。药丸可点展开交接内容(切换时发给新引擎的上下文,数据来自
 // desktop 落库 agent_switch 行 content.handoff)。全灰度、走主题 token,无 chromatic 色。
 function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [expanded, setExpanded] = useRecyclingState(false);
-  const from = agentSwitchEngineLabel(data?.fromAgentKind);
-  const to = agentSwitchEngineLabel(data?.toAgentKind);
-  const toModel = typeof data?.toModel === 'string' ? data.toModel : '';
+  const engineFallback = t('models.pluginEngines.genericName');
+  const from = agentSwitchEngineLabel(data?.fromAgentKind, data?.fromEngineName, engineFallback);
+  const to = agentSwitchEngineLabel(data?.toAgentKind, data?.toEngineName, engineFallback);
+  const rawToModel = typeof data?.toModel === 'string' ? data.toModel : '';
+  // 插件引擎的 'default' 是「让引擎自己选」，不把内部取值当模型名显示。
+  const toModel = data?.toAgentKind === 'acp' && rawToModel === 'default'
+    ? t('models.pluginEngines.defaultModel')
+    : rawToModel;
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
+  const coverageKey = handoffCoverageKey(data);
   const resumed = data?.resumed === true;
   // 远程 Agent 换了电脑:药丸说位置(「Agent 改到 X 运行」),否则仍是「已从 X 切换到 Y」。
-  const label = formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
-    ?? t('message.renderer.agentSwitchLabel', { from, to });
+  const modelOnly = data?.modelOnly === true;
+  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+    ?? t('message.renderer.agentSwitchLabel', { from, to }));
+  const modelLabel = modelOnly ? '' : toModel;
+  const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
+    ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
+    : '';
+  const accessibilityLabel = [label, modelLabel, historyLabel].filter(Boolean).join(' · ');
 
   return (
     <View style={styles.agentSwitchWrap} testID="message.systemCard.agent-switch">
@@ -5317,36 +6341,43 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
           onPress={handoff ? () => setExpanded((v) => !v) : undefined}
           disabled={!handoff}
           accessibilityRole={handoff ? 'button' : undefined}
-          accessibilityLabel={handoff ? t('message.renderer.agentSwitchViewHandoff', { label }) : label}
-          style={styles.agentSwitchPill}
+          accessibilityLabel={handoff ? t('message.renderer.agentSwitchViewHandoff', { label: accessibilityLabel }) : accessibilityLabel}
+          accessibilityState={handoff ? { expanded } : undefined}
+          style={[styles.agentSwitchPill, handoff ? styles.agentSwitchPillInteractive : undefined]}
         >
           <ArrowLeftRight color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-          <Text style={styles.agentSwitchPillText} numberOfLines={1}>{label}</Text>
-          {toModel ? (
-            <>
-              <Text style={styles.agentSwitchDot}>·</Text>
-              <Text style={styles.agentSwitchModel} numberOfLines={1}>{toModel}</Text>
-            </>
-          ) : null}
-          {resumed ? (
-            <>
-              <Text style={styles.agentSwitchDot}>·</Text>
-              <Text style={styles.agentSwitchPillText} numberOfLines={1}>{t('message.renderer.sessionResumedPill')}</Text>
-            </>
-          ) : null}
+          <Text style={styles.agentSwitchPillText}>
+            {label}
+            {modelLabel ? (
+              <>
+                <Text style={styles.agentSwitchDot}>{' · '}</Text>
+                <Text style={styles.agentSwitchModel}>{modelLabel}</Text>
+              </>
+            ) : null}
+            {historyLabel ? (
+              <>
+                <Text style={styles.agentSwitchDot}>{' · '}</Text>
+                {historyLabel}
+              </>
+            ) : null}
+          </Text>
           {handoff ? (
             expanded
-              ? <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-              : <ChevronRight color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+              ? (
+              <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+            ) : (
+              <ChevronRight color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+            )
           ) : null}
         </Pressable>
         <View style={styles.agentSwitchDivider} />
       </View>
+      {coverageKey ? <Text style={styles.agentSwitchCoverage}>{t(coverageKey)}</Text> : null}
       {expanded && handoff ? (
         <View style={styles.agentSwitchHandoffPanel}>
           <Text style={styles.agentSwitchHandoffTitle}>
             {t(
-              isEnglishSourceHandoff(handoff)
+              coverageKey ? 'message.renderer.handoffContentTitle' : isEnglishSourceHandoff(handoff)
                 ? 'message.renderer.handoffContentDescEnglishSource'
                 : 'message.renderer.handoffContentDesc',
             )}
@@ -5380,14 +6411,20 @@ function MobileSystemCard({
   // auto-resume 复用桌面 AgentActionRow 的单行状态布局:默认只显示当前状态和压缩后的
   // 中断原因,完整诊断按需展开,避免底层错误全文把手机消息流撑成一张大卡片。
   if (type === 'auto-resume') {
-    return <MobileAutoResumeActionRow data={data} inFlight={autoResumeInFlight === true} />;
+    return (
+      <MobileAutoResumeActionRow data={data} inFlight={autoResumeInFlight === true} />
+    );
   }
   const card = formatMobileSystemCard(type, data);
   return (
     <View style={styles.systemCard} testID={`message.systemCard.${type}`}>
       <Text style={styles.systemCardTitle}>{card.title}</Text>
-      {card.subtitle ? <Text style={styles.systemCardBody}>{card.subtitle}</Text> : null}
-      {card.body ? <Text style={styles.systemCardBody}>{card.body}</Text> : null}
+      {card.subtitle ? (
+        <Text style={styles.systemCardBody}>{card.subtitle}</Text>
+      ) : null}
+      {card.body ? (
+        <Text style={styles.systemCardBody}>{card.body}</Text>
+      ) : null}
       {card.rows.length > 0 ? (
         <View style={styles.systemCardRows}>
           {card.rows.map((row, index) => (
@@ -5414,7 +6451,9 @@ function MobileAutoResumeActionRow({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useRecyclingState(false);
   const presentation = getMobileAutoResumePresentation(data, inFlight);
-  const { canExpand, hasProgress, info, state, summary } = presentation;
+  const { canExpand, hasProgress, info, state } = presentation;
+  const reconnectStalled = data?.reason === 'codex_reconnect_stalled' && !info.groupSwitchPending;
+  const summary = reconnectStalled ? t('session.tail.codexReconnectStalled') : presentation.summary;
 
   if (state === 'separator') {
     const label = t('message.systemCard.autoResume.separator');
@@ -5443,11 +6482,13 @@ function MobileAutoResumeActionRow({
       : t('message.systemCard.autoResume.agentReconnect.unnamed')
     : info.groupSwitch
     ? t('message.systemCard.autoResume.groupSwitch')
+    : info.geminiInputRetry
+    ? t('chat.geminiRateLimit.retried')
     : info.usageLimitReset
     ? t('message.systemCard.autoResume.usageReset')
     : state === 'live'
     ? hasProgress
-      ? t('message.systemCard.autoResume.pendingWithProgress', {
+      ? t(reconnectStalled ? 'message.systemCard.autoResume.continuingWithProgress' : 'message.systemCard.autoResume.pendingWithProgress', {
           attempt: info.attempt,
           total: info.maxAttempts,
         })
@@ -5511,7 +6552,7 @@ function MobileAutoResumeActionRow({
               <Text selectable style={styles.autoResumeDetailText}>{info.error}</Text>
             </>
           ) : null}
-          {(hasProgress || info.sessionTotal !== undefined) ? (
+          {hasProgress || info.sessionTotal !== undefined ? (
             <View style={[styles.autoResumeDetailMeta, info.error && styles.autoResumeDetailMetaWithReason]}>
               {hasProgress ? (
                 <Text style={styles.autoResumeDetailMetaText}>
@@ -5625,31 +6666,50 @@ const ViewabilityGatedMathFormula = memo(function ViewabilityGatedMathFormula({
 });
 
 /** A frozen task result reads like a reply: same Markdown, links and file chips (Desktop MarkdownRenderer). */
-function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; actions: MessageActions; messageKey: string }) {
+function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; actions: MessageActions; messageKey: string;
+}) {
   const layout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
-  return <MarkdownBody renderRichAnswers markdownImageCacheKey={messageKey} layout={layout} text={text} selectable
-    onOpenPayload={actions.onOpenPayload} onOpenSessionLink={actions.onOpenSessionLink} />;
+  return (
+    <MarkdownBody renderRichAnswers markdownImageCacheKey={messageKey} layout={layout} text={text} selectable
+    onOpenPayload={actions.onOpenPayload} onOpenSessionLink={actions.onOpenSessionLink} />
+  );
 }
 
-// 消息正文统一走原生 markdown 渲染(流式与完成态同一条路径,完成时无"原生→WebView"的切换跳变)。
-// 文本选择 = 完成态消息的各块 Text 原生 selectable:长按文字就地弹系统选择手柄/Copy 菜单,
-// 不跳转界面;整条复制走操作条按钮。选择按块进行(原生 Text 能力边界,跨段选择做不到)。
+// Streaming and rich blocks retain the native renderer. Selectable ordinary
+// Android table messages promote once to one text document, keeping selection
+// across paragraphs/cells; iOS and companion bodies retain native selection.
 function MarkdownBodyBase({
+  androidTableSelection = false,
+  tableFallbackBackground,
+  richStateKey,
   allowIosUITextView = true,
+  codeCopyEnabled = true,
+  boundTextRuns = false,
+  publicMediaOnly = false,
+  groupExternalLinks,
   markdownImageCacheKey,
   layout,
   onOpenPayload,
   onOpenSessionLink,
   pinContentWidth = false,
-  selectable,
+  selectable: selectionAllowed,
   streaming,
   text,
 }: {
-  /** 超长展开正文在 iOS 回退 RN Text,避免超高 UITextView 空白;仍保留整块复制。 */
+  /** Explicit ordinary-task opt-in; group/companion/iOS carriers are unchanged. */
+  androidTableSelection?: boolean;
+  tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
+  /** Shared room bodies cannot resolve task-local media from model-authored paths. */
+  publicMediaOnly?: boolean;
+  /** Full group bodies keep the same link labels in reading and image-share selection. */
+  groupExternalLinks?: 'interactive' | 'static';
   /** Persisted row ids may replace stream ids; clientId stays stable across that handoff. */
   richStateKey?: string;
+  /** 普通任务的超长展开正文可禁用 UITextView，伙伴改用有界文本分组。 */
   allowIosUITextView?: boolean;
+  /** Reuse bounded native text runs for expanded companion messages on iOS. */
+  boundTextRuns?: boolean;
   /** 本地 Markdown 图片的稳定消息身份,避免后续消息复用同一路径的旧媒体缓存。 */
   markdownImageCacheKey?: string;
   layout: MessageContentLayout;
@@ -5661,6 +6721,8 @@ function MarkdownBodyBase({
    * 气泡(长代码围栏横向裁切 + 纵向巨高空白)。
    */
   pinContentWidth?: boolean;
+  /** 分享图片选择态关闭块级操作,避免把按钮带进导出内容。 */
+  codeCopyEnabled?: boolean;
   /** 完成态消息为 true:各块 Text 开原生选中(含内嵌图片 View 的块除外,Android 上有风险)。 */
   selectable?: boolean;
   /** 消息流式中:文件 chip 层跳过远端验证。 */
@@ -5669,25 +6731,41 @@ function MarkdownBodyBase({
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useMessageReadingStyles();
   const chatFilePathContext = useContext(ChatFilePathContext);
   const resolveMarkdownMedia = useContext(MarkdownRemoteMediaContext);
   // iOS UITextView 在 stretch/百分比宽度下会偶发只量出部分高度,LegendList 按这次
   // 偏矮的 onLayout 裁切 agent 回复;点分享会换上确定宽度的容器从而完整显示。
   // 外层始终 stretch 测可用宽,内层再钉像素宽:测宽不能钉在自己身上,否则旋转/
   // 分屏变宽后 onLayout 仍报旧值。1px 内抖动忽略,避免公式 WebView 重挂。
-  const [contentWidth, setContentWidth] = useRecyclingState(0);
+  // Android RN Text 在 stretch 宽度下测高正确;钉宽靠换 key 重挂文本,会让每条
+  // agent 回复挂载两遍,所以只在 iOS 测宽。外层 stretch 两端保留,版面宽度一致。
+  const measuresSettledWidth = pinContentWidth && Platform.OS === 'ios';
+  // Group chats, threads and cloud companions render this body in a plain ScrollView;
+  // LegendList row state throws there, so only list rows use the recycling hook.
+  const useRowState = useRowStateHook();
+  const [contentWidth, setContentWidth] = useRowState(0);
+  const [nativeBodySize, setNativeBodySize] = useRowState({ width: 0, height: 0 });
+  const [tableReadyRevision, setTableReadyRevision] = useRowState<string | null>(null);
+  const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
+  const bodyInstance = useId();
+  const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
+  const documentRevision = JSON.stringify([documentKey, text]);
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
-    if (!pinContentWidth) return;
+    if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     setContentWidth((current) => nextSettledContentWidth(current, nextWidth));
-  }, [pinContentWidth]);
-  const pinSettledWidth = pinContentWidth && contentWidth > 0;
+  }, [measuresSettledWidth]);
+  const pinSettledWidth = measuresSettledWidth && contentWidth > 0;
   const settledTextStyle = useMemo(() => pinSettledWidth
     ? [styles.messageText, { width: contentWidth }]
     : styles.messageText, [contentWidth, pinSettledWidth, styles.messageText]);
   const markdownParseRef = useRef<MobileMarkdownParseResult | null>(null);
   const markdownParse = useMemo(() => {
+    const cached = cachedMobileMarkdownDocument(text);
+    if (cached) return { result: cached, durationMs: 0, cached: true };
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
@@ -5698,28 +6776,69 @@ function MarkdownBodyBase({
     return {
       result,
       durationMs: Math.max(0, finishedAt - startedAt),
+      cached: false,
     };
   }, [text]);
   useLayoutEffect(() => {
     markdownParseRef.current = markdownParse.result;
-    if (__DEV__ || mobileDebugEnabled()) recordMobileMarkdownParse(markdownParse.result, markdownParse.durationMs);
-    if (mobileDebugEnabled()) mobileDebugLog('debug', 'performance', 'markdown parsed', {
+    if (__DEV__ || mobileDebugEnabled()) {
+      if (markdownParse.cached) recordMobileMarkdownCacheHit();
+      else recordMobileMarkdownParse(markdownParse.result, markdownParse.durationMs);
+    }
+    if (mobileDebugEnabled() && !markdownParse.cached) mobileDebugLog('debug', 'performance', 'markdown parsed', {
       durationMs: markdownParse.durationMs, incremental: markdownParse.result.incremental,
       reusedBlockCount: markdownParse.result.reusedBlockCount, parsedSourceUtf16Length: markdownParse.result.parsedSourceUtf16Length,
     });
   }, [markdownParse]);
+  // Streaming text changes every flush; only a settled body is worth keeping for later mounts.
+  useEffect(() => {
+    if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
+  }, [markdownParse, streaming, text]);
   const blocks = markdownParse.result.blocks;
-  const managedImagePreviewUrl = useCallback((url: string) => resolveMarkdownMedia
+  const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
+  const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
+    && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
+  const tableFailed = tableFailedRevision === documentRevision;
+  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0 && nativeBodySize.height > 0;
+  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  // Let Android draw the WebView behind the readable native body: alpha zero can
+  // leave an undrawn WebView when it takes over. A promoted table still follows
+  // the available width so its hug bubble can grow after rotation or split view.
+  const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
+    ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
+    : pinContentWidth ? undefined : {
+      width: Math.max(nativeBodySize.width, layout.markdownTableAvailableWidth), maxWidth: '100%',
+    };
+  // The native bootstrap remains readable until the document is ready, with
+  // no selectable duplicate that could lose handles during this one promotion.
+  const selectable = selectionAllowed && !(tableCandidate && !tableFailed);
+  useLayoutEffect(() => {
+    if (!mountTableDocument && tableReadyRevision !== null) setTableReadyRevision(null);
+  }, [mountTableDocument, tableReadyRevision]);
+  const tableReady = useCallback((ready: boolean) => {
+    if (currentDocumentRevision.current !== documentRevision) return;
+    setTableReadyRevision(previous => ready ? documentRevision : previous === documentRevision ? null : previous);
+  }, [documentRevision]);
+  const tableFailedToLoad = useCallback(() => {
+    if (currentDocumentRevision.current !== documentRevision) return;
+    setTableReadyRevision(null);
+    setTableFailedRevision(documentRevision);
+  }, [documentRevision]);
+  const hasNestedLists = blocks.some(block => block.type === 'list_item' && (block.depth ?? 0) > 0);
+  // Paragraph layout needs UIKit on iOS. Expanded nested replies use bounded
+  // native runs instead of reintroducing the giant UITextView that blanked.
+  const paragraphUsesIosTextView = allowIosUITextView || hasNestedLists;
+  const managedImagePreviewUrl = useCallback((url: string) => !publicMediaOnly && resolveMarkdownMedia
     ? mobileMarkdownManagedImagePreviewUrl(
       url, chatFilePathContext?.workdir, markdownImageCacheKey,
       chatFilePathContext?.remoteHostId, chatFilePathContext?.sessionId,
-    ) : null, [chatFilePathContext, markdownImageCacheKey, resolveMarkdownMedia]);
-  const imageRendersPreview = useCallback((inline: Extract<MobileMarkdownInline, { type: 'image' }>) => (
-    isMobileMarkdownImageDirectUrl(inline.url) || managedImagePreviewUrl(inline.url) !== null
-  ), [managedImagePreviewUrl]);
+    ) : null, [chatFilePathContext, markdownImageCacheKey, publicMediaOnly, resolveMarkdownMedia]);
+  const imageRendersPreview = useCallback((inline: Extract<MobileMarkdownInline, { type: 'image' }>) =>
+      isMobileMarkdownImageDirectUrl(inline.url) || managedImagePreviewUrl(inline.url) !== null, [managedImagePreviewUrl]);
   // 图片预览内嵌 View，不能放进 Android selectable Text 或 iOS UITextView。
   const inlinesSelectable = useCallback((inlines: readonly MobileMarkdownInline[]) => (
-    selectable === true
+      selectable === true
     && !inlines.some((inline) => inline.type === 'image' && imageRendersPreview(inline))
   ), [imageRendersPreview, selectable]);
   // 正文 Markdown 图片(![](url) / 安全 <img>)点击后走既有媒体 payload 查看器,与附件图片同一条链路。
@@ -5768,23 +6887,24 @@ function MarkdownBodyBase({
           label={label}
           onOpen={onOpenPayload ? () => openMarkdownImage(inline.url, inline.alt) : undefined}
           onResolveRemoteMedia={resolveMarkdownMedia}
+          usePreviewState={useRowState}
         />
       </View>
     );
-  }, [layout, managedImagePreviewUrl, onOpenPayload, openMarkdownImage, resolveMarkdownMedia]);
+  }, [layout, managedImagePreviewUrl, onOpenPayload, openMarkdownImage, resolveMarkdownMedia, useRowState]);
   // Preserve the inline renderer while streaming or unrelated task metadata
   // changes; referenced task title changes still refresh every affected chip.
-  const remoteSessions = useRemoteSessions();
-  const sessionLinkTitles = useMarkdownSessionLinkTitles(text, remoteSessions);
+  const sessionLinkTitles = useMarkdownSessionLinkTitles(text);
   const renderInlines = useCallback(
     (
       inlines: readonly MobileMarkdownInline[],
       SpanText?: typeof Text,
       baseStyle?: StyleProp<TextStyle>,
       keyPrefix?: string,
-    ) => (
+    ) =>
       inlines.map((inline, index) => renderInline(inline, index, styles, {
         baseStyle,
+        groupExternalLinks,
         keyPrefix,
         onOpenImage: openMarkdownImage,
         renderManagedImage,
@@ -5793,39 +6913,38 @@ function MarkdownBodyBase({
         sessionLinkTitles,
         SpanText,
         streaming,
-      }))
+      })
     ),
     // renderInline also reads translated fallback labels. Invalidate completed
     // memoized text blocks when useTranslation refreshes its bound translator.
-    [onOpenSessionLink, openMarkdownImage, openMarkdownMedia, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
+    ...(boundTextRuns || hasNestedLists && !allowIosUITextView ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
     imageRendersPreview,
-  }), [imageRendersPreview]);
+  }), [allowIosUITextView, boundTextRuns, hasNestedLists, imageRendersPreview]);
   // 连续纯文本块合并为 text_run，图片预览保持独立。
   // Android selectable Text 在超长原生文本视图里会偶发高度/滚动协商异常,长 run 分块
-  // 后仍保留块内跨段选择,同时避免单个 LegendList item 内出现巨型 selectable Text。
+  // 后仍保留块内跨段选择。伙伴的 iOS 长消息展开也复用同一分块，避免巨型 UITextView。
   const groups = useMemo(
     () => groupMobileMarkdownSelectableBlocks(blocks, textRunGroupingOptions),
     [blocks, textRunGroupingOptions],
   );
-  // 块可选中且 iOS → 嵌套 span 必须是 UITextView 家族;其余场景缺省 RN Text。
-  const spanFor = useCallback((blockSelectable: boolean) => (
-    blockSelectable && allowIosUITextView && Platform.OS === 'ios'
+  // iOS 的可选或段落排版根使用 UITextView 家族，其余场景保持 RN Text。
+  const spanFor = useCallback((blockSelectable: boolean, paragraphLayout = false) =>
+      (blockSelectable || paragraphLayout) && (allowIosUITextView || paragraphLayout) && Platform.OS === 'ios'
       ? MarkdownSelectableSpan
-      : undefined
-  ), [allowIosUITextView]);
+      : undefined, [allowIosUITextView]);
   // 文本运行组:连续纯文本块(段落/标题/列表项)合进同一个原生文本视图,
   // 原生选择手柄即可横跨段落(单个 text view 是 iOS/Android 原生选择的天然边界)。
   // 段间距用「lineHeight = markdownBodyGap 的空行 span」还原:原生文本树内没有块级 gap 可用,
   // 一个高度恰为 gap 的空行在视觉上与原块间距一致。由单块切出的 continuation 不插间距。
-  // 列表项在树内表达为「marker 前缀 span + 正文」
-  // (无悬挂缩进;任务项以 ☑/☐ 字符替代原边框小方块)。
+  // 列表项保留同一原生文本树，通过段落缩进让自动换行仍留在当前层级。
   const renderTextRunBlock = useCallback((block: MobileMarkdownBlock, leadingGap: boolean): ReactNode => {
     if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') return null;
     const runSelectable = selectable === true;
-    const RunSpan = spanFor(runSelectable) ?? Text;
+    const RunSpan = spanFor(runSelectable, hasNestedLists) ?? Text;
     const spans: ReactNode[] = [];
     if (leadingGap) {
       spans.push(
@@ -5837,22 +6956,30 @@ function MarkdownBodyBase({
     const baseStyle: StyleProp<TextStyle> = block.type === 'heading'
       ? [styles.markdownHeading, headingSizeStyle(styles, block.level)]
       : styles.messageText;
+    const content: ReactNode[] = [];
     if (block.type === 'list_item' && !('textRunContinuation' in block && block.textRunContinuation)) {
-      const task = typeof block.checked === 'boolean';
-      spans.push(
+      content.push(
         <RunSpan key={`${block.key}:marker`} style={[styles.messageText, styles.markdownListMarkerInline]}>
-          {task ? (block.checked ? '☑ ' : '☐ ') : block.ordered ? `${block.marker} ` : '• '}
+          {mobileMarkdownListMarkerText(block)}
         </RunSpan>,
       );
     }
-    spans.push(...renderInlines(block.inlines, spanFor(runSelectable), baseStyle, block.key));
+    content.push(...renderInlines(block.inlines, spanFor(runSelectable, hasNestedLists), baseStyle, block.key));
+    if (block.type === 'list_item' && (block.depth ?? 0) > 0) {
+      spans.push(<MarkdownListParagraph key={`${block.key}:paragraph`}
+        indent={(block.depth ?? 0) * styles.messageText.fontSize}
+        continuation={'textRunContinuation' in block && block.textRunContinuation === true}>
+        {content}
+      </MarkdownListParagraph>);
+    } else spans.push(...content);
     return spans;
-  }, [layout.markdownBodyGap, renderInlines, selectable, spanFor, styles]);
+  }, [hasNestedLists, layout.markdownBodyGap, renderInlines, selectable, spanFor, styles]);
   const renderTextRun = (group: Extract<MobileMarkdownBlockGroup, { type: 'text_run' }>): ReactNode => {
     const runSelectable = selectable === true;
     return (
       <MarkdownSelectableText
-        allowIosUITextView={allowIosUITextView}
+        allowIosUITextView={paragraphUsesIosTextView}
+        paragraphLayout={hasNestedLists}
         alignmentTextStyles={group.blocks.map((block) => block.type === 'heading'
           ? headingSizeStyle(styles, block.level)
           : styles.messageText)}
@@ -5873,6 +7000,12 @@ function MarkdownBodyBase({
     );
   };
   const renderSingleBlock = useCallback((block: MobileMarkdownBlock): ReactNode => {
+    // Only text_run groups are bounded. Code, quotes and table cells retain
+    // the stable RN Text fallback in expanded long companion messages.
+    const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
+    const singleBlockSpanFor = (blockSelectable: boolean) => blockSelectable && singleBlockAllowsIosUITextView
+      ? spanFor(blockSelectable)
+      : undefined;
     if (block.type === 'mermaid') {
       // 内联图表按「图片」形态呈现:无卡片 chrome、无标签文字、无按钮,
       // 就是一块圆角图表;点击任意位置打开沉浸式全屏详情(透明 Pressable
@@ -5906,6 +7039,7 @@ function MarkdownBodyBase({
     if (block.type === 'code') {
       // 围栏代码在气泡内换行,不用横向 ScrollView:后者在展开长用户消息时
       // 会按未折行内容报出超高,气泡巨幅空白并把每行裁在右侧圆角外。
+      const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
       return (
         <View key={block.key} style={styles.markdownCodeFrame}>
           <View
@@ -5913,18 +7047,36 @@ function MarkdownBodyBase({
               styles.markdownCodeContent,
               {
                 paddingHorizontal: layout.codePaddingHorizontal,
-                paddingVertical: layout.codePaddingVertical,
+                paddingBottom: layout.codePaddingVertical,
+                paddingTop: layout.codePaddingVertical,
               },
+              showCodeCopyButton && styles.markdownCodeContentWithCopy,
             ]}
           >
             <HighlightedCodeText
-              SpanComponent={spanFor(selectable === true) ?? Text}
-              allowIosUITextView={allowIosUITextView}
+              SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
+              allowIosUITextView={singleBlockAllowsIosUITextView}
               language={block.language}
               selectable={selectable === true}
               styles={styles}
               text={block.text}
             />
+          </View>
+          {showCodeCopyButton ? (
+              <MarkdownBlockCopyButton text={block.text} />
+            ) : null}
+        </View>
+      );
+    }
+    if (block.type === 'carousel') {
+      return (
+        <View key={block.key} style={styles.markdownCodeFrame}>
+          <View style={styles.markdownBody}>
+            {block.slides.flatMap((slide, slideIndex) =>
+              slide.map((child) =>
+                renderSingleBlock({ ...child, key: `${block.key}:${slideIndex}:${child.key}` }),
+              ),
+            )}
           </View>
         </View>
       );
@@ -5937,13 +7089,13 @@ function MarkdownBodyBase({
       const headingSelectable = inlinesSelectable(block.inlines);
       return (
         <MarkdownSelectableText
-          allowIosUITextView={allowIosUITextView}
+          allowIosUITextView={singleBlockAllowsIosUITextView}
           key={block.key}
           selectable={headingSelectable}
           style={headingStyle}
           testID="message.markdownHeading"
         >
-          {renderInlines(block.inlines, spanFor(headingSelectable))}
+          {renderInlines(block.inlines, singleBlockSpanFor(headingSelectable), headingStyle)}
         </MarkdownSelectableText>
       );
     }
@@ -5951,11 +7103,11 @@ function MarkdownBodyBase({
       return (
         <View key={block.key} style={styles.markdownQuote} testID="message.markdownQuote">
           <MarkdownSelectableText
-            allowIosUITextView={allowIosUITextView}
+            allowIosUITextView={singleBlockAllowsIosUITextView}
             selectable={inlinesSelectable(block.inlines)}
             style={[styles.messageText, styles.markdownQuoteText]}
           >
-            {renderInlines(block.inlines, spanFor(inlinesSelectable(block.inlines)))}
+            {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
           </MarkdownSelectableText>
         </View>
       );
@@ -5965,22 +7117,23 @@ function MarkdownBodyBase({
       return (
         <View
           key={block.key}
-          style={[styles.markdownListRow, { gap: layout.markdownListGap }]}
+          style={[styles.markdownListRow, { gap: layout.markdownListGap, paddingLeft: (block.depth ?? 0) * styles.messageText.fontSize }]}
           testID={task ? 'message.markdownTaskItem' : undefined}
         >
           <Text style={[
             styles.markdownListMarker,
-            { width: layout.markdownListMarkerWidth },
+            { width: layout.markdownListMarkerWidth * (styles.messageText.fontSize / typeScale.bodyLarge) },
             task && styles.markdownTaskMarker,
           ]}>
-            {task ? (block.checked ? '✓' : '') : block.ordered ? block.marker : '•'}
+            {task ? block.checked ? '✓' : ''
+                : mobileMarkdownListMarkerText(block).trim()}
           </Text>
           <MarkdownSelectableText
-            allowIosUITextView={allowIosUITextView}
+            allowIosUITextView={singleBlockAllowsIosUITextView}
             selectable={inlinesSelectable(block.inlines)}
             style={[styles.messageText, styles.markdownListText]}
           >
-            {renderInlines(block.inlines, spanFor(inlinesSelectable(block.inlines)))}
+            {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
           </MarkdownSelectableText>
         </View>
       );
@@ -5991,72 +7144,86 @@ function MarkdownBodyBase({
         rows: block.rows,
         availableWidth: layout.markdownTableAvailableWidth,
         minWidth: layout.markdownTableCellMinWidth,
+        linkText: groupExternalLinks ? groupExternalLinkText : undefined,
       });
       return (
-        <ScrollView
-          horizontal
-          key={block.key}
-          style={styles.markdownTableScroll}
-          testID="message.markdownTable"
-        >
-          <View style={styles.markdownTable}>
-            <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow]}>
-              {columnWidths.map((columnWidth, index) => {
-                const cell = block.header[index] ?? [];
-                return (
-                  <MarkdownSelectableText
-                    adjustVerticalAlignment={false}
-                    allowIosUITextView={allowIosUITextView}
-                    key={`${block.key}:th:${index}`}
-                    selectable={inlinesSelectable(cell)}
-                    style={[
-                      styles.markdownTableCell,
-                      { width: columnWidth },
-                      styles.markdownTableHeaderCell,
-                    ]}
-                  >
-                    {renderInlines(cell, spanFor(inlinesSelectable(cell)))}
-                  </MarkdownSelectableText>
-                );
-              })}
-            </View>
-            {block.rows.map((row) => (
-              <View key={row.key} style={styles.markdownTableRow}>
+        <View key={block.key} style={styles.markdownTableScroll}>
+          <ScrollView
+            horizontal
+            style={styles.markdownTableScroll}
+            testID="message.markdownTable"
+          >
+            <View style={styles.markdownTable}>
+              <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow]}>
                 {columnWidths.map((columnWidth, index) => {
-                  const cell = row.cells[index] ?? [];
+                  const cell = block.header[index] ?? [];
                   return (
                     <MarkdownSelectableText
                       adjustVerticalAlignment={false}
-                      allowIosUITextView={allowIosUITextView}
-                      key={`${row.key}:td:${index}`}
+                      allowIosUITextView={singleBlockAllowsIosUITextView}
+                      key={`${block.key}:th:${index}`}
                       selectable={inlinesSelectable(cell)}
-                      style={[styles.markdownTableCell, { width: columnWidth }]}
+                      style={[
+                        styles.markdownTableCell,
+                        { width: columnWidth },
+                        styles.markdownTableHeaderCell,
+                      ]}
                     >
-                      {renderInlines(cell, spanFor(inlinesSelectable(cell)))}
+                      {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), [styles.markdownTableCell, styles.markdownTableHeaderCell])}
                     </MarkdownSelectableText>
                   );
                 })}
               </View>
-            ))}
-          </View>
-        </ScrollView>
+              {block.rows.map((row) => (
+                <View key={row.key} style={styles.markdownTableRow}>
+                  {columnWidths.map((columnWidth, index) => {
+                    const cell = row.cells[index] ?? [];
+                    return (
+                      <MarkdownSelectableText
+                        adjustVerticalAlignment={false}
+                        allowIosUITextView={singleBlockAllowsIosUITextView}
+                        key={`${row.key}:td:${index}`}
+                        selectable={inlinesSelectable(cell)}
+                        style={[styles.markdownTableCell, { width: columnWidth }]}
+                      >
+                        {renderInlines(cell, singleBlockSpanFor(inlinesSelectable(cell)), styles.markdownTableCell)}
+                      </MarkdownSelectableText>
+                    );
+                  })}
+                </View>
+              ))}
+            </View>
+          </ScrollView>
+          {codeCopyEnabled && !streaming ? (
+            <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
+          ) : null}
+        </View>
       );
     }
     return (
       <MarkdownSelectableText
-        allowIosUITextView={allowIosUITextView}
+        allowIosUITextView={singleBlockAllowsIosUITextView}
         key={`${block.key}:${pinSettledWidth ? contentWidth : 'hug'}`}
         selectable={inlinesSelectable(block.inlines)}
         style={settledTextStyle}
       >
-        {renderInlines(block.inlines, spanFor(inlinesSelectable(block.inlines)))}
+        {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, styles, t]);
-  return (
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t]);
+  return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
-      onLayout={handleSettledWidthLayout}
+      onLayout={measuresSettledWidth || measureTableBootstrap ? event => {
+        if (measuresSettledWidth) handleSettledWidthLayout(event);
+        if (measureTableBootstrap && !showTableDocument) {
+          const { width, height: rawHeight } = event.nativeEvent.layout;
+          const height = Math.ceil(rawHeight);
+          if (width > 0 && height > 0) {
+            setNativeBodySize(previous => previous.width === width && previous.height === height ? previous : { width, height });
+          }
+        }
+      } : undefined}
       style={[
         styles.markdownBody,
         { maxWidth: '100%' },
@@ -6064,14 +7231,35 @@ function MarkdownBodyBase({
       ]}
       testID="message.markdownBody"
     >
+      {tableCandidate && tableFailed ? <ErrorNotice message={t('message.renderer.tableSelectionUnavailable')}
+        actions={<MessageListActionButton accessibilityLabel={t('message.renderer.retryPreview')}
+          onPress={() => setTableFailedRevision(null)}>
+          <Text style={styles.payloadOpenButtonText}>{t('message.renderer.retryPreview')}</Text>
+        </MessageListActionButton>} /> : null}
+      {mountTableDocument ? <View pointerEvents={showTableDocument ? 'auto' : 'none'}
+        accessibilityElementsHidden={!showTableDocument}
+        importantForAccessibility={showTableDocument ? 'auto' : 'no-hide-descendants'}
+        style={tableDocumentStyle}>
+        <TableMessageDocument documentKey={documentKey} text={text} blocks={blocks} layout={layout}
+          initialHeight={nativeBodySize.height} selectable={selectionAllowed} streaming={streaming}
+          codeCopyEnabled={codeCopyEnabled} onOpenSessionLink={onOpenSessionLink}
+          onReadyChange={tableReady} onFailure={tableFailedToLoad} />
+      </View> : null}
+      {!showTableDocument ? (
       <View
         collapsable={false}
-        style={pinSettledWidth ? { width: contentWidth, maxWidth: '100%' } : null}
+        style={[
+          pinSettledWidth ? { width: contentWidth, maxWidth: '100%' } : null,
+          mountTableDocument ? { zIndex: 1, backgroundColor: tableFallbackBackground ?? colors.surface } : null,
+        ]}
       >
       {groups.flatMap((group, groupIndex) => {
         const renderedGroup = group.type === 'text_run'
-          ? renderTextRun(group)
-          : <MarkdownBlockContent key={group.key} block={group.block} renderBlock={renderSingleBlock} />;
+          ? (
+              renderTextRun(group)
+            ) : (
+              <MarkdownBlockContent key={group.key} block={group.block} renderBlock={renderSingleBlock} />
+            );
         if (groupIndex === 0 || isTextRunContinuationGroup(group)) {
           return [renderedGroup];
         }
@@ -6081,128 +7269,9 @@ function MarkdownBodyBase({
         ];
       })}
       </View>
+      ) : null}
     </View>
-  );
-}
-
-/**
- * 文件/目录路径 chip 的共享执行体(远程会话文件交互,对齐桌面 #631 的 chip 点亮
- * 语义)。inline code 与本地路径链接两种形态共用:候选先经被控端精确 stat 验证——
- * 文件/目录点亮可点(文件 → Quick Look 预览页;目录 → 文件浏览器定位),明确
- * 不存在保持纯文本,链路断等无法判定时乐观点亮(点击后预览页自己的错误 UX 兜底)。
- * workdir 外的绝对路径同样候选(对齐桌面):文件走被控端 absPath 取件通道预览,
- * 目录因文件浏览器只认 workdir 内而保持纯文本(canOpenChatPathChip)。
- * 无会话上下文(context null)/ 流式中 → plainStyle 纯文本渲染。
- */
-function ChatPathChipSpan({
-  candidate,
-  chipStyle,
-  display,
-  plainStyle,
-  SpanText,
-  streaming,
-}: {
-  candidate: ChatPathCandidate | null;
-  chipStyle: StyleProp<TextStyle>;
-  /** span 显示文本(code 形态 = 原文;链接形态 = 链接 label)。 */
-  display: string;
-  plainStyle: StyleProp<TextStyle>;
-  SpanText: typeof Text;
-  streaming?: boolean;
-}) {
-  const ctx = useContext(ChatFilePathContext);
-  // workdir 外候选不再一票否决:relPath 为 null 表示 workdir 外,文件仍可经
-  // absPath 通道打开,可开性由 canOpenChatPathChip 在 verdict 定 kind 后裁决。
-  const target = useMemo(() => {
-    if (!ctx || !candidate) return null;
-    const absPath = resolveChatAbsPath(candidate.href, ctx.workdir);
-    return { absPath, relPath: toWorkdirRel(ctx.workdir, absPath) };
-  }, [candidate, ctx]);
-  // verdict 是**缓存的纯派生**,chip 不自己存结论:ForRender 版会把 TTL 未过期的负缓存
-  // 回成 'unknown',于是断链期间的乐观点亮也来自缓存。自存一份的话收不到缓存变化 ——
-  // 同一路径出现在多个 chip 上时,A 按 unknown 点亮、B 拿到确定的 nonfile,A 会一直
-  // 带着下划线可点(PR #1144 review 实捉,桌面同款)。
-  const readVerdict = useCallback(
-    () =>
-      ctx && target
-        ? peekRemotePathVerdictForRender(ctx.deviceId, ctx.workdir, target.absPath)
-        : undefined,
-    [ctx, target],
-  );
-  const [verdict, setVerdict] = useRecyclingState<RemotePathVerdict | undefined>(readVerdict);
-
-  // 本 key 的缓存变化(确定态落库 / 负缓存到期)→ 递增,**驱动下面的验证副作用重跑**。
-  // 按 key 过滤:一屏几十个 chip 各自订阅,全量广播会让首屏 N 次 stat 引发 N×N 次重渲染。
-  //
-  // ⚠️ 这里必须递增一个计数、不能只 setVerdict(readVerdict()):`readVerdict` 是
-  // `[ctx, target]` 的稳定 useCallback,通知**不改变验证副作用的任何依赖**,那个副作用
-  // 就不会重跑 → 再也不发 verifyRemotePathCached。TTL 到期时负缓存已被删、又没有确定态,
-  // ForRender 回 undefined,于是 chip 只完成「降级成纯文本」、没完成「重验」,挂载期间
-  // 永不自愈 —— 比重构前(一直乐观点亮)更糟。桌面同一处把 cacheGen 放进了验证副作用的
-  // 依赖,手机漏了这一环(PR #1144 review 实捉:第 10 轮重构只做对了桌面那一半)。
-  const [cacheGen, setCacheGen] = useRecyclingState(0);
-  useEffect(() => {
-    if (!ctx || !target) return;
-    const mine = remotePathVerdictKey(ctx.deviceId, ctx.workdir, target.absPath);
-    return subscribeRemotePathVerdictChange((key) => {
-      if (key === mine) setCacheGen((n) => n + 1);
-    });
-  }, [ctx, target]);
-
-  useEffect(() => {
-    // 无条件按当前缓存重新派生(升级 / 降级同一条路)。
-    setVerdict(readVerdict());
-    if (!ctx || !target) return;
-    // 有确定结论就不必重验;unknown 的限流由 verifyRemotePathCached 的负缓存承担。
-    if (peekRemotePathVerdict(ctx.deviceId, ctx.workdir, target.absPath)) return;
-    // 流式中不发验证:半截路径会产生大量无意义 stat(与桌面 isStreaming gate 同理)。
-    if (streaming) return;
-    let cancelled = false;
-    void verifyRemotePathCached(ctx.deviceId, ctx.workdir, target.absPath, ctx.statPath).then(() => {
-      // 不看返回值:结论已落缓存,统一重新派生。
-      if (!cancelled) setVerdict(readVerdict());
-    });
-    return () => {
-      cancelled = true;
-    };
-    // cacheGen:本 key 的缓存状态变化(TTL 到期 / 别处写入确定态)→ 重新派生 + 必要时重验。
-  }, [ctx, streaming, target, readVerdict, cacheGen]);
-
-  // 点亮门槛分两档(见 ChatPathCandidate.ambiguousShape 的说明):
-  //   - 形状明确是路径(绝对路径 / 尾斜杠目录 / 分隔符+扩展名):unknown(链路断 /
-  //     stat 异常)照旧乐观点亮,绝不因断链把整条消息的 chip 全灭掉;
-  //   - 歧义形状(裸名 `array.map`、分隔符无扩展 `and/or`——与 `package.json`、
-  //     `src/components` 词法同形,分不开):必须等远端明确回 file / directory 才点亮。
-  //     否则链路一抖,满屏普通行内 code 都变成可点的假链接——「可点」的视觉信号一旦
-  //     不可信,加强它只会让误判更醒目(DESIGN.md §14.5 规则 5)。
-  const verdictAllowsLit = candidate?.ambiguousShape
-    ? verdict === 'file' || verdict === 'directory'
-    : verdict !== undefined && verdict !== 'nonfile';
-  const lit = !!ctx && !!candidate && !!target && verdictAllowsLit;
-  if (!lit) {
-    return <SpanText style={plainStyle}>{display}</SpanText>;
-  }
-  const kind: 'file' | 'directory' =
-    verdict === 'directory' || (verdict === 'unknown' && candidate.directoryShape) ? 'directory' : 'file';
-  if (!canOpenChatPathChip(kind, target.relPath)) {
-    return <SpanText style={plainStyle}>{display}</SpanText>;
-  }
-  const chipTarget: ChatFilePathTarget = {
-    kind,
-    relPath: target.relPath,
-    absPath: target.absPath,
-    ...(kind === 'file' && candidate.line !== undefined ? { line: candidate.line } : {}),
-  };
-  return (
-    <SpanText
-      onLongPress={ctx.onLongPressPath ? () => ctx.onLongPressPath?.(chipTarget) : undefined}
-      onPress={() => ctx.onOpenPath(chipTarget)}
-      style={chipStyle}
-      testID="message.markdownPathChip"
-    >
-      {display}
-    </SpanText>
-  );
+  </MarkdownLinkActivationContext.Provider>;
 }
 
 /**
@@ -6288,6 +7357,7 @@ function LinkPathChipSpan({
   return (
     <ChatPathChipSpan
       candidate={candidate}
+      explicitLink={!bare}
       chipStyle={
         codeStyled
           ? [baseStyle, styles.markdownInlineCode, underlineDecoration(styles, baseStyle, styles.markdownPathChip)]
@@ -6334,6 +7404,7 @@ function renderInline(
   index: number,
   styles: ReturnType<typeof makeStyles>,
   ctx: {
+    groupExternalLinks?: 'interactive' | 'static';
     /** text_run 合并树里,每个 span 都要自带块级基础样式(扁平两级 flatten 不做深层继承)。 */
     baseStyle?: StyleProp<TextStyle>;
     /** text_run 合并树里多个块共父,key 需要块级前缀防冲突。 */
@@ -6357,7 +7428,10 @@ function renderInline(
       baseStyle: [ctx.baseStyle, ...inline.marks.map((mark) => markdownMarkStyle(styles, mark))],
     });
   }
+  // Only interactive spans need the share-row cancellation context. Plain
+  // formatting must not subscribe thousands of nodes to that gesture scope.
   const SpanText = ctx.SpanText ?? MessageBodyText;
+  const StaticSpan = ctx.SpanText === MarkdownSelectableSpan ? UITextView : (ctx.SpanText ?? Text);
   const openImage = ctx.onOpenImage ?? (ctx.onOpenPayload
     ? (url: string, alt?: string) => {
         const title = mobileMarkdownImageTitle(url, alt);
@@ -6367,10 +7441,15 @@ function renderInline(
         ));
       }
     : undefined);
-  const spanKey = (suffix: string) => (ctx.keyPrefix ? `${ctx.keyPrefix}:${suffix}` : suffix);
+  const spanKey = (suffix: string) =>
+    ctx.keyPrefix ? `${ctx.keyPrefix}:${suffix}` : suffix;
   switch (inline.type) {
     case 'text':
-      return <SpanText key={spanKey(`text:${index}`)} style={ctx.baseStyle}>{inline.text}</SpanText>;
+      // RN inherits the enclosing text style; native selectable spans still
+      // carry explicit block styles because their flattening contract differs.
+      return !ctx.SpanText && !ctx.baseStyle
+        ? inline.text
+        : <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`text:${index}`)} style={ctx.baseStyle}>{inline.text}</StaticSpan>;
     case 'link': {
       if (inline.managedMediaKind) {
         const mediaKind = inline.managedMediaKind;
@@ -6387,6 +7466,9 @@ function renderInline(
           </SpanText>
         );
       }
+      const settingsTarget = parseSettingsNavigationUrl(inline.url);
+      if (settingsTarget) return <SettingsLinkSpan key={spanKey(`settings:${index}:${inline.url}`)} target={settingsTarget}
+        label={inline.text} SpanText={SpanText} style={clickableInlineStyle(styles, () => {}, ctx.baseStyle)} />;
       const session = parseSessionDeepLinkUrl(inline.url);
       if (session) {
         return (
@@ -6416,7 +7498,7 @@ function renderInline(
           explicitLabel
           ?? (projectTarget ? projectDisplayName(projectTarget.workingDir) : inline.url);
         return (
-          <SpanText key={spanKey(`xdt-link:${index}:${inline.url}`)} style={ctx.baseStyle}>
+          <SpanText maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`xdt-link:${index}:${inline.url}`)} style={ctx.baseStyle}>
             {display}
           </SpanText>
         );
@@ -6443,6 +7525,16 @@ function renderInline(
       const openExternalUrl = () => {
         void Linking.openURL(inline.url).catch(() => undefined);
       };
+      if (ctx.groupExternalLinks && /^https?:\/\//i.test(inline.url)) {
+        const display = groupExternalLinkDisplay(inline);
+        const onPress = ctx.groupExternalLinks === 'interactive' ? openExternalUrl : undefined;
+        return (
+          <SpanText key={spanKey(`link:${index}:${inline.url}`)} onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle, display.github ? styles.sessionLinkChipText : undefined)}>
+            {display.text}
+          </SpanText>
+        );
+      }
       return (
         <MailLinkSpan
           key={spanKey(`link:${index}:${inline.url}`)}
@@ -6455,10 +7547,13 @@ function renderInline(
       );
     }
     case 'strong':
-      return <SpanText key={spanKey(`strong:${index}`)} style={[ctx.baseStyle, styles.markdownStrong]}>{inline.text}</SpanText>;
+      return <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`strong:${index}`)} style={[ctx.baseStyle, styles.markdownStrong]}>{inline.text}</StaticSpan>;
     case 'emphasis':
-      return <SpanText key={spanKey(`em:${index}`)} style={[ctx.baseStyle, styles.markdownEmphasis]}>{inline.text}</SpanText>;
+      return <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`em:${index}`)} style={[ctx.baseStyle, styles.markdownEmphasis]}>{inline.text}</StaticSpan>;
     case 'code':
+      if (!classifyInlineCodePathCandidate(inline.text)) {
+        return <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`code:${index}`)} style={[ctx.baseStyle, styles.markdownInlineCode]}>{inline.text}</StaticSpan>;
+      }
       return (
         <InlineCodePathSpan
           key={spanKey(`code:${index}`)}
@@ -6470,20 +7565,45 @@ function renderInline(
         />
       );
     case 'strikethrough':
-      return <SpanText key={spanKey(`strike:${index}`)} style={[ctx.baseStyle, styles.markdownStrike]}>{inline.text}</SpanText>;
-    case 'math':
-      // inline 公式:原生 Text 流内嵌不了 KaTeX,用 Unicode 近似(上标 ²、
-      // 希腊字母、√ 等)保持文本流/选择/性能;复杂公式的精确渲染走 display
-      // 块的 WebView KaTeX。
+      return <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`strike:${index}`)} style={[ctx.baseStyle, styles.markdownStrike]}>{inline.text}</StaticSpan>;
+    case 'math': {
+      const mathSegments = tokenizeInlineMath(inline.text);
+      const baseFontSize = StyleSheet.flatten(ctx.baseStyle)?.fontSize ?? styles.messageText.fontSize;
+      const subFontSize =
+        baseFontSize <= typeScale.bodySmall
+          ? typeScale.micro
+          : baseFontSize <= typeScale.subtitle
+            ? typeScale.caption
+            : typeScale.footnote;
       return (
-        <SpanText key={spanKey(`math:${index}`)} style={[ctx.baseStyle, styles.markdownMathInline]}>
-          {latexToUnicodeApproximation(inline.text)}
-        </SpanText>
+        <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`math:${index}`)} style={ctx.baseStyle}>
+          {mathSegments.map((segment, segIndex) => (
+            <StaticSpan
+              maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+              key={spanKey(`math:${index}:${segIndex}`)}
+              style={[
+                ctx.baseStyle,
+                segment.kind === 'var'
+                  ? styles.markdownMathVar
+                  : segment.kind === 'sup'
+                    ? styles.markdownMathSup
+                    : segment.kind === 'sub'
+                      ? [segment.italic ? styles.markdownMathVar : styles.markdownMathText, { fontSize: subFontSize }]
+                      : styles.markdownMathText,
+              ]}
+            >
+              {segment.text}
+            </StaticSpan>
+          ))}
+        </StaticSpan>
       );
+    }
     case 'image': {
       const managedPreview = ctx.renderManagedImage?.(inline);
       if (managedPreview) {
-        return <Text key={spanKey(`image:${index}:${inline.url}`)} testID="message.markdownManagedImage">{managedPreview}</Text>;
+        return (
+          <Text key={spanKey(`image:${index}:${inline.url}`)} testID="message.markdownManagedImage">{managedPreview}</Text>
+        );
       }
       // openImage 由上层可选注入 → 缺席时 chip 不可点,下划线也必须跟着不加
       // (clickableInlineStyle 保证两者同源)。
@@ -6546,36 +7666,45 @@ function MarkdownSessionLinkSpan({
   SpanText: typeof Text;
   styles: ReturnType<typeof makeStyles>;
 }) {
-  const messages = useRemoteSessionMessages(session.sessionId);
-  const explicit =
-    inline.text.trim() && inline.text.trim() !== inline.url ? inline.text.trim() : null;
-  const targetMessage = session.messageClientId
-    ? messages.find((message) => (
-        message.clientId === session.messageClientId || message.id === session.messageClientId
-      ))
-    : null;
-  // 消息数组更新(流式 / 列表重渲)时,目标消息没变就不重算摘要。
-  const messageLabel = useMemo(() => {
-    const messageText = targetMessage ? mobileSessionMessageDisplayText(targetMessage) : null;
-    return messageText ? sentSessionMessageChipLabel(messageText) : '';
-  }, [targetMessage]);
-  const title = session.messageClientId
-    ? messageLabel || i18n.t('message.renderer.messageChipFallback')
-    : explicit
-      ?? sessionLinkTitles?.[session.sessionId]
-      ?? i18n.t('message.renderer.sessionChipFallback');
-  // handler 由上层可选注入 → 缺席时 chip 不可点,下划线也必须跟着不加
-  // (clickableInlineStyle 保证两者同源)。
-  const openSessionLink = onOpenSessionLink ? () => onOpenSessionLink(inline.url) : undefined;
-  // 发给模型的上下文范围(条数 / 是否截断)不在气泡里展示:用户无从理解也无从操作。
+  const link = useMarkdownSessionLink({ inline, session, sessionLinkTitles, onOpenSessionLink });
+  const companion = useContext(CompanionChatContext).active;
+  const taskReference = companion && !session.messageClientId;
+  // Android's selection menu reads the paragraph text; an inline View contributes only a placeholder.
+  if (taskReference && Platform.OS !== 'android') {
+    return <CompanionTaskLinkSpan title={link.title} onPress={link.onPress}
+      nativeSpan={SpanText === MarkdownSelectableSpan} baseStyle={baseStyle} styles={styles} />;
+  }
   return (
-    <SpanText
-      onPress={openSessionLink}
-      style={clickableInlineStyle(styles, openSessionLink, baseStyle, styles.sessionLinkChipText)}
-    >
-      {`${session.messageClientId ? '❝' : '↳'} ${title}`}
+    <SpanText onPress={link.onPress}
+      style={clickableInlineStyle(styles, link.onPress, baseStyle, taskReference ? styles.taskReference : styles.sessionLinkChipText)}>
+      {link.text}
     </SpanText>
   );
+}
+
+function CompanionTaskLinkSpan({ title, onPress, nativeSpan, baseStyle, styles }: {
+  title: string;
+  onPress?: () => void;
+  nativeSpan: boolean;
+  baseStyle?: StyleProp<TextStyle>;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const maxWidth = Math.min(240, width * 0.55);
+  if (nativeSpan) {
+    return (
+      <MarkdownSelectableSpan
+        referenceChipMaxWidth={maxWidth}
+        referenceChipBorderColor={colors.border}
+        accessibilityRole={onPress ? 'link' : undefined}
+        onPress={onPress}
+        style={clickableInlineStyle(styles, onPress, baseStyle, styles.taskReference)}
+      >{title}</MarkdownSelectableSpan>
+    );
+  }
+  return <InlineReferenceChip label={title} icon={<CornerDownRight size={iconSize.sm} color={colors.textPrimary} />}
+    maxWidth={maxWidth} onPress={onPress} underline />;
 }
 
 /** The caller selects this once for the strip's lifetime: recycled rows use list state,
@@ -6592,6 +7721,8 @@ export function AttachmentStrip({
   layout,
   onOpen,
   onOpenFile,
+  onImageError,
+  imageReloadKeys,
   onResolveRemoteMedia,
   usePreviewState = useRecyclingState,
 }: {
@@ -6604,6 +7735,10 @@ export function AttachmentStrip({
   onOpen?: (payload: MessagePayload) => void;
   /** Index within this strip's file chips, for callers that resolve files by ID on tap. */
   onOpenFile?: (index: number) => void;
+  /** Index within this strip's images, for owners that refresh short-lived authorization. */
+  onImageError?: (index: number) => void;
+  /** Reset only the failed image when authorization returns the same URL. */
+  imageReloadKeys?: readonly number[];
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
   usePreviewState?: MediaPreviewStateHook;
 }) {
@@ -6624,13 +7759,19 @@ export function AttachmentStrip({
           兜底命中时替换成 file:// 直接渲染(payload 同源替换,点开查看器同图)。 */}
       {imageAttachments.map((item, index) => (
         <MediaPreview
-          key={`${item.kind}:${item.uri ?? item.name}:${index}`}
+          key={`${item.kind}:${item.cacheKey ?? item.uri ?? item.name}:${index}:${imageReloadKeys?.[index] ?? 0}`}
           label={item.name}
           layout={layout}
-          media={{ kind: 'image', url: item.uri ?? '', previewable: item.previewable }}
+          media={{
+            kind: 'image',
+            url: item.uri ?? '',
+            previewable: item.previewable,
+            ...(item.cacheKey ? { cacheKey: item.cacheKey } : {}),
+          }}
           localPreview={clientId ? getImagePreview?.(clientId, index, item.name, undefined, item.sha256, item.uri) : undefined}
           onOpen={onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
           onResolveRemoteMedia={onResolveRemoteMedia}
+          onImageError={onImageError ? () => onImageError(index) : undefined}
           variant="attachment"
           usePreviewState={usePreviewState}
         />
@@ -6638,10 +7779,7 @@ export function AttachmentStrip({
       {fileAttachments.length > 0 ? (
         <View style={[
           styles.attachmentFileColumn,
-          {
-            gap: layout.attachmentGap,
-            maxWidth: layout.fileChipMaxWidth,
-          },
+          { gap: layout.attachmentGap, maxWidth: layout.markdownTableAvailableWidth },
           align === 'right' && styles.attachmentFileColumnRight,
         ]}>
           {fileAttachments.map((item, index) => (
@@ -6651,6 +7789,11 @@ export function AttachmentStrip({
               name={item.name}
               onOpen={onOpenFile ? () => onOpenFile(index) : onOpen ? () => onOpen(buildAttachmentPayload(item)) : undefined}
               path={item.path}
+              audioSource={item.path || item.uri}
+              audioAlign={align}
+              mimeType={item.mimeType}
+              onOpenAudioPayload={onOpenFile ? undefined : onOpen}
+              onResolveRemoteMedia={onResolveRemoteMedia}
             />
           ))}
         </View>
@@ -6659,13 +7802,7 @@ export function AttachmentStrip({
   );
 }
 
-/**
- * ToolMediaBlock — tool 产出媒体的独立视觉消息(对齐桌面 'tool_media' RenderItem):
- * agent 出的图 / 视频(lizi_art、飞书拉图等)跳出 tool_group 折叠卡,紧跟其后作为
- * 独立块渲染,用户不展开工具行也能一眼看到。图片走 attachment 变体(原始宽高比
- * contain 进 max 框,xdt-image:// 经取件队列懒取缩略图);video/audio 保持占位
- * 卡片、点开查看器播放。媒体按 url 去重(与 shared 发射判定同一口径)。
- */
+// Keep tool output visible even when its tool steps are collapsed.
 function ToolMediaBlock({
   item,
   actions,
@@ -6682,6 +7819,7 @@ function ToolMediaBlock({
     [item.tools],
   );
   const openPayload = actions.onOpenPayload;
+  const insetAudio = !!(actions.companion && actions.companionAvatar);
   const files = [...new Map(item.tools.flatMap((tool) => tool.files ?? []).map((file) => [file.url, file])).values()];
   const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId }))).map((card) => [card.callId, card])).values()];
   if (media.length === 0 && files.length === 0 && cards.length === 0) return null;
@@ -6690,10 +7828,14 @@ function ToolMediaBlock({
       style={[styles.toolMediaBlock, { gap: contentLayout.attachmentGap }]}
       testID="message.toolMediaBlock"
     >
-      {cards.map((card) => <PluginResultCard key={card.callId} {...card} actions={actions}
-        excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />)}
-      {files.map((file) => <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
-        onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined} />)}
+      {cards.map((card) => (
+        <PluginResultCard key={card.callId} {...card} actions={actions}
+        excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
+      {files.map((file) => (
+        <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
+        onOpen={openPayload ? () => openPayload(buildFilePayload(file.title, file.url)) : undefined}
+        insetAudio={insetAudio} onOpenAudioPayload={openPayload} onResolveRemoteMedia={actions.onResolveRemoteMedia} />
+      ))}
       {media.map((entry, index) => (
         <MediaPreview
           key={`${entry.kind}:${entry.url}:${index}`}
@@ -6703,6 +7845,7 @@ function ToolMediaBlock({
           onOpen={openPayload
             ? () => openPayload(buildMediaPayload(entry, entry.title || mediaLabel(entry)))
             : undefined}
+          insetAudio={insetAudio} onOpenAudioPayload={openPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'}
         />
@@ -6718,44 +7861,74 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
 }) {
   const { blocks, error, retry, hidden } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
-  const styles = useThemedStyles(makeStyles);
+  const styles = useMessageReadingStyles();
   const { t } = useTranslation();
   if (hidden) return null;
-  return <View style={styles.toolMediaBlock} testID="message.pluginResultCard">
+  // Desktop draws every plugin card in a frame; mail cards already draw their own.
+  const mailCard = blocks?.some((block) => block.primitive === 'plugin-card-actions'
+    && !!((block.data as { mail?: unknown; legacyMail?: unknown } | undefined)?.mail || (block.data as { legacyMail?: unknown } | undefined)?.legacyMail));
+  // With live controls the card's text becomes their title and detail lines (Desktop's layout).
+  const controlsText = !mailCard && actions.remoteDeviceId && blocks?.some((block) => block.primitive === 'plugin-card-actions')
+    ? blocks.find((block) => block.id === 'text' && block.primitive === 'markdown') : undefined;
+  return (
+    <View style={mailCard ? styles.toolMediaBlock : styles.pluginResultCard} testID="message.pluginResultCard">
     {blocks?.map((block) => {
-      if (block.primitive === 'plugin-card-actions') return <PluginCardActions key={block.id} data={block.data} deviceId={actions.remoteDeviceId} sessionId={sessionId} callId={callId}
-        onOpenAttachment={actions.onOpenPayload ? (url, name) => actions.onOpenPayload!(buildMediaPayload({ kind: 'image', url, previewable: true }, name)) : undefined} />;
+      if (block === controlsText) return null;
+      if (block.primitive === 'plugin-card-actions') return (
+            <PluginCardActions key={block.id} data={block.data} deviceId={actions.remoteDeviceId} sessionId={sessionId} callId={callId}
+        onOpenSessionLink={actions.onOpenSessionLink}
+        text={controlsText ? pluginCardPlainText(controlsText.fallbackMarkdown) : undefined}
+        onOpenAttachment={actions.onOpenPayload ? (url, name) => actions.onOpenPayload!(buildMediaPayload({ kind: 'image', url, previewable: true }, name)) : undefined} />
+          );
       const url = (block.data as { url?: unknown } | undefined)?.url;
       const kind = managedToolMediaKind(url);
       if (typeof url === 'string' && excludedUrls.includes(url)) return null;
       if (kind && typeof url === 'string') {
         const media = { kind, url, previewable: false };
-        return <MediaPreview key={block.id} label={mediaLabel(media)} layout={layout} media={media}
+        return (
+            <MediaPreview key={block.id} label={mediaLabel(media)} layout={layout} media={media}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
-          onResolveRemoteMedia={actions.onResolveRemoteMedia} variant={kind === 'image' ? 'attachment' : 'card'} />;
+          onOpenAudioPayload={actions.onOpenPayload}
+          onResolveRemoteMedia={actions.onResolveRemoteMedia} variant={kind === 'image' ? 'attachment' : 'card'} />
+          );
       }
       if (block.primitive === 'file' && typeof url === 'string' && /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.glb$/.test(url)) {
         const name = url.split('/').pop()!;
-        return <FileChip key={block.id} name={name} path={url} layout={layout}
-          onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildFilePayload(name, url)) : undefined} />;
-      }
-      return <MarkdownBody key={block.id} text={block.fallbackMarkdown} layout={layout} streaming={false} selectable
-        onOpenPayload={actions.onOpenPayload} onOpenSessionLink={actions.onOpenSessionLink} />;
+        return (
+            <FileChip key={block.id} name={name} path={url} layout={layout}
+          onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildFilePayload(name, url)) : undefined} />
+          );
+        }
+        return (
+          <Text key={block.id} selectable style={mailCard ? styles.messageText : styles.pluginResultCardText}>{pluginCardPlainText(block.fallbackMarkdown)}</Text>
+        );
     })}
-    {!blocks && !error ? <Text style={styles.detailText}>{t('message.renderer.loading')}</Text> : null}
-    {error ? <MessageContentOpenButton onPress={retry} accessibilityLabel={t('message.renderer.retryPreview')}>
+    {!blocks && !error ? (
+        <Text style={styles.detailText}>{t('message.renderer.loading')}</Text>
+      ) : null}
+    {error ? (
+        <MessageContentOpenButton onPress={retry} accessibilityLabel={t('message.renderer.retryPreview')}>
       <Text style={styles.detailText}>{t('message.renderer.retryPreview')}</Text>
-    </MessageContentOpenButton> : null}
-  </View>;
+    </MessageContentOpenButton>
+      ) : null}
+  </View>
+  );
 }
 
 /**
- * 附件图原图尺寸的模块级缓存(键 = 源 media.url,跨 presign 刷新稳定)。
+ * 附件图原图尺寸的模块级缓存(键 = media.cacheKey ?? 源 media.url,跨 presign 刷新稳定)。
  * FlatList 虚拟化反复 unmount/remount MediaPreview,组件态存不住尺寸;
- * 上限兜底防长会话无界增长(整表清空即可,下次解码时重新记录)。
+ * 到达上限只逐出最旧记录；清空整表会让已打开的图片再次经历占位尺寸 → 实际尺寸。
  */
-const attachmentIntrinsicSizeCache = new Map<string, AttachmentImageIntrinsicSize>();
-const ATTACHMENT_INTRINSIC_CACHE_MAX = 500;
+function rememberAttachmentIntrinsicSize(size: AttachmentImageIntrinsicSize, ...uris: string[]) {
+  for (const uri of uris) {
+    attachmentIntrinsicSizeCache.delete(uri);
+    attachmentIntrinsicSizeCache.set(uri, size);
+  }
+  while (attachmentIntrinsicSizeCache.size > ATTACHMENT_INTRINSIC_CACHE_MAX) {
+    attachmentIntrinsicSizeCache.delete(attachmentIntrinsicSizeCache.keys().next().value!);
+  }
+}
 
 // 相册候选仍可能是 ph://，必须由 expo-image 加载；只复用正式附件的布局，
 // 不把本地相册地址声明为 RN Image / 远端查看器可直接预览的媒体。
@@ -6771,9 +7944,7 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
   // The upload copy and materialized reference describe the same pixels. Carry their measured frame.
   useLayoutEffect(() => {
     if (!intrinsicSize) return;
-    if (attachmentIntrinsicSizeCache.size >= ATTACHMENT_INTRINSIC_CACHE_MAX) attachmentIntrinsicSizeCache.clear();
-    attachmentIntrinsicSizeCache.set(sourceUri, intrinsicSize);
-    attachmentIntrinsicSizeCache.set(uri, intrinsicSize);
+    rememberAttachmentIntrinsicSize(intrinsicSize, sourceUri, uri);
   }, [intrinsicSize, sourceUri, uri]);
   const displaySize = attachmentImageDisplaySize(
     intrinsicSize, layout.attachmentImageMaxWidth, layout.attachmentImageMaxHeight,
@@ -6787,11 +7958,7 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
         onError={onError}
         onLoad={({ source: { width, height } }) => {
           if (!(width > 0 && height > 0)) return;
-          if (attachmentIntrinsicSizeCache.size >= ATTACHMENT_INTRINSIC_CACHE_MAX) {
-            attachmentIntrinsicSizeCache.clear();
-          }
-          attachmentIntrinsicSizeCache.set(uri, { width, height });
-          attachmentIntrinsicSizeCache.set(sourceUri, { width, height });
+          rememberAttachmentIntrinsicSize({ width, height }, uri, sourceUri);
           setIntrinsicSize({ width, height });
           onSize?.({ width, height });
         }}
@@ -6806,7 +7973,7 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
  * 图片:可直接预览的(http/data:)直接渲染缩略图;桌面端媒体(xdt-image://)mount 时
  * 经取件队列懒取件后渲染缩略图(取件中为同尺寸静默占位帧,失败回落占位卡片文案但
  * 保持同尺寸帧避免列表 reflow)。点击一律走 onOpen 打开 payload 查看器看原图。
- * video/audio 与非桌面端不可预览图片保持占位卡片现状。
+ * 视频与正文组件共用原生首帧预览，音频使用按需取件的附件卡。
  *
  * variant(对齐桌面版 ChatImageView 的两档):
  *   - 'card'      :工具产出媒体,固定小帧 cover 裁切;
@@ -6818,7 +7985,10 @@ function MediaPreview({
   media,
   label,
   onOpen,
+  onOpenAudioPayload,
+  insetAudio,
   onResolveRemoteMedia,
+  onImageError,
   variant = 'card',
   presentationOnly = false,
   localPreview,
@@ -6828,14 +7998,19 @@ function MediaPreview({
   media: NormalizedToolMedia;
   label: string;
   onOpen?: () => void;
+  onOpenAudioPayload?: (payload: MessagePayload) => void;
+  insetAudio?: boolean;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
+  onImageError?: () => void;
   variant?: 'card' | 'attachment';
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const preview = summarizeMessagePayloadPreview(buildMediaPayload(media, label));
+  const visible = useContext(MessageHeavyContentVisibilityContext);
+  const mediaPayload = buildMediaPayload(media, label);
+  const preview = summarizeMessagePayloadPreview(mediaPayload);
   const durableUri = media.kind === 'image' && variant === 'attachment'
     ? getSentAttachmentThumbUri(localPreview?.sourceRef ?? media.url)
     : null;
@@ -6845,12 +8020,16 @@ function MediaPreview({
   const localUri = [localCandidate, durableUri].find((uri) => uri && !failedLocalUris.includes(uri)) ?? null;
   const autoResolve = !localUri && shouldAutoResolveMediaThumbnail(media, !!onResolveRemoteMedia);
   const [resolveState, setResolveState] = usePreviewState<MediaThumbnailResolveState>({ status: 'idle' });
+  const resolvedSourceRef = useRef<string | null>(null);
+  const intrinsicSizeKey = media.cacheKey ?? media.url;
   // attachment 变体的原图尺寸。初值走模块级缓存:FlatList 虚拟化会反复
   // unmount/remount 本组件,不缓存的话每次划回都重新 getSize、重演一次
   // 占位帧 → 真图尺寸的切换(规则 7 的跳变)。
   const [intrinsicSize, setIntrinsicSize] = usePreviewState<AttachmentImageIntrinsicSize | null>(
-    () => attachmentIntrinsicSizeCache.get(localPreview?.uri ?? media.url)
-      ?? attachmentIntrinsicSizeCache.get(localCandidate ?? media.url) ?? null,
+    () => attachmentIntrinsicSizeCache.get(localPreview?.uri ?? intrinsicSizeKey)
+      ?? attachmentIntrinsicSizeCache.get(localCandidate ?? intrinsicSizeKey)
+      ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
+      ?? null,
   );
   // Image 加载失败(典型:presign 过期)只强制重取一次,防 onError↔重取死循环。
   const imageRetryUsedRef = useRef(false);
@@ -6866,7 +8045,10 @@ function MediaPreview({
       { signal, forceRefresh },
     )
       .then((resolved) => {
-        if (!cancelled && !signal?.aborted) setResolveState({ status: 'ready', media: resolved });
+        if (!cancelled && !signal?.aborted) {
+          resolvedSourceRef.current = media.url;
+          setResolveState({ status: 'ready', media: resolved });
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled && !signal?.aborted) setResolveState({ status: 'error', error });
@@ -6878,6 +8060,10 @@ function MediaPreview({
 
   useEffect(() => {
     if (!autoResolve) return;
+    // A resident row receives a new resolver when its route is recreated. Keep
+    // its decoded image instead of replacing it with a loader on every reentry.
+    // Source changes still resolve; actual decode failures use the latest resolver.
+    if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
     imageRetryUsedRef.current = false;
     const controller = new AbortController();
     const cancel = resolveThumbnail(false, controller.signal);
@@ -6896,6 +8082,7 @@ function MediaPreview({
   const handleImageError = useCallback(() => {
     if (media.previewable) {
       setResolveState({ status: 'error' });
+      onImageError?.();
       return;
     }
     if (imageRetryUsedRef.current) {
@@ -6904,18 +8091,45 @@ function MediaPreview({
     }
     imageRetryUsedRef.current = true;
     resolveThumbnail(true);
-  }, [media.previewable, resolveThumbnail]);
+  }, [media.previewable, onImageError, resolveThumbnail]);
 
   // Measure with the same decoder that displays the image: RN getSize cannot
-  // decode SVG. Reuse the decoded dimensions without a second image request.
-  const handleImageLoad = useCallback(({ source: { width, height } }: { source: AttachmentImageIntrinsicSize }) => {
-    if (!(width > 0 && height > 0)) return;
-    if (attachmentIntrinsicSizeCache.size >= ATTACHMENT_INTRINSIC_CACHE_MAX) {
-      attachmentIntrinsicSizeCache.clear();
-    }
-    attachmentIntrinsicSizeCache.set(media.url, { width, height });
+  // decode SVG. On Android, resizing can decode the same thumbnail at slightly
+  // different dimensions. Only its first load should size the frame.
+  const measuredThumbUri = useRef<string | null>(null);
+  const handleImageLoad = useCallback(({ source: { width, height } }: { source: AttachmentImageIntrinsicSize;
+    }) => {
+    if (!thumbUri || measuredThumbUri.current === thumbUri || !(width > 0 && height > 0)) return;
+    measuredThumbUri.current = thumbUri;
+    rememberAttachmentIntrinsicSize({ width, height }, intrinsicSizeKey);
     setIntrinsicSize({ width, height });
-  }, [media.url, setIntrinsicSize]);
+  }, [intrinsicSizeKey, setIntrinsicSize, thumbUri]);
+
+  if (media.kind === 'audio') {
+    const card = (
+      <AudioAttachmentCard
+        key={media.url}
+        title={preview.title}
+        needsFetch={!isDirectPreviewableMediaUrl(media.url)}
+        availableWidth={layout.markdownTableAvailableWidth}
+        presentationOnly={presentationOnly}
+        prepare={onResolveRemoteMedia && onOpenAudioPayload
+          ? (signal, forceRefresh) => resolveAttachmentPreviewSource(mediaPayload, onResolveRemoteMedia, signal, forceRefresh)
+          : undefined}
+        onOpen={onOpenAudioPayload
+          ? (onAudioPhaseChange, preparedAudioSource) => onOpenAudioPayload({ ...mediaPayload, onAudioPhaseChange, preparedAudioSource })
+          : onOpen}
+      />
+    );
+    return insetAudio ? <View style={[styles.companionAvatarInset, styles.audioReplyInset]}>{card}</View> : card;
+  }
+
+  if (media.kind === 'video' && !presentationOnly) {
+    return (
+      <InlineVideoPlayer key={media.url} url={media.url} label={label}
+      width={layout.markdownTableAvailableWidth} visible={visible} resolve={onResolveRemoteMedia} onOpen={onOpen} />
+    );
+  }
 
   if (localUri) {
     return (
@@ -6958,8 +8172,8 @@ function MediaPreview({
           <MessageLoadingImage
             // 尺寸未知时先 contain 进最大框，解码后收敛到真实比例。
             contentFit="contain"
-            recyclingKey={thumbUri}
-            source={{ uri: thumbUri }}
+            recyclingKey={media.cacheKey ?? thumbUri}
+            source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
             onLoad={handleImageLoad}
             onError={handleImageError}
             style={[styles.attachmentImage, displaySize]}
@@ -6989,8 +8203,8 @@ function MediaPreview({
         {uri ? (
           <MessageLoadingImage
             contentFit="cover"
-            recyclingKey={uri}
-            source={{ uri }}
+            recyclingKey={media.cacheKey ?? uri}
+            source={media.cacheKey ? { uri, cacheKey: media.cacheKey } : { uri }}
             onError={handleImageError}
             style={[styles.imagePreview, frameSize]}
           />
@@ -7063,17 +8277,53 @@ function FileChip({
   name,
   onOpen,
   path,
+  audioSource = path,
+  audioAlign,
+  mimeType,
+  onOpenAudioPayload,
+  insetAudio,
+  onResolveRemoteMedia,
   presentationOnly = false,
 }: {
   layout: MessageContentLayout;
   name: string;
   onOpen?: () => void;
   path?: string;
+  audioSource?: string;
+  audioAlign?: 'left' | 'right';
+  mimeType?: string;
+  onOpenAudioPayload?: (payload: MessagePayload) => void;
+  insetAudio?: boolean;
+  onResolveRemoteMedia?: ResolveRemoteMediaFn;
   presentationOnly?: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const preview = summarizeMessagePayloadPreview(buildFilePayload(name, path ?? ''));
+  if (audioSource && (attachmentPreviewKind(name, mimeType) === 'audio'
+    || attachmentPreviewKind(previewSourceName(audioSource, '')) === 'audio')) {
+    const direct = isDirectPreviewableMediaUrl(audioSource);
+    const audioPayload = onOpenAudioPayload
+      ? buildMediaPayload({ kind: 'audio', url: audioSource, mimeType, previewable: direct }, name)
+      : undefined;
+    const card = (
+      <AudioAttachmentCard
+        key={audioSource}
+        title={name}
+        needsFetch={!direct}
+        availableWidth={layout.markdownTableAvailableWidth}
+        align={audioAlign}
+        presentationOnly={presentationOnly}
+        prepare={audioPayload && onResolveRemoteMedia
+          ? (signal, forceRefresh) => resolveAttachmentPreviewSource(audioPayload, onResolveRemoteMedia, signal, forceRefresh)
+          : undefined}
+        onOpen={audioPayload && onOpenAudioPayload
+          ? (onAudioPhaseChange, preparedAudioSource) => onOpenAudioPayload({ ...audioPayload, onAudioPhaseChange, preparedAudioSource })
+          : onOpen}
+      />
+    );
+    return insetAudio ? <View style={[styles.companionAvatarInset, styles.audioReplyInset]}>{card}</View> : card;
+  }
   return (
     <MessageContentOpenButton
       presentationOnly={presentationOnly}
@@ -7163,7 +8413,9 @@ function ToolResultPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const imageId = readFailedImageDelivery(tool.secondaryBody);
-  if (imageId) return <GeneratedImageRetry imageId={imageId} onRetry={onRetryImageDelivery} />;
+  if (imageId) return (
+      <GeneratedImageRetry imageId={imageId} onRetry={onRetryImageDelivery} />
+    );
   const payload = buildToolResultPayload({ ...tool, secondaryBody: readToolProcessText(tool.secondaryBody) });
   if (!payload) return null;
   const preview = summarizeMessagePayloadPreview(payload, { maxPreviewChars: TOOL_RESULT_PREVIEW_MAX_CHARS });
@@ -7182,51 +8434,14 @@ function ToolResultPreview({
       testID="message.toolPayloadButton"
     >
       <Text style={styles.toolResult} numberOfLines={layout.toolResultMaxLines}>{preview.previewText}</Text>
-      {showHint ? <Text style={styles.toolResultHint}>{preview.actionLabel}</Text> : null}
+      {showHint ? (
+        <Text style={styles.toolResultHint}>{preview.actionLabel}</Text>
+      ) : null}
     </MessageContentOpenButton>
   );
 }
 
-function MessageContentOpenButton({
-  accessibilityLabel,
-  children,
-  disabled = false,
-  presentationOnly = false,
-  onPress,
-  style,
-  testID,
-}: {
-  accessibilityLabel: string;
-  children: ReactNode;
-  disabled?: boolean;
-  presentationOnly?: boolean;
-  onPress?: () => void;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const interactionDisabled = disabled || !onPress;
-  if (presentationOnly) return <View style={style} testID={testID}>{children}</View>;
-  return (
-    <Pressable
-      accessibilityLabel={accessibilityLabel}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: interactionDisabled }}
-      disabled={interactionDisabled}
-      onPress={interactionDisabled ? undefined : onPress}
-      style={({ pressed }) => [
-        style,
-        pressed && styles.pressed,
-        interactionDisabled && styles.disabled,
-      ]}
-      testID={testID}
-    >
-      {children}
-    </Pressable>
-  );
-}
-
-function MessagePayloadModal({
+export function MessagePayloadModal({
   payload,
   imageAnnotation,
   onClose,
@@ -7274,11 +8489,11 @@ function MessagePayloadModal({
     };
   }, [imageAnnotation, onClose]);
   const payloadSummary = useMemo(
-    () => payload ? summarizeMessagePayload(payload) : null,
+    () => (payload ? summarizeMessagePayload(payload) : null),
     [i18nInstance.language, payload],
   );
   const payloadPreview = useMemo(
-    () => payload ? summarizeMessagePayloadPreview(payload) : null,
+    () => (payload ? summarizeMessagePayloadPreview(payload) : null),
     [i18nInstance.language, payload],
   );
   const payloadDetailText = payloadHeaderDetailText(payloadPreview, payloadSummary?.subtitle);
@@ -7287,6 +8502,7 @@ function MessagePayloadModal({
     && isDirectPreviewableMediaUrl(payloadSummary.openTarget.value);
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
+  const previewChrome = usePreviewChromeFrame();
   const headerLayout = buildPayloadHeaderLayout({
     canCopy: canCopyPayload,
     canOpen: canOpenPayloadUrl,
@@ -7376,6 +8592,27 @@ function MessagePayloadModal({
   // mermaid 走沉浸式全屏查看器:图表铺满整个 Modal(标题与源码区都不渲染,
   // 图表最大化优先),仅右上角浮动「复制源码 / 关闭」;源码用复制按钮获取。
   const immersiveMermaid = payload?.kind === 'mermaid';
+  const audio = payload?.kind === 'media' && payload.media.kind === 'audio';
+  const directAudio = audio && isDirectPreviewableMediaUrl(payload.media.url);
+  if (
+    payload &&
+    (onResolveRemoteMedia || directAudio) &&
+    ((payload.kind === "file" && payload.sourcePath) ||
+      (payload.kind === "media" && !isLightboxMediaKind(payload.media.kind)))
+  ) {
+    return (
+      <RemoteAttachmentPreview
+        key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
+        name={payload.title}
+        mediaKind={audio ? 'audio' : undefined}
+        onClose={onClose}
+        onAudioPhaseChange={payload.onAudioPhaseChange}
+        resolve={(signal, forceRefresh) => payload.preparedAudioSource && !forceRefresh
+          ? Promise.resolve(payload.preparedAudioSource)
+          : resolveAttachmentPreviewSource(payload, onResolveRemoteMedia, signal, forceRefresh)}
+      />
+    );
+  }
 
   return (
     <Modal
@@ -7386,7 +8623,13 @@ function MessagePayloadModal({
       visible={!!payload}
     >
       {immersiveMermaid && payload ? (
-        <View style={styles.payloadModal} testID="message.payloadModal">
+        <View style={[
+            styles.payloadModal,
+            {
+              paddingTop: previewChrome.documentContentTop,
+              paddingBottom: safeAreaInsets.bottom,
+            },
+          ]} testID="message.payloadModal">
           <MermaidDiagramWebView
             bare
             deferSource
@@ -7396,40 +8639,35 @@ function MessagePayloadModal({
             testID="message.payloadMermaidDiagram"
             zoomable
           />
-          <View style={[styles.payloadFloatingActions, { top: modalSafeArea.paddingTop }]}>
-            {imageAnnotation ? (
-              <PayloadHeaderActionButton
-                accessibilityLabel={t('message.renderer.annotateSendToChat')}
-                disabled={mermaidExporting}
-                onPress={() => { void annotateMermaid(); }}
-                style={[styles.payloadHeaderButton, styles.payloadFloatingButton]}
-                testID="message.payloadAnnotateButton"
-              >
-                <PencilLine color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-              </PayloadHeaderActionButton>
-            ) : null}
-            <PayloadHeaderActionButton
-              accessibilityLabel={t('message.renderer.exportDiagramImage')}
-              disabled={mermaidExporting}
-              onPress={() => { void exportMermaidPng(); }}
-              style={[styles.payloadHeaderButton, styles.payloadFloatingButton]}
-              testID="message.payloadExportButton"
-            >
-              {mermaidExporting ? (
-                <ActivityIndicator color={colors.textSecondary} size="small" />
-              ) : (
-                <ShareIcon color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-              )}
-            </PayloadHeaderActionButton>
-            <PayloadHeaderActionButton
-              accessibilityLabel={t('message.renderer.closeDetail')}
-              onPress={onClose}
-              style={[styles.payloadCloseButton, styles.payloadFloatingButton]}
-              testID="message.payloadCloseButton"
-            >
-              <X color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-            </PayloadHeaderActionButton>
-          </View>
+          <PreviewHeader
+            name={payload.title}
+            onClose={onClose}
+            actions={[
+              {
+                key: "copy",
+                label: t("message.renderer.copyDetailContent"),
+                onPress: copyPayload,
+              },
+              {
+                key: "export",
+                label: t("message.renderer.exportDiagramImage"),
+                onPress: () => {
+                  void exportMermaidPng();
+                },
+                disabled: mermaidExporting,
+              },
+              ...(imageAnnotation
+                ? [
+                    {
+                      key: "annotate",
+                      label: t('message.renderer.annotateSendToChat'),
+                      onPress: () => { void annotateMermaid(); },
+                      disabled: mermaidExporting,
+                    },
+                  ]
+                : []),
+            ]} />
+              <PreviewFooter />
           {annotatePayload && annotateImages ? (
             // 嵌套标注层:必须渲染在本 Modal 的 children 内(见 annotatePayload 注释)。
             // 入口本身就是「标注」:打开即进标注模式;放弃标注直接回图表(对齐桌面)。
@@ -7450,104 +8688,39 @@ function MessagePayloadModal({
           styles.payloadModal,
           {
             paddingBottom: modalSafeArea.paddingBottom,
-            paddingTop: modalSafeArea.paddingTop,
-          },
+            // Landscape side insets hold the notch or a vertical system bar (Duo).
+            paddingLeft: safeAreaInsets.left,
+            paddingRight: safeAreaInsets.right,
+            paddingTop: previewChrome.documentContentTop,
+            },
         ]}
         testID="message.payloadModal"
       >
-        <View
-          style={[
-            styles.payloadHeader,
-            {
-              // 横屏压成紧凑单行(标题/按钮垂直居中),纵向空间全部让给 body。
-              alignItems: headerLayout.landscape ? 'center' : 'flex-start',
-              flexDirection: headerLayout.headerDirection,
-              gap: headerLayout.headerGap,
-              minHeight: headerLayout.headerMinHeight,
-              paddingHorizontal: headerLayout.headerPaddingHorizontal,
-            },
-          ]}
-          testID="message.payloadViewerHeader"
-        >
-          <View style={styles.payloadHeaderText}>
-            <Text style={styles.payloadTitle} numberOfLines={headerLayout.titleNumberOfLines}>{payloadSummary?.title ?? ''}</Text>
-            {payloadDetailText && headerLayout.showSubtitle ? (
-              <Text style={styles.payloadGalleryCount} numberOfLines={1} testID="message.payloadSubtitle">
-                {payloadDetailText}
-              </Text>
-            ) : null}
-          </View>
-          <View
-            style={[
-              styles.payloadHeaderActions,
-              {
-                alignItems: headerLayout.actionsAlignItems,
-                flexDirection: headerLayout.actionsDirection,
-                width: headerLayout.actionsWidth,
-              },
+        <PreviewHeader
+            name={payloadSummary?.title ?? ''}
+            detail={payloadDetailText}
+            onClose={onClose}
+            actions={[
+              ...(canCopyPayload
+                ? [
+                    {
+                      key: "copy",
+                      label: t('message.renderer.copyDetailContent'),
+                      onPress: copyPayload,
+                    },
+                  ]
+                : []),
+              ...(canOpenPayloadUrl
+                ? [
+                    {
+                      key: "open",
+                      label: t('message.renderer.openDetailLink'),
+                      onPress: openPayloadUrl,
+                    },
+                  ]
+                : []),
             ]}
-          >
-            <View
-              style={[
-                styles.payloadHeaderPrimaryActions,
-                {
-                  gap: headerLayout.actionGap,
-                  justifyContent: headerLayout.primaryActionsJustifyContent,
-                },
-              ]}
-            >
-              {canCopyPayload ? (
-                <PayloadHeaderActionButton
-                  accessibilityLabel={t('message.renderer.copyDetailContent')}
-                  disabled={payloadCopyState === 'copying'}
-                  onPress={copyPayload}
-                  style={[
-                    styles.payloadHeaderButton,
-                    { minWidth: headerLayout.actionButtonMinWidth },
-                  ]}
-                  testID="message.payloadCopyButton"
-                >
-                  {payloadCopyState === 'copying' ? (
-                    <ActivityIndicator color={colors.textSecondary} size="small" />
-                  ) : payloadCopyState === 'copied' ? (
-                    <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-                  ) : (
-                    <Copy color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-                  )}
-                </PayloadHeaderActionButton>
-              ) : null}
-              {canOpenPayloadUrl ? (
-                <PayloadHeaderActionButton
-                  accessibilityLabel={t('message.renderer.openDetailLink')}
-                  onPress={openPayloadUrl}
-                  style={[
-                    styles.payloadHeaderButton,
-                    { minWidth: headerLayout.actionButtonMinWidth },
-                  ]}
-                  testID="message.payloadOpenButton"
-                >
-                  <ExternalLink color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-                </PayloadHeaderActionButton>
-              ) : null}
-            </View>
-            {payloadCopyState === 'copied' || payloadCopyState === 'failed' ? (
-              <Text style={styles.payloadHeaderStatus} testID="message.payloadCopyStatus">
-                {payloadCopyState === 'copied' ? t('message.renderer.copyStateCopied') : t('message.renderer.copyStateFailed')}
-              </Text>
-            ) : null}
-            <PayloadHeaderActionButton
-              accessibilityLabel={t('message.renderer.closeDetail')}
-              onPress={onClose}
-              style={[
-                styles.payloadCloseButton,
-                { minWidth: headerLayout.closeButtonMinWidth },
-              ]}
-              testID="message.payloadCloseButton"
-            >
-              <X color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-            </PayloadHeaderActionButton>
-          </View>
-        </View>
+          />
         {payload ? (
           <View style={styles.payloadViewerBody} testID="message.payloadViewerBody">
             <MessagePayloadBody
@@ -7558,7 +8731,8 @@ function MessagePayloadModal({
             />
           </View>
         ) : null}
-      </View>
+          <PreviewFooter />
+        </View>
       )}
     </Modal>
   );
@@ -7703,7 +8877,6 @@ function MessagePayloadBody({
   if (payload.kind === 'media') {
     const resolved = remoteState.status === 'ready' ? remoteState.media : null;
     const displayUrl = resolved?.url ?? payload.media.url;
-    // 聊天里的图片 / 视频已分流到 ImageLightbox 全屏查看器,本查看器主要承载音频与其它媒体。
     const playerKind = payload.media.kind === 'video' || payload.media.kind === 'audio' ? payload.media.kind : null;
     const canInlinePlayer = playerKind !== null
       && isDirectPreviewableMediaUrl(displayUrl)
@@ -7735,11 +8908,13 @@ function MessagePayloadBody({
             },
           ]}>
             <Text style={styles.payloadMediaKind}>{bodyPresentation.media?.kindLabel ?? payloadMediaKindLabel(payload.media.kind)}</Text>
-            {remoteState.status === 'loading' ? <ActivityIndicator color={colors.textSecondary} /> : null}
+            {remoteState.status === 'loading' ? (
+              <ActivityIndicator color={colors.textSecondary} />
+            ) : null}
             <Text style={styles.payloadMediaHint}>
               {remoteMedia
                 ? remoteMediaStatusText(remoteState, bodyPresentation.media?.remoteIdleText)
-                : bodyPresentation.media?.unsupportedText ?? t('message.renderer.mediaNotPreviewable')}
+                : (bodyPresentation.media?.unsupportedText ?? t('message.renderer.mediaNotPreviewable'))}
             </Text>
             {remoteState.status === 'error' && remoteMedia && onResolveRemoteMedia ? (
               <PayloadActionButton
@@ -7868,7 +9043,9 @@ function DiffPayloadBody({
           testID="message.diffFilePreviewBlock"
         >
           <Text style={styles.payloadDiffSectionTitle}>{t('message.renderer.currentFilePreview')}</Text>
-          {previewState.status === 'loading' ? <ActivityIndicator color={colors.textSecondary} /> : null}
+          {previewState.status === 'loading' ? (
+            <ActivityIndicator color={colors.textSecondary} />
+          ) : null}
           <Text
             style={styles.payloadMediaHint}
             testID={previewState.status === 'ready' ? 'message.diffFilePreviewReady' : 'message.diffFilePreviewStatus'}
@@ -7964,7 +9141,8 @@ function DiffPayloadPane({
         <Text style={styles.payloadDiffPaneTitle}>{title}</Text>
       </View>
       <View style={styles.payloadDiffPaneBody}>
-        {lines.length > 0 ? lines.map((line) => (
+        {lines.length > 0 ? (
+          lines.map((line) => (
           <View
             key={line.key}
             style={[
@@ -7989,7 +9167,7 @@ function DiffPayloadPane({
               {line.text || ' '}
             </Text>
           </View>
-        )) : (
+          ))) : (
           <Text style={styles.payloadDiffEmptyLine}>{emptyText}</Text>
         )}
       </View>
@@ -8065,14 +9243,18 @@ function FilePayloadBody({
         <Text selectable style={styles.payloadText}>
           {bodyPresentation.file?.displayPath ?? bodyPresentation.emptyText}
         </Text>
-        {previewState.status === 'loading' ? <ActivityIndicator color={colors.textSecondary} /> : null}
+        {previewState.status === 'loading' ? (
+          <ActivityIndicator color={colors.textSecondary} />
+        ) : null}
         <Text style={styles.payloadMediaHint} testID={filePreviewStatusTestId(previewKind)}>
           {textPreviewStatusText(previewState, canPreview, previewKind)}
         </Text>
         <PayloadPathActions layout={layout} path={sourcePath}>
-          {onResolveRemoteMedia && isDesktopLocalMediaUrl(sourcePath) ? <PayloadActionButton
+          {onResolveRemoteMedia && isDesktopLocalMediaUrl(sourcePath) ? (
+            <PayloadActionButton
             accessibilityLabel={t('files.browser.exportShare')} label={t('files.browser.exportShare')}
-            layout={layout} busy={exporting} onPress={() => { void exportFile(); }} testID="message.fileExportButton" /> : null}
+            layout={layout} busy={exporting} onPress={() => { void exportFile(); }} testID="message.fileExportButton" />
+          ) : null}
 
           {canPreview && previewState.status !== 'ready' ? (
             <PayloadActionButton
@@ -8472,8 +9654,8 @@ function MessageShareButton({
   );
 }
 
-function isMessageControlActionId(id: MessageActionBarItemId): id is 'copy' | 'fork' {
-  return id === 'copy' || id === 'fork';
+function isMessageControlActionId(id: MessageActionBarItemId): id is 'copy' | 'edit' | 'fork' {
+  return id === 'copy' || id === 'edit' || id === 'fork';
 }
 
 function messageControlActionLabel(
@@ -8482,6 +9664,7 @@ function messageControlActionLabel(
 ): string {
   if (id === 'copy') return copyActionLabel(copyState);
   if (id === 'delete') return i18n.t('message.renderer.controlDelete');
+  if (id === 'edit') return i18n.t('message.renderer.controlEdit');
   if (id === 'rewind') return i18n.t('message.renderer.controlRewind');
   return i18n.t('message.renderer.controlFork');
 }
@@ -8489,6 +9672,7 @@ function messageControlActionLabel(
 function messageControlActionTestID(id: MobileMessageControlActionId): string {
   if (id === 'copy') return 'message.copyButton';
   if (id === 'delete') return 'message.deleteButton';
+  if (id === 'edit') return 'message.editButton';
   if (id === 'rewind') return 'message.rewindButton';
   return 'message.forkButton';
 }
@@ -8505,14 +9689,27 @@ function messageControlActionIcon(
   }
   if (id === 'copy') {
     return copyState === 'copying'
-      ? <ActivityIndicator color={colors.textSecondary} size="small" />
-      : copyState === 'copied'
-        ? <Check color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
-        : <Copy color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />;
+      ? (
+      <ActivityIndicator color={colors.textSecondary} size="small" />
+    ) : copyState === 'copied'
+        ? (
+      <Check color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
+    ) : (
+      <Copy color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
+    );
   }
-  if (id === 'delete') return <Trash2 color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />;
-  if (id === 'rewind') return <Undo2 color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />;
-  return <Split color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />;
+  if (id === 'delete') return (
+      <Trash2 color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
+    );
+  if (id === 'edit') return (
+      <Pencil color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
+    );
+  if (id === 'rewind') return (
+      <Undo2 color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
+    );
+  return (
+    <Split color={colors.textSecondary} size={iconSize} strokeWidth={iconStroke.regular} />
+  );
 }
 
 function mediaLabel(media: NormalizedToolMedia): string {
@@ -8539,7 +9736,8 @@ function measureInWindow(
   target: unknown,
 ): Promise<WindowFrame | null> {
   return new Promise((resolve) => {
-    const measurable = target as {
+    const measurable = target as
+      | {
       measureInWindow?: (
         callback: (x: number, y: number, width: number, height: number) => void,
       ) => void;
@@ -8571,6 +9769,30 @@ function findFirstUserMessageClientIdInItem(
   return undefined;
 }
 
+/** 编辑入口的目标:最后一条真实用户消息。自动续跑等合成触发行不是用户发言,必须跳过(桌面同口径)。 */
+export function findLastUserMessageClientId(items: readonly MobileMessageRenderItem[]): string | null {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const found = findLastUserMessageClientIdInItem(items[index]);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findLastUserMessageClientIdInItem(
+  item: MobileMessageRenderItem | MobileWorkChildItem,
+): string | null {
+  if (item.type === 'message' && item.message.role === 'user') {
+    return item.message.isSyntheticTrigger || item.message.systemCardType ? null : messageClientId(item);
+  }
+  if (item.type === 'work_group') {
+    for (let index = item.children.length - 1; index >= 0; index--) {
+      const found = findLastUserMessageClientIdInItem(item.children[index]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function findLastUserInputClientId(items: readonly MobileMessageRenderItem[]): string | null {
   for (let index = items.length - 1; index >= 0; index--) {
     const found = findLastUserInputClientIdInItem(items[index]);
@@ -8596,68 +9818,58 @@ function findLastUserInputClientIdInItem(
 }
 
 function messageClientId(item: MobileMessageItem): string {
-  return item.message.source.clientId || item.message.source.id || item.message.key;
+  return (
+    item.message.source.clientId || item.message.source.id || item.message.key
+  );
 }
 
-/** 语法 kind → 样式。plain 不走这里(直接当字符串塞进父 Text,少一层节点)。 */
-function syntaxStyleFor(
-  styles: ReturnType<typeof makeStyles>,
-  kind: Exclude<CodeTokenKind, 'plain'>,
-): StyleProp<TextStyle> {
-  switch (kind) {
-    case 'keyword': return styles.syntaxKeyword;
-    case 'string': return styles.syntaxString;
-    case 'comment': return styles.syntaxComment;
-    case 'number': return styles.syntaxNumber;
-    case 'function': return styles.syntaxFunction;
-    case 'property': return styles.syntaxProperty;
+/** Host-stamped input a companion reply answers (agentMeta.replyToClientId). */
+function readReplyToClientId(message: NormalizedRemoteMessage): string | null {
+  const value = message.source.agentMeta?.replyToClientId;
+  return typeof value === 'string' && value ? value : null;
+}
+
+/** A message the companion's reply can point back to: a visible message the owner typed. */
+function isOwnerTypedMessage(message: NormalizedRemoteMessage | undefined): message is NormalizedRemoteMessage {
+  return (
+    !!message && message.kind === 'user' && !message.isSyntheticTrigger && !message.automationOrigin
+    && !message.hookSource && !message.sessionOrigin && !message.systemCardType
+  );
+}
+
+function CompanionTaskLetterText({ text, selectable, style }: { text: string; selectable: boolean; style: StyleProp<TextStyle> }) {
+  if (Platform.OS !== 'ios' || text.length <= SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH) {
+    return <MarkdownSelectableText selectable={selectable} style={style}>{text}</MarkdownSelectableText>;
   }
+  const runs = [];
+  for (let start = 0; start < text.length;) {
+    const end = safeUtf16SliceEnd(text, start, SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH);
+    runs.push(<MarkdownSelectableText key={start} selectable={selectable} style={style}>{text.slice(start, end)}</MarkdownSelectableText>);
+    start = end;
+  }
+  return <View>{runs}</View>;
 }
 
 /**
- * 代码块正文 —— 按 language 做词法着色(配色对齐桌面的 GitHub hljs 主题)。
- *
- * 抽成组件只为拿 useMemo:renderBlock 每次重渲都会走到,大代码块重复分词不划算。
- * 嵌套 span 只带 color,其余样式继承外层 markdownCodeText。
- *
- * ⚠️ `SpanComponent` 必须由调用方经 `spanFor()` 给出,不能图省事直接用 RN 的
- * `Text`:块可选中且在 iOS 时外层是 UITextView,而它只接受 UITextView 家族的子
- * 节点 —— 传普通 Text 的话那些 span 会被整个丢掉(表现为代码里的属性名、关键字
- * 直接从画面上消失,不报错)。
+ * Another task's reply delivered into a teammate chat (`agentMeta.origin.kind === 'session'`),
+ * folded into a single left-aligned pill instead of a right-aligned user bubble (Desktop UserMessage botLetter).
  */
-function HighlightedCodeText({
-  SpanComponent,
-  allowIosUITextView,
-  language,
-  selectable,
-  styles,
-  text,
-}: {
-  SpanComponent: typeof Text;
-  allowIosUITextView: boolean;
-  language: string | undefined;
-  selectable: boolean;
-  styles: ReturnType<typeof makeStyles>;
-  text: string;
-}) {
-  const tokens = useMemo(() => tokenizeCode(text, language), [language, text]);
-  return (
-    <MarkdownSelectableText
-      allowIosUITextView={allowIosUITextView}
-      selectable={selectable}
-      style={styles.markdownCodeText}
-    >
-      {tokens.map((token, index) => (
-        token.kind === 'plain'
-          ? token.text
-          : (
-            <SpanComponent key={index} style={syntaxStyleFor(styles, token.kind)}>
-              {token.text}
-            </SpanComponent>
-          )
-      ))}
-    </MarkdownSelectableText>
-  );
+function isCompanionTaskLetterOrigin(message: NormalizedRemoteMessage): boolean {
+  if (
+    message.kind !== 'user'
+    || !message.sessionOrigin
+    || message.sourcePlugin
+    || message.hookSource
+    || message.orcaCard
+    || message.systemCardType
+  ) {
+    return false;
+  }
+  const origin = message.source.agentMeta?.origin;
+  if (origin && typeof origin === 'object' && !Array.isArray(origin) && (origin as Record<string, unknown>).kind === 'orca') {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -8677,6 +9889,7 @@ function headingSizeStyle(
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messageFrame: { flex: 1, minHeight: 0 },
   messageList: { flex: 1 },
+  messagesWithRoot: { justifyContent: 'flex-start' },
   messages: {
     flexGrow: 1,
     // Anchor a short conversation to the bottom (just above the composer) like a normal chat,
@@ -8744,32 +9957,44 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexShrink: 1,
     maxWidth: '100%',
   },
+  companionThreadSummary: { maxWidth: '100%', marginTop: -2 },
   userMessageItem: {
     alignItems: 'flex-end',
   },
   agentMessageItem: {
     alignItems: 'stretch',
   },
-  bubble: {
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: spacing.xs,
-    padding: spacing.md,
-  },
-  bubbleCompact: {
-    gap: 6,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
+  bubble: messageBubbleBase,
+  bubbleCompact: compactMessageBubble,
   bubbleRich: {
     gap: spacing.sm,
   },
   companionAnswer: { backgroundColor: colors.surface, borderWidth: 0, paddingHorizontal: 0 },
+  companionContinuedAnswer: { paddingTop: 0 },
+  companionQuote: { alignSelf: 'stretch', marginBottom: spacing.xs },
   // Desktop BotAvatar sm (28) + gap-2.5; the task card reuses the same inset.
   companionAvatarRow: { flexDirection: 'row', alignItems: 'flex-start', gap: COMPANION_AVATAR_GAP },
+  // A continued reply shares the process row's avatar and uses the smaller within-turn gap.
+  companionContinuedRow: { marginTop: -spacing.sm },
   companionAvatarSlot: { flexShrink: 0, marginTop: 2 },
+  companionProcessAvatarSlot: { flexShrink: 0 },
+  companionAvatarPlaceholder: { width: COMPANION_AVATAR_SIZE },
   companionAvatarContent: { flex: 1, minWidth: 0 },
+  companionProcessContent: { paddingTop: 2 },
   companionAvatarInset: { paddingLeft: COMPANION_AVATAR_SIZE + COMPANION_AVATAR_GAP },
+  companionLetterExpanded: {
+    alignSelf: 'stretch',
+    borderLeftColor: colors.border,
+    borderLeftWidth: 2,
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+    paddingLeft: spacing.md,
+  },
+  companionLetterBody: {
+    color: colors.textSecondary,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+  },
   companionTimeGroup: {
     color: colors.textTertiary,
     fontSize: typeScale.caption,
@@ -8778,14 +10003,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: spacing.sm,
     textAlign: 'center',
   },
-  userBubble: {
-    alignSelf: 'flex-end',
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    maxWidth: '86%',
-    minWidth: 0,
-    overflow: 'hidden',
-  },
+  userBubble: userMessageBubble(colors),
   agentBubble: {
     alignSelf: 'stretch',
     backgroundColor: colors.surface,
@@ -8841,23 +10059,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sourceLabelStackUser: {
     alignItems: 'flex-end',
   },
-  modelMismatchRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 4,
-    maxWidth: '86%',
-  },
   failedSamplingAttemptText: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.regular,
-  },
-  modelMismatchText: {
-    color: colors.textTertiary,
-    flexShrink: 1,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
   },
   collapseMeasureWrap: {
     // left/right 与 `bubble` 基础样式的水平 padding(spacing.md)绑定——
@@ -9042,8 +10248,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
   },
+  agentSwitchPillInteractive: {
+    minHeight: 44,
+  },
   agentSwitchPillText: {
     color: colors.textSecondary,
+    flexShrink: 1,
     fontSize: typeScale.micro,
     lineHeight: lineHeight.micro,
     fontWeight: fontWeight.medium,
@@ -9051,15 +10261,16 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   // 分隔点:纯语义三级色,不再叠透明度「做淡」(§3 硬规则 1)。
   agentSwitchDot: {
     color: colors.textTertiary,
-    fontSize: typeScale.micro,
-    lineHeight: lineHeight.micro,
   },
   agentSwitchModel: {
-    color: colors.textSecondary,
-    flexShrink: 1,
     fontFamily: monoFont,
-    fontSize: typeScale.micro,
-    lineHeight: lineHeight.micro,
+    fontWeight: fontWeight.regular,
+  },
+  agentSwitchCoverage: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    textAlign: 'center',
   },
   agentSwitchHandoffPanel: {
     backgroundColor: colors.surface,
@@ -9093,27 +10304,33 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   markdownLink: {
     textDecorationLine: 'underline',
   },
-  // 会话深链 chip(非 selectable 原生 Text 路径):嵌套 Text 只支持背景色不支持
-  // 圆角,用 surfaceChip 底色近似 chip 观感;WebView 路径的 .xdt-session-chip
-  // 才是完整圆角版本。
-  //
-  // 下划线**不再**关掉:会话 chip 是可点的,而「下划线常显 = 可点」是聊天正文的唯一
-  // 交互信号(见 docs/design-rules/DESIGN.md「聊天正文的可点性信号」)。原先靠底色
-  // 单独表达可点,但底色同时被行内 code 等排版语义占用,读者无法据此判断可点性。
-  sessionLinkChipText: {
-    backgroundColor: colors.surfaceChip,
+  sessionLinkChipText: { backgroundColor: colors.surfaceChip },
+  taskReference: {
+    backgroundColor: colors.surfaceChip, color: colors.textPrimary,
+    fontSize: typeScale.caption, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular,
   },
   // 对齐桌面聊天 markdown:<strong> 走浏览器默认 700,与 400 正文拉开明显对比。
   markdownStrong: { fontWeight: fontWeight.bold },
   markdownEmphasis: { fontStyle: 'italic' },
-  // inline 公式:Unicode 近似文本以斜体呈现(数学正文的传统排版形态),
-  // 与普通强调的区别只在语义,视觉上沿用 italic 已足够。
-  markdownMathInline: { fontStyle: 'italic' },
+  // inline 公式:按数学排版规则区分变量斜体与符号/数字/函数正体,衬线体对齐 KaTeX
+  // 气质,上标改走西文字体避免中文字体把 ¹²³ 放大成全角尺寸,下标走缩小字号统一基线。
+  markdownMathVar: {
+    fontFamily: Platform.select({ ios: 'Times New Roman', android: 'serif', default: 'serif' }),
+    fontStyle: 'italic',
+  },
+  markdownMathText: {
+    fontFamily: Platform.select({ ios: 'Times New Roman', android: 'serif', default: 'serif' }),
+    fontStyle: 'normal',
+  },
+  markdownMathSup: {
+    fontFamily: Platform.select({ ios: 'Helvetica Neue', android: 'sans-serif', default: undefined }),
+    fontStyle: 'normal',
+  },
   markdownStrike: { textDecorationLine: 'line-through' },
   markdownUnderlineStrike: { textDecorationLine: 'underline line-through' },
   // 行内 code:零底色 + 等宽字体 + 文字压暗(参照 Codex 客户端)。
   // 不给底色是平台约束:RN 嵌套在 Text 内的 inline 片段只认 backgroundColor,不认
-  // borderRadius(同 sessionLinkChipText 的注释),底色在这里只能是直角方块,成段
+  // borderRadius,底色在这里只能是直角方块,成段
   // 中文里一排方块比没有底色更糟。桌面走的是 GitHub 淡底 + 6px 圆角(CSS 能实现),
   // 两端形态刻意不同 —— 取值与理由见 chatInlineCodeText。
   markdownInlineCode: {
@@ -9218,6 +10435,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
+  markdownCodeContentWithCopy: {
+    // Keep code beside the floating action and its hitSlop, including on one-line blocks.
+    paddingRight: spacing.sm + spacing.xxl + spacing.md,
+    minHeight: spacing.sm + spacing.xxl + spacing.sm,
+  },
   markdownCodeText: {
     color: colors.textPrimary,
     flexShrink: 1,
@@ -9285,6 +10507,17 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   // tool 产出媒体独立块:agent 侧左对齐,逐个竖排(图片 attachment 帧自带圆角)。
   toolMediaBlock: { alignItems: 'flex-start', maxWidth: '100%' },
+  audioReplyInset: { alignSelf: 'stretch' },
+  pluginResultCard: {
+    alignSelf: 'stretch',
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.container,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceElevated,
+  },
+  pluginResultCardText: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body },
   imagePreviewWrap: {
     backgroundColor: colors.surfaceChip,
     borderRadius: radius.container,
@@ -9349,6 +10582,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 2,
     marginTop: 0,
   },
+  // Keep the row occupied while a reply streams so completion controls can appear
+  // without changing the message's measured height in the middle of a turn.
+  messageActionSlot: { minHeight: MESSAGE_CONTROL_TOUCH_SIZE },
   userMessageActionBar: { justifyContent: 'flex-end' },
   agentMessageActionBar: { justifyContent: 'flex-start' },
   messageIconAction: {
@@ -9401,27 +10637,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   pressed: { opacity: 0.72 },
   disabled: { opacity: 0.42 },
-  scrollToBottomFab: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceTranslucent,
-    borderColor: colors.borderTranslucent,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    height: SCROLL_TO_BOTTOM_FAB_SIZE,
-    justifyContent: 'center',
-    position: 'absolute',
-    width: SCROLL_TO_BOTTOM_FAB_SIZE,
-    zIndex: 20,
-  },
-  scrollToBottomDot: {
-    backgroundColor: colors.cta,
-    borderRadius: radius.pill,
-    height: 8,
-    position: 'absolute',
-    right: 3,
-    top: 3,
-    width: 8,
-  },
 
   forkOriginRow: {
     alignItems: 'center',
@@ -9511,27 +10726,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     right: 0,
     top: 0,
   },
-  toolRow: {
-    gap: spacing.xs,
-  },
-  toolRowHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-    minHeight: 28,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-  },
-  toolRowDetails: {
-    gap: spacing.xs,
-    marginBottom: spacing.xs,
-    marginHorizontal: spacing.sm,
-  },
-  toolRowDetailText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-  },
   imageDeliveryHint: {
     color: colors.textSecondary, fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption, fontWeight: fontWeight.regular,
@@ -9554,29 +10748,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minHeight: MESSAGE_CONTROL_TOUCH_SIZE,
     paddingHorizontal: spacing.sm,
   },
-  toolInputActionText: {
-    color: colors.textTertiary,
-    fontSize: typeScale.caption,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.caption,
-  },
-  toolName: {
-    color: colors.textSecondary,
-    fontSize: typeScale.bodySmall,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.bodySmall,
-  },
-  toolNameFlex: { flex: 1, minWidth: 0 },
-  toolResult: {
-    backgroundColor: colors.chatCodeSurface,
-    borderColor: colors.chatCodeBorder,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.container,
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    padding: spacing.sm,
-  },
+  ...toolActivityStyles(colors),
   toolResultPreview: {
     backgroundColor: colors.chatCodeSurface,
     borderColor: colors.chatCodeBorder,
@@ -9664,7 +10836,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.sm,
     position: 'absolute',
-    right: spacing.lg,
   },
   // 浮动按钮需要实底色,否则悬在图表线条上看不清。
   payloadFloatingButton: {
@@ -9881,31 +11052,70 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   todoDone: { fontWeight: fontWeight.medium },
 });
 
+const useMessageReadingStyles = createReadingStyles(makeStyles, [
+  'messageText', 'companionLetterBody', 'pluginResultCardText',
+  'markdownHeadingLarge', 'markdownHeadingMedium', 'markdownHeadingSmall',
+  'markdownInlineCode', 'markdownCodeText', 'markdownListMarker', 'markdownTableCell',
+]);
+
 export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   const instanceKey = useId();
   const origin = useContext(ChatFilePathContext);
-  const renderMedia = (node: RichNode) => <RichAnswerMedia node={node} body={props} />;
-  const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(props.text) : [], [props.text, props.renderRichAnswers]);
-  if (!parts.some(part => part.kind === 'rich')) return <MarkdownBodyBase {...props} />;
-  return <View style={{ gap: spacing.lg }}>{parts.map(part => part.kind === 'rich'
-    ? <RichAnswer renderMedia={renderMedia} key={part.key} source={part.source} complete={part.complete || !props.streaming}
+  const heavyContentVisible = useContext(MessageHeavyContentVisibilityContext);
+  const withVisibility = (content: ReactNode, visible: boolean) => (
+    <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible && visible}>{content}</MessageHeavyContentVisibilityContext.Provider>
+  );
+  const nativeProps = { ...props, androidTableSelection: false };
+  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
+  // The annotation canvas loads its image with the same rules as answer images: task
+  // files and managed media are fetched from the computer like any answer image.
+  const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
+  const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
+    if (!resolveRemoteMedia) throw new Error('remote media unavailable');
+    return (await resolveRemoteMedia({ kind: 'image', url, previewable: true }, { signal })).url;
+  }, [resolveRemoteMedia]);
+  const resolveImageUrl = (raw: string): string | null => {
+    if (nativeProps.publicMediaOnly && !/^https?:\/\//i.test(raw)) return null;
+    return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
+      : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, nativeProps.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
+  };
+  const parts = useMemo(() => (props.renderRichAnswers ? splitRichAnswer(props.text) : []), [props.text, props.renderRichAnswers]);
+  if (!parts.some((part) => part.kind === 'rich')) return <MarkdownBodyBase {...props} />;
+  return (
+    <View style={{ gap: spacing.lg }}>{parts.map((part) => part.kind === 'rich'
+    ? (
+          <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id) => <MarkdownBodyBase {...props} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />} />
-    : <MarkdownBodyBase {...props} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />)}</View>;
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        ) : (
+          <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
+      )}</View>
+  );
 }
 
 /** Each composed column supplies its actual width; media never assumes a full message row. */
-function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0] }) {
+function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
+}) {
+  const styles = useMessageReadingStyles();
   const origin = useContext(ChatFilePathContext);
   const resolver = useContext(MarkdownRemoteMediaContext);
+  const visible = useContext(MessageHeavyContentVisibilityContext);
   const [width, setWidth] = useState(0);
   const raw = richMediaSource(node);
   if (!raw || (node.kind !== 'image' && node.kind !== 'video' && node.kind !== 'audio')) return null;
-  if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+  if (body.publicMediaOnly && !/^https?:\/\//i.test(raw)) {
+    return <Text style={styles.messageText}>{richString(node, 'alt') || richString(node, 'label') || '◇'}</Text>;
+  }
+  if (node.kind === 'video' && youtubeVideo(raw)) return (
+      <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />
+    );
   const direct = /^(?:https?|xdt-audio|xdt-video|cindy-media):\/\//.test(raw);
-  const url = direct ? raw : mobileMarkdownManagedImagePreviewUrl(raw, origin?.workdir, body.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
-  // Outside-workdir files retain the existing explicit-open path; never fetch them automatically.
-  if (!url) return <MarkdownBodyBase {...body} text={richMarkdown(node) ?? ''} streaming={false} />;
+  const resolveUrl = node.kind === 'video' ? mobileMarkdownImageUrlForWorkdir : mobileMarkdownManagedImagePreviewUrl;
+  const url = direct ? raw : resolveUrl(raw, origin?.workdir, body.markdownImageCacheKey, origin?.remoteHostId, origin?.sessionId);
+  // Images outside workdir retain explicit-open. Managed videos prepare a paused preview.
+  if (!url) return (
+      <MarkdownBodyBase {...body} text={richMarkdown(node) ?? ''} streaming={false} />
+    );
   const label = richString(node, 'alt', node.kind);
   const media: NormalizedToolMedia = { kind: node.kind, url, title: label, previewable: isDirectPreviewableMediaUrl(url) };
   // Rich answers also render outside LegendList (cloud companions). Keep ordinary
@@ -9915,30 +11125,46 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
   const visual = richVisualStyle(node);
   const imageWidth = typeof visual.width === 'number' || typeof visual.width === 'string'
     ? width : Math.min(body.layout.imagePreviewWidth, width);
-  const naturalFrameHeight = imageWidth * body.layout.imagePreviewHeight / body.layout.imagePreviewWidth;
+  const naturalFrameHeight =
+    (imageWidth * body.layout.imagePreviewHeight) / body.layout.imagePreviewWidth;
   const imageHeight = Math.min(typeof visual.maxHeight === 'number' ? visual.maxHeight : Infinity,
     Math.max(typeof visual.minHeight === 'number' ? visual.minHeight : 0,
       typeof visual.height === 'number' ? visual.height : naturalFrameHeight));
   const layout = { ...body.layout, imagePreviewWidth: imageWidth,
     imagePreviewHeight: imageHeight,
-    mediaPreviewWidth: Math.min(body.layout.mediaPreviewWidth, width) };
-  return <View style={{ minWidth: 0 }} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
-    {width > 0 ? <MediaPreview key={previewKey} layout={layout} media={media} label={label} onResolveRemoteMedia={resolver}
+    mediaPreviewWidth: Math.min(body.layout.mediaPreviewWidth, width),
+    markdownTableAvailableWidth: Math.min(body.layout.markdownTableAvailableWidth, width) };
+  return (
+    <View style={{ minWidth: 0 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+    {width > 0 && node.kind === 'video' ? (
+        <InlineVideoPlayer key={previewKey} url={url} label={label}
+      width={width} visible={visible} resolve={resolver}
+      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined} />
+      ) : width > 0 ? (
+        <MediaPreview key={previewKey} layout={layout} media={media} label={label} onResolveRemoteMedia={resolver}
       usePreviewState={useState}
-      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined} /> : null}
-  </View>;
+      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined}
+      onOpenAudioPayload={body.onOpenPayload} />
+      ) : null}
+  </View>
+  );
 }
 
-function GeneratedImageRetry({ imageId, onRetry }: { imageId: string; onRetry?: (id: string) => Promise<void> }) {
+function GeneratedImageRetry({ imageId, onRetry }: { imageId: string; onRetry?: (id: string) => Promise<void>;
+}) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  return <View>
+  return (
+    <View>
     <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat:imageDelivery.retryFailed' : 'chat:imageDelivery.failed')}</Text>
-    {onRetry && <Pressable accessibilityRole="button" disabled={pending} style={styles.imageDeliveryRetry} onPress={async () => {
+    {onRetry && (
+        <Pressable accessibilityRole="button" disabled={pending} style={styles.imageDeliveryRetry} onPress={async () => {
       setPending(true); setFailed(false);
       try { await onRetry(imageId); } catch { setFailed(true); } finally { setPending(false); }
-    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat:imageDelivery.retrying' : 'chat:imageDelivery.retry')}</Text></Pressable>}
-  </View>;
+    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat:imageDelivery.retrying' : 'chat:imageDelivery.retry')}</Text></Pressable>
+      )}
+  </View>
+  );
 }

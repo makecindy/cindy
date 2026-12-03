@@ -1,3 +1,5 @@
+import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -20,11 +22,13 @@ import {
 } from '@/session/conversationSearch';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useStableValue } from '@/utils/useStableValue';
+import type { ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import type {
   ConversationSearchAgentFilter,
   ConversationSearchLastActivityFilter,
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
+  ConversationSearchResponse,
 } from '@cindy/maker-shared/conversation-search';
 
 export const CONVERSATION_SEARCH_DEBOUNCE_MS = 250;
@@ -37,16 +41,21 @@ export function useConversationSearch({
   retainedState,
   lockedWorkingDirs,
   projects,
+  projectAliases,
+  pluginSources,
 }: {
   origins: readonly ConversationSearchDeviceOrigin[];
   enabled: boolean;
   retainedState?: HomeViewSession;
   lockedWorkingDirs?: string[] | null;
   projects?: readonly ConversationSearchProjectOption[];
+  projectAliases?: ProjectAliasDisplayIndex;
+  pluginSources?: PluginSessionFilter;
 }): {
   query: string;
   setQuery: (value: string) => void;
   status: ConversationSearchStatus;
+  poolCapped: boolean;
   results: ConversationSearchListItem[];
   sortBy: ConversationSearchSortBy;
   setSortBy: (value: ConversationSearchSortBy) => void;
@@ -63,10 +72,12 @@ export function useConversationSearch({
   resetFilters: () => void;
 } {
   const { invoke } = useDeviceLink();
+  const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   const { t } = useTranslation();
   const [query, setQuery] = useRetainedHomeState(retainedState, 'search.query', '');
   const [status, setStatus] = useState<ConversationSearchStatus>('idle');
   const [results, setResults] = useState<ConversationSearchListItem[]>([]);
+  const [poolCapped, setPoolCapped] = useState(false);
   const [sortBy, setSortBy] = useRetainedHomeState<ConversationSearchSortBy>(retainedState, 'search.sortBy', 'relevance');
   const [statusFilter, setStatusFilter] = useRetainedHomeState<ConversationSearchStatusFilter>(retainedState, 'search.statusFilter', 'all');
   const [agentFilter, setAgentFilter] = useRetainedHomeState<ConversationSearchAgentFilter>(retainedState, 'search.agentFilter', 'all');
@@ -128,6 +139,7 @@ export function useConversationSearch({
   // an empty local projection can briefly claim there are no matching tasks.
   useLayoutEffect(() => {
     const trimmed = query.trim();
+    setPoolCapped(false);
     if (!enabled || !trimmed) {
       requestSeq.current += 1;
       setStatus('idle');
@@ -136,7 +148,23 @@ export function useConversationSearch({
     }
 
     setStatus('searching');
+    setResults([]);
     const seq = ++requestSeq.current;
+    const isCurrent = () => seq === requestSeq.current;
+    const publishResults = (page: ConversationSearchResponse) => {
+      if (!isCurrent()) return;
+      setPoolCapped(page.poolCapped);
+      const now = Date.now();
+      const cachedByKey = new Map(
+        remoteSessionStore.getSessions().map((session) => [
+          conversationSearchSessionCacheKey(session),
+          session,
+        ]),
+      );
+      setResults(page.results.map((item) => (
+        toSearchListItem(item, now, unnamedLabel, cachedSessionForSearchResult(item, cachedByKey))
+      )));
+    };
     const timer = setTimeout(() => {
       void searchConversationsAcrossDevices(
         scopedOrigins,
@@ -147,6 +175,7 @@ export function useConversationSearch({
           sortBy,
           unnamedLabel,
           filters: {
+            ...(pluginSource && { pluginSource }),
             agentKind: agentFilter,
             lastActivity: lastActivityFilter,
             status: statusFilter,
@@ -155,21 +184,15 @@ export function useConversationSearch({
         },
         {
           invoke,
+          isCurrent,
+          onProgress: publishResults,
           getCachedSessions: () => remoteSessionStore.getSessions(),
+          projectAliases,
           isDeviceUnresponsive: (deviceId) => unresponsiveDevicesStore.has(deviceId),
         },
       ).then((page) => {
-        if (seq !== requestSeq.current) return;
-        const now = Date.now();
-        const cachedByKey = new Map(
-          remoteSessionStore.getSessions().map((session) => [
-            conversationSearchSessionCacheKey(session),
-            session,
-          ]),
-        );
-        setResults(page.results.map((item) => (
-          toSearchListItem(item, now, unnamedLabel, cachedSessionForSearchResult(item, cachedByKey))
-        )));
+        if (!isCurrent()) return;
+        publishResults(page);
         setStatus('ready');
       }).catch(() => {
         if (seq !== requestSeq.current) return;
@@ -187,18 +210,21 @@ export function useConversationSearch({
     enabled,
     invoke,
     lastActivityFilter,
+    pluginSource,
     scopedOrigins,
     query,
     sortBy,
     statusFilter,
     unnamedLabel,
     workingDirs,
+    projectAliases,
   ]);
 
   return {
     query,
     setQuery,
     status,
+    poolCapped,
     results,
     sortBy,
     setSortBy,

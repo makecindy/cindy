@@ -36,6 +36,7 @@ const COLOR_EXEMPT = [/Html\.ts$/i, /src\/session\/ImageLightbox\.tsx$/, /src\/s
 /** 组件几何 / 特殊语义的登记豁免:file 后缀匹配 + 行内容包含 snippet 即放行。 */
 const ALLOWLIST: Array<{ file: string; snippet: string; reason: string }> = [
   { file: 'src/session/MobileComposerInputRow.tsx', snippet: 'borderRadius: 0', reason: 'Unframed child delegates its contour to native glass' },
+  { file: 'src/session/CompanionGlanceSheet.tsx', snippet: 'borderRadius: 26', reason: '近况 inset grouped 卡片对齐系统 sheet Section 的 26pt 圆角(原型 r1.1)' },
   {
     file: 'src/session/MobileComposerInputRow.tsx',
     snippet: 'borderRadius: 30',
@@ -80,6 +81,21 @@ const ALLOWLIST: Array<{ file: string; snippet: string; reason: string }> = [
     file: 'src/session/RemoteSourceMark.tsx',
     snippet: 'strokeWidth={1.4}',
     reason: '远程标记波纹:16 单位 viewBox 内的图形几何(移植桌面同值,随图标缩放),非阶梯图标描边',
+  },
+  {
+    file: 'src/session/MobileProviderMark.tsx',
+    snippet: 'strokeWidth={0.6}',
+    reason: '智能路由实心四角星的 24 单位 viewBox 几何，与桌面 RouteSourceMark 同值',
+  },
+  {
+    file: 'src/widgets/UsageQuotaColumns.tsx',
+    snippet: 'strokeWidth={source.emphasized ? 1.25 : 1}',
+    reason: '额度管管壁:对齐小组件的 1pt 细线(强调态 1.25pt),图形几何,非阶梯图标描边',
+  },
+  {
+    file: 'src/widgets/UsageWidgetGuide.tsx',
+    snippet: 'strokeWidth={3.5}',
+    reason: '小组件指引图例的余量环:环带宽度即描边宽度,图形几何,非阶梯图标描边',
   },
 ];
 

@@ -1,8 +1,9 @@
+import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { previousModelGenerations } from './modelGeneration.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 import { providerEndpointBindings } from './providerEndpointTemplate.js';
 import { declaredModelInterface } from './providerInterfaceRoutes.js';
-import interfaceModels from "../catalog/provider-interface-models.json" with { type: "json" };
+import registryData from "../catalog/model-registry.json" with { type: "json" };
 import generated from "../catalog/provider-models.json" with { type: "json" };
 import { pickModelMetadata, type ModelMetadata } from "./modelMetadataLayers.js";
 import type { ModelCost, PiModelApi, ProviderWireProtocol } from "./types.js";
@@ -20,6 +21,8 @@ export interface ProviderModelRecord extends ModelMetadata {
   /** Connection-scoped declaration; absent does not authorize a Fast request. */
   supportsFastMode?: boolean;
   reasoning?: boolean;
+  /** UI on/off capability; native Pi reasoning levels stay in execution.pi. */
+  thinkingToggle?: boolean;
   efforts?: NonNullable<ModelMetadata["efforts"]>;
   defaultEffort?: ModelMetadata["defaultEffort"];
   cost?: ModelCost;
@@ -44,14 +47,13 @@ export const PROVIDER_MODEL_CATALOG = { ...sourceCatalog, providers: { ...source
 
 // Official per-model contracts override the pinned Pi serializer choice, without
 // borrowing another supplier's metadata or adding unlisted models to an account.
-for (const [provider, declaration] of Object.entries(interfaceModels)) {
-  const interfaces = declaration.models as Record<string, { api: string; endpoint: string }>;
+for (const provider of new Set(registryData.interfaceProfiles.map(profile => profile.providerId))) {
   const rows = PROVIDER_MODEL_CATALOG.providers[provider];
   if (!rows) continue;
   PROVIDER_MODEL_CATALOG.providers[provider] = rows.map(row => {
-    const declared = interfaces[row.id];
-    if (!declared || new URL(declared.endpoint).origin !== new URL(row.upstream).origin) return row;
-    return { ...row, upstream: declaredModelInterface(provider, row.id)!.baseUrl, execution: { ...row.execution, pi: { ...row.execution.pi, api: declared.api } } };
+    const declaration = declaredModelInterface(provider, row.id);
+    if (!declaration || new URL(declaration.baseUrl).origin !== new URL(row.upstream).origin) return row;
+    return { ...row, upstream: declaration.baseUrl, execution: { ...row.execution, pi: { ...row.execution.pi, api: declaration.api } } };
   });
 }
 
@@ -83,6 +85,13 @@ const generationRows = Object.values(PROVIDER_MODEL_CATALOG.providers).flat();
 const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'deepseek', 'qwen']
   .flatMap(provider => PROVIDER_MODEL_CATALOG.providers[provider] ?? []);
 
+// Account roots share model records, while each account keeps its own destination.
+function copilotCatalogEndpoint(endpoint: string): string {
+  const url = parseCopilotAccountUrl(endpoint);
+  return url && !url.search && !url.hash && /^\/(?:v1)?$/.test(url.pathname)
+    ? 'https://api.individual.githubcopilot.com' : endpoint;
+}
+
 /** Exact route identity, shared by every harness. */
 export function providerModelRecord(
   modelId: string,
@@ -93,11 +102,14 @@ export function providerModelRecord(
   const api = protocol === "openai-chat" ? "openai-completions" : protocol;
   // A mixed catalog declares per-model APIs. A single-protocol endpoint does not
   // override a caller's explicitly selected transport.
-  const mixed = allowMixedProtocol && (apisByEndpoint.get(normalize(upstream))?.size ?? 0) > 1;
+  const endpoint = normalize(upstream);
+  const catalogEndpoint = copilotCatalogEndpoint(endpoint);
+  const mixed = allowMixedProtocol && (apisByEndpoint.get(catalogEndpoint)?.size ?? 0) > 1;
   const matches = byEndpointAndId
-    .get(`${normalize(upstream)}\n${modelId}`)
+    .get(`${catalogEndpoint}\n${modelId}`)
     ?.filter((row) => mixed || api === undefined || row.execution.pi.api === api);
-  return matches?.length === 1 ? matches[0] : undefined;
+  if (matches?.length !== 1) return undefined;
+  return endpoint === catalogEndpoint ? matches[0] : { ...matches[0], upstream };
 }
 
 /** A new generation reuses parameters, but keeps its own connection and identity. */
@@ -122,23 +134,74 @@ export function providerModelGenerationRecord(modelId: string, upstream: string,
   const { cost: _cost, execution, ...metadata } = previous;
   const { headers: _headers, ...parameters } = execution.pi;
   return { ...metadata, id: modelId, name: modelId, upstream, inheritedFrom: previous.id,
-    execution: { pi: structuredClone(parameters) } };
+    execution: { pi: piParametersForEndpoint(parameters, previous.upstream, upstream) } };
+}
+
+function piParametersForEndpoint(
+  parameters: ProviderModelRecord['execution']['pi'],
+  declaredUpstream: string,
+  upstream: string,
+): ProviderModelRecord['execution']['pi'] {
+  const inherited = structuredClone(parameters);
+  let endpoint = normalize(upstream);
+  try { endpoint = normalize(new URL(endpoint).href); } catch { /* Invalid endpoints cannot match a catalog route. */ }
+  // A saved preset ID survives URL edits; it is not a declaration that the new
+  // channel understands message-scoped effort. Match the actual endpoint or a
+  // declared account template. SDK path aliases are resolved by the caller.
+  if (parameters.api === 'anthropic-messages' && inherited.compat?.supportsMidConvoEffort === true &&
+      providerEndpointBindings(normalize(declaredUpstream), endpoint) === null) {
+    delete inherited.compat.supportsMidConvoEffort;
+  }
+  // A vendor thinking dialect is a promise about one endpoint. Pi sends DeepSeek's
+  // top-level `thinking` object only when `thinkingFormat` is explicit; keeping the
+  // dialect on an unrelated host would make a strict OpenAI-compatible gateway receive
+  // a payload it never agreed to. Pinned catalog rows and declared account templates
+  // keep it; self-hosted templates bind every URL and therefore count as unrelated.
+  const format = inherited.compat?.thinkingFormat;
+  if (typeof format === 'string' && format !== 'openai' && !sameUpstreamTemplate(declaredUpstream, endpoint)) {
+    const { thinkingFormat: _thinkingFormat, ...compat } = inherited.compat ?? {};
+    return { ...inherited, ...(Object.keys(compat).length > 0 ? { compat } : { compat: undefined }) };
+  }
+  return inherited;
+}
+
+/**
+ * True when the caller is the host the dialect was published for. Catalog rows pin a
+ * concrete path (`https://api.deepseek.com`), while a saved connection may append `/v1`.
+ * Account-pinned templates (Cloudflare account/gateway, Azure resource, Vertex location)
+ * still name one vendor host, so a successful binding counts; the self-hosted
+ * `{endpoint}` template binds any URL and never counts.
+ */
+function sameUpstreamTemplate(template: string, endpoint: string): boolean {
+  if (template.includes('{')) {
+    if (template.includes('{endpoint}')) return false;
+    return providerEndpointBindings(template, endpoint) !== null;
+  }
+  const source = normalize(template);
+  const target = normalize(endpoint);
+  if (source === target) return true;
+  const withVersion = `${source}/v1`;
+  return target === withVersion || target.startsWith(`${withVersion}/`);
 }
 
 /** Account-specific endpoints may still explicitly reference a maintained connection template. */
-export function providerPresetModelRecord(presetId: string | undefined, modelId: string, api?: PiModelApi): ProviderModelRecord | undefined {
+export function providerPresetModelRecord(presetId: string | undefined, modelId: string, api?: PiModelApi, upstream?: string): ProviderModelRecord | undefined {
   if (!presetId) return undefined;
   const provider = sourceProviderForPreset(presetId);
   const matches = PROVIDER_MODEL_CATALOG.providers[provider]?.filter(row => row.id === modelId && (!api || row.execution.pi.api === api));
-  return matches?.length === 1 ? matches[0] : undefined;
+  const row = matches?.length === 1 ? matches[0] : undefined;
+  return row && upstream !== undefined
+    ? { ...row, execution: { pi: piParametersForEndpoint(row.execution.pi, row.upstream, upstream) } }
+    : row;
 }
 
 /** Preserve the upstream adapter identity, independently of a user's connection UUID. */
 export function providerModelAdapterId(row: ProviderModelRecord, presetId?: string): string | undefined {
   const presetProvider = presetId ? sourceProviderForPreset(presetId) : undefined;
+  const catalogEndpoint = copilotCatalogEndpoint(normalize(row.upstream));
   const matches = Object.entries(PROVIDER_MODEL_CATALOG.providers).filter(([provider, rows]) => {
     const connectionRows = rows.filter(candidate => candidate.execution.pi.api === row.execution.pi.api &&
-      (normalize(candidate.upstream) === normalize(row.upstream) ||
+      (normalize(candidate.upstream) === catalogEndpoint ||
         (candidate.upstream.includes('{') && providerEndpointBindings(candidate.upstream, row.upstream) !== null) ||
         (row.inheritedFrom !== undefined && provider === presetProvider)));
     return connectionRows.some(candidate => candidate.id === row.id) ||
@@ -198,15 +261,14 @@ export function providerModelsForRoute(
   upstream: string,
   protocol?: ProviderWireProtocol | PiModelApi,
 ): ProviderModelRecord[] {
-  const api = protocol === "openai-chat" ? "openai-completions" : protocol;
-  const models = Object.values(PROVIDER_MODEL_CATALOG.providers)
-    .flat()
-    .filter(
-      (row) =>
-        normalize(row.upstream) === normalize(upstream) &&
-        (api === undefined || row.execution.pi.api === api),
-    );
-  return models.filter(
-    (row) => providerModelRecord(row.id, upstream, protocol) === row,
-  );
+  const catalogEndpoint = copilotCatalogEndpoint(normalize(upstream));
+  const ids = new Set(generationRows
+    .filter(row => normalize(row.upstream) === catalogEndpoint)
+    .map(row => row.id));
+  const models: ProviderModelRecord[] = [];
+  for (const id of ids) {
+    const record = providerModelRecord(id, upstream, protocol);
+    if (record) models.push(record);
+  }
+  return models;
 }

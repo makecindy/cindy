@@ -1,6 +1,7 @@
 import { rehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression.js';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { setCustomProviders } from '../../maker-host/active-catalog.js';
+import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // The route helper reaches worktree preferences transitively. Keep this unit
@@ -324,6 +325,44 @@ describe('applyRuntimeSetModelChange', () => {
     });
   });
 
+  // Unit: the live Codex thread runs on the API member of a subscription pool,
+  // while the persisted task and user selection keep the logical pool source.
+  // Prior ordinary route cases lacked a reservation and rebuilt that valid thread.
+  it.each(['same-pool', 'invalid-reservation', 'independent-source'] as const)(
+    'preserves only a valid mixed-pool model switch (%s)', async mode => {
+      const sessionId = rememberSession(`mixed-pool-${mode}`);
+      setSessionProvider(sessionId, 'openai');
+      let valid = true;
+      const unbind = bindPoolExecutionRoute(sessionId, {
+        providerId: 'openai', connectionId: 'openai-api',
+        assertCurrent: () => { if (!valid) throw new Error('pool reservation unavailable'); },
+        captureTurnRejection: () => undefined,
+      });
+      const setModel = vi.fn(async () => {});
+      const closeSession = vi.fn(async () => {});
+      const maker: RuntimeSetModelMaker = {
+        getSession: () => ({ agentKind: 'codex', remoteHostId: null,
+          model: 'gpt-6', codexProxyActive: true,
+          codexThreadModelProviderId: 'cindy_gateway', setModel }),
+        listActiveSessions: () => [{ id: sessionId, agentKind: 'codex', isTurnRunning: () => false }],
+        closeSession,
+      };
+      const providerId = mode === 'independent-source' ? 'xd' : 'openai';
+      valid = mode !== 'invalid-reservation';
+      try {
+        await applyRuntimeSetModelChange({ maker, sessionId, model: 'gpt-6-astra', providerId });
+        if (mode === 'same-pool') {
+          expect(closeSession).not.toHaveBeenCalled();
+          expect(setModel).toHaveBeenCalledExactlyOnceWith('gpt-6-astra', { providerId: 'openai' });
+        } else {
+          expect(closeSession).toHaveBeenCalledExactlyOnceWith(sessionId, 'runtime-refresh');
+          expect(setModel).not.toHaveBeenCalled();
+        }
+        expect(getSessionProvider(sessionId)).toBe(providerId);
+      } finally { unbind(); }
+    },
+  );
+
   it('rolls back provider route when live setModel rejects', async () => {
     const sessionId = rememberSession('runtime-set-model-rollback');
     setSessionProvider(sessionId, 'xd');
@@ -432,6 +471,71 @@ describe('applyRuntimeSetModelChange', () => {
       providerId: 'native-a',
       effort: 'high',
     });
+  });
+
+  it('forwards the Pi thinking intent to live setModel', async () => {
+    const sessionId = rememberSession('runtime-set-model-thinking-intent');
+    setSessionProvider(sessionId, 'native-a');
+    const setModel = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({
+        agentKind: 'pi',
+        remoteHostId: null,
+        model: 'local-model',
+        setModel,
+        previewModelSwitch: vi.fn(async () => ({
+          action: 'hot' as const,
+          targetContextWindow: null,
+          windowVerified: false,
+        })),
+      }),
+      listActiveSessions: () => [],
+      closeSession: vi.fn(async () => {}),
+    };
+
+    await applyRuntimeSetModelChange({
+      maker,
+      sessionId,
+      model: 'target-model',
+      providerId: 'native-a',
+      thinkingEnabled: false,
+    });
+
+    expect(setModel).toHaveBeenCalledWith('target-model', {
+      providerId: 'native-a',
+      thinkingEnabled: false,
+    });
+  });
+
+  it('omits the thinking intent when the caller has none', async () => {
+    const sessionId = rememberSession('runtime-set-model-no-thinking-intent');
+    setSessionProvider(sessionId, 'native-a');
+    const setModel = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({
+        agentKind: 'pi',
+        remoteHostId: null,
+        model: 'local-model',
+        setModel,
+        previewModelSwitch: vi.fn(async () => ({
+          action: 'hot' as const,
+          targetContextWindow: null,
+          windowVerified: false,
+        })),
+      }),
+      listActiveSessions: () => [],
+      closeSession: vi.fn(async () => {}),
+    };
+
+    await applyRuntimeSetModelChange({
+      maker,
+      sessionId,
+      model: 'target-model',
+      providerId: 'native-a',
+    });
+
+    // 严格匹配：无意图时不得给 runtime 添加 thinkingEnabled 键（保持旧行为）。
+    expect(setModel).toHaveBeenCalledWith('target-model', { providerId: 'native-a' });
   });
 
   it('hot-applies a same-provider Claude model change while the turn is running',
@@ -1289,6 +1393,46 @@ describe('applyRuntimeSetModelChange', () => {
       expect(getSessionProvider(sessionId)).toBe(toProvider);
     },
   );
+
+  it('passes the target budget to the Pi preview, same as the setModel call', async () => {
+    // 预演决定要不要重建，而 switchModel 会先把预算写成新值再预演。外层预演拿旧预算
+    // 就会判「可热切」，内层按新预算发现保留量不匹配便抛错 —— 首次发送必失败。
+    const sessionId = rememberSession('runtime-set-model-pi-preview-budget');
+    setSessionProvider(sessionId, 'xai');
+    const previewModelSwitch = vi.fn(async () => ({ action: 'hot' as const,
+      targetContextWindow: 1_000_000, windowVerified: true }));
+    const setModel = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({
+        agentKind: 'pi',
+        remoteHostId: null,
+        model: 'grok-4.6',
+        setModel,
+        previewModelSwitch,
+      }),
+      listActiveSessions: () => [
+        { id: sessionId, agentKind: 'pi', remoteHostId: null, isTurnRunning: () => false },
+      ],
+      closeSession: vi.fn(async () => {}),
+    };
+
+    await applyRuntimeSetModelChange({
+      maker,
+      sessionId,
+      model: 'grok-4.5',
+      providerId: 'xai',
+      contextWindowBudget: 500_000,
+    });
+
+    expect(previewModelSwitch).toHaveBeenCalledWith('grok-4.5', {
+      providerId: 'xai',
+      contextWindowBudget: 500_000,
+    });
+    expect(setModel).toHaveBeenCalledWith('grok-4.5', {
+      providerId: 'xai',
+      contextWindowBudget: 500_000,
+    });
+  });
 
   it('hot-switches idle Pi inside the same proxy identity without closing', async () => {
     const sessionId = rememberSession('runtime-set-model-pi-same-xai');

@@ -5,14 +5,21 @@
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
+// V1 inputs lost their delivery owner in V2. Delegation completion receipts are still valid.
+export function isUnrestorableLegacyBotQueueClientId(clientId: string): boolean {
+  return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId);
+}
+
 export interface SessionQueueInspectionEntry {
   queuedMessageId: string;
   position: number;
-  source: 'user' | 'orca' | 'scheduler' | 'session';
+  source: 'user' | 'orca' | 'scheduler' | 'session' | 'plugin';
   sourceLabel: string | null;
   enqueuedAtMs: number | null;
   content: string;
   consuming: boolean;
+  /** 队列停点:这一条及其之后的条目都不会自动派发(用户手动挂起)。 */
+  held: boolean;
 }
 
 export interface SessionQueueCountDeps {
@@ -73,6 +80,7 @@ export function projectSessionQueueForInspection(
           ? (item.origin.displayText ?? item.text)
           : item.text,
       consuming,
+      held: item.held === true,
     });
   };
 
@@ -90,10 +98,12 @@ function acceptedAtMs(item: AgentInputQueuedMessage): number | null {
 }
 
 function queueSource(item: AgentInputQueuedMessage): SessionQueueInspectionEntry['source'] {
+  if (item.sourcePlugin) return 'plugin';
   return item.origin?.kind ?? 'user';
 }
 
 function queueSourceLabel(item: AgentInputQueuedMessage): string | null {
+  if (item.sourcePlugin) return item.sourcePlugin.pluginId;
   if (item.origin?.kind === 'orca') return item.origin.senderLabel;
   if (item.origin?.kind === 'scheduler') return item.origin.scheduleName;
   if (item.origin?.kind === 'session') return item.origin.senderSessionId;

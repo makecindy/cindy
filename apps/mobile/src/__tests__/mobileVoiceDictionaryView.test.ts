@@ -71,11 +71,11 @@ describe('collectMobileVoiceDictionaryHosts', () => {
     ]);
   });
 
-  it('设备没有名字时回退到 deviceId 前缀,不显示空标题', () => {
+  it('设备没有名字时显示可读提示,不显示 ID', () => {
     const [host] = collectMobileVoiceDictionaryHosts([
       device({ deviceId: 'abcdef1234567890', name: '   ' }),
     ]);
-    expect(host.name).toBe('abcdef12');
+    expect(host.name).toBe('another computer');
   });
 
   it('平台判定只认桌面三件套', () => {
@@ -110,12 +110,21 @@ describe('buildMobileVoiceDictionaryEntryViews', () => {
             { text: 'rare', count: 1 },
             { text: 'common', count: 9 },
             { text: 'mid', count: 4 },
+            { text: 'hidden', count: 0 },
           ],
         },
       ])],
       { maxAliases: 2 },
     );
     expect(view.aliases).toEqual(['common', 'mid']);
+    const [editable] = buildMobileVoiceDictionaryEntryViews(
+      [snap([{ text: 'Vibe Coding', aliases: [
+        { text: 'rare', count: 1 }, { text: 'common', count: 9 },
+        { text: 'mid', count: 4 }, { text: 'hidden', count: 0 },
+      ] }])],
+      { maxAliases: Number.POSITIVE_INFINITY },
+    );
+    expect(editable.aliases).toHaveLength(4);
   });
 
   it('丢弃空文本并按归一化主键去重', () => {

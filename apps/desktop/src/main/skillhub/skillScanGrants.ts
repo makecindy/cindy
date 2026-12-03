@@ -27,8 +27,8 @@ function projectRootKey(value: unknown): string | null {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 function physicalIdentity(source: string): string {
-  const st = fs.statSync(source);
-  return JSON.stringify([fs.realpathSync.native(source), st.dev, st.ino]);
+  const st = fs.statSync(source, { bigint: true });
+  return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
 }
 export function prepareSkillScanGrants(
   input: SkillScanGrantInput,

@@ -100,6 +100,24 @@ describe('payloadSummary', () => {
       command: 'pnpm --filter mobile test -- --runInBand --very-long-argument',
     })).toBe('Bash(pnpm --filter mobile test -- --runInBand --very-long-argu...)');
     expect(formatPayloadToolUseSummary('UnknownTool', { value: 'x' })).toBe('UnknownTool()');
+    expect(
+      formatPayloadToolUseSummary('collab:wait', {
+        senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+        receiverThreadIds: [],
+      }),
+    ).toBe('');
+    expect(
+      formatPayloadToolUseSummary('collab:wait', {
+        targets: ['scout', 'reviewer'],
+        targetCount: 2,
+      }),
+    ).toBe('scout, reviewer');
+    expect(
+      formatPayloadToolUseSummary('collab:sendInput', {
+        targets: ['scout'],
+        prompt: 'Verify the build',
+      }),
+    ).toBe('Verify the build');
 
     expect(buildPayloadToolDiff('Edit', {
       file_path: '/repo/app.ts',
@@ -137,6 +155,10 @@ describe('payloadSummary', () => {
         { key: 'edit:1', oldString: '', newString: 'c\nd', label: 'Edit 2/2' },
       ],
     });
+
+    // 中间空行计入改动行；结尾换行不额外多算一行。
+    expect(buildPayloadToolDiff('Write', { file_path: '/repo/a.txt', content: 'a\n\nb' })?.insertions).toBe(3);
+    expect(buildPayloadToolDiff('Write', { file_path: '/repo/a.txt', content: 'a\n' })?.insertions).toBe(1);
 
     expect(buildPayloadToolDiff('Read', { file_path: '/repo/app.ts' })).toBeUndefined();
     expect(buildPayloadToolDiff('Edit', { old_string: 'a', new_string: 'b' })).toBeUndefined();
@@ -391,6 +413,18 @@ describe('payloadSummary', () => {
       previewText: '内联图片数据 · PNG · 2 B',
     });
 
+    // 约 1 MiB 的内联图片:档位要按取整后的展示值选,不能留在 KB 档显示 "1024 KB"。
+    // 1048575 字节的 base64 载荷,按解码后的字节数计(无 padding)。
+    const nearMibB64 = 'A'.repeat(1398100);
+    expect(summarizeMessagePayloadBody(buildAttachmentPayload({
+      kind: 'image',
+      name: 'big.png',
+      previewable: true,
+      uri: `data:image/png;base64,${nearMibB64}`,
+    }))).toMatchObject({
+      bodyText: '内联图片数据 · PNG · 1.0 MB',
+    });
+
     expect(buildAttachmentPayload({
       kind: 'file',
       name: 'spec.md',
@@ -518,6 +552,17 @@ describe('payloadSummary', () => {
       xdt_image_url: 'xdt-image://hidden.png',
     }))).toEqual([]);
     expect(extractPayloadToolResultMedia('not json xdt_image_url')).toEqual([]);
+  });
+
+  it('does not expose nested inline media as standalone cards, but keeps explicit and ordinary media', () => {
+    const nested = { xdt_image_url: 'xdt-image://nested.png', xdt_video_url: 'xdt-video://nested.mp4' };
+    const explicit = 'xdt-image://explicit.png';
+    expect(extractPayloadToolResultMedia(JSON.stringify({
+      ok: true, result: { ...nested, xdt_media_inline: true }, xdt_image_url: explicit,
+    })).map(({ url }) => url)).toEqual([explicit]);
+    expect(extractPayloadToolResultMedia(JSON.stringify({
+      ok: true, result: nested,
+    })).map(({ url }) => url)).toEqual([nested.xdt_image_url, nested.xdt_video_url]);
   });
 
   it('extracts ghost-world audio tracks (xdt_audio_tracks + cindy-media,意识 xd-mivo 链路)', () => {
