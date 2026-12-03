@@ -242,7 +242,9 @@ vi.mock('@/hooks/useProviders', () => ({
 
 vi.mock('@/hooks/useDeviceProviders', () => ({
   evictDeviceProviders: vi.fn(),
+  getCachedDeviceProviders: () => null,
   prefetchDeviceProviders: vi.fn(async () => {}),
+  subscribeDeviceProviders: () => () => {},
   useDeviceProviders: () => ({
     providers: [],
     loading: false,
@@ -1611,5 +1613,174 @@ describe('saved user routes', () => {
     });
     await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
     expect(onPluginEffort).toHaveBeenCalledWith('high');
+  });
+
+  // 规则依据：docs/product-rules/model-groups.md — 仅调插件模型强度时必须保留已选的合并路由，
+  // 而在合并路由下操作具体成员行时须解绑并钉选具体成员。
+  // 覆盖缺口：此前无用例覆盖合并插件引擎路由草稿通过胶囊右侧快捷按钮或面板内行尾滑杆调强度的路由分派。
+  // 最小失败输入：草稿选中合并插件引擎路由 `src:antigravity|gemini-4-neon`（2 个成员源），分别从收起态
+  // 快捷按钮、面板合并行、面板具体成员行调强度；tier: unit（真实 ModelSelector 渲染入口）。
+  it('routes merged plugin engine effort adjustments through onSelectEffort without detaching the merged route, and detaches only from a concrete member row', async () => {
+    const agyLocal = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agySeoul = {
+      ...agyLocal,
+      deviceId: 'dev-seoul',
+      deviceName: '首尔桌面',
+    };
+    const mergedPluginConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'dev-seoul' },
+          { providerId: 'acp-plugin:antigravity:agy' },
+        ],
+      }],
+      routes: [{
+        id: 'src:antigravity|gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'dev-seoul' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+        ],
+      }],
+    };
+    const onSelect = vi.fn();
+    const onSelectEffort = vi.fn();
+    const onAttach = vi.fn();
+
+    const view = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      modelGroups: {
+        config: mergedPluginConfig,
+        active: { type: 'route', id: 'src:antigravity|gemini-4-neon' },
+        onSelect: vi.fn(),
+        onAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agySeoul],
+        active: { providerId: 'acp-plugin:antigravity:agy', deviceId: 'dev-seoul', modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect,
+        onSelectEffort,
+      },
+    });
+
+    // 1. 收起态胶囊右侧快捷按钮：直走 onSelectEffort，不触发 onSelect（保留 modelGroup / sourcePinned）。
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(effortBtn));
+    const quickSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(quickSlider, { key: 'ArrowRight' }));
+    expect(onSelectEffort).toHaveBeenCalledExactlyOnceWith({
+      providerId: 'acp-plugin:antigravity:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    view.unmount();
+
+    // 2. 打开主面板，在合并路由行调强度：把虚拟 sroute: 还原为真实候选后走 onSelectEffort，并继续挂接合并路由。
+    onSelectEffort.mockClear();
+    onAttach.mockClear();
+    render(
+      <ModelSelectorContent
+        purpose="chat"
+        modelId="claude-opus-4-8"
+        currentProviderId="anthropic"
+        vendorKey="cc"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        remoteAgent={undefined}
+        onUnifiedSelect={vi.fn()}
+        modelGroups={{
+          config: mergedPluginConfig,
+          active: { type: 'route', id: 'src:antigravity|gemini-4-neon' },
+          onSelect: vi.fn(),
+          onAttach,
+        }}
+        pluginEngines={{
+          engines: [agyLocal, agySeoul],
+          active: { providerId: 'acp-plugin:antigravity:agy', deviceId: 'dev-seoul', modelId: 'gemini-4-neon', effort: 'medium' },
+          onSelect,
+          onSelectEffort,
+        }}
+      />,
+    );
+    const mergedRow = await waitFor(() => {
+      const section = document.querySelector<HTMLElement>('[data-plugin-engines-section]');
+      expect(section).toBeTruthy();
+      const options = within(section!).getAllByRole('option');
+      const found = options.find((el) => el.textContent?.includes('Gemini 4 Neon'));
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    const mergedCustomize = mergedRow.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+    expect(mergedCustomize).toBeTruthy();
+    await act(async () => fireEvent.click(mergedCustomize!));
+    const mergedSlider = await waitFor(() => {
+      const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+      expect(sliders.length).toBeGreaterThan(0);
+      return sliders[sliders.length - 1]!;
+    });
+    await act(async () => fireEvent.keyDown(mergedSlider, { key: 'ArrowRight' }));
+    expect(onSelectEffort).toHaveBeenCalledWith({
+      providerId: 'acp-plugin:antigravity:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttach).toHaveBeenCalledWith({ type: 'route', id: 'src:antigravity|gemini-4-neon' });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 3. 在面板的具体成员源 tab 下调强度：显式拉出该成员单用，应走 onSelect 解绑合并路由而非 onSelectEffort。
+    onSelectEffort.mockClear();
+    onAttach.mockClear();
+    const memberTab = document.querySelector<HTMLElement>('[data-rail-item="plugin-engine:dev-seoul:acp-plugin:antigravity:agy"]');
+    expect(memberTab).toBeTruthy();
+    await act(async () => fireEvent.click(memberTab!));
+    const concreteCustomize = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-plugin-engines-section] [role="option"] [data-row-quick-config], [data-plugin-engines-section] [role="option"] [data-row-customize]');
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    await act(async () => fireEvent.click(concreteCustomize));
+    const concreteSlider = await waitFor(() => {
+      const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+      expect(sliders.length).toBeGreaterThan(0);
+      return sliders[sliders.length - 1]!;
+    });
+    await act(async () => fireEvent.keyDown(concreteSlider, { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenCalledWith({
+      providerId: 'acp-plugin:antigravity:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onSelectEffort).not.toHaveBeenCalled();
   });
 });
