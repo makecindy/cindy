@@ -1,4 +1,6 @@
-import { beginOfficialCardTurn } from './taskCards.js';
+import { bindAsyncQuestionChannelReply } from '@cindy/maker-core';
+import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
+import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -2034,7 +2036,20 @@ export function createMakerHookSessionRunner(
                     activeObserver?.setNotice([...pendingInteractionNotices.values()].at(-1) ?? null);
                   }).catch(() => undefined);
                 }
-                await req.onQuestion!(question, controls);
+                const send = req.sendQuestionReply;
+                if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
+                  const questionSession = session;
+                  const key = randomUUID();
+                  const observe = observeOfficialFeishuReply(session.id, final => send(final, key));
+                  const activate = (instance: object) => instance === questionSession ? observe(instance) : undefined;
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  await req.onQuestion!(question, { ...controls, answer(decision) {
+                    bindAsyncQuestionChannelReply(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
+                    controls.answer(decision);
+                  } });
+                } else {
+                  await req.onQuestion!(question, controls);
+                }
               },
             } : {}),
             sourceDescription: describeInteractionSource({

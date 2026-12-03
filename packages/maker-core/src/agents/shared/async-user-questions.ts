@@ -8,6 +8,16 @@ import type {
   InteractionRequest,
 } from '../../types/events.js';
 
+/** In-process receipt on the winning channel decision. App/IPC decisions cannot recreate it. */
+export interface AsyncQuestionChannelReply {
+  origin: SendOrigin;
+  onDispatching(): (() => void) | undefined;
+}
+const channelReplies = new WeakMap<InteractionDecision, AsyncQuestionChannelReply>();
+export function bindAsyncQuestionChannelReply(decision: InteractionDecision, reply: AsyncQuestionChannelReply): void {
+  channelReplies.set(decision, reply);
+}
+
 interface PendingQuestion {
   origin: SendOrigin | null;
   abort: AbortController;
@@ -61,6 +71,7 @@ export class AsyncUserQuestions {
       origin: SendOrigin | null,
       autoReviewText: string,
       attachments?: AskUserQuestionImageAttachment[],
+      channelReply?: AsyncQuestionChannelReply,
     ): Promise<void>;
     dismiss(requestId: string, reason: string, withdrawalReason?: string): void;
     reportError(error: unknown): void;
@@ -120,6 +131,7 @@ export class AsyncUserQuestions {
           entry.origin,
           entry.deliveryMessage.autoReviewText,
           entry.deliveryMessage.attachments,
+          channelReplies.get(decision),
         );
         entry.delivered = true;
       });
