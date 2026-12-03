@@ -90,6 +90,15 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   };
 }
 
+type RecoveryDispatchExtras = Parameters<InterruptedTurnAutoResumeHookPorts<object>['inputCoordinator']['autoRetryLastError']>;
+function recoveryDispatchOptions(
+  guard: (() => Promise<void>) | null | undefined,
+  extra: RecoveryDispatchExtras[2],
+): [extra?: RecoveryDispatchExtras[2], guard?: () => Promise<void>] {
+  if (guard) return [undefined, guard];
+  return extra ? [extra] : [];
+}
+
 /**
  * The input coordinator's interrupted-turn auto-resume hooks: when the upstream interrupts a turn
  * that already produced output, continue it for the user once the guard grants an attempt, and
@@ -305,10 +314,12 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
               const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
-              const retryArgs: Parameters<typeof inputCoordinator.autoRetryLastError> = [sessionId, decision.attemptToken];
-              if (accountGuard) retryArgs.push(undefined, accountGuard);
-              else if (sourceSwitch) retryArgs.push({ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } });
-              const outcome = await inputCoordinator.autoRetryLastError(...retryArgs);
+              const outcome = await inputCoordinator.autoRetryLastError(
+                sessionId,
+                decision.attemptToken,
+                ...recoveryDispatchOptions(accountGuard, sourceSwitch
+                  ? { agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } } : undefined),
+              );
               if (!attempt.isCurrent()) {
                 log.debug('interrupted-turn auto-resume completion superseded', {
                   sessionId,
