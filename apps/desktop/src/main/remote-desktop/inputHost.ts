@@ -1,7 +1,7 @@
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
-import { app, screen } from 'electron';
+import { app, powerMonitor, screen } from 'electron';
 import { linuxX11Modes } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -166,12 +166,8 @@ async function resolveBinary(): Promise<string> {
 
 export { resolveBinary as resolveDesktopInputBinary };
 
-/** Probe the actual input process, never CuaDriver's or Electron's AX grant. */
-export async function readDesktopLockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
-  if (process.platform === 'linux') {
-    return readLinuxUnlockState();
-  }
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return 'unavailable';
+type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
+async function probeDesktopLockState(): Promise<DesktopLockState> {
   try {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
       timeout: 5000,
@@ -182,6 +178,38 @@ export async function readDesktopLockState(): Promise<'locked' | 'unlocked' | 'u
   } catch {
     return 'unavailable';
   }
+}
+
+let macLockState: DesktopLockState = 'unavailable';
+let macLockValidUntil = 0;
+let macLockProbe: Promise<DesktopLockState> | null = null;
+let observingMacLock = false;
+function setMacLockState(state: DesktopLockState): void {
+  macLockState = state;
+  macLockValidUntil = state === 'unavailable' ? 0 : performance.now() + 30_000;
+  macLockProbe = null;
+}
+export async function readDesktopLockState(): Promise<DesktopLockState> {
+  if (process.platform === 'linux') return readLinuxUnlockState();
+  if (process.platform === 'win32') return probeDesktopLockState();
+  if (process.platform !== 'darwin') return 'unavailable';
+  if (!observingMacLock) {
+    powerMonitor.on('lock-screen', () => setMacLockState('locked'));
+    powerMonitor.on('unlock-screen', () => setMacLockState('unlocked'));
+    powerMonitor.on('suspend', () => setMacLockState('unavailable'));
+    powerMonitor.on('resume', () => setMacLockState('unavailable'));
+    powerMonitor.on('user-did-become-active', () => setMacLockState('unavailable'));
+    powerMonitor.on('user-did-resign-active', () => setMacLockState('unavailable'));
+    observingMacLock = true;
+  }
+  if (performance.now() < macLockValidUntil) return macLockState;
+  if (macLockProbe) return macLockProbe;
+  const probe = probeDesktopLockState().then((state) => {
+    if (macLockProbe === probe) setMacLockState(state);
+    return macLockState;
+  });
+  macLockProbe = probe;
+  return probe;
 }
 
 export async function readDesktopInputPermission(
