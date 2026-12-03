@@ -237,10 +237,11 @@ it('forces a source-change confirmation and pins it to the receiver receipt', as
   const next = manifest(['api.weather.test']), old = installed(next), prompt = userPrompt(true);
   const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', force: true,
     target: { namespace: null, sourceChanged: true, otherCopies: 1 } }, old, next, reviewedDigest);
-  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: { namespace: null, sourceChanged: true, otherCopies: 1 }, facts: expect.objectContaining({ kind: 'update', added: [] }) }));
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: { namespace: null, sourceChanged: true, otherCopies: 1 }, facts: expect.objectContaining({ kind: 'update', added: expect.arrayContaining([expect.objectContaining({ kind: 'network' })]) }) }));
   assertGhostInstallConsent(decision, old, next, reviewedDigest);
   expect(() => assertGhostInstallConsent(decision, installed(next, { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' }), next, reviewedDigest)).toThrow();
-  await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'agent', origin: 'forge', force: true }, old, next, reviewedDigest)).rejects.toThrow();
+  await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'agent', origin: 'forge', force: true,
+    target: { namespace: null, sourceChanged: true, otherCopies: 1 } }, old, next, reviewedDigest)).rejects.toThrow('用户取消了插件更新');
 });
 // Codex P1 on PR #12731: a confirmed custom-market source switch archives the old instance, so no approval is
 // inherited. Unit, real consent helpers: the switch confirmation shows the new source's full permissions (install
@@ -351,6 +352,15 @@ it('asks for task engines as their own permission and records only the engines t
   // Approved before: an identical update needs nothing, an added engine counts as more permissions.
   const approved = { ...installed(next), approvedHarnesses: ['dsh'] };
   expect(await obtainGhostInstallConsent(policy, approved, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
+  // #14887 (unit): replacing the market package with the same engine must ask again.
+  prompt.mockClear();
+  const local = { ...next, version: '1.1.0' };
+  const replacement = await obtainGhostInstallConsent({ ...policy, origin: 'local-file', force: true,
+    target: { namespace: null, sourceChanged: true, otherCopies: 0 } }, approved, local, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update', previousVersion: '1.0.0', version: '1.1.0',
+    added: expect.arrayContaining([expect.objectContaining({ key: 'harnesses' })]) });
+  assertGhostInstallConsent(replacement, approved, local, reviewedDigest);
+  expect(confirmedHarnesses(replacement, approved, local)).toEqual(['dsh']);
   const grown = withNode([dsh, { ...dsh, id: 'dsh-fast', name: 'DeepSeek Fast' }]);
   await expect(obtainGhostInstallConsent({ mode: 'automatic' }, approved, grown, reviewedDigest)).rejects.toSatisfy(isGhostInstallConsentRequiredError);
   // An engine whose protocol this Host cannot run is kept as data and asks for nothing.

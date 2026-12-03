@@ -13369,6 +13369,7 @@
         "threadRecent": "话题里最近的消息",
         "threadNew": "话题里的新消息",
         "replyingTo": "回复「{{name}}」：{{text}}",
+        "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
         "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
         "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
@@ -13854,7 +13855,7 @@
     "import": {
       "title": "导入伙伴",
       "entry": "从其他 Agent 导入",
-      "description": "选择要从 Hermes 或 OpenClaw 带来的内容。",
+      "description": "选择要从 Hermes、OpenClaw 或 Grok Bot 带来的内容。",
       "empty": "这台电脑上没有找到已安装的 Agent。",
       "personality": "性格与做事习惯",
       "memory": "关于你的记忆",
@@ -13922,6 +13923,21 @@
       "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
       "sourceDisabled": "原来已停用",
       "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "从 Grok Bot 迁移",
+      "grokBotHint": "Grok Bot 的记忆和技能保存在云端。复制导出指令发给目标 Bot，它保存到下载目录后会自动出现，也可直接粘贴回复或选择导出文件。",
+      "grokBotCopyPrompt": "复制导出指令",
+      "grokBotPromptCopied": "已复制指令",
+      "grokBotOpenApp": "打开 Grok Bot",
+      "grokBotImportClipboard": "从剪贴板导入",
+      "grokBotPasteToggle": "粘贴内容",
+      "grokBotPastePlaceholder": "粘贴 Grok Bot 回复的 JSON 内容…",
+      "grokBotPasteSubmit": "解析并继续",
+      "grokBotChooseFile": "选择导出文件",
+      "grokBotExportInvalid": "没有识别到有效的 Grok Bot 导出内容。请复制 Bot 的完整 JSON 回复，或选择导出文件（.json / .zip）。",
+      "grokBotExportSecrets": "导出内容包含密钥或令牌字段，已拒绝读取。请移除敏感信息后再重新导出。",
+      "grokBotReviewNote": "未勾选的记忆与自动化不会直接写入，创建后将交由这位伙伴陪你核对上下文再整理落地。",
+      "grokBotPausedNote": "直接导入的自动化默认暂停，请先在 Grok Bot 中关闭原任务后再启用。",
+      "chatGrokBotReview": "伙伴已创建，人设和已选技能已导入。为避免带入过时记忆或缺少上下文的自动任务，其余 {{memories}} 条记忆、{{automations}} 个自动任务（以及原连接器清单）已脱敏整理在工作区的 {{file}} 中，暂未直接写入。\n\n直接回复我「开始整理」，我会带你逐项筛选要保留的记忆，并核对每个自动任务在 Cindy 里的工具、工作目录和通知方式后再正式创建。",
       "loading": "正在查找已安装的 Agent…"
     },
     "learning": {
@@ -17245,7 +17261,7 @@
       "piManagerUnavailable": "远端 Pi 管理器未就绪，请稍后重试；若持续失败请到「设置 → 远端机器」重新安装 Pi。",
       "piBundledNodeMissing": "远端缺少运行环境（Node.js）。请到「设置 → 远端机器」展开该主机，先在 Claude Code 或 Codex 行点击「安装」（会附带 Node.js），再创建 Pi 任务。",
       "remoteCompactEncryptedContent": "整理上下文失败：模型无法读取历史中的加密内容。自动接续未完成，可重试恢复。",
-      "contextOverflow": "这条消息本身已经超过模型上下文上限，没法在当前 Agent 里自动换窗继续。请缩短输入或去掉超大附件后再试。",
+      "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
@@ -17754,7 +17770,9 @@
         "label": "重新连接中",
         "continuingWithProgress": "正在自动继续（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新连接中 {{attempt}}/{{total}}",
-        "groupSwitch": "正在换一台电脑继续"
+        "groupSwitch": "正在换一台电脑继续",
+        "providerRestarting": "供应商正在重启，正在等待恢复…",
+        "providerRestartingWithProgress": "供应商正在重启，等待恢复并自动重试（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已从 {{from}} 切换到 {{to}}",

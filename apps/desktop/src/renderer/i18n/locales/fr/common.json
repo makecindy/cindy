@@ -13521,6 +13521,7 @@
         "threadRecent": "Messages récents du fil",
         "threadNew": "Nouveaux messages du fil",
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
+        "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
@@ -14014,7 +14015,7 @@
     "import": {
       "title": "Importer un ami",
       "entry": "Importer un Agent",
-      "description": "Choisissez ce que vous souhaitez reprendre de Hermes ou OpenClaw.",
+      "description": "Choisissez ce que vous souhaitez importer depuis Hermes, OpenClaw ou Grok Bot.",
       "empty": "Aucun Agent installé n'a été trouvé sur cet ordinateur.",
       "personality": "Personnalité et habitudes",
       "memory": "Mémoires",
@@ -14082,6 +14083,21 @@
       "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
       "sourceDisabled": "Déjà désactivé",
       "botOwner": "ID du propriétaire {{id}}",
+      "grokBotTitle": "Importer depuis Grok Bot",
+      "grokBotHint": "Grok Bot stocke les souvenirs et compétences dans le cloud. Copiez le prompt d’export dans votre Bot : les fichiers enregistrés dans Téléchargements apparaissent ici automatiquement, ou collez la réponse ou choisissez un fichier.",
+      "grokBotCopyPrompt": "Copier le prompt d’export",
+      "grokBotPromptCopied": "Prompt copié",
+      "grokBotOpenApp": "Ouvrir Grok Bot",
+      "grokBotImportClipboard": "Importer du presse-papiers",
+      "grokBotPasteToggle": "Coller la réponse",
+      "grokBotPastePlaceholder": "Collez la réponse JSON de Grok Bot…",
+      "grokBotPasteSubmit": "Analyser et continuer",
+      "grokBotChooseFile": "Choisir un fichier d’export",
+      "grokBotExportInvalid": "Impossible de lire un export Grok Bot valide. Copiez la réponse JSON complète du Bot ou choisissez un fichier (.json / .zip).",
+      "grokBotExportSecrets": "Cet export semble contenir des clés ou des jetons et a été bloqué. Supprimez les données sensibles puis exportez à nouveau.",
+      "grokBotReviewNote": "Les souvenirs et automatisations non cochés ne sont pas enregistrés aveuglément : votre nouvel ami vous aidera à les trier et adapter dans le chat.",
+      "grokBotPausedNote": "Les automatisations importées directement démarrent en pause. Désactivez les originales dans Grok Bot avant de les activer ici.",
+      "chatGrokBotReview": "Votre ami est prêt avec sa personnalité et les compétences sélectionnées. Pour éviter les souvenirs obsolètes ou des automatisations inadaptées, les {{memories}} souvenirs et {{automations}} automatisations restants (ainsi que la liste des connecteurs) ont été enregistrés dans {{file}} dans cet espace de travail.\n\nRépondez « commencer le tri » pour passer en revue ce qu’il faut garder en mémoire et adapter chaque automatisation aux outils et au contexte de Cindy.",
       "loading": "Recherche des Agents installés…"
     },
     "learning": {
@@ -17432,7 +17448,7 @@
       "piManagerUnavailable": "Le gestionnaire Pi distant n'est pas prêt. Réessayez dans un instant ; si l'échec persiste, réinstallez Pi dans Paramètres → Machines distantes.",
       "piBundledNodeMissing": "Il manque l'environnement d'exécution (Node.js) sur l'hôte distant. Développez l'hôte dans Paramètres → Machines distantes et cliquez d'abord sur Installer pour Claude Code ou Codex (ils incluent Node.js), puis démarrez une tâche Pi.",
       "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
-      "contextOverflow": "Ce message dépasse à lui seul la fenêtre de contexte du modèle : Cindy ne peut donc pas le poursuivre dans une nouvelle session Agent. Raccourcissez la saisie ou retirez une pièce jointe volumineuse, puis réessayez.",
+      "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
@@ -17955,7 +17971,9 @@
         "label": "Reconnexion",
         "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnexion {{attempt}}/{{total}}",
-        "groupSwitch": "Passage à un autre ordinateur"
+        "groupSwitch": "Passage à un autre ordinateur",
+        "providerRestarting": "Le fournisseur redémarre — en attente de reconnexion…",
+        "providerRestartingWithProgress": "Le fournisseur redémarre — en attente de reconnexion ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Passage de {{from}} à {{to}}",

@@ -13418,6 +13418,7 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
@@ -13903,7 +13904,7 @@
     "import": {
       "title": "Impor Rekan",
       "entry": "Impor dari Agent lain",
-      "description": "Pilih apa yang mau dibawa dari Hermes atau OpenClaw.",
+      "description": "Pilih yang ingin dibawa dari Hermes, OpenClaw, atau Grok Bot.",
       "empty": "Tidak ada Agent terpasang yang ditemukan di komputer ini.",
       "personality": "Kepribadian dan kebiasaan kerja",
       "memory": "Memori tentangmu",
@@ -13971,6 +13972,21 @@
       "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
       "sourceDisabled": "Sudah nonaktif sebelumnya",
       "botOwner": "ID pemilik {{id}}",
+      "grokBotTitle": "Impor dari Grok Bot",
+      "grokBotHint": "Grok Bot menyimpan memori dan Skill di cloud. Salin prompt ekspor ke Bot Anda—file yang disimpan ke Unduhan akan muncul otomatis di sini, atau tempel balasan maupun pilih file ekspor.",
+      "grokBotCopyPrompt": "Salin prompt ekspor",
+      "grokBotPromptCopied": "Prompt disalin",
+      "grokBotOpenApp": "Buka Grok Bot",
+      "grokBotImportClipboard": "Impor dari papan klip",
+      "grokBotPasteToggle": "Tempel balasan",
+      "grokBotPastePlaceholder": "Tempel balasan JSON dari Grok Bot…",
+      "grokBotPasteSubmit": "Urai dan lanjutkan",
+      "grokBotChooseFile": "Pilih file ekspor",
+      "grokBotExportInvalid": "Tidak dapat membaca ekspor Grok Bot yang valid. Salin balasan JSON lengkap dari Bot atau pilih file ekspor (.json / .zip).",
+      "grokBotExportSecrets": "Ekspor ini tampak berisi kunci atau token sehingga diblokir. Hapus data sensitif lalu ekspor ulang.",
+      "grokBotReviewNote": "Memori dan otomasi yang tidak dicentang tidak ditulis begitu saja—rekan baru Anda akan membantu meninjau dan menyesuaikan konteksnya di chat.",
+      "grokBotPausedNote": "Otomasi yang diimpor langsung dimulai dalam status dijeda. Matikan tugas aslinya di Grok Bot sebelum mengaktifkannya di sini.",
+      "chatGrokBotReview": "Rekan Anda sudah siap dengan kepribadian dan Skill terpilih yang diimpor. Agar tidak membawa fakta usang atau otomasi yang kurang konteks, sisa {{memories}} memori dan {{automations}} otomasi (beserta daftar konektor lama) disimpan di {{file}} pada ruang kerja ini.\n\nBalas “mulai tinjau” dan saya akan membantu memilih memori yang layak disimpan serta menyesuaikan setiap otomasi dengan alat, ruang kerja, dan pengiriman Cindy.",
       "loading": "Memeriksa Agent yang terpasang…"
     },
     "learning": {
@@ -17318,7 +17334,7 @@
       "piManagerUnavailable": "Manajer Pi jarak jauh belum siap. Coba lagi nanti; jika terus gagal, pasang ulang Pi di “Pengaturan → Mesin jarak jauh”.",
       "piBundledNodeMissing": "Host jarak jauh belum punya runtime (Node.js). Buka “Pengaturan → Mesin jarak jauh”, bentangkan host tersebut, klik “Instal” di baris Claude Code atau Codex (sekaligus memasang Node.js), lalu buat tugas Pi.",
       "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
-      "contextOverflow": "Pesan ini sendiri sudah melebihi batas konteks model, jadi tidak bisa dilanjutkan otomatis dengan jendela baru di Agent saat ini. Perpendek input atau hapus lampiran yang terlalu besar, lalu coba lagi.",
+      "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
@@ -17827,7 +17843,9 @@
         "label": "Menyambung ulang",
         "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
         "labelWithProgress": "Menyambung ulang {{attempt}}/{{total}}",
-        "groupSwitch": "Beralih ke komputer lain"
+        "groupSwitch": "Beralih ke komputer lain",
+        "providerRestarting": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali…",
+        "providerRestartingWithProgress": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Beralih dari {{from}} ke {{to}}",

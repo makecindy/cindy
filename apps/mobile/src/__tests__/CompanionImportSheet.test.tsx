@@ -251,3 +251,28 @@ it('advertises the bots category and shows bots with the handover note, owner al
   expect(container.textContent).toContain('devices.companionImport.sourceDisabled');
   expect(container.querySelector('[aria-label="message.renderer.imPlatform.feishu · Work"]')).not.toBeNull();
 });
+
+it('advertises grok-bot support, hides takeover, shows AI review guidance and submits takeover=false', async () => {
+  let imported = false;
+  const result = { requestId: 'fixture-request-12345', botId: 'grok-bot-id', canonicalSessionId: 'chat', saved: true, savedEntryIds: ['personality'], status: 'complete', checks: [] };
+  h.invoke.mockImplementation(async (_host: string, _channel: string, args: any[]) => {
+    const id = args[0].ref.id;
+    return { blocks: [{ primitive: 'companion-import', data: id === 'sources' ? { sources: [{ id: 'gb-source', name: 'Scout', kind: 'grok-bot' }] }
+      : id.startsWith('preview:') ? { preview: { id: 'preview-gb', name: 'Scout', source: { id: 'gb-source', name: 'Scout', kind: 'grok-bot' }, entries: [
+        { id: 'personality', name: 'Role', category: 'personality', selected: true },
+        { id: 'memory', name: 'Memo', category: 'memory', selected: false },
+        { id: 'auto', name: 'Digest', category: 'automations', selected: false, enabled: false },
+      ] } } : { result: imported ? result : null } }] };
+  });
+  h.submit.mockReset().mockImplementation(async () => { imported = true; return { effects: [] }; });
+  const container = document.createElement('div'); root = createRoot(container);
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: true, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: h.created })));
+  expect(h.invoke.mock.calls[0]![2][0].client.primitives).toContain('companion-import-grok-bot-v1');
+  const click = async (text: string) => { await act(async () => { const button = [...container.querySelectorAll('button')].find(button => button.textContent === text); expect(button).toBeDefined(); button!.click(); }); };
+  await click('Scout · Grok Bot');
+  expect(container.textContent).toContain('devices.companionImport.grokBotReviewNote');
+  expect(container.querySelector('[aria-label="devices.companionImport.takeover"]')).toBeNull();
+  await click('devices.companionImport.submit');
+  expect(h.submit.mock.calls[0]?.[2].input).toMatchObject({ entryIds: ['personality'], takeover: false });
+  expect(h.created).toHaveBeenCalledExactlyOnceWith({ collectionId: 'teammates', kind: 'bot', id: 'grok-bot-id' });
+});
