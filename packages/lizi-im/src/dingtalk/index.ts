@@ -1236,6 +1236,10 @@ function findMarkdownChunkSpans(text: string): {
       linkIndex += 1;
       continue;
     }
+    if (text[index] === "\n" && /^[ \t]*\r?\n/.test(text.slice(index + 1))) {
+      active.clear();
+      continue;
+    }
     const marker = text[index];
     if (marker !== "*" && marker !== "_") continue;
     let runEnd = index + 1;

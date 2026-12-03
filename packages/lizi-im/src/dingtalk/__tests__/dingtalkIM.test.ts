@@ -225,6 +225,29 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each([false, true])("does not pair emphasis across paragraphs with a heading %s", async (heading) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${heading ? "# Result\n" : ""}*${"x".repeat(2000)}\n\n${"y".repeat(2000)}*`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === (heading ? "sampleMarkdown" : "sampleText"))).toBe(true);
+      const delivered = bodies.map((body) => {
+        const params = JSON.parse(body.msgParam);
+        return heading ? params.text : params.content;
+      }).join("");
+      // The existing plain-text chunker trims boundary newlines.
+      expect(heading ? delivered : delivered.replace(/\s/g, "")).toBe(heading ? text : text.replace(/\s/g, ""));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["[docs](https://example.com)", "*literal*", "\\tail"])("keeps a Markdown escape atomic before %s", async (suffix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
