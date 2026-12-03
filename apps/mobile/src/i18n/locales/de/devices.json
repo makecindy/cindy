@@ -1091,7 +1091,8 @@
     "bots": "Messaging-Bots",
     "botsNote": "Nach dem Import werden diese Bots in {{source}} gestoppt und vom Freund übernommen.",
     "sourceDisabled": "Bereits ausgeschaltet",
-    "botOwner": "Eigentümer-ID {{id}}"
+    "botOwner": "Eigentümer-ID {{id}}",
+    "loading": "Installierte Agents werden gesucht…"
   },
   "glance": {
     "open": "{{name}} auf einen Blick",

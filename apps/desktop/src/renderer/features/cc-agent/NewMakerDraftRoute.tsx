@@ -140,6 +140,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
+import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
 import { hasAcknowledgedRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import {
@@ -919,7 +920,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // Icon-only mode is reserved for the tighter toolbar state, not merely a
   // moderately narrow content rail (for example, when attachments are present).
   const isDraftToolbarNarrow = inputWidthBand <= 1;
-  const { createSession: createSessionRow } = useCCSessions();
+  const { createSession: createSessionRow, sessions: localSessions, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessions();
+  const hasLocalTasks = Array.isArray(localSessions) && localSessions.length > 0;
   const createSessionErrorRef = useRef<unknown>(null);
   const createSessionErrorHandledRef = useRef(false);
   const directoryRecoveryRef = useRef<DraftDirectoryRecovery | null>(null);
@@ -938,13 +940,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       try {
         const provisional = await takeProvisionalDraftTask({ ...args } as ProvisionalDraftCreateArgs);
         if (worktreeOwner && !isDataOwnerGenerationCurrent(worktreeOwner)) return null;
-        return provisional ?? createSessionRow(args, (error) => {
+        const session = provisional ?? await createSessionRow(args, (error) => {
           createSessionErrorRef.current = error;
           if (context && args.id === context.scopeId && !args.remoteHostId
             && JSON.stringify(args.writableDirs ?? []) === JSON.stringify(context.writableDirs)) {
             createSessionErrorHandledRef.current = directoryRecoveryRef.current?.capture(error, context) ?? false;
           }
         });
+        if (session) dismissHomeEmptyImport(dataOwnerId);
+        return session;
       } catch (error) {
         createSessionErrorRef.current = error;
         // 旧的未发送任务删不掉：与建任务失败同样处理(提示失败、保留草稿，可再发一次)。
@@ -952,7 +956,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return null;
       }
     },
-    [createSessionRow],
+    [createSessionRow, dataOwnerId],
   );
   const vendorAuthGate = useVendorAuthGate();
   const refreshWorktreeForSession = useRefreshWorktreeForSession();
@@ -1675,11 +1679,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       .map((device) => device.deviceId).sort().join('\n')
     : '';
   const modelGroupDeviceIds = useMemo(() => (modelGroupDeviceIdsKey ? modelGroupDeviceIdsKey.split('\n') : []), [modelGroupDeviceIdsKey]);
-  const { groups: devicesModelGroups, read: readDevicesModelGroups } = useDevicesModelGroups(modelGroupDeviceIds);
-  // 草稿记住了另一台电脑的模式：进来就读一次，免得发送时还不知道那台的模式在不在。
+  const { groups: devicesModelGroups, read: readDevicesModelGroups, readDeviceOnce: readDeviceModelGroupsOnce } = useDevicesModelGroups(modelGroupDeviceIds);
+  const hasRememberedModelGroupDevice = Boolean(
+    rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
+  );
+  // 草稿记住了另一台电脑的模式：进来只按记住的那台单次读取，免得选择器未打开就激活所有在线设备的后台推送补读。
   useEffect(() => {
-    if (rememberedModelGroupDeviceId) readDevicesModelGroups();
-  }, [rememberedModelGroupDeviceId, readDevicesModelGroups]);
+    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice) {
+      readDeviceModelGroupsOnce(rememberedModelGroupDeviceId);
+    }
+  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, readDeviceModelGroupsOnce]);
   const modelGroupDevices = useMemo(
     () => modelGroupDeviceIds.flatMap((deviceId) => {
       const routes = userDefinedModelGroupRoutes(devicesModelGroups.get(deviceId)?.config);
@@ -1988,6 +1997,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }),
     [localProviders, localProvidersLoading, availableVendors, availableAgentsLoaded, defaultVisibilityVersion],
   );
+  const hasLocalImportModel = !localProvidersLoading && !localProvidersLoadFailed && localProviders.some((provider) =>
+    provider.connected && !provider.suspended && !provider.modelDiscoveryFailure && provider.agents.some((agent) =>
+      (provider.models[agent] ?? []).some((model) => isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })),
+    ),
+  );
+  const canScanHomeImports = localSessionsLoading === false && !localSessionsError &&
+    (hasLocalImportModel || pluginEngineList.some((engine) => engine.availability.state === 'available')) &&
+    !showProviderOnboardingCard && !isDeviceLinkDraft && !isAgentDeviceDraft && !effectiveRemoteHostId &&
+    !rememberedPluginEngineDeviceId;
   useEffect(() => {
     // 远程主机 / device-link 的可用 Harness 与来源属于执行端，不能拿控制端本机登录态替它选。
     if (
@@ -8807,9 +8825,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onRecoveryKeyDiscardSupportChange={handleWtRecoveryKeyDiscardSupportChange}
                   onConfirmedIneligibleChange={handleWtConfirmedIneligibleChange}
                   onSuggestedNameChange={handleWtNameChange}
-                  // SSH 远程仍禁用 worktree(远端 git 探测未落地);device-link 远程可用:
-                  // 探测/建议名/创建全部经隧道在被控端执行(与 488cb33 前口径一致)。
+                  // SSH only reads the selected project's HEAD. Device Link keeps
+                  // using the controlled computer for detection and worktree actions.
                   worktreeDisabled={isRemoteProjectDraft}
+                  sshHostId={effectiveRemoteHostId}
+                  sshOwnerGeneration={dataOwnerGeneration}
                   deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
                   deviceLinkReconnectEpoch={remoteDraftRefreshEpoch}
                   disabled={wtCreating || sendInFlight || directoryRecoverySelecting}
@@ -9094,6 +9114,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     composerTextFor={suggestionDescriptionText}
                   />
                 )}
+                {/* 0-task local empty state fallback: lightweight dismissible import card for recent external tasks. */}
+                <HomeEmptyImportCard
+                  key={dataOwnerId ?? 'local'}
+                  ownerId={dataOwnerId}
+                  narrow={isDraftNarrow}
+                  enabled={canScanHomeImports}
+                  hasLocalTasks={hasLocalTasks}
+                />
                 {/* 首页「新建目标」弹窗:无 sessionId → onCreate 建会话并 setGoal(见 handleCreateGoal)。
                 initialObjective = 点「新建目标」时输入框里已有的文字。 */}
                 <NewGoalDialog

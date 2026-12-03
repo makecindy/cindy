@@ -1362,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
+    "DEVICE_LINK_NOT_CONNECTED": "Koneksi jarak jauh belum siap. Periksa jaringan Anda lalu coba lagi.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
@@ -3674,7 +3675,13 @@
         "end": "Semua di atas diimpor dari {{source}}",
         "endHandoff": "Semua di atas diimpor dari {{source}}. {{harness}} melanjutkan dari sini."
       },
-      "projectMenu": "Impor sesi proyek ini dari alat lain…"
+      "projectMenu": "Impor sesi proyek ini dari alat lain…",
+      "timeRangeAria": "Rentang waktu",
+      "timeRangeAll": "Semua waktu",
+      "timeRange7d": "7 hari terakhir",
+      "timeRange30d": "30 hari terakhir",
+      "quickSelect7d": "Pilih 7 hari terakhir ({{count}})",
+      "quickSelectExistingDir": "Hanya folder yang ada"
     },
     "connections": {
       "codex": {
@@ -7288,7 +7295,9 @@
             "title": "Aturan perutean otomatis",
             "faster": "Memilih jalur dengan latensi lebih rendah, mengutamakan langsung bila keduanya hampir sama cepat.",
             "thresholds": "Beralih ke relay bila relay lebih cepat 25–50 ms+; kembali ke langsung setelah langsung dalam 15 ms dari relay.",
-            "cooldown": "Memakai jeda 30 dtk untuk mencegah bolak-balik; jeda dilewati langsung saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "idle": "Kedua jalur dibandingkan berdasarkan latensi saat senggang; tidak beralih karena latensi saat sibuk, misalnya saat mentransfer file besar.",
+            "cooldown": "Hanya beralih bila dua pemeriksaan berturut-turut sepakat; peralihan normal berjarak minimal 30 dtk, lebih cepat saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "returnToRelay": "Jika relay adalah jalur pilihan tetapi gangguan singkat pada relay memindahkan koneksi ke langsung, koneksi kembali ke relay setelah sekitar 30 dtk; bila gangguan berulang, waktu tunggu makin lama, paling lama 10 menit.",
             "peerOverride": "Jika perangkat lain menyematkan langsung/relay secara manual atau memakai versi lama, pengaturan atau kemampuan perangkat itulah yang berlaku."
           }
         },
@@ -13534,6 +13543,7 @@
         "settings": {
           "assistantComputer": "Komputer pelaksana",
           "chooseComputer": "Pilih komputer",
+          "thisComputer": "Komputer ini",
           "notifications": {
             "title": "Notifikasi pesan",
             "all": "Semua pesan",
@@ -13915,7 +13925,8 @@
       "bots": "Bot pesan",
       "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
       "sourceDisabled": "Sudah nonaktif sebelumnya",
-      "botOwner": "ID pemilik {{id}}"
+      "botOwner": "ID pemilik {{id}}",
+      "loading": "Memeriksa Agent yang terpasang…"
     },
     "learning": {
       "memory": "Diingat: {{title}}",
@@ -16749,6 +16760,17 @@
       },
       "detectedLabel": "Terdeteksi",
       "oauthSub": "Membuka halaman otorisasi di browser — tersambung otomatis setelah masuk"
+    },
+    "homeEmptyImport": {
+      "title": "Lanjutkan sesi terbaru dari alat lain",
+      "desc": "Cindy menemukan pekerjaan terbaru di komputer ini. Data asli tetap tidak diubah.",
+      "dismiss": "Tutup",
+      "pick": "Pilih di Pengaturan",
+      "importRecent_one": "Impor sesi terbaru ini",
+      "importRecent_other": "Impor {{count}} sesi terbaru ini",
+      "started_one": "Mengimpor 1 sesi di latar belakang.",
+      "started_other": "Mengimpor {{count}} sesi di latar belakang.",
+      "startFailed": "Tidak dapat memulai impor. Coba lagi di Pengaturan → Impor Sesi."
     }
   },
   "voiceInputOverlay": {
@@ -24583,13 +24605,22 @@
       "body": "Berikut yang Cindy temukan di alat AI lain di komputer ini. Cindy hanya membaca data aslinya dan tidak mengubahnya.",
       "empty": "Tidak ada konten yang bisa diimpor di komputer ini.",
       "tasksHeading": "Tugas",
-      "tasksHint": "Pilih alat untuk membawa sesinya ke Cindy dan melanjutkan pekerjaan.",
+      "tasksHint": "Pilih sesi terbaru atau alat untuk dibawa ke Cindy dan lanjutkan pekerjaan.",
       "pick": "Pilih satu per satu",
       "started": "Impor dimulai di latar belakang. Lihat progresnya di “Pengaturan → Impor sesi”.",
       "startFailed": "Impor tidak dimulai. Impor lagi dari “Pengaturan → Impor sesi”.",
       "teammatesHeading": "Rekan",
       "teammatesHint": "Impor Agent dari alat lain sebagai Rekan, beserta memori, Skill, dan otomasinya.",
-      "importTeammate": "Impor sebagai Rekan"
+      "importTeammate": "Impor sebagai Rekan",
+      "viewModeAria": "Mode tampilan sesi",
+      "recentTab": "Aktif baru-baru ini ({{count}})",
+      "byToolTab": "Berdasarkan alat ({{count}})",
+      "clearSelection": "Hapus pilihan",
+      "runningProgress": "Mengimpor di latar belakang…",
+      "readySummary_one": "1 sesi siap dilanjutkan",
+      "readySummary_other": "{{count}} sesi siap dilanjutkan",
+      "buddyImported_one": "1 rekan diimpor",
+      "buddyImported_other": "{{count}} rekan diimpor"
     },
     "finish": {
       "title": "Semua sudah siap",
@@ -24597,8 +24628,15 @@
       "modelReady": "Model sudah terhubung",
       "modelMissing": "Belum ada model terhubung. Kamu bisa menghubungkannya kapan saja saat membuat sesi baru.",
       "importStarted": "Sesi dari alat lain sedang diimpor di latar belakang",
-      "native": "Skill dan MCP di Claude Code dan Codex langsung bisa dipakai di sini, tidak perlu diimpor.",
-      "start": "Mulai sesi pertama"
+      "native": "Keterampilan dan server MCP Anda di Claude Code, Codex, dan Pi langsung berfungsi di sini; tidak perlu diimpor.",
+      "start": "Mulai sesi pertama",
+      "importReady_one": "1 sesi yang diimpor siap dilanjutkan",
+      "importReady_other": "{{count}} sesi yang diimpor siap dilanjutkan",
+      "importRunning": "Mengimpor sesi di latar belakang ({{done}} / {{total}})",
+      "buddyImported_one": "1 rekan diimpor dari alat lain",
+      "buddyImported_other": "{{count}} rekan diimpor dari alat lain",
+      "openImported": "Buka sesi impor terbaru",
+      "newBlank": "Mulai sesi kosong"
     },
     "resume": {
       "label": "Panduan berjalan · {{step}}",
@@ -25009,7 +25047,11 @@
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
       "paygReserve": "Cadangan bayar-per-pakai; hanya dipakai saat sumber lain tidak tersedia",
-      "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini"
+      "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini",
+      "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
+      "secondaryReserve": "Tingkat cadangan; disimpan selama sumber utama tersedia",
+      "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat",
+      "tierReserve": "Tingkat darurat; hanya dipakai saat tingkat lebih tinggi tidak tersedia"
     },
     "settings": {
       "autoSwitch": {
@@ -25094,7 +25136,17 @@
         "needOtherRoute": "Buat mode lain agar bisa beralih ke mode itu sesuai waktu."
       },
       "sourceEffortFollow": "Ikuti rute",
-      "sourceEffort": "Tingkat penalaran untuk sumber ini"
+      "sourceEffort": "Tingkat penalaran untuk sumber ini",
+      "tier": "Prioritas",
+      "tierAria": "Prioritas untuk “{{name}}”",
+      "tierHint": "Menggunakan Utama, lalu Cadangan, lalu Darurat. Di dalam tingkat yang sama, dipilih berdasarkan kuota dan beban.",
+      "tierDefault": "Bawaan",
+      "tierFollowSource": "Ikuti sumber",
+      "tierOptions": {
+        "primary": "Utama",
+        "secondary": "Cadangan",
+        "fallback": "Darurat"
+      }
     },
     "overview": {
       "mapTitle": "Cara tugas baru memilih model",

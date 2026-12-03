@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請檢查網路後重試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
@@ -3633,7 +3634,13 @@
         "end": "以上是從 {{source}} 匯入的記錄",
         "endHandoff": "以上是從 {{source}} 匯入的記錄，接下來由 {{harness}} 接著做"
       },
-      "projectMenu": "匯入任務…"
+      "projectMenu": "匯入任務…",
+      "timeRangeAria": "時間範圍",
+      "timeRangeAll": "全部時間",
+      "timeRange7d": "最近 7 天",
+      "timeRange30d": "最近 30 天",
+      "quickSelect7d": "勾選最近 7 天（{{count}}）",
+      "quickSelectExistingDir": "僅選資料夾仍在的"
     },
     "connections": {
       "codex": {
@@ -7246,7 +7253,9 @@
             "title": "自動選路規則",
             "faster": "優先選擇延遲更低的路線，低延遲微差時偏好直連。",
             "thresholds": "中轉比直連快 25–50 ms 以上自動切到中轉；直連恢復至相差 15 ms 以內時切回直連。",
-            "cooldown": "常規切換間隔 30 秒防抖；目前路線大幅劣化（慢 2 倍且超 100 ms）時立即切換。",
+            "idle": "兩條路線都按閒置時測得的延遲比較；傳大檔案等忙碌時不因延遲換線。",
+            "cooldown": "連續兩次判斷一致才切換；常規切換間隔 30 秒，大幅劣化（慢 2 倍且超 100 ms）時不等間隔。",
+            "returnToRelay": "應走中轉卻因中轉短暫中斷退回直連時，約 30 秒後自動回到中轉；反覆中斷時等待逐步拉長，最長 10 分鐘。",
             "peerOverride": "若對端手動鎖定了直連或中轉，或對端版本較舊，則以對端設定或能力為準。"
           }
         },
@@ -9559,8 +9568,8 @@
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經你確認後開啟瀏覽器",
-        "cardExternalLinkDetail": "卡片中的連結點選後會彈出確認框，你同意後才會在系統瀏覽器中開啟；僅限 http/https 網址。",
+        "cardExternalLink": "點選卡片內的外部連結會直接開啟瀏覽器",
+        "cardExternalLinkDetail": "卡片中的連結點選後會直接在系統瀏覽器中開啟；僅限 http/https 網址。",
         "notify": "可彈出系統提示（螢幕頂部的輕提示）",
         "notifyDetail": "提示內容由這個插件提供，提示上會標註它的名字；自動消失，不會打斷你的操作。",
         "badge": "可在插件入口點亮未讀提醒",
@@ -13485,6 +13494,7 @@
         "settings": {
           "assistantComputer": "執行電腦",
           "chooseComputer": "選擇電腦",
+          "thisComputer": "本機",
           "notifications": {
             "title": "訊息通知",
             "all": "所有訊息",
@@ -13866,7 +13876,8 @@
       "bots": "訊息機器人",
       "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
       "sourceDisabled": "原本已停用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "loading": "正在尋找已安裝的 Agent…"
     },
     "learning": {
       "memory": "已記住：{{title}}",
@@ -16683,6 +16694,15 @@
       },
       "detectedLabel": "已偵測到",
       "oauthSub": "在瀏覽器開啟授權頁，登入後自動連線"
+    },
+    "homeEmptyImport": {
+      "title": "把其他工具裡最近的任務接過來繼續",
+      "desc": "在這台電腦上找到最近的外部任務，只讀匯入，不會改動原工具紀錄。",
+      "dismiss": "關閉",
+      "pick": "前往設定挑選",
+      "importRecent_other": "匯入這 {{count}} 個最近任務",
+      "started_other": "已開始在背景匯入 {{count}} 個任務",
+      "startFailed": "匯入未能啟動，可前往「設定 → 任務匯入」重試"
     }
   },
   "voiceInputOverlay": {
@@ -24483,13 +24503,20 @@
       "body": "下面是在這台電腦的其他 AI 工具裡找到的內容。只讀取原始記錄，不會改動它們。",
       "empty": "這台電腦上沒有找到可以匯入的內容。",
       "tasksHeading": "任務",
-      "tasksHint": "勾選工具，把其中的任務接到 Cindy 接著做。",
+      "tasksHint": "勾選最近的任務或依工具批次匯入，接到 Cindy 接著做。",
       "pick": "逐個挑選",
       "started": "已開始在背景匯入，可在「設定 → 任務匯入」查看進度。",
       "startFailed": "匯入沒有開始。可在「設定 → 任務匯入」重新匯入。",
       "teammatesHeading": "夥伴",
       "teammatesHint": "把其他工具裡的 Agent 連同記憶、技能和自動化匯入成夥伴。",
-      "importTeammate": "匯入成夥伴"
+      "importTeammate": "匯入成夥伴",
+      "viewModeAria": "任務檢視模式",
+      "recentTab": "最近活躍（{{count}}）",
+      "byToolTab": "依工具全部（{{count}}）",
+      "clearSelection": "清除勾選",
+      "runningProgress": "正在背景匯入，可直接前往下一步",
+      "readySummary_other": "{{count}} 個任務已就緒，可直接繼續",
+      "buddyImported_other": "已匯入 {{count}} 位夥伴"
     },
     "finish": {
       "title": "準備好了",
@@ -24497,8 +24524,13 @@
       "modelReady": "模型已連線",
       "modelMissing": "還沒有連線模型。新建任務時可以隨時連線。",
       "importStarted": "其他工具的任務正在背景匯入",
-      "native": "你在 Claude Code、Codex 裡的技能和 MCP 可以直接使用，不需要匯入。",
-      "start": "開始第一個任務"
+      "native": "你在 Claude Code、Codex 和 Pi 裡的技能與 MCP 可以直接使用，不需要匯入。",
+      "start": "開始第一個任務",
+      "importReady_other": "已匯入 {{count}} 個任務，可直接開啟繼續",
+      "importRunning": "背景正在匯入任務（已完成 {{done}} / {{total}}）",
+      "buddyImported_other": "已從其他工具匯入 {{count}} 位夥伴",
+      "openImported": "開啟最近匯入的任務",
+      "newBlank": "新建空白任務"
     },
     "resume": {
       "label": "引導進行中 · {{step}}",
@@ -24907,7 +24939,11 @@
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
       "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
       "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
-      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到"
+      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
+      "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
+      "secondaryReserve": "備用層級，主力來源可用時暫不使用",
+      "tierFallback": "主力與備用來源暫不可用，改用兜底來源",
+      "tierReserve": "兜底層級，前序來源不可用時再使用"
     },
     "settings": {
       "autoSwitch": {
@@ -24992,7 +25028,17 @@
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
       },
       "sourceEffortFollow": "跟隨路由",
-      "sourceEffort": "這個來源的推理強度"
+      "sourceEffort": "這個來源的推理強度",
+      "tier": "優先順序",
+      "tierAria": "「{{name}}」的優先順序",
+      "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
+      "tierDefault": "預設",
+      "tierFollowSource": "跟隨來源",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "備用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "現在怎麼走",

@@ -336,8 +336,37 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
     expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(1, 'selected', 'session-1', 'archived');
     expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
-    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected');
+    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected', { onlyIfIdle: true });
     expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
+  it('closes archived sessions only after setStatus resolves and with onlyIfIdle', async () => {
+    let resolveStatus!: (value: unknown) => void;
+    mocks.setStatus.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStatus = resolve;
+    }));
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.setStatus).toHaveBeenCalledWith('session-1', 'archived', expect.anything());
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveStatus({ id: 'session-1', status: 'archived', pinnedAt: null });
+      await pending;
+    });
+    expect(mocks.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('session-1', undefined, { onlyIfIdle: true });
+  });
+
+  it('does not close the session runtime when archive status write is rejected', async () => {
+    mocks.setStatus.mockRejectedValueOnce(new Error('TASK_RUNNING'));
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    expect(mocks.rollbackStatusTransition).toHaveBeenCalledTimes(1);
   });
 
   it.each(['archive', 'delete'] as const)('only clears the selected device bookmark on remote %s', async (action) => {

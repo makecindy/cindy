@@ -44,6 +44,12 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import {
+  clearQrAddAccountSession,
+  startQrAddAccountSession,
+  takeQrLoginIntentForNavigation,
+  usePendingQrLoginIntent,
+} from '@/auth/qrLoginIntent';
 import { useLoginFirstLaunchLight } from '@/auth/loginFirstLaunchGate';
 import { loginText } from '@/auth/loginMessages';
 import { resolveStartupSplashHandoff } from '@/auth/startupSplashContinuity';
@@ -67,6 +73,12 @@ import { LocaleProvider } from '@/i18n/useLocale';
 import { WallpaperProvider } from '@/theme/WallpaperProvider';
 import { supportsAppWallpaper } from '@/theme/wallpaper';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
+import {
+  isLoginStageSegment,
+  resolveStatusBarStyle,
+  useAndroidStatusBarSync,
+  type ResolvedStatusBarStyle,
+} from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
 import {
@@ -118,8 +130,8 @@ const holdSplash = () => undefined;
 
 /** Geometry changes only the navigation chrome; account/link/history providers
  * above this leaf must not rebuild their children on every rotation update. */
-function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
-  accountGeneration: number; statusBarTheme: 'light' | 'dark';
+function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
+  accountGeneration: number; statusBarStyle: ResolvedStatusBarStyle;
 }) {
   const { colors } = useTheme();
   const windowGeometry = useAdaptiveWindow();
@@ -137,8 +149,8 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
         // Custom titles register after mount and clear on unmount. Never expose route names in between.
         title: '',
         contentStyle: { backgroundColor: colors.surface },
-        ...(Platform.OS === 'ios'
-          ? { statusBarStyle: statusBarTheme === 'dark' ? 'light' : 'dark' }
+        ...(Platform.OS === 'ios' || Platform.OS === 'android'
+          ? { statusBarStyle }
           : null),
         // iOS 26 起返回手势与系统一致,内容区任意位置右滑即可返回;不要设 gestureResponseDistance,
         // 否则会退回只认屏幕前缘起手。内容宽于视口的横向 ScrollView(表格/代码块)由
@@ -162,30 +174,40 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
         options={{ animation: 'fade', gestureEnabled: false }}
       />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarTheme, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {
   const pendingSharedTaskInvitation = usePendingSharedTaskInvitationIntent();
   // 登录前扫了「加入中转」二维码:登录完成后回到加入页继续(加入码只在内存里)。
   const pendingRelayJoin = Boolean(usePendingRelayJoinIntent()?.link);
+  // 手机相机或官网落地页拉起的扫码登录意图（只在内存，不进路由参数）。
+  const pendingQrLogin = usePendingQrLoginIntent();
+  const { t } = useTranslation();
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
   const { releaseSplash, splashActive } = useStartupSplash();
-  // iOS 状态栏样式走 react-native-screens 的 VC-based 通道(Info.plist 已翻
-  // UIViewControllerBasedStatusBarAppearance=YES):iOS 27 起 UIKit 不再接受
-  // RN StatusBar 依赖的废弃全局 API(setStatusBarStyle),expo-status-bar 组件
-  // 在 iOS 上已失效且会触发 RCTLogError,iOS 侧不得再挂载。Android 老链路正常,
-  // 继续用组件式 StatusBar(含 Stack 未挂载的启动闸门期),不走 RNS 双轨。
-  // splash 覆盖层是登录品牌舞台(首启亮色门可能强制 light):覆盖期间随舞台
-  // 有效主题,释放后随系统主题;首启门 pending 时舞台不渲染品牌,跟系统即可。
+  // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
+  // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
+  // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
+  // 其余页面回退成默认 light 白字）。iOS 27 起 UIKit 不再接受 RN StatusBar 全局 API，
+  // 因此组件式 <StatusBar> 与 useAndroidStatusBarSync 仅在 Android 生效：覆盖启动闸门、
+  // Modal extraWindows，以及澎湃 OS / Android 15+ 回前台与主题切换后的窗口外观重置。
   const firstLaunchGate = useLoginFirstLaunchLight();
-  const stageTheme =
-    resolveStartupSplashHandoff(firstLaunchGate, mode).targetTheme ?? mode;
-  const statusBarTheme = splashActive ? stageTheme : mode;
+  const splashHandoff = resolveStartupSplashHandoff(firstLaunchGate, mode);
+  const stageTheme = splashHandoff.targetTheme ?? mode;
+  const statusBarStyle = resolveStatusBarStyle({
+    platform: Platform.OS,
+    mode,
+    splashActive,
+    showNativeBridge: splashHandoff.showNativeBridge,
+    stageTheme,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+  });
+  useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(
     () =>
       createNavigationTheme(
@@ -215,13 +237,15 @@ function NavigationGate() {
     const inAuthGroup = segments[0] === '(auth)';
     // 供应商分享链接的提示页只说明「请在电脑上打开」,不读账号数据,未登录也直接显示。
     // 加入中转页未登录时只提示先登录(不发任何请求),同样直接显示。
-    // 扫码页是登录流程的一步(未登录时扫已登录电脑的二维码),同样放行。
+    // 扫码页可直接显示；收到外部扫码请求时回到登录页确认协议。
     if (
       !auth.isAuthenticated &&
       !inAuthGroup &&
-      segments[0] !== 'provider-share' &&
-      segments[0] !== 'relay-join' &&
-      segments[0] !== 'qr-scan'
+      (pendingQrLogin?.payload || (
+        segments[0] !== 'provider-share' &&
+        segments[0] !== 'relay-join' &&
+        segments[0] !== 'qr-scan'
+      ))
     ) {
       router.replace('/login');
       return;
@@ -233,7 +257,38 @@ function NavigationGate() {
     } else if (auth.isAuthenticated && pendingSharedTaskInvitation && segments.join('/') !== 'shared-session') {
       router.replace('/shared-session');
     }
-  }, [auth.initialized, auth.isAuthenticated, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
+  }, [auth.initialized, auth.isAuthenticated, pendingQrLogin, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
+
+  // 离开 /add-account 路由（例如 Android 系统返回键直接弹出页面）时清除扫码来源标记；
+  // 仅在确实进入过 /add-account 后再离开时清除，避免 router.push('/add-account') 尚未提交
+  // segments 时提前清掉标记。
+  const wasOnAddAccountRef = useRef(false);
+  useEffect(() => {
+    const onAddAccount = segments[0] === 'add-account';
+    if (onAddAccount) {
+      wasOnAddAccountRef.current = true;
+    } else if (wasOnAddAccountRef.current) {
+      wasOnAddAccountRef.current = false;
+      clearQrAddAccountSession();
+    }
+  }, [segments]);
+
+  // 消费系统相机或官网深链带来的扫码登录请求：
+  // - 未登录：登录页在协议门放行后接手；
+  // - 已登录：保护当前会话，以添加账号模式打开 /add-account 发起 qr-claim，
+  //   电脑允许后同账号无缝保留、不同账号自动添加并切换。
+  useEffect(() => {
+    if (!auth.initialized || auth.recoveringSession || !pendingQrLogin) return;
+    const intent = takeQrLoginIntentForNavigation(pendingQrLogin.id, auth.isAuthenticated);
+    if (!intent) return;
+    if (!intent.payload) {
+      Alert.alert(t('settings.qrLogin.wrongCode'));
+      return;
+    }
+    startQrAddAccountSession();
+    void auth.beginQrLogin(intent.payload);
+    if (segments[0] !== 'add-account') router.push('/add-account');
+  }, [auth, pendingQrLogin, router, segments, t]);
 
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.accountDeletionRestored) return;
@@ -254,11 +309,9 @@ function NavigationGate() {
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
-      {/* Android 专用:splash 覆盖层仍在时状态栏保持浅色;淡出开始后切回主题样式 */}
+      {/* Android 专用:同步 RN StatusBar 栈与 Modal extraWindows;iOS 不得挂载 */}
       {Platform.OS === 'android' ? (
-        <StatusBar
-          style={splashActive || mode === 'dark' ? 'light' : 'dark'}
-        />
+        <StatusBar style={statusBarStyle} />
       ) : null}
       <RemoteDesktopHost>
         <McpAppViewsProvider>
@@ -266,7 +319,7 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarTheme={statusBarTheme} />
+        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>

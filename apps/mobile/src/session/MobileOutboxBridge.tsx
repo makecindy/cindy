@@ -59,7 +59,7 @@ import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
 } from "./sessionReferences";
-import { remoteSessionStore } from "./remoteSessionStore";
+import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from "./remoteSessionStore";
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
 import { cacheOutboxHistory, hasObservedOutboxHistory } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
@@ -164,7 +164,9 @@ export function MobileOutboxBridge() {
       isForeground: () => AppState.currentState !== "background" && AppState.currentState !== "inactive",
       canContinueInBackground: (record) => canDeliverNewSessionInBackground(record) || hasOutboxBackgroundSend(record),
       canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId),
-      isCreationHeld: isDurableOutboxCreationHeld,
+      // The list owns an in-flight archive/delete. Avoid delivering the first
+      // input (which would unarchive its task) while that write is settling.
+      isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
     });
@@ -198,6 +200,11 @@ export function MobileOutboxBridge() {
       store: mobileDurableOutbox,
       isCurrent,
       canRun,
+      observeCreationStatus: (record) => {
+        const sessionId = record.item.sessionId;
+        const statusWrite = sessionMetaWriteGuard.begin(sessionId, [], ['status', 'archive-preflight']);
+        return () => statusWrite.isLatest() && !sessionPendingWrites.pendingFields(sessionId).includes('status');
+      },
       createMissingDialogue: async (record) => {
         if (hidden(record)) return false;
         const draft = record.creation!.draft;
@@ -217,12 +224,17 @@ export function MobileOutboxBridge() {
           .find((session) => session.id === record.item.sessionId && session.deviceLinkDeviceId === record.deviceId);
         remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
           pendingLocalCreation: false,
+          creationPreviewOnly: false,
           ...(row && row.source === undefined ? { source: null } : {}),
           ...(result.workDir ? { workingDir: result.workDir } : {}),
         });
         return true;
       },
       onHostSessionReady: (record, session) => {
+        if (session.status === 'archived') {
+          remoteSessionStore.applySessionPatch(record.deviceId, session.id, { status: 'archived' });
+          return;
+        }
         if ('workingDir' in session) {
           const full = session as RemoteSession;
           remoteSessionStore.upsertDeviceSession(record.deviceId, record.creation?.deviceName ?? '', {
@@ -235,6 +247,7 @@ export function MobileOutboxBridge() {
             .find((item) => item.id === record.item.sessionId && item.deviceLinkDeviceId === record.deviceId);
           remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
             pendingLocalCreation: false,
+            creationPreviewOnly: false,
             ...(row && row.source === undefined ? { source: null } : {}),
           });
         }
@@ -357,8 +370,8 @@ export function MobileOutboxBridge() {
         endOutboxBackgroundSend(record);
         settleMobileOutboxReplyDisposition(record.item.clientId, true);
       },
-      enqueue: async (r, preSend) => {
-        const projection = await maker(r, preSend ? { preSend } : undefined).input.enqueue(
+      enqueue: async (r, preSend, onRequestWritten) => {
+        const projection = await maker(r, preSend ? { preSend, onRequestWritten } : undefined).input.enqueue(
           r.item.sessionId,
           r.prepared!,
           {
@@ -370,6 +383,8 @@ export function MobileOutboxBridge() {
         );
         endOutboxBackgroundSend(r);
         settleMobileOutboxReplyDisposition(r.item.clientId, true);
+        // An automatic first-message delivery must not undo a later archive.
+        if (r.creation) return projection;
         // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
         // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
         void unarchiveSessionAfterSend(

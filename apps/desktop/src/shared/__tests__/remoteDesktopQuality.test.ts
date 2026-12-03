@@ -27,7 +27,9 @@ const offer = [
 
 describe('remote desktop quality tiers', () => {
   it('lets the host own each tier while the viewer owns the frame rate', () => {
-    expect(desktopVideoProfile().degradation).toBe('maintain-framerate');
+    // Auto treats the desktop as screen content and trades some frame rate
+    // before resolution, so a Wi-Fi dip does not turn text into blocks.
+    expect(desktopVideoProfile()).toMatchObject({ degradation: 'balanced', contentHint: 'detail' });
     expect(desktopVideoProfile({ fps: 60, quality: 'hd', audio: false })).toMatchObject({
       degradation: 'maintain-resolution',
       sharpWhenStill: false,
