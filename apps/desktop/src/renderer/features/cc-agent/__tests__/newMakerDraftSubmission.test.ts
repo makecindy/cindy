@@ -560,7 +560,8 @@ async function submit(options: {
   };
   if (options.defaultSourceBranch) {
     environment.wtRef.current = runInNewContext(worktreeSnapshotCode, {
-      wtRef: {}, wtEnabled: true, wtName: 'creator', wtBaseRepo: baseRepo,
+      wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
+      wtSkipOnceForAiCleanup: false, wtName: 'creator', wtBaseRepo: baseRepo,
       wtSourceBranch: options.sourceBranch ?? '', wtBranchPreferenceReady: true,
       wtBranchPreferenceSaving: false, wtPreferenceSaving: false,
       wtSupportsRecoveryKeyDiscard: true, wtConfirmedIneligible: false,

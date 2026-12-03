@@ -2642,4 +2642,40 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(false);
     expect(draftStore.applyPluginEngineDraftRoute({ providerId: 'anthropic', modelId: 'claude-opus-5' })).toBe(false);
   });
+
+  /*
+   * Test value (engineering-conventions §3.2)
+   * - Production entry: state/newMakerDraft.ts per-project worktree preference (`setProjectWorktreePreference` / `resolveProjectWorktreeEnabled`).
+   * - Bug/rule basis: global worktreeEnabled leaked across unrelated repositories; toggling ON for repo A forced repo B into worktree too.
+   * - Existing coverage gap: newMakerDraft.test.ts only tested global `setWorktreePreference`.
+   * - Minimal failing inputs: setting repo A = true and repo B = false, verifying isolation, trailing-slash normalization, reload persistence, and cross-window storage sync.
+   */
+  it('按项目独立记忆 worktree 开关，未设过的项目回退全局默认，支持重启恢复与跨窗口同步', async () => {
+    const store = await loadModule();
+    // Default global is false; unseen project falls back to false.
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(false);
+
+    // Turning ON for repo A must not leak into repo B.
+    store.setProjectWorktreePreference('/repo/alpha/', true);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(true);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/beta')).toBe(false);
+
+    // Explicit false override on repo B stays false even if global worktreeEnabled is true.
+    store.setWorktreePreference(true);
+    store.setProjectWorktreePreference('/repo/beta', false);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/beta')).toBe(false);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/gamma')).toBe(true);
+
+    // Persists across reload.
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeEnabled(reloaded.getDraft(), '/repo/alpha')).toBe(true);
+    expect(reloaded.resolveProjectWorktreeEnabled(reloaded.getDraft(), '/repo/beta')).toBe(false);
+
+    // Syncs across windows via storage event.
+    const win2 = await openSecondWindow();
+    win2.setProjectWorktreePreference('/repo/alpha', false);
+    const raw = memStorage.getItem(store.__STORAGE_KEY);
+    onStorage?.({ key: store.__STORAGE_KEY, newValue: raw } as StorageEvent);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(false);
+  });
 });

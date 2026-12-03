@@ -1,0 +1,379 @@
+/**
+ * Test value (engineering-conventions §3.2)
+ * - Production entry: `idleWorktreeCleanup.ts` (`listWorktreeCleanupCandidates`, `cleanupIdleWorktrees`,
+ *   `getWorktreeAutoCleanupPolicy`, `setWorktreeAutoCleanupPolicy`, `runIdleWorktreeAutoCleanupIfEnabled`).
+ * - Bug/rule basis: direct zero-AI worktree cleanup and optional auto-cleanup must remain strictly fail-closed:
+ *   never delete unmanaged external directories, symlinks, dirty worktrees, active/unarchived sessions, or
+ *   `.worktree-keep` directories; always take a Git recovery snapshot before removing unpushed worktrees.
+ * - Existing coverage gap: new module with zero prior unit tests.
+ * - Minimal failing inputs: disposable temp repo with safe/dirty/unpushed/active/keep/external/symlink linked
+ *   worktrees and an in-memory policy store stub.
+ * Tier: unit (no Git subprocesses or Electron).
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  _setWorktreeAutoCleanupPolicyStoreForTest,
+  cleanupIdleWorktrees,
+  getWorktreeAutoCleanupPolicy,
+  invalidateWorktreeSizeCache,
+  listWorktreeCleanupCandidates,
+  runIdleWorktreeAutoCleanupIfEnabled,
+  setWorktreeAutoCleanupPolicy,
+  type IdleCleanupDeps,
+} from '../idleWorktreeCleanup';
+import * as worktreeStore from '../worktreeStore';
+
+let root: string;
+let seq = 0;
+
+type PolicyStoreParam = NonNullable<Parameters<typeof _setWorktreeAutoCleanupPolicyStoreForTest>[0]>;
+
+function makeMemoryPolicyStore() {
+  const data = new Map<string, unknown>();
+  return {
+    get: (key: string, fallback?: unknown) => (data.has(key) ? data.get(key) : fallback),
+    set: (key: string, value: unknown) => {
+      data.set(key, value);
+    },
+    _dump: () => Object.fromEntries(data.entries()),
+  } as unknown as PolicyStoreParam & { _dump: () => Record<string, unknown> };
+}
+
+beforeAll(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-idle-cleanup-unit-')));
+});
+
+afterAll(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  invalidateWorktreeSizeCache();
+  _setWorktreeAutoCleanupPolicyStoreForTest(makeMemoryPolicyStore());
+  worktreeStore._setStoreForTests({
+    get: () => ({}),
+    set: () => {},
+  });
+});
+
+afterEach(() => {
+  _setWorktreeAutoCleanupPolicyStoreForTest(null);
+  worktreeStore._setStoreForTests(null);
+});
+
+function makeFixtureRepo() {
+  const repo = path.join(root, `repo-${++seq}`);
+  const managedRoot = path.join(repo, '.cindy-worktrees');
+  fs.mkdirSync(managedRoot, { recursive: true });
+  return { repo, managedRoot };
+}
+
+function porcelainEntry(wtPath: string, branch?: string, head = 'deadbeef'): string {
+  const lines = [`worktree ${wtPath}`, `HEAD ${head}`];
+  if (branch) lines.push(`branch refs/heads/${branch}`);
+  else lines.push('detached');
+  return `${lines.join('\0')}\0\0`;
+}
+
+describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
+  it('classifies managed and external worktrees accurately into safe, caution, and protected tiers', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const safeWt = path.join(managedRoot, 'safe-merged');
+    const unpushedWt = path.join(managedRoot, 'unpushed-task');
+    const dirtyWt = path.join(managedRoot, 'dirty-task');
+    const activeWt = path.join(managedRoot, 'active-task');
+    const keepWt = path.join(managedRoot, 'kept-task');
+    const externalWt = path.join(root, `external-${++seq}`);
+
+    for (const dir of [safeWt, unpushedWt, dirtyWt, activeWt, keepWt, externalWt]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      porcelainEntry(safeWt, 'cindy/safe-merged'),
+      porcelainEntry(unpushedWt, 'cindy/unpushed-task'),
+      porcelainEntry(dirtyWt, 'cindy/dirty-task'),
+      porcelainEntry(activeWt, 'cindy/active-task'),
+      porcelainEntry(keepWt, 'cindy/kept-task'),
+      porcelainEntry(externalWt, 'feat/ext'),
+    ].join('');
+
+    const nowMs = Date.UTC(2026, 11, 3, 12, 0, 0);
+    const oldCommitEpoch = Math.floor((nowMs - 20 * 24 * 60 * 60 * 1000) / 1000);
+
+    const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') {
+        if (cwd === dirtyWt) return { stdout: ' M dirty.ts\0?? extra.ts\0', stderr: '' };
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
+        if (cwd === safeWt) return { stdout: '', stderr: '' };
+        throw new Error('not ancestor');
+      }
+      if (args[0] === 'rev-list') {
+        if (cwd === unpushedWt) return { stdout: '2\n', stderr: '' };
+        return { stdout: '0\n', stderr: '' };
+      }
+      if (args[0] === 'log') {
+        return { stdout: `${oldCommitEpoch}\n`, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    const deps: IdleCleanupDeps = {
+      gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
+      readActiveSessionPaths: async () => [{ path: activeWt, running: true }],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: (p) => p === keepWt,
+      estimateDiskBytes: async () => ({ bytes: 100 * 1024 * 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/remotes/origin/main',
+      now: () => nowMs,
+      isMacOs: false,
+    };
+
+    const res = await listWorktreeCleanupCandidates(repo, deps);
+    const byPath = new Map(res.items.map((item) => [item.path, item]));
+
+    expect(byPath.get(safeWt)).toMatchObject({
+      managed: true,
+      category: 'safe',
+      merged: true,
+      dirtyFiles: 0,
+      unpushedCommits: 0,
+    });
+    expect(byPath.get(unpushedWt)).toMatchObject({
+      managed: true,
+      category: 'caution',
+      unpushedCommits: 2,
+    });
+    expect(byPath.get(dirtyWt)).toMatchObject({
+      managed: true,
+      category: 'caution',
+      dirtyFiles: 2,
+    });
+    expect(byPath.get(externalWt)).toMatchObject({
+      managed: false,
+      category: 'caution',
+    });
+    expect(byPath.get(activeWt)).toMatchObject({
+      managed: true,
+      category: 'protected',
+      protectedReason: 'running-session',
+    });
+    expect(byPath.get(keepWt)).toMatchObject({
+      managed: true,
+      category: 'protected',
+      protectedReason: 'keep-sentinel',
+    });
+    expect(res.safeReclaimableBytes).toBe(100 * 1024 * 1024);
+  });
+
+  it('enforces fail-closed cleanup gates: refuses dirty, active, keep, external, and symlink escapes; snapshots unpushed only on opt-in', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const safeWt = path.join(managedRoot, 'safe-one');
+    const unpushedWt = path.join(managedRoot, 'unpushed-one');
+    const dirtyWt = path.join(managedRoot, 'dirty-one');
+    const activeWt = path.join(managedRoot, 'active-one');
+    const keepWt = path.join(managedRoot, 'keep-one');
+    const externalWt = path.join(root, `ext-escape-${++seq}`);
+    const symlinkTarget = path.join(root, `symlink-target-${++seq}`);
+    const symlinkWt = path.join(managedRoot, 'symlink-escape');
+
+    for (const dir of [safeWt, unpushedWt, dirtyWt, activeWt, keepWt, externalWt, symlinkTarget]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.symlinkSync(symlinkTarget, symlinkWt, 'dir');
+
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      porcelainEntry(safeWt, 'cindy/safe-one'),
+      porcelainEntry(unpushedWt, 'cindy/unpushed-one'),
+      porcelainEntry(dirtyWt, 'cindy/dirty-one'),
+      porcelainEntry(activeWt, 'cindy/active-one'),
+      porcelainEntry(keepWt, 'cindy/keep-one'),
+      porcelainEntry(externalWt, 'feat/ext'),
+      porcelainEntry(symlinkWt, 'cindy/symlink-escape'),
+    ].join('');
+
+    const removedPaths: string[] = [];
+    const deletedBranches: string[] = [];
+    const snapshots: Array<{ wtPath: string; ref: string }> = [];
+
+    const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') {
+        if (cwd === dirtyWt) return { stdout: ' M file.ts\0', stderr: '' };
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
+        if (cwd === safeWt) return { stdout: '', stderr: '' };
+        throw new Error('not merged');
+      }
+      if (args[0] === 'rev-list') {
+        if (cwd === unpushedWt) return { stdout: '1\n', stderr: '' };
+        return { stdout: '0\n', stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removedPaths.push(args[args.length - 1]);
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'branch' && args[1] === '-d') {
+        deletedBranches.push(args[2]);
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    const deps: IdleCleanupDeps = {
+      gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
+      readActiveSessionPaths: async () => [{ path: activeWt, running: false }],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: (p) => p === keepWt,
+      estimateDiskBytes: async () => ({ bytes: 50 * 1024 * 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/remotes/origin/main',
+      captureRecoverySnapshot: async (wtPath, ref) => {
+        snapshots.push({ wtPath, ref });
+      },
+      withLock: async (_wt, fn) => fn(),
+      isMacOs: false,
+    };
+
+    // Pass 1: allowUnpushed = false -> only safeWt removed; all others refused with exact reasons.
+    const res1 = await cleanupIdleWorktrees(
+      {
+        baseRepo: repo,
+        paths: [safeWt, unpushedWt, dirtyWt, activeWt, keepWt, externalWt, symlinkWt],
+        allowUnpushed: false,
+        deleteMergedBranches: true,
+      },
+      deps,
+    );
+    const r1 = new Map(res1.results.map((item) => [item.path, item]));
+    expect(res1.removedCount).toBe(1);
+    expect(r1.get(safeWt)).toMatchObject({ ok: true, branchDeleted: true });
+    expect(r1.get(unpushedWt)).toMatchObject({ ok: false, skippedReason: 'unpushed' });
+    expect(r1.get(dirtyWt)).toMatchObject({ ok: false, skippedReason: 'dirty' });
+    expect(r1.get(activeWt)).toMatchObject({ ok: false, skippedReason: 'active-session' });
+    expect(r1.get(keepWt)).toMatchObject({ ok: false, skippedReason: 'keep-sentinel' });
+    expect(r1.get(externalWt)).toMatchObject({ ok: false, skippedReason: 'not-managed' });
+    // Symlink inside `.cindy-worktrees/` pointing outside resolves to symlinkTarget and is refused as not-managed.
+    expect(r1.get(symlinkWt) ?? r1.get(symlinkTarget)).toMatchObject({
+      ok: false,
+      skippedReason: 'not-managed',
+    });
+    expect(removedPaths).toEqual([safeWt]);
+    expect(deletedBranches).toEqual(['cindy/safe-one']);
+    expect(snapshots).toEqual([]);
+
+    // Pass 2: allowUnpushed = true -> captures recovery snapshot before removing unpushedWt, never deletes unmerged branch.
+    const res2 = await cleanupIdleWorktrees(
+      {
+        baseRepo: repo,
+        paths: [unpushedWt],
+        allowUnpushed: true,
+        deleteMergedBranches: true,
+      },
+      deps,
+    );
+    expect(res2.removedCount).toBe(1);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].wtPath).toBe(unpushedWt);
+    expect(snapshots[0].ref).toMatch(/^refs\/cindy\/worktree-recovery\/direct-cleanup\//);
+    expect(removedPaths).toEqual([safeWt, unpushedWt]);
+    expect(deletedBranches).toEqual(['cindy/safe-one']);
+  });
+});
+
+describe('auto-cleanup policy & background sweep', () => {
+  it('stores override-only policy (default OFF / 14d) and only sweeps safe worktrees older than idleDays', async () => {
+    const mockStore = makeMemoryPolicyStore();
+    _setWorktreeAutoCleanupPolicyStoreForTest(mockStore);
+
+    expect(getWorktreeAutoCleanupPolicy()).toEqual({
+      enabled: false,
+      idleDays: 14,
+      deleteMergedBranches: true,
+      customized: false,
+    });
+    expect(mockStore._dump()).toEqual({});
+
+    // While disabled, sweep is a no-op.
+    const listRepos = vi.fn(async () => ['/never-called']);
+    const disabledSweep = await runIdleWorktreeAutoCleanupIfEnabled({ listKnownBaseRepos: listRepos });
+    expect(disabledSweep).toBe(0);
+    expect(listRepos).not.toHaveBeenCalled();
+
+    // Enable policy with 7-day threshold.
+    const updated = setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+    expect(updated).toEqual({
+      enabled: true,
+      idleDays: 7,
+      deleteMergedBranches: true,
+      customized: true,
+    });
+
+    const { repo, managedRoot } = makeFixtureRepo();
+    const oldSafe = path.join(managedRoot, 'old-safe');
+    const recentSafe = path.join(managedRoot, 'recent-safe');
+    fs.mkdirSync(oldSafe, { recursive: true });
+    fs.mkdirSync(recentSafe, { recursive: true });
+
+    const nowMs = Date.UTC(2026, 11, 3, 12, 0, 0);
+    const tenDaysAgo = new Date(nowMs - 10 * 24 * 60 * 60 * 1000);
+    const twoDaysAgo = new Date(nowMs - 2 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(oldSafe, tenDaysAgo, tenDaysAgo);
+    fs.utimesSync(recentSafe, twoDaysAgo, twoDaysAgo);
+
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      porcelainEntry(oldSafe, 'cindy/old-safe'),
+      porcelainEntry(recentSafe, 'cindy/recent-safe'),
+    ].join('');
+
+    const removed: string[] = [];
+    const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') return { stdout: '', stderr: '' };
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') return { stdout: '', stderr: '' };
+      if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'log') {
+        const epoch = cwd === oldSafe
+          ? Math.floor(tenDaysAgo.getTime() / 1000)
+          : Math.floor(twoDaysAgo.getTime() / 1000);
+        return { stdout: `${epoch}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removed.push(args[args.length - 1]);
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'branch' && args[1] === '-d') return { stdout: '', stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+
+    const sweep = await runIdleWorktreeAutoCleanupIfEnabled({
+      gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
+      listKnownBaseRepos: async () => [repo],
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 42 * 1024 * 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/remotes/origin/main',
+      withLock: async (_wt, fn) => fn(),
+      now: () => nowMs,
+      isMacOs: false,
+    });
+
+    expect(sweep).toBe(1);
+    expect(removed).toEqual([oldSafe]);
+  });
+});
