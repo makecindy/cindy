@@ -714,6 +714,53 @@ describe('Maker local Pi package generation fence', () => {
   });
 });
 
+describe('Maker user prompt generation fence', () => {
+  it('closes an in-flight local codex startup before publish after the user-prompt generation advances', async () => {
+    const started = createDeferred<AgentSessionHandle>();
+    const handle = createHandle({ id: 'cx-thread', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const startSession = vi.fn(async () => started.promise);
+    const storage = createStorage();
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession, 'codex') },
+      storage,
+      logger: createLogger(),
+    });
+    const creating = maker.createSession({
+      id: 'local-cx',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    await vi.waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    started.resolve(handle);
+
+    await expect(creating).rejects.toThrow('invalidated by a custom prompt change');
+    expect(handle.close).toHaveBeenCalledWith({ reason: 'navigation' });
+    expect(maker.listActiveSessions()).toEqual([]);
+    expect(await storage.get('local-cx')).toBeNull();
+  });
+
+  it('publishes a local codex startup when the user-prompt generation stays unchanged', async () => {
+    const handle = createHandle({ id: 'cx-thread-ok', agentKind: 'codex' });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const session = await maker.createSession({
+      id: 'local-cx-ok',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    expect(session.id).toBe('local-cx-ok');
+  });
+});
+
 describe('Maker initial plan persistence', () => {
   // A second, best-effort provider write could leave a valid task with a default
   // route after a crash. Creation must hand storage the same identity as startup.

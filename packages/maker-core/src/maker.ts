@@ -551,6 +551,7 @@ export class Maker {
    * value is unchanged after every startup hook has settled.
    */
   private localPiPackageRuntimeGeneration = 0;
+  private localUserPromptRuntimeGeneration = 0;
   /**
    * startSession 已返回、但 Session 尚未发布时 cleanup 失败的 handle。后续同 id
    * create 必须先把它确认关闭，不能丢失所有权后再 spawn 一个并存进程。
@@ -789,6 +790,23 @@ export class Maker {
     const localPiPackageGeneration = (
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
+    // 自定义提示词栅栏：三个引擎都把 userPrompt 烤进进程启动参数，启动入口
+    // 记代数、发布点比对，保存后发布前自动退役。bot 档在 startSession 清空
+    // userPrompt 不消费该设置，但与包栅栏同口径不单独排除（退役浪费无害）。
+    const localUserPromptGeneration = (
+      opts.agentKind !== 'acp' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
+    ) ? this.localUserPromptRuntimeGeneration : null;
+    const staleLocalStartupCause = (): 'pi-package' | 'user-prompt' | null => {
+      if (
+        localPiPackageGeneration !== null
+        && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
+      ) return 'pi-package';
+      if (
+        localUserPromptGeneration !== null
+        && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
+      ) return 'user-prompt';
+      return null;
+    };
 
     this.logger.debug('createSession ↓', {
       localSessionId: id,
@@ -1055,10 +1073,8 @@ export class Maker {
     // Reject a stale local Pi handle before creating or updating durable task
     // metadata. A startup invalidated by a package mutation was never published
     // and must not leave a ghost task or overwrite an existing sdkSessionId.
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
+    const staleCauseAtStart = staleLocalStartupCause();
+    if (staleCauseAtStart) {
       let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
@@ -1074,7 +1090,9 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(staleCauseAtStart === 'user-prompt'
+        ? 'Local runtime startup was invalidated by a custom prompt change; retry the task.'
+        : 'Local Pi runtime startup was invalidated by a package change; retry the task.');
       await notifyStartFailed('agent-start', error, cleanupFailed);
       throw error;
     }
@@ -1166,7 +1184,9 @@ export class Maker {
         await this.storage.compareAndClearSdkSessionId(id, handle.id);
       }
     };
-    const rejectStaleLocalPiAfterPersistence = async (): Promise<never> => {
+    const rejectStaleLocalPiAfterPersistence = async (
+      cause: 'pi-package' | 'user-prompt' = 'pi-package',
+    ): Promise<never> => {
       try {
         await rollbackStaleLocalPiMetadata();
       } catch (error) {
@@ -1193,15 +1213,15 @@ export class Maker {
       // This handle was never published. Ordinary onClose may release a task's
       // worktree and other durable ownership, so it belongs only to published
       // session closure—not startup rollback.
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(cause === 'user-prompt'
+        ? 'Local runtime startup was invalidated by a custom prompt change; retry the task.'
+        : 'Local Pi runtime startup was invalidated by a package change; retry the task.');
       await notifyStartFailed('storage', error, cleanupFailed);
       throw error;
     };
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseAfterPersistence = staleLocalStartupCause();
+    if (staleCauseAfterPersistence) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseAfterPersistence);
     }
 
     const delivery = handle.codexProductPromptDelivery;
@@ -1239,11 +1259,9 @@ export class Maker {
       }
     }
 
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseBeforePublish = staleLocalStartupCause();
+    if (staleCauseBeforePublish) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseBeforePublish);
     }
 
     if (signal?.aborted) return rejectCancelledStartup();
@@ -1489,6 +1507,16 @@ export class Maker {
    */
   advanceLocalPiPackageRuntimeGeneration(): void {
     this.localPiPackageRuntimeGeneration += 1;
+  }
+
+  /**
+   * Advance the local custom-instructions (userPrompt) boundary synchronously.
+   * Any ordinary local startup that captured an older value will close before
+   * publish，与包栅栏同构：desktop 在保存自定义提示词时先推进栅栏，再退役
+   * 已发布的存量运行时（apps/desktop/src/main/maker-host）。
+   */
+  advanceLocalUserPromptRuntimeGeneration(): void {
+    this.localUserPromptRuntimeGeneration += 1;
   }
 
   /** 列出所有当前激活的 session */

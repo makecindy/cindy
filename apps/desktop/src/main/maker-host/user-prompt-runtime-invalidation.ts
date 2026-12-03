@@ -10,7 +10,10 @@ export interface UserPromptRuntimeInvalidationResult {
 
 type UserPromptInvalidationMaker = Pick<
   Maker,
-  'listActiveSessions' | 'getSessionMeta' | 'closeSessionIfCurrent'
+  | 'advanceLocalUserPromptRuntimeGeneration'
+  | 'listActiveSessions'
+  | 'getSessionMeta'
+  | 'closeSessionIfCurrent'
 >;
 
 /** 消费 userPrompt 的引擎（base-agent CreateOpts；各自在进程启动参数里注入）。 */
@@ -45,14 +48,16 @@ const STARTUP_PROMPT_AGENT_KINDS: ReadonlySet<Session['agentKind']> = new Set([
  * 运行时，这里抢着关闭会拦腰截断跨回合的后台工作；重建走保存时的启动选项
  * 快照，暴露面与包失效一致（下一次用户发送仍会拿到最新值）。
  *
- * No generation fence: capture→close is a single IPC turn, close targets are
- * bound to exact runtime instances via closeSessionIfCurrent, and sessions
- * started after the save already carry the new value from their own send
- * request, so closing the captured (older) instances is always safe.
+ * Generation fence (maker core，与包栅栏同构)：先推进
+ * advanceLocalUserPromptRuntimeGeneration 再捕获快照，在途的 createSessionOnce
+ * 在发布点自动检测代数落后并发布前自退；本函数只负责退役已发布的实例。
+ * 已发布且捕获后仍存活的实例由 closeSessionIfCurrent 精确绑定；保存后才启动
+ * 的会话自带最新值，栅栏不会误伤。跨进程 IPC 单轮完成，无需 generation 持久化。
  */
 export async function invalidateLocalUserPromptRuntimes(
   maker: UserPromptInvalidationMaker,
 ): Promise<UserPromptRuntimeInvalidationResult> {
+  maker.advanceLocalUserPromptRuntimeGeneration();
   const candidates = maker
     .listActiveSessions()
     .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind));

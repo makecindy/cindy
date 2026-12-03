@@ -37,6 +37,7 @@ function fakeMaker(
 ): InvalidationMaker & { closeCalls: Array<{ id: string; opts: unknown }> } {
   const closeCalls: Array<{ id: string; opts: unknown }> = [];
   return {
+    advanceLocalUserPromptRuntimeGeneration: () => {},
     listActiveSessions: () => sessions,
     getSessionMeta: async (id: string) =>
       // 未覆盖的 id 返回普通 meta（本地普通会话的常态）；null 与 rejected
