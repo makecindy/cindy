@@ -2485,6 +2485,10 @@
         "label": "Kartu saat kursor di ikon tray",
         "hint": "Arahkan kursor ke ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
       },
+      "linuxTrayCard": {
+        "label": "Kartu kuota di tray",
+        "hint": "Klik ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
+      },
       "menubar": {
         "label": "Tampilkan sisa penggunaan di menu bar",
         "hint": "Menambahkan ikon Cindy ke menu bar macOS. Klik untuk melihat sisa langganan, saldo Cindy, dan penggunaan hari ini."
@@ -2515,6 +2519,7 @@
         "linuxDetail": "Tugas tetap berjalan ketika jendela disembunyikan; buka Cindy lagi untuk memunculkan jendela, atau ubah pilihan ini nanti di Pengaturan."
       },
       "trayMenu": {
+        "quota": "Kuota & tugas",
         "show": "Buka Cindy",
         "quit": "Keluar dari Cindy"
       },

@@ -41,6 +41,9 @@ export class WindowsQuotaPanel {
     createWindow: () => this.createWindow(),
     isOpenSender: sender => sender === this.owner()?.webContents,
     resolveNativeTitle: () => 'Cindy',
+    // Activity means "card presented" here: hidden prewarm only loads the renderer, on every
+    // platform. The data prefetch runs through `panel.start()` in `prewarm()` instead.
+    prewarmWork: false,
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
       if (this.preview) {
