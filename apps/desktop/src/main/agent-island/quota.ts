@@ -69,11 +69,15 @@ export function buildAgentIslandQuota(view: MenubarView | null): AgentIslandQuot
 }
 
 function windowRawLabel(window: MenubarWindowInput): string {
-  return window.displayLabel ?? window.label ?? '';
+  return (window.displayLabel ?? window.label ?? '').trim().replace(/\s+[·•|]\s+/g, ' · ');
 }
 
 function windowGroupId(window: MenubarWindowInput): string | null {
-  const groupName = parsePluginQuotaWindowLabel(windowRawLabel(window)).groupName;
+  const raw = windowRawLabel(window);
+  const parsed = parsePluginQuotaWindowLabel(raw).groupName;
+  if (parsed) return parsed.toLowerCase();
+  const match = raw.match(/^(.+?)\s+[·•|]\s+(.+)$/);
+  const groupName = match?.[1]?.trim();
   return groupName ? groupName.toLowerCase() : null;
 }
 
@@ -142,7 +146,7 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
   return baseItems.map((item) => {
     const cell = cellsById.get(item.id);
     const source = sourcesById.get(item.id);
-    if (!cell || !source || source.kind !== 'subscription' || cell.reserve || cell.valueUnit !== '%') {
+    if (!cell || !source || source.kind !== 'subscription' || (!cell.reserve && cell.valueUnit !== '%')) {
       return item;
     }
 
@@ -168,6 +172,16 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     const periodLabel = labels[shortLimit ? 0 : 1];
     const resetTitle = input.t('fact.windowResets', { window: periodLabel });
     const resetLabel = `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
+
+    if (cell.reserve) {
+      return {
+        ...item,
+        accountLabel: cell.name,
+        resetLabel,
+        accessibilityLabel: `${item.accessibilityLabel}. ${detailText}. ${resetLabel}`,
+      };
+    }
+
     const periodLevels = { fiveHours: periodLevel(fiveHours), week: periodLevel(week) };
 
     return {
