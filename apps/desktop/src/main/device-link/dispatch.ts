@@ -1244,6 +1244,8 @@ function projectInvokeResultForTunnel(
         ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
+        ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
         ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
           ? {
               worktreeProvisioningStatus: row.worktreeProvisioningStatus,

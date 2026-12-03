@@ -336,6 +336,7 @@ export interface RemoteAgentForkResult {
 }
 
 export interface RemoteAgentCaps {
+  runtimeSelectionReceipt?: true;
   companyTokenReporting?: true;
   /** Preserves external-application tools and runtime storage across every relay. */
   localApplication?: boolean;
@@ -960,6 +961,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
       })
     : [];
   const caps = {
+    ...(v.runtimeSelectionReceipt === true ? { runtimeSelectionReceipt: true as const } : {}),
     ...(v.companyTokenReporting === true ? { companyTokenReporting: true as const } : {}),
     version: count(v.version, 1_000),
     agents,
