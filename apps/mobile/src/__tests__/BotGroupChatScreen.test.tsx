@@ -5280,6 +5280,45 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
     expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
     expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).toBeNull();
     expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
+
+    // Another device follows a historical thread below head page while Mine had reached hasMore: false -> resets pagination.
+    const newFollowRow = {
+      rootId: 'root-m-new-follow',
+      rootAuthorName: 'Dave',
+      rootAuthorBotId: 'dave',
+      rootText: 'Mobile newly followed historical',
+      rootCreatedAt: now - 110_000,
+      replyCount: 2,
+      following: true,
+      participated: false,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '70',
+      lastReply: { authorName: 'Dave', text: 'History reply', createdAt: now - 20_000 },
+    };
+    listThreads.mockImplementation((options?: { before?: string }) => {
+      if (options?.before === '100') return Promise.resolve({ threads: [newFollowRow, page2Row], hasMore: false, nextBefore: null });
+      return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
+    });
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: 'root-m-p2:50:1|root-m-p2-follow:40:0|root-m-new-follow:70:1',
+        threads: [headRow],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(byId('botGroup.threadIndex.loadMore')).not.toBeNull();
+    await click('botGroup.threadIndex.loadMore');
+    expect(byId('botGroup.threadIndex.row.root-m-new-follow')).not.toBeNull();
   } finally {
     vi.useRealTimers();
   }

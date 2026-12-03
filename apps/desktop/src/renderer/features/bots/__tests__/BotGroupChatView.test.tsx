@@ -8401,6 +8401,49 @@ describe('sidebar topic reply navigation', () => {
       expect(within(panel).getByText('Page 2 unread topic')).toBeTruthy();
       expect(within(panel).queryByText('Page 2 followed-only topic')).toBeNull();
       expect(panel.querySelector('[data-thread-index-unread]')).toBeNull();
+
+      // Another device follows a historical thread (seq 70) falling below head page while Mine had reached hasMore: false.
+      const idNewHistFollow = '80000000-0000-4000-8000-0000000000b4';
+      const newHistFollowRow = {
+        rootId: idNewHistFollow,
+        rootAuthorName: 'Dave',
+        rootAuthorBotId: null,
+        rootText: 'Newly followed historical topic',
+        rootCreatedAt: now - 110_000,
+        replyCount: 2,
+        following: true,
+        participated: false,
+        mentionedMe: false,
+        unread: { count: 0, mentioned: false },
+        lastReplySeq: '70',
+        lastReply: { authorName: 'Dave', text: 'Historical reply', createdAt: now - 20_000 },
+      };
+      listThreads.mockImplementation((input: Record<string, unknown>) => {
+        if (input.before === '100') {
+          return Promise.resolve({ ok: true, threads: [newHistFollowRow, page2UnreadRow], hasMore: false, nextBefore: null });
+        }
+        return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+      });
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: `${idPage2}:50:1|${idPage2Follow}:40:0|${idNewHistFollow}:70:1`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      // Pagination must reset so "Load more" reappears and fetches the newly followed historical thread.
+      const loadMoreBtn = within(panel).getByTestId('bot-group-thread-load-more');
+      await act(async () => {
+        fireEvent.click(loadMoreBtn);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Newly followed historical topic')).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

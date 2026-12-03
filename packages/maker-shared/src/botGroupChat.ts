@@ -488,6 +488,10 @@ export function mergeBotGroupServerThreadHeadPage(
     hasMore: boolean;
     nextBefore: string | null;
   },
+  options?: {
+    /** Lowercased or raw rootIds newly followed in `mine` scope since the previous page was loaded. */
+    newlyFollowedRootIds?: ReadonlySet<string>;
+  },
 ): {
   items: BotGroupThreadSummary[];
   olderItems: BotGroupThreadSummary[];
@@ -505,6 +509,22 @@ export function mergeBotGroupServerThreadHeadPage(
     };
   }
   const freshIds = new Set(fresh.threads.map(item => item.rootId));
+  if (options?.newlyFollowedRootIds?.size) {
+    const freshIdsLower = new Set(fresh.threads.map(item => item.rootId.toLowerCase()));
+    const prevIdsLower = new Set(previous.items.map(item => item.rootId.toLowerCase()));
+    for (const id of options.newlyFollowedRootIds) {
+      const normalized = id.toLowerCase();
+      if (!freshIdsLower.has(normalized) && !prevIdsLower.has(normalized)) {
+        return {
+          items: [...fresh.threads],
+          olderItems: [],
+          hasMore: fresh.hasMore,
+          nextBefore: fresh.nextBefore,
+          paginationReset: true,
+        };
+      }
+    }
+  }
   const olderIds = new Set(previous.olderItems.map(item => item.rootId));
   const freshBoundary = fresh.nextBefore && DECIMAL_SEQ.test(fresh.nextBefore) ? BigInt(fresh.nextBefore) : null;
   let prevMaxSeq: bigint | null = null;
@@ -630,6 +650,17 @@ function parseThreadReadSignature(signature: string | undefined): {
   const mentionReadIds = new Set(mentionPart ? mentionPart.split(',').filter(Boolean) : []);
   if (byRoot.size === 0 && mentionReadIds.size === 0) return null;
   return { byRoot, mentionReadIds };
+}
+
+/** Lowercased thread root IDs currently marked `following: true` in `threadReadSignature`. */
+export function botGroupFollowedRootIds(signature: string | undefined): Set<string> {
+  const parsed = parseThreadReadSignature(signature);
+  const followed = new Set<string>();
+  if (!parsed) return followed;
+  for (const [rootKey, state] of parsed.byRoot) {
+    if (state.following) followed.add(rootKey);
+  }
+  return followed;
 }
 
 function reconcileUnreadWithReads(

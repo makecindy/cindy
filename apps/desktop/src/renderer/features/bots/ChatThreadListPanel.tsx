@@ -28,6 +28,7 @@ import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
+  botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
@@ -392,6 +393,10 @@ export function ChatThreadListPanel({
     [threadReadSignature, threads],
   );
   const lastLiveSignatureRef = useRef(liveInvalidationKey);
+  const prevFollowedIdsRef = useRef<Set<string> | null>(
+    threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
+  );
+  const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -458,9 +463,16 @@ export function ChatThreadListPanel({
     const seq = mode === 'query' ? ++requestSeqRef.current : requestSeqRef.current;
     headInFlightRef.current = true;
     pendingLiveRefreshRef.current = false;
+    const newlyFollowedSnapshot = mode === 'live' && filter === 'mine' && pendingNewlyFollowedIdsRef.current.size > 0
+      ? new Set(pendingNewlyFollowedIdsRef.current)
+      : undefined;
     const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
     const keyForCache = serverThreadPageCacheKey(groupId, historyRevision, filter);
     if (mode === 'query') {
+      pendingNewlyFollowedIdsRef.current.clear();
+      prevFollowedIdsRef.current = threadReadSignatureRef.current !== undefined
+        ? botGroupFollowedRootIds(threadReadSignatureRef.current)
+        : null;
       if (pageCache) {
         const roomPrefix = `${groupId}:`;
         for (const existingKey of [...pageCache.keys()]) {
@@ -506,8 +518,16 @@ export function ChatThreadListPanel({
             }
           }
           if (mode === 'live') {
+            if (newlyFollowedSnapshot) {
+              for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
+            }
             setServerState(previous => {
-              const merged = mergeBotGroupServerThreadHeadPage(previous, result);
+              const merged = mergeBotGroupServerThreadHeadPage(
+                previous,
+                result,
+                newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : undefined,
+              );
+              if (merged.paginationReset) loadMoreTokenRef.current += 1;
               return {
                 ...previous,
                 status: 'ready',
@@ -569,6 +589,15 @@ export function ChatThreadListPanel({
 
   useEffect(() => {
     if (!serverIndexEnabled) return;
+    if (threadReadSignature !== undefined) {
+      const nextFollowed = botGroupFollowedRootIds(threadReadSignature);
+      if (prevFollowedIdsRef.current !== null) {
+        for (const id of nextFollowed) {
+          if (!prevFollowedIdsRef.current.has(id)) pendingNewlyFollowedIdsRef.current.add(id);
+        }
+      }
+      prevFollowedIdsRef.current = nextFollowed;
+    }
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
     if (!windowShownRef.current || headInFlightRef.current) {
@@ -586,7 +615,7 @@ export function ChatThreadListPanel({
       liveRefreshTimerRef.current = null;
       runHeadFetchRef.current('live');
     }, 150);
-  }, [liveInvalidationKey, scheduleAfterRateLimit, serverIndexEnabled]);
+  }, [liveInvalidationKey, scheduleAfterRateLimit, serverIndexEnabled, threadReadSignature]);
 
   useEffect(() => {
     const trimmed = query.trim();

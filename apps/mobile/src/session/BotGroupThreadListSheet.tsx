@@ -3,6 +3,7 @@ import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } fro
 import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
+  botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
@@ -228,6 +229,10 @@ export function BotGroupThreadListSheet({
     [threadReadSignature, threads],
   );
   const lastLiveSignatureRef = useRef(liveInvalidationKey);
+  const prevFollowedIdsRef = useRef<Set<string> | null>(
+    threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
+  );
+  const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
 
   const clearScheduledLiveTimers = useCallback(() => {
     if (liveRefreshTimerRef.current) {
@@ -286,6 +291,10 @@ export function BotGroupThreadListSheet({
     }
     if (mode === 'query') {
       pendingQueryRef.current = false;
+      pendingNewlyFollowedIdsRef.current.clear();
+      prevFollowedIdsRef.current = threadReadSignature !== undefined
+        ? botGroupFollowedRootIds(threadReadSignature)
+        : null;
       headControllerRef.current?.abort();
       loadMoreControllerRef.current?.abort();
       loadMoreControllerRef.current = null;
@@ -295,6 +304,9 @@ export function BotGroupThreadListSheet({
     headControllerRef.current = controller;
     headInFlightRef.current = true;
     pendingLiveRefreshRef.current = false;
+    const newlyFollowedSnapshot = mode === 'live' && filter === 'mine' && pendingNewlyFollowedIdsRef.current.size > 0
+      ? new Set(pendingNewlyFollowedIdsRef.current)
+      : undefined;
     const roomPrefix = `${groupId ?? ''}:`;
     const revPrefix = `${roomPrefix}${historyRevision ?? ''}:`;
     const cacheKey = `${revPrefix}${filter}`;
@@ -328,12 +340,24 @@ export function BotGroupThreadListSheet({
           }
         }
         if (mode === 'live') {
+          if (newlyFollowedSnapshot) {
+            for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
+          }
           if (!result.hasMore) {
             loadMoreControllerRef.current?.abort();
             loadMoreControllerRef.current = null;
           }
           setServerState(previous => {
-            const merged = mergeBotGroupServerThreadHeadPage(previous, result);
+            const merged = mergeBotGroupServerThreadHeadPage(
+              previous,
+              result,
+              newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : undefined,
+            );
+            if (merged.paginationReset) {
+              loadMoreTokenRef.current += 1;
+              loadMoreControllerRef.current?.abort();
+              loadMoreControllerRef.current = null;
+            }
             return {
               ...previous,
               status: 'ready',
@@ -405,7 +429,20 @@ export function BotGroupThreadListSheet({
   useEffect(() => {
     if (!visible || !serverIndexEnabled) {
       lastLiveSignatureRef.current = liveInvalidationKey;
+      pendingNewlyFollowedIdsRef.current.clear();
+      prevFollowedIdsRef.current = threadReadSignature !== undefined
+        ? botGroupFollowedRootIds(threadReadSignature)
+        : null;
       return;
+    }
+    if (threadReadSignature !== undefined) {
+      const nextFollowed = botGroupFollowedRootIds(threadReadSignature);
+      if (prevFollowedIdsRef.current !== null) {
+        for (const id of nextFollowed) {
+          if (!prevFollowedIdsRef.current.has(id)) pendingNewlyFollowedIdsRef.current.add(id);
+        }
+      }
+      prevFollowedIdsRef.current = nextFollowed;
     }
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
@@ -424,7 +461,7 @@ export function BotGroupThreadListSheet({
       liveRefreshTimerRef.current = null;
       runHeadFetchRef.current('live');
     }, 150);
-  }, [liveInvalidationKey, scheduleAfterRateLimit, serverIndexEnabled, visible]);
+  }, [liveInvalidationKey, scheduleAfterRateLimit, serverIndexEnabled, threadReadSignature, visible]);
 
   useEffect(() => {
     const trimmed = query.trim();
