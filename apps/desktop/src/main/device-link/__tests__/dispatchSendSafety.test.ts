@@ -1978,6 +1978,68 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     expect(getUpdateRelaunchControllers()).toEqual([]);
   });
 
+  it.each(['maker:input:enqueue', 'maker:input:steer'])('tracks the next remote input from %s separately from the current turn', async (channel) => {
+    __testing.setActiveClient(mkClient() as never);
+    const sessionId = 's-queue';
+    const input = { clientId: 'next-input', text: 'next' };
+    let sequence = 0;
+    const project = (pendingQueue: Array<typeof input>, dispatchClientId: string | null) => {
+      const projection = { sessionId, pendingQueue, queueSnapshot: { host: 'host', sequence: ++sequence, dispatchClientId } };
+      __testing.forwardPush('maker:input:projection', projection);
+      return projection;
+    };
+    registry.register('maker:send', () => ({ ok: true }));
+    registry.register(channel, () => {
+      const projection = project([input], null);
+      return channel === 'maker:input:enqueue' ? projection : true;
+    });
+
+    await expect(runInvoke('mac-3', { channel: 'maker:send', args: [sessionId, 'first'] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    await expect(runInvoke('mac-4', { channel, args: [sessionId, input] }))
+      .resolves.toMatchObject({ ok: true });
+    expect(getUpdateRelaunchControllers()).toEqual([{ deviceId: 'mac-3', name: 'mac-3', activity: 'executing' }]);
+
+    __testing.forwardPush('maker:event', { sessionId, event: { type: 'done' } });
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+
+    project([], input.clientId);
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'completed' });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    const executing = [{ deviceId: 'mac-4', name: 'mac-4', activity: 'executing' }];
+    expect(getActiveControllers()).toEqual(executing);
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'needs-interaction' });
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+    project([], null);
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('does not restore a withdrawn remote input when a stale enqueue reply arrives', async () => {
+    __testing.setActiveClient(mkClient() as never);
+    const sessionId = 's-withdrawn';
+    const input = { clientId: 'removed-input', text: 'do not run' };
+    registry.register('maker:input:enqueue', () => {
+      const accepted = { sessionId, pendingQueue: [input], queueSnapshot: { host: 'host', sequence: 1, dispatchClientId: null } };
+      __testing.forwardPush('maker:input:projection', accepted);
+      __testing.forwardPush('maker:input:projection', {
+        ...accepted, pendingQueue: [], queueSnapshot: { ...accepted.queueSnapshot, sequence: 2 },
+      });
+      return accepted;
+    });
+
+    await expect(runInvoke('mac-3', { channel: 'maker:input:enqueue', args: [sessionId, input] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
   it('tracks maker:review:start via reviewerSessionId and ignores read-only session handoff probes', async () => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
