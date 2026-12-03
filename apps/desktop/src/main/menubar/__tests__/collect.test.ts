@@ -1200,8 +1200,13 @@ describe('plugin engine quota collection', () => {
       const { built, widget } = await view(options);
       expect(built.sources[0]).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
       expect(widget.sources[0]).toMatchObject({ id: agy.providerId, value, unit: '%' });
-      // The detail page still lists every window of both groups.
-      expect(built.details[agy.providerId].legend).toHaveLength(4);
+      // Both groups remain available in the detail tabs, independent of the compact bar.
+      expect(built.details[agy.providerId].groups?.map(({ label, legend }) =>
+        [label, legend.map(item => item.label)],
+      )).toEqual([
+        ['Gemini', ['Weekly 91%', '5-hour 96%']],
+        ['Claude & GPT', ['Weekly 21%', '5-hour 66%']],
+      ]);
     });
 
     it('keeps the tightest weekly limit on both providers when historical usage has no owner', async () => {
