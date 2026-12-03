@@ -1120,13 +1120,24 @@ function formatMarkdownChunk(
     remainder.length - trailingWhitespace.length,
   );
   let blockPrefix = continuationPrefix ? "" : sourcePrefix.source;
-  if (blockPrefix) blockPrefix += formattedText.slice(blockPrefix.length).match(/^[ \t]*/)?.[0] ?? "";
-  const hasFormattedText = formattedText.length > blockPrefix.length;
+  const padding = blockPrefix ? formattedText.slice(blockPrefix.length).match(/^[ \t]*/)?.[0] ?? "" : "";
+  let contentOffset = blockPrefix.length;
+  if (!continuationPrefix && sourcePrefix.lazyQuote) contentOffset += padding.length;
+  else {
+    blockPrefix += padding;
+    contentOffset = blockPrefix.length;
+  }
+  const hasFormattedText = formattedText.length > contentOffset;
+  // A new independent message has no paragraph before a lazy line. Its
+  // original indentation would become code; reopen a canonical quote instead.
+  const chunkWhitespace = !continuationPrefix && sourcePrefix.lazyQuote
+    ? leadingWhitespace.replace(/[ \t]+$/, "")
+    : leadingWhitespace;
   return (
-    continuationPrefix + leadingWhitespace + (continuationPrefix ? "" : sourcePrefix.lazyQuote) +
+    continuationPrefix + chunkWhitespace + (continuationPrefix ? "" : sourcePrefix.lazyQuote) +
     blockPrefix +
     (hasFormattedText ? reopening : "") +
-    formattedText.slice(blockPrefix.length) +
+    formattedText.slice(contentOffset) +
     (hasFormattedText ? closing : "") +
     trailingWhitespace
   );
@@ -1147,7 +1158,9 @@ function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, pre
   const offset = contentStart - lineStart;
   return {
     source: prefix?.source.slice(offset) ?? "",
-    lazyQuote: offset <= (prefix?.source.length ?? 0) ? prefix?.lazyQuote ?? "" : "",
+    lazyQuote: prefix?.lazyQuote && (offset <= prefix.source.length || /^[ \t]*$/.test(text.slice(lineStart, contentStart)))
+      ? prefix.lazyQuote
+      : "",
   };
 }
 

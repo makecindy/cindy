@@ -546,17 +546,21 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it("budgets a lazy quote prefix when a chunk starts at a soft line break", async () => {
+  it.each([["", "", 1], ["    ", "", 1], ["\t", "", 1], ["    ", "> ", 2]] as const)("budgets a lazy quote prefix after soft-line indentation %j and markers %j", async (indentation, markers, depth) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
     try {
       await im.init();
-      await im.commitFinal({ userId: "owner-1", text: `> ${"a".repeat(2000)}\n${"b".repeat(3500)}`, terminal: "done" });
+      const quote = "> ".repeat(depth);
+      await im.commitFinal({ userId: "owner-1", text: `${quote}${"a".repeat(2000)}\n${markers}${indentation}${"b".repeat(3500)}`, terminal: "done" });
       const chunks = fetcher.mock.calls
         .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
         .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
-      expect(chunks).toEqual([`> ${"a".repeat(2000)}`, `\n> ${"b".repeat(3497)}`, "> bbb"]);
+      expect(chunks[0]).toBe(`${quote}${"a".repeat(2000)}`);
+      expect(chunks.slice(1).every((chunk) => chunk.trimStart().startsWith(quote + "b"))).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(3500));
     } finally {
       await im.dispose();
     }
