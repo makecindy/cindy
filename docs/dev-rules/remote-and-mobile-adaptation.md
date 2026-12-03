@@ -165,6 +165,24 @@ Mobile `remoteAgentCatalogs.ts`、`useRemoteAgentCatalogs.ts`、`UnifiedModelPic
 `controlledModelCatalog.test.ts`，Mobile `remoteAgentCatalogs.test.ts`、`remoteAgentCatalogsProviderShare.test.tsx`、
 `unifiedMobilePicker.test.tsx`。
 
+## 核心退到中转后快速回探直连（2026-12-03）
+
+同一局域网的新旧客户端一天记录了 519 次路径切换。旧端（v0.1.150）在约 200ms 内重新连回直连。其核心在连续 2 次超时且静默
+100ms 后可以退回中转，现场约 120ms 的 Wi-Fi 尖峰符合这个条件；新版 #14467 已把门槛提高到 3 次超时且静默 300ms。
+按核心规则推断，空闲的新端收到从中转来的包、直连又「安静且无在途」时也可能跟到中转，随后要等常规重探（10 秒起，之后
+20／40／60 秒）才再验直连。新端日志中两次切换相隔整整 30 秒来自每个对端的日志限频（`PATH_MOVE_LOG_INTERVAL_MS`），
+仅凭这两行无法推算在中转上停留的时长。
+
+`pathRouter.ts` 看到核心自己退到中转、而选路偏好允许直连时，约 1 秒后就把刚在用的直连再验一轮。自动模式先测速，验证通过且
+代价合适才回切。短时间连续回退时等待翻倍到常规重探间隔，直连稳定满 60 秒后从头算。本机换网会取消旧网络排队的快速回探并
+重置退避。限频后的日志在观察到多次切换时附上次数。旧端沿用自己的退路门槛，升级到带 #14467 的核心后才使用新门槛。
+
+故障半径三问：① 证据是这一条连接的核心自己把数据路径从直连换到中转、而本机与对端都没有要中转（选路偏好为直连或自动且
+未选中转），只涉及这一个对端；② 只多发一轮路径验证（每个候选最多 4 个验证包，约 3 秒放弃），验证通过才由核心按代价换回直连，
+没通过就留在中转、照常走常规重探，不缩短核心判断直连断了的门槛、不推迟退回中转，选路要中转、对端要中转、手动中转时都不回探，
+不新增服务器请求；③ `relayUdp.test.ts`「re-validates the direct path about a second after the core falls back …」驱动真实
+`PathRouter`（修复前退回中转后要等常规重探，用例里 8 秒后才第一次测直连，断言要求 1 秒），`workerSocket.test.ts` 的路径日志用例断言限频后一行写出切换次数。
+
 ## 手机 Agent-Net 冷启动并行与前台直连快恢复（2026-11-22）
 
 手机 `openMobileAgentNetSocket` 在官方网络下将 `/api/device-link/devices` 准入列表预取（3 秒上限）

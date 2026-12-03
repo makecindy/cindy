@@ -44,7 +44,8 @@
  * 对端走直连还是中转（同一生产入口，worker 的 `path` 消息与状态快照，日志是排查线上连接的唯一记录）：
  * Bug：2026-11-21 一份对比报告据日志写「电脑之间都经中转」，实际 8 台里 6 台直连：连接都是先经中转建立再换到直连，
  * 而日志只在建立和断开时记路径。可观察结果：快照里已连上的对端换了路径时记一行「moved from … to …」，来回跳动时
- * 在间隔内只记一次、间隔过后记下最后停在哪条路；建立与断开各记一行，没连上过的对端不记。
+ * 在间隔内只记一次、间隔过后记下最后停在哪条路，并写明快照看到了几次切换（2026-12-03：现场日志里相邻两行相隔 30 秒，
+ * 仅凭时间戳无法判断其中有几次往返）；建立与断开各记一行，没连上过的对端不记。
  * 现有覆盖缺口：路径日志此前没有测试。最小失败输入：对端经中转连上，快照先后报直连、中转、直连，再断开。
  */
 import { afterEach, expect, it, vi } from 'vitest';
@@ -544,7 +545,8 @@ parentPort.on('message', (m) => {
   expect(lines()).toHaveLength(2);
   now += 1;
   await post(status('relay'));
-  expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay']);
+  // The line after the interval says how many moves it stands for (2026-12-03: read as 30 s on the relay, each time).
+  expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay (3 moves seen in the last 0s)']);
   await post({ type: 'path', id: 'peer-a', path: null }, status(null));
   expect(lines().slice(3)).toEqual(['agent-net peer peer-a disconnected']);
   await post({ type: 'udp-rebound', reason: 'udp-blackhole' }, { type: 'udp-rebound', reason: 'bogus' });

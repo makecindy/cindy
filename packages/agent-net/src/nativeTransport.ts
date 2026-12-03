@@ -1447,6 +1447,8 @@ class NativeChannel implements PeerChannel {
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
         const current = this.path();
+        // At once rather than at the next status read: a fall back to the relay gets its quick direct reprobe (pathRouter.ts).
+        this.router?.observePath(current);
         for (const handler of this.pathHandlers) handler(current);
       }
     }

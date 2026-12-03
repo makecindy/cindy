@@ -173,6 +173,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly loggedPaths = new Map<string, 'direct' | 'relay' | null>();
   /** When each peer's last move between routes was logged (see `logPath`). */
   private readonly pathMovedAt = new Map<string, number>();
+  /** Route each peer was last seen on, and moves seen since its last line: the throttled line says how many it stands for. */
+  private readonly seenPaths = new Map<string, 'direct' | 'relay' | null>();
+  private readonly unloggedMoves = new Map<string, number>();
   private readonly relayQueues = new WeakMap<WebSocket, DatagramSendQueue>();
   /** Sessions run in the worker beside the core; this side gets decoded messages (session/workerSessions.ts). */
   private readonly sessions = new WorkerSessions((message) => { if (!this.closed) this.worker.postMessage(message); },
@@ -672,25 +675,34 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
    * without the snapshots the log read "connected via relay" for peers that had long since moved to a direct path
    * (2026-11-21: a comparison report concluded from it that no two computers were connected directly; six of eight were).
    * A route that keeps flipping is written at most once per {@link PATH_MOVE_LOG_INTERVAL_MS} per peer; the snapshot after
-   * that writes where it ended up.
+   * that writes where it ended up, with how many moves the snapshots saw since the previous line when there were more than
+   * one. 2026-12-03: a LAN peer read as "on the relay for exactly 30 s" every time (519 times in a day); the 30 s was this
+   * interval, not how long it stayed on the relay.
    */
   private logPath(id: unknown, path: unknown, moved = false): void {
     if (typeof id !== 'string' || !this.options.log) return;
     const next = path === 'direct' || path === 'relay' ? path : null;
+    const seen = this.seenPaths.get(id) ?? null;
+    this.seenPaths.set(id, next);
+    if (seen && next && seen !== next) this.unloggedMoves.set(id, (this.unloggedMoves.get(id) ?? 0) + 1);
     const previous = this.loggedPaths.get(id) ?? null;
     if (this.loggedPaths.has(id) && previous === next) return;
     // A peer that was never connected has nothing to report when it is not connected.
     if (!this.loggedPaths.has(id) && next === null) return;
+    let count = '';
     if (moved) {
       // Opening and closing are the worker's `path` messages; a snapshot only adds the move between two routes.
       if (!previous || !next) return;
       const now = performance.now(), last = this.pathMovedAt.get(id);
       if (last !== undefined && now - last < (this.options.pathMoveLogIntervalMs ?? PATH_MOVE_LOG_INTERVAL_MS)) return;
+      const moves = this.unloggedMoves.get(id) ?? 0;
+      if (moves > 1 && last !== undefined) count = ` (${moves} moves seen in the last ${Math.round((now - last) / 1000)}s)`;
       this.pathMovedAt.set(id, now);
     }
     if (!next) this.pathMovedAt.delete(id);
+    this.unloggedMoves.delete(id);
     this.loggedPaths.set(id, next);
-    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${!next ? 'disconnected' : moved ? `moved from ${previous} to ${next}` : `connected via ${next}`}`);
+    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${!next ? 'disconnected' : moved ? `moved from ${previous} to ${next}${count}` : `connected via ${next}`}`);
   }
   private async controlRequest(message: any): Promise<void> {
     const controller = new AbortController();
@@ -728,7 +740,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private dispose(code: number, drainWorker = false) {
     if (this.closed) return; this.closed = true;
     this.options.log?.info(`agent-net socket closed code=${code}`);
-    this.loggedPaths.clear(); this.pathMovedAt.clear();
+    this.loggedPaths.clear(); this.pathMovedAt.clear(); this.seenPaths.clear(); this.unloggedMoves.clear();
     if (this.closeTimer) clearTimeout(this.closeTimer);
     this.stopRelayWatch();
     for (const request of this.http.values()) request.abort(); this.http.clear();
