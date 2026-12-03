@@ -191,6 +191,13 @@ describe('buildMenubarView', () => {
     const view = buildMenubarView(input([balance]));
     expect(view.details.cindy.action).toEqual({ kind: 'open-billing' });
     expect(view.sources[0].fill).toBeCloseTo(0.6);
+    // A user with only Cindy balance and no subscriptions must not see "Subscriptions are used up."
+    expect(view.headlineSecondary).toBeNull();
+    expect(view.headlineAlert).toBe(false);
+    // Once a subscription is actually measured empty, the alert appears.
+    const withEmptySub = buildMenubarView(input([balance, codex('a', 100)]));
+    expect(withEmptySub.headlineSecondary).toContain('Subscriptions are used up');
+    expect(withEmptySub.headlineAlert).toBe(true);
   });
 
   // Unit: the public view builder must keep monthly quota while hiding disabled

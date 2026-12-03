@@ -790,10 +790,11 @@ class Builder {
     }
     if (recommended.kind === 'balance') {
       const primary = this.t(recommended.quota ? 'headline.quota' : 'headline.balance');
+      const hasUsedSubscriptions = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
       return {
         primary,
-        secondary: sentence([this.t('headline.subscriptionsUsed'), ...parts]),
-        alert: true,
+        secondary: hasUsedSubscriptions ? sentence([this.t('headline.subscriptionsUsed'), ...parts]) : null,
+        alert: hasUsedSubscriptions,
       };
     }
     return {
