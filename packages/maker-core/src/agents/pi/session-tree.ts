@@ -180,13 +180,20 @@ export function piRetryBranch(data: unknown, entryId: string): {
   parentId: string | null; requestTooLarge: boolean;
 } | null {
   const tree = normalizePiSessionTree(data);
-  const index = tree.activePathIds.indexOf(entryId);
-  // A rollover/fork can replace the native window before the host dispatches.
-  if (index < 0) return null;
   const entries = rawNodeMap(data);
-  const entry = entries.get(entryId);
-  if (entry?.type !== 'message' || recordOf(entry.message)?.role !== 'user') return null;
-  const tail = tree.activePathIds.slice(index + 1).map(id => entries.get(id));
+  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY);
+}
+
+// Also embedded in the Pi bridge. Inspect references to native branch entries
+// in place so no message or tool result is serialized into the RPC response.
+export function piRetryActiveBranch(
+  branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string,
+): { parentId: string | null; requestTooLarge: boolean } | null {
+  const index = branch.findIndex(entry => entry.id === entryId);
+  if (index < 0) return null;
+  const entry = branch[index];
+  if (entry?.type !== 'message' || (entry.message as UnknownRecord | null)?.role !== 'user') return null;
+  const tail = branch.slice(index + 1).filter(item => item.type !== 'custom' || item.customType !== hiddenCustomType);
   if (!tail.length) return null;
   let requestTooLarge = false;
   let hasFailedResponse = false;
@@ -199,7 +206,7 @@ export function piRetryBranch(data: unknown, entryId: string): {
     // and navigating before it restores the original target. A content replacement
     // is session state and must still block retry.
     if (item?.type === 'context_edit' && item.replacement === null) continue;
-    const message = recordOf(item?.message);
+    const message = item?.message as UnknownRecord | undefined;
     if (item?.type !== 'message' || message?.role !== 'assistant' ||
         message.stopReason !== 'error' || !Array.isArray(message.content) || message.content.length !== 0) {
       throw new Error('Pi retry would discard output or session state');

@@ -149,4 +149,47 @@ describe("list_session_queue", () => {
       data: { hint: "restore failed" },
     });
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：list_session_queue 支持 local:: 归一与 deviceId::sessionId 跨电脑查询，
+  //   透传 callerSessionId、拒绝畸形前缀并原样保留 REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE（不再吞成 INTERNAL）。
+  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑输入队列查询与旧端报错边界）。
+  // - 现有覆盖缺口：此前 list_session_queue 仅覆盖本机且把非 NOT_FOUND/HOST_NOT_READY 错误全吞为 INTERNAL。
+  // - 最小失败输入：studio::r-1 返回 REMOTE_UNSUPPORTED、local::s-1 归一、a::b::c 拒参。
+  // - tier：unit（内存 mock，无网络与数据库）。
+  it("supports cross-computer session ids and preserves remote error codes", async () => {
+    const listSessionQueue = vi
+      .fn<SessionQueueDeps["listSessionQueue"]>()
+      .mockResolvedValueOnce({ ok: true as const, messages: [] })
+      .mockResolvedValueOnce({ ok: true as const, messages: [] })
+      .mockResolvedValueOnce({
+        ok: false as const,
+        errorCode: "REMOTE_UNSUPPORTED" as const,
+        message: "update remote computer",
+      });
+    const registry = new XdtHelperToolRegistry();
+    registerListSessionQueueTool(
+      registry,
+      { listSessionQueue, listSessionQueuedCounts: vi.fn() },
+      () => ({ sessionId: "caller-1", agentKind: "codex", workingDir: "/repo" }),
+    );
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "local::s-1" })),
+    ).toMatchObject({ ok: true, session_id: "s-1", queued_count: 0 });
+    expect(listSessionQueue).toHaveBeenNthCalledWith(1, "s-1");
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "studio::r-1" })),
+    ).toMatchObject({ ok: true, session_id: "studio::r-1", queued_count: 0 });
+    expect(listSessionQueue).toHaveBeenNthCalledWith(2, "studio::r-1", "caller-1");
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "old::r-2" })),
+    ).toMatchObject({ ok: false, errorCode: "REMOTE_UNSUPPORTED" });
+
+    expect(
+      parse(await registry.call("list_session_queue", { session_id: "a::b::c" })),
+    ).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
+  });
 });

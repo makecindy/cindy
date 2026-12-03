@@ -179,6 +179,9 @@ const SESSIONS_DIR = 'sessions';
 const MAX_OPEN_SESSION_SLOTS = 32;
 const sessionSlots = new Map<string, DailySlot>();
 let logRootDir = '';
+/** 当实际日志目录与 `<userData>/logs` 不同(如 dev / 个人构建)时，也在 `<userData>/logs/current.log` 维护稳定指针。 */
+let userDataLogsPointerDir = '';
+const CURRENT_MAIN_LOG_POINTER = 'current.log';
 const agentLogWriter = new BoundedLogWriter();
 let droppedAgentRecords = 0;
 const ccDebugRawTailer = new CcDebugRawTailer(writeCcDebugLine);
@@ -482,6 +485,10 @@ export function initLogger(opts?: InitOptions): void {
   try {
     fs.mkdirSync(logDir, { recursive: true });
     logRootDir = logDir;
+    const candidatePointerDir = opts?.userDataDir ? path.join(opts.userDataDir, 'logs') : '';
+    userDataLogsPointerDir = candidatePointerDir && path.resolve(candidatePointerDir) !== path.resolve(logDir)
+      ? candidatePointerDir
+      : '';
     mainSlot.dir = logDir;
     agentSlot.dir = logDir;
     const bootNow = new Date();
@@ -552,6 +559,48 @@ export function getLogLevel(): LogLevel {
 // agent 日志根目录 (= 各 logger 文件所在目录)。host 用它拼 per-session cc-debug 路径。
 export function getLogDir(): string {
   return logRootDir;
+}
+
+/** 当前活跃 `main-<date>.log` 的绝对路径；未初始化时返回空串。 */
+export function getCurrentMainLogPath(): string {
+  if (!mainSlot.dir || !mainSlot.dateKey) return '';
+  return dailyLogPath(mainSlot, mainSlot.dateKey);
+}
+
+/**
+ * best-effort 原子更新 `current.log` 符号链接指向当前活跃的 `main-<date>.log`。
+ * 便于开发者与诊断工具在 dev / 个人构建多目录切换下直接定位当前主日志；失败静默忽略，
+ * 绝不阻断或降级正常日志写入，也不影响 `log-upload/collect.ts`(它只按名读取 `main-<date>.log`)。
+ */
+function updateSymlinkPointer(linkDir: string, target: string): void {
+  if (!linkDir || !target) return;
+  const linkPath = path.join(linkDir, CURRENT_MAIN_LOG_POINTER);
+  const tmpPath = path.join(linkDir, `.${CURRENT_MAIN_LOG_POINTER}.${process.pid}.tmp`);
+  try {
+    fs.mkdirSync(linkDir, { recursive: true });
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    fs.symlinkSync(target, tmpPath);
+    fs.renameSync(tmpPath, linkPath);
+  } catch {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    try {
+      // 某些文件系统不支持跨类型覆盖 rename，退回 unlink + symlink。
+      fs.unlinkSync(linkPath);
+      fs.symlinkSync(target, linkPath);
+    } catch {
+      /* Windows 无符号链接权限或只读目录等情形静默跳过。 */
+    }
+  }
+}
+
+function updateCurrentMainLogPointers(targetFilePath: string): void {
+  if (!targetFilePath) return;
+  if (mainSlot.dir) {
+    updateSymlinkPointer(mainSlot.dir, path.basename(targetFilePath));
+  }
+  if (userDataLogsPointerDir && path.resolve(userDataLogsPointerDir) !== path.resolve(mainSlot.dir)) {
+    updateSymlinkPointer(userDataLogsPointerDir, path.resolve(targetFilePath));
+  }
 }
 
 /**
@@ -741,11 +790,14 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
     slot.sentinelWritten = false;
   }
   try {
-    const stream = fs.createWriteStream(dailyLogPath(slot, key), { flags: 'a' });
+    const filePath = dailyLogPath(slot, key);
+    const stream = fs.createWriteStream(filePath, { flags: 'a' });
     slot.stream = stream;
+    if (slot === mainSlot) updateCurrentMainLogPointers(filePath);
     let opened = false;
     stream.on('open', () => {
       opened = true;
+      if (slot === mainSlot) updateCurrentMainLogPointers(filePath);
     });
     stream.on('error', (err) => {
       if (slot.stream === stream) {

@@ -1,4 +1,4 @@
-import { imText } from '../shared/imText';
+import { imText } from '../shared/imText.desktop';
 import type { ImUiTextPack } from '../shared/types';
 import { ui as telegramUi } from '../telegram/uiText';
 import { relabeledUiPack, telegramChannelRelabel } from './relabeledUiPack';

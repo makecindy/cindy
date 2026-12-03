@@ -108,9 +108,9 @@ button:disabled { opacity: .3; cursor: default; }
 .tile { border-radius: var(--tile-radius); background: var(--tile); border: .5px solid var(--line); }
 .usage.tile:hover { background: var(--tile); }
 .usage { margin: 8px 12px 12px; width: calc(100% - 24px); display: grid; grid-template-columns: auto minmax(40px,1fr) auto; align-items: center; gap: 8px; padding: 9px 12px; text-align: left; }
-.usage > span:first-child { display: contents; }
+.usage > span:first-child { display: grid; gap: 3px; }
 .usage small { grid-column: 1 / -1; line-height: 1; }
-.usage b { font-size: 26px; line-height: 1; }
+.usage strong { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .chart { height: 30px; width: 100%; overflow: visible; color: var(--ink2); }
 .chart polygon { fill-opacity: .66; }
 .chart .claude { fill: var(--claude); }

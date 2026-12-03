@@ -1,3 +1,4 @@
+import { assertModelChoiceCurrent, landedModelChoice, sessionChoicePredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
 /**
  * The persistence of a task's settings fields written back after a runtime change: the fields a
  * remote set-* may persist (REMOTE_PERSIST_FIELDS) and persistSessionFields, which writes them,
@@ -10,7 +11,7 @@
  * the session IPC (read through `registeredSessionIpcOpts`, a live view of that registration).
  */
 import { eq } from 'drizzle-orm';
-import { normalizeDbAgentKind } from '../../shared/agentKindConversion';
+import { isPluginEngineKind, normalizeDbAgentKind } from '../../shared/agentKindConversion';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget.js';
 import {
   readSessionContextWindowBudget,
@@ -52,6 +53,7 @@ export const REMOTE_PERSIST_FIELDS = new Set([
 export interface PersistSessionFieldsOptions {
   /** Plugin engines store '' in sessions.effort when the selected model offers no reasoning levels. */
   allowEmptyEffort?: boolean;
+  modelChoiceCommit?: SessionModelChoiceCommit;
 }
 
 /** persistSessionFields (localDb/ipc/sessions.ts), with its ports first. */
@@ -104,8 +106,13 @@ export async function persistSessionFieldsWith(
     bumpUpdatedAt: false,
     allowEmptyEffort: options?.allowEmptyEffort,
   });
+  const commit = options?.modelChoiceCommit;
+  if (commit) setObj.pendingModelChoice = landedModelChoice(commit);
   if (Object.keys(setObj).length > 0) {
-    await db.update(sessions).set(setObj).where(eq(sessions.id, sessionId));
+    const update = db.update(sessions).set(setObj)
+      .where(commit ? sessionChoicePredicate(sessionId, commit.expected) : eq(sessions.id, sessionId));
+    if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
+    else await update;
   } else if (!hasBudgetChange) {
     return;
   }
@@ -145,7 +152,10 @@ export async function persistSessionFieldsWith(
       scheduledModelBaseline: sessions.scheduledModelBaseline,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (row?.scheduledModelBaseline) {
-      runtimeProjection = projectSessionRuntimeFields({ ...row, agentKind: normalizeDbAgentKind(row.agentKind) });
+      runtimeProjection = projectSessionRuntimeFields({
+        ...row,
+        agentKind: (isPluginEngineKind(row.agentKind) ? row.agentKind : normalizeDbAgentKind(row.agentKind)) as Parameters<typeof projectSessionRuntimeFields>[0]['agentKind'],
+      });
     }
   }
   if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, { ...clean, ...runtimeProjection }, ownerScope);

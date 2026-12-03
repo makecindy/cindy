@@ -33,6 +33,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
@@ -40,6 +41,7 @@ import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface VideoLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   kind?: 'video' | 'audio';
@@ -54,7 +56,7 @@ export function VideoLightbox(props: VideoLightboxProps) {
       items={items}
       source={props.src}
       onClose={props.onClose}
-      initial={<VideoLightboxContent {...props} />}
+      initial={<VideoLightboxContent {...props} trackPresence={false} />}
     />
   ) : (
     <VideoLightboxContent {...props} />
@@ -71,15 +73,14 @@ export function VideoLightbox(props: VideoLightboxProps) {
  * currentTime there, so callers that need the position must read it first).
  */
 function releaseMediaElement(el: HTMLMediaElement | null): void {
-  if (!el) return;
+  // The close handler or playback bus may already have released the source.
+  if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
   try {
     el.pause();
   } catch {
     /* 元素已 detach — 静默 */
   }
-  // The playback bus may have released this element first; a second load()
-  // would only run the load algorithm again on an already-empty element.
-  if (el.getAttribute('src') === null && el.srcObject === null) return;
+  if (el.srcObject) el.srcObject = null;
   el.removeAttribute('src');
   el.load();
 }
@@ -88,14 +89,16 @@ function VideoLightboxContent({
   src,
   filename,
   kind = 'video',
-  initialTime = 0, onClose }: VideoLightboxProps) {
+  initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const isClosingRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  useLightboxLayerPresence(trackPresence);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(videoRef, src);
   const lastMenuCloseAt = useRef(0);
 
@@ -129,8 +132,21 @@ function VideoLightboxContent({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape' || document.fullscreenElement) return;
+      if (
+        e.defaultPrevented ||
+        e.key !== 'Escape' ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        document.fullscreenElement
+      ) {
+        return;
+      }
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', handler);
@@ -192,6 +208,8 @@ function VideoLightboxContent({
       }}
     >
     <div
+      ref={overlayRef}
+      data-lightbox-layer
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,

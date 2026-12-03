@@ -13,7 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
+import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
+import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
 import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
@@ -30,6 +32,7 @@ import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '..
 import { RuntimePluginControlError } from '../../cindy-brain/runtimeControl';
 import { SessionCreationCleanupPendingError } from '@cindy/maker-core';
 
+import { createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart } from '../../maker-ipc/orcaSessionStartOptions';
 import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
@@ -119,9 +122,14 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION: Symbol(), verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher,
+    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin,
+    buildSessionCreatedBy, serializeSessionCreatedBy,
+    withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
     reconcileBotModelRoute: none, refreshBotCapabilityEpochBeforeSend: none, assertSessionNotRestarting: noop,
+    modelChoiceStore: { read: async () => null },
+    runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
+    handoffProvisioningHolder: null,
     sendToSessionLocks: new Map(), waitForSendToSessionLock: none,
     trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
     scheduledModelScope: { restore: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
@@ -173,6 +181,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
   type Row = Awaited<ReturnType<typeof ports.getSessionRowSnapshotStrict>>;
   const same = (field: keyof Row, value: unknown) => (row: Row) => row[field] === value;
   const bindings = {
+    getInstanceConfig: () => null,
     currentSessionCreationSignal: noop,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -188,6 +197,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     applySessionRuntimeOverrideForStart: noop,
     applyPersistedReviewMode: noop,
     applyOrcaInstructions: () => false,
+    prepareAcpRoleBriefingForStart,
+    acpLeadBriefings: createAcpLeadBriefingHandoff({ currentOwner: () => null, readActiveTeamId: async () => undefined, readRole: async () => null }),
     applyProjectContextInjection: () => false,
     prepareDirectoryGrantsForBootstrap: noop,
     readSessionWritableDirsFromDb: none,
@@ -233,6 +244,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     providerShareAccessEpoch: () => 0,
     findReceivedShare: () => ({ status: 'active' }),
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
+    createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
+    logSessionStartTiming: noop,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, isProviderShareAgentDeviceId,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,

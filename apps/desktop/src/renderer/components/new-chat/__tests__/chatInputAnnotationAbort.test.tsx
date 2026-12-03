@@ -16,6 +16,9 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import type { SlashCommandPalette } from '../SlashCommandPalette';
+import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
@@ -29,6 +32,7 @@ import { useAttachments } from '@/hooks/useAttachments';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
+import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import {
   __testing as promptRecommendations,
   beginPromptRecommendationPrediction,
@@ -57,6 +61,8 @@ const h = vi.hoisted(() => ({ t: (key: string) => key, confirm: vi.fn(), editor:
   uploadChatFolder: vi.fn(),
   cacheImageFromBuffer: vi.fn(),
   atPanelStandin: false,
+  realSlashPalette: false,
+  desktopCommands: [] as ComponentProps<typeof SlashCommandPalette>['commands'],
   botProfiles: [] as Array<{ id: string; name: string; status: string; enabled?: boolean; hiddenAt?: number; description?: string }>,
   cloud: { enabled: false, selfDeviceId: 'local', humanActorId: null, actors: [], demotedBotIds: [] } as CompanionCloudSnapshot,
 }));
@@ -113,8 +119,13 @@ vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: (props: ComponentProps<typ
   ) : null;
 } }));
 vi.mock('@/lib/atResourceService', async (original) => ({ ...await original<typeof import('@/lib/atResourceService')>(), scanAtResources: h.scan }));
-vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ query, commands }: { query: string; commands: { name: string }[] }) =>
-  <div data-testid="test-slash-palette" data-query={query} data-commands={commands.map(command => command.name).join(',')} /> }));
+vi.mock('../SlashCommandPalette', async (original) => {
+  const real = await original<typeof import('../SlashCommandPalette')>();
+  return { SlashCommandPalette: (props: ComponentProps<typeof SlashCommandPalette>) =>
+    h.realSlashPalette ? <real.SlashCommandPalette {...props} /> :
+      <div data-testid="test-slash-palette" data-query={props.query}
+        data-commands={props.commands.map(command => command.name).join(',')} /> };
+});
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null, _disabled: boolean, _messages: unknown, options: UseVoiceInputOptions) => {
@@ -142,17 +153,20 @@ vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agen
 vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
 
 const redeemDrag = vi.fn();
+const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'takePendingInstall') return async () => ({ filePath: null });
+  if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
   if (key === 'getFilePath') return (file: File) => file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
-  if (key === 'listAgentCommands' || key === 'listDesktopCommands') return async () => ({ success: true, commands: [] });
+  if (key === 'listDesktopCommands') return async () => ({ success: true, commands: h.desktopCommands });
+  if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
   if (key === 'listSync') return () => ({ ghosts: [] });
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
@@ -182,6 +196,8 @@ beforeEach(() => {
   h.cacheImageFromBuffer.mockReset().mockResolvedValue(undefined);
   h.listAgentSkills.mockReset().mockResolvedValue({ success: true, skills: [] });
   h.localProviders = [];
+  h.realSlashPalette = false;
+  h.desktopCommands = [];
   h.botProfiles = [{ id: 'rosa', name: 'SyntheticRosa', status: 'active', description: 'Writing buddy' }];
   h.cloud = { enabled: false, selfDeviceId: 'local', humanActorId: null, actors: [], demotedBotIds: [] };
   h.editor = null;
@@ -230,6 +246,110 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
 }
+
+// #13622 / unit: exercise the real editor, send dispatch and queue serialization.
+// With nine distinct links the old composer reached the enqueue port and briefly
+// cleared the draft. The fake port models the current IPC limit without reading sessions.
+it('warns before enqueue and keeps the draft editable until its task references fit', async () => {
+  const sessionId = 'synthetic-reference-composer';
+  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
+  const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  localEnqueue.mockReset().mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => {
+    if ((item.sessionRefs?.length ?? 0) > 8) {
+      throw new Error('[INVALID_PARAMS] sessionRefs must contain at most 8 items');
+    }
+    return {
+      sessionId: id,
+      pendingQueue: [item],
+      steeringQueueClientIds: [],
+      queuePaused: false,
+      queueExpanded: false,
+      queueInteractionLocks: [],
+      queueEditLocks: [],
+      queueAbortPending: false,
+      error: null,
+      recovery: null,
+      errorRetryText: null,
+      credentialSwitchWait: null,
+    };
+  });
+  makerChatStore.setSessionRuntime(sessionId, { agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true });
+  const { props } = renderComposer({
+    sessionId,
+    runtimeAgentKind: 'codex',
+    vendorKey: 'codex',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'gpt-6.2-sol',
+    initialProviderId: 'openai',
+    onSend: (text, model, effort, permission, files, mentions) =>
+      makerChatStore.sendMessage(sessionId, text, model, effort, permission, '/synthetic-workspace', files, mentions),
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const enter = async (text: string) => {
+    await act(async () => { h.editor!.commands.setContent(`<p>${text}</p>`); });
+  };
+  const send = async () => {
+    const button = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    await act(async () => { fireEvent.click(button); });
+  };
+  const overLimit = links.join(' ');
+  await enter(overLimit);
+  const draft = h.editor!.getJSON();
+  await send();
+  expect(localEnqueue).not.toHaveBeenCalled();
+  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
+  expect(h.editor!.getJSON()).toEqual(draft);
+  expect(h.editor!.isEditable).toBe(true);
+
+  const corrected = [...links.slice(0, 8), 'xdt-maker://session/synthetic-0'].join(' ');
+  await enter(corrected);
+  await send();
+  expect(localEnqueue).toHaveBeenCalledOnce();
+  const queued = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(queued.text).toBe(corrected);
+  expect(queued.sessionRefs?.map(ref => ref.sessionId)).toEqual(
+    links.slice(0, 8).map(link => link.split('/').at(-1)),
+  );
+  expect(h.editor!.getText()).toBe('');
+
+  await enter('Ordinary message');
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(2);
+  expect(localEnqueue.mock.calls[1][1]).toMatchObject({ text: 'Ordinary message' });
+  expect(localEnqueue.mock.calls[1][1].sessionRefs).toBeUndefined();
+  expect(error).toHaveBeenCalledTimes(1);
+  makerChatStore.purgeSession(sessionId);
+});
+
+it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference count is too high', async (entry) => {
+  const editing = entry === 'queue edit';
+  const submit = vi.fn().mockResolvedValue(true);
+  const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
+  renderComposer({
+    runtimeAgentKind: 'codex',
+    vendorKey: 'codex',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'gpt-6.2-sol',
+    initialProviderId: 'openai',
+    ...(editing ? { sessionId: 'synthetic-queue-editor', queueEditingClientId: 'queued-message', onQueueEditSubmit: submit } : { onSend: submit }),
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const buttonName = editing ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send';
+  await act(async () => { h.editor!.commands.setContent(`<p>${links.join(' ')}</p>`); });
+  const draft = h.editor!.getJSON();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
+  expect(submit).not.toHaveBeenCalled();
+  expect(h.editor!.getJSON()).toEqual(draft);
+
+  await act(async () => { h.editor!.commands.setContent(`<p>${links.slice(0, 8).join(' ')}</p>`); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+  expect(submit).toHaveBeenCalledOnce();
+});
 
 // Unit: the editor and outer file handlers share the same drop event. A reserved
 // MIME mixed with plain text must never insert text or fall through to addFiles.
@@ -861,10 +981,11 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await act(async () => {
     fireEvent.pointerDown(nextModel);
     nextModel.focus();
-    fireEvent.click(nextModel);
+    fireEvent.click(nextModel, { detail: 1 });
   });
-  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
+  // 单击选中并收起:只写一次,焦点回到编辑器。
   await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 
@@ -887,6 +1008,53 @@ it('defers Escape on top-level surfaces and cancels voice once from the editor',
   });
   expect(allowed).toBe(false);
   expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+});
+
+// 测试价值
+// - 生产入口与可观察结果:真实 ChatInput + 真实 ImageLightbox 同屏挂载；录音期间打开图片后，
+//   首次 Escape 关闭图片且保持语音输入运行，图片卸载后再次 Escape 才取消语音输入；即使焦点停在
+//   编辑器上也不会误取消语音或中断运行中的任务。
+// - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 误取消了语音输入而不是关闭图片。
+// - 现有覆盖缺口:上方用例只覆盖 alertdialog 与 data-morph-side，未覆盖真实 ImageLightbox 的 Esc 归属。
+// - 最小失败输入:listening 态 ChatInput + 打开 ImageLightbox → 按两次 Escape。
+// - tier:unit (jsdom)。
+it('closes an open ImageLightbox on Escape without cancelling active composer voice input', async () => {
+  h.listening = true;
+  const onStop = vi.fn();
+  renderComposer({ isStreaming: true, onStop });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const lightbox = render(<ImageLightbox src="data:image/png;base64,AA==" onClose={onClose} />);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // 即使焦点或派发目标落在编辑器上，首次 Escape 也只关闭图片、不取消语音、不中止运行中任务。
+    let firstAllowed = true;
+    await act(async () => {
+      firstAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(firstAllowed).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+
+    lightbox.unmount();
+
+    // 图片关闭后再次按 Escape，此时归还给语音输入取消。
+    let secondAllowed = true;
+    await act(async () => {
+      secondAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+    });
+    expect(secondAllowed).toBe(false);
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // A prompt preview hides the old draft. Its first key must only dismiss the
@@ -1002,6 +1170,54 @@ it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending
   expect(view.props.onSend).not.toHaveBeenCalled();
   expect(h.editor!.getText()).toBe(text);
   expect(screen.queryByTestId('test-slash-palette')).toBeNull();
+});
+
+// #10456 unit: the real composer and palette used to show only the generic empty
+// state for /new. The scope and key checks catch a leaked hint or command row.
+it.each([
+  ['canonical', '/new', false, 'Enter'],
+  ['canonical', '/new', false, 'Escape'],
+  ['task', '/new', false, 'Enter'],
+  ['thread', '/new', false, 'Escape'],
+  ['canonical', '/ne', true, 'Enter'],
+  ['canonical', '/newer', false, 'Enter'],
+] as const)('shows the right slash feedback for %s %s (registered: %s, key: %s)', async (scope, text, registered, key) => {
+  supplyRangeGeometry();
+  h.realSlashPalette = true;
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  if (registered) h.desktopCommands = [{ kind: 'desktop', name: 'new', description: 'Registered command' }];
+  const sessionId = scope;
+  const binding = scope === 'task' ? undefined : { id: 'rosa', name: 'SyntheticRosa', sessionId, canonicalChat: scope === 'canonical' };
+  const showBuddyNewHint = resolveBotChatIdentity(binding, sessionId)?.canonicalChat === true;
+  const view = renderComposer({ sessionId, runtimeAgentKind: 'codex', showBuddyNewHint });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>' + text + '</p>');
+    h.editor!.commands.setTextSelection(text.length + 1);
+  });
+
+  if (registered) {
+    await screen.findByRole('button', { name: 'new' });
+  } else if (showBuddyNewHint && text === '/new') {
+    await screen.findByText('commandPalette.buddyNewHint');
+    expect(screen.queryByRole('button', { name: 'new' })).toBeNull();
+  } else {
+    await screen.findByText('No matching commands');
+  }
+  expect(fireEvent.keyDown(h.editor!.view.dom, { key, code: key })).toBe(false);
+  expect(view.props.onSend).not.toHaveBeenCalled();
+  if (registered) {
+    expect(h.editor!.view.dom.querySelector('[data-slash-command="new"]')).not.toBeNull();
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/new</p>');
+      h.editor!.commands.setTextSelection(5);
+    });
+    await waitFor(() => expect(h.editor!.view.dom.querySelector('[data-slash-command="new"]')).not.toBeNull());
+  } else {
+    expect(h.editor!.getText()).toBe(text);
+  }
+  expect(screen.queryByText('commandPalette.buddyNewHint')).toBeNull();
+  expect(screen.queryByText('No matching commands')).toBeNull();
 });
 
 // A plugin Skill whose plugin is missing is offered in `/`, but choosing it hands

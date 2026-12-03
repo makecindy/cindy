@@ -43,12 +43,14 @@ export function bindHostedSessionProvider(
   allowsModel?: (providerId: string, model: string) => boolean,
 ): {
   setProvider(providerId: string): void;
+  currentProvider(): string | null;
   release(): void;
 } {
   const binding = { allowsModel };
   hostedBindings.set(sessionId, binding);
   bySession.set(sessionId, normalizeSessionProviderId(providerId) ?? null);
   return {
+    currentProvider: () => hostedBindings.get(sessionId) === binding ? getSessionProvider(sessionId) : null,
     setProvider(nextProviderId) {
       if (hostedBindings.get(sessionId) !== binding) return;
       bySession.set(sessionId, normalizeSessionProviderId(nextProviderId) ?? null);
@@ -63,6 +65,18 @@ export function bindHostedSessionProvider(
 /** Only remote owner tasks carry this gate; ordinary local sessions retain their routing behavior. */
 export function hasHostedSessionModelAccess(sessionId: string | null | undefined): boolean {
   return !!sessionId && !!hostedBindings.get(sessionId)?.allowsModel;
+}
+
+/** A runtime minted under one hosted grant may not inherit a later binding for the same task. */
+export function captureHostedSessionModelAccess(sessionId: string) {
+  const binding = hostedBindings.get(sessionId);
+  if (!binding?.allowsModel) return undefined;
+  const isCurrent = () => hostedBindings.get(sessionId) === binding;
+  return {
+    isCurrent,
+    allowsModel: (providerId: string, model: string) => isCurrent()
+      && hostedSessionModelAllowed(sessionId, providerId, model) && isCurrent(),
+  };
 }
 
 /** Model is the exact catalog identity, resolved from the request's actual provider and wire model. */

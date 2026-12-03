@@ -7,6 +7,9 @@ import type { BotChatBinding } from '../botChatPresentation';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   markRead: vi.fn(),
+  noteFocus: vi.fn(),
+  retryRoster: vi.fn(),
+  retryDirectory: vi.fn(),
   pin: vi.fn(),
   merge: vi.fn(),
   view: vi.fn(),
@@ -28,6 +31,7 @@ const h = vi.hoisted(() => ({
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => h.cloud }));
 vi.mock('../botStore', () => ({ useBotProfilesLoadState: () => h.profileLoadState }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  retryDeviceLinkDeviceList: h.retryDirectory,
   useDeviceLinkDeviceList: () => h.devices,
   useDeviceLinkDeviceListRequestState: () => ({ status: h.deviceListStatus, error: null }),
   useDeviceLinkDeviceListAuthoritative: () => h.deviceListAuthoritative,
@@ -43,6 +47,7 @@ vi.mock('react-router-dom', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: h.markRead,
+  retryRemoteBotRoster: h.retryRoster,
   useRemoteBots: () => !h.listed ? [] : [
     {
       id: 'writer',
@@ -77,6 +82,9 @@ import { CLOUD_HOME_GRACE_MS, RemoteBotSessionView } from '../RemoteBotSessionVi
 import { FIRST_CONNECTION_WINDOW_MS, startDeviceLinkFirstConnectionWatch, useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 beforeEach(() => {
   h.markRead.mockClear();
+  h.noteFocus.mockClear();
+  h.retryRoster.mockClear();
+  h.retryDirectory.mockClear();
   h.navigate.mockReset();
   h.requestedSessionId = undefined;
   h.online = true;
@@ -106,7 +114,7 @@ beforeEach(() => {
     expect(args).toEqual(['new-canonical']);
     return { id: 'new-canonical', source: 'bot', status: 'active' };
   });
-  window.electronAPI = { deviceLink: {
+  window.electronAPI = { ghosts: { noteSessionFocused: h.noteFocus }, deviceLink: {
     invoke: h.invoke,
     getState: async () => ({ linkStatus: 'online' }),
     onStatusChanged: (fn: NonNullable<typeof h.relayStatus>) => { h.relayStatus = fn; return () => undefined; },
@@ -127,6 +135,7 @@ it.each([true, false])('follows the current remote home with a former roster row
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
     { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'next-home' }] };
   render(<RemoteBotSessionView />);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.navigate).toHaveBeenLastCalledWith({
     to: '/bots/remote/next-home/writer?keep=1', state: { searchJump: { messageClientId: 'reply' } }, replace: true,
   });
@@ -237,6 +246,7 @@ it.each(['changed', 'offline', 'failed'] as const)('preserves the original task 
   if (reason === 'failed') h.invoke.mockRejectedValue(new Error('Unavailable'));
   render(<RemoteBotSessionView />);
   await screen.findByText('original-task');
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.navigate).toHaveBeenLastCalledWith({
     to: '/cc-agent/old-canonical?keep=1&device=home',
     state: { searchJump: { messageClientId: 'reply' } }, replace: true,
@@ -249,7 +259,10 @@ it.each(['changed', 'offline', 'failed'] as const)('preserves the original task 
 // parent chat as canonical, or its post-send follow-up invitation can never appear.
 it('resolves the latest canonical task and passes its verified identity to writable chat', async () => {
   const { rerender } = render(<RemoteBotSessionView />);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   await screen.findByText('remote-conversation');
+  // Passive focus effects can flush after the DOM commit observed by findByText.
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
   expect(h.merge).toHaveBeenCalledWith('home', 'Home', [
     expect.objectContaining({ id: 'new-canonical' }),
   ]);
@@ -275,6 +288,15 @@ it('resolves the latest canonical task and passes its verified identity to writa
     expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true })),
   );
   expect(h.view.mock.lastCall![0].botIdentity).toBe(identity);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+});
+// #13843, unit: unmount directly from a verified route so a plugin cannot keep its task.
+it('releases the verified remote task when its route unmounts', async () => {
+  const view = render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
+  view.unmount();
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
 });
 it('never mounts a task with a mismatched authoritative source', async () => {
   h.invoke
@@ -314,6 +336,7 @@ it('keeps the open chat through a brief drop, then shows the cloud conversation 
     vi.useRealTimers();
   }
   expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ botId: 'writer', deviceId: 'home', name: 'Writer', deviceName: 'Home' }));
   // A confirmed different home leaves the former computer's chat altogether.
   h.cloud = { ...h.cloud, actors: [{ ...h.cloud.actors[0]!, homeDeviceId: 'elsewhere' }] };
@@ -514,6 +537,44 @@ it('shows preparation instead of offline recovery for an online home with a stal
   h.devices = [{ deviceId: 'home', online: false, remoteControlEnabled: true, controlEnabled: true }];
   rerender(<RemoteBotSessionView />);
   await screen.findByText('cloud-offline-view');
+});
+
+// Unit, #13372 and #13785: exercise timeout, retry and late recovery even when
+// both the retained roster row and the device directory lack a confirmed connection.
+it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recovers from a roster timeout: %s', async scenario => {
+  h.listed = scenario !== 'online-missing';
+  h.online = false;
+  if (scenario === 'unknown-listed') h.connectionKnown = false;
+  else h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  vi.useFakeTimers();
+  try {
+    if (scenario === 'unknown-listed') act(() => h.relayStatus?.({ status: 'connecting' }));
+    const view = render(<RemoteBotSessionView />);
+    if (scenario === 'unknown-listed') {
+      expect(screen.getByText('ccAgent.sidebar.machineSwitcher.connecting')).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(FIRST_CONNECTION_WINDOW_MS); });
+    }
+    act(() => { vi.advanceTimersByTime(29_999); });
+    expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.getByText('bots.sessionLoadFailedDescription')).toBeTruthy();
+    expect(h.cloudView).not.toHaveBeenCalled();
+    act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
+    expect(h.retryDirectory).toHaveBeenCalledTimes(scenario === 'unknown-listed' ? 1 : 0);
+    expect(h.retryRoster.mock.calls).toEqual(scenario === 'unknown-listed' ? [] : [['home']]);
+    expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(30_000); });
+    expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+    h.listed = h.online = true;
+    h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+    await act(async () => view.rerender(<RemoteBotSessionView />));
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
+    expect(h.view.mock.lastCall?.[0]).toMatchObject({ sessionIdProp: 'new-canonical', readOnly: false });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // Merge with #10758 (be8107dd42): inside the first-connection window, a directory that already

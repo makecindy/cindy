@@ -13,6 +13,27 @@ import type { XdOrgIdentity } from '../../../shared/xdOrg.js';
 const bundledCatalog = () => BUNDLED_CATALOG;
 
 describe('createProviderService', () => {
+  // G7, unit: picker preflight used to join upstream discovery even on read-only
+  // calls. Existing snapshot tests omitted the picker. A pending refresh must leave
+  // the current model visible, including when a caller supplies a discovery hint.
+  it('returns the read-only picker snapshot without joining its pending pool refresh', async () => {
+    let release!: () => void;
+    const upstream = new Promise<void>(resolve => { release = resolve; });
+    const service = createProviderService({
+      getCatalog: bundledCatalog,
+      refreshPickerPools: () => upstream,
+      connection: { xd: () => true, anthropic: () => false, openai: () => true, xai: () => false },
+    });
+    let rows: Awaited<ReturnType<typeof service.listProviders>> | undefined;
+    const read = service.listProviders({ allowSideEffects: false, waitForDiscovery: true,
+      picker: { scope: 'available' } }).then(value => { rows = value; });
+    try {
+      await vi.waitFor(() => expect(rows?.find(p => p.id === 'openai')?.connected).toBe(true));
+    } finally {
+      release();
+      await read;
+    }
+  });
   // Unit, #10223: successful catalog transport does not mean every native read
   // succeeded. Model discovery can fail with authentication still connected;
   // explicit failure evidence, rather than connection state, drives recovery.
@@ -47,13 +68,14 @@ describe('createProviderService', () => {
       ] }),
       connection: { xd: () => false, anthropic: () => false, openai: () => false, xai: () => false },
       getOrganizationProviderLogoKind: p => organizationProviderLogoKind(p, user),
+      getProviderConnectionIcons: () => ({ 'byok-test': 'personal', 'user-test': 'work' }),
       getProviderPresentation: () => ({ name: 'Stale local name', removed: true, logoKind: 'xd' }),
     });
     const read = () => svc.listProviders({ snapshotOnly: true });
     const xd = await read();
     expect(xd[0]).toMatchObject({ name: 'Enterprise Codex', logoKind: 'openai-spectrum' });
     expect(xd[0].removed).not.toBe(true);
-    expect(xd.slice(1).map(p => p.logoKind)).toEqual([undefined, undefined]);
+    expect(xd.slice(1).map(p => p.logoKind)).toEqual([undefined, 'work']);
     user = { membershipKind: 'org', orgSlug: 'other', orgName: 'XD' };
     expect((await read())[0].logoKind).toBeUndefined();
     user = null;
@@ -129,7 +151,9 @@ describe('createProviderService', () => {
     expect((await read()).logoKind).toBe('cindy');
     expect(BUNDLED_CATALOG.providers.find(p => p.id === 'xd')?.name).toBe('XD Gateway');
   });
-  it('snapshot mode suppresses side effects and skips both account presentation readers', async () => {
+  // Unit: cold-pool recovery still needs live discovery, but neither routing mode
+  // should wait for account display data. Default UI reads retain it.
+  it.each([true, false])('omits account presentation with snapshotOnly=%s without weakening connection options', async snapshotOnly => {
     const read = vi.fn((_options: ConnectionReadOptions) => true);
     const account = vi.fn(async () => ({ source: 'unknown' as const }));
     const svc = createProviderService({
@@ -138,10 +162,10 @@ describe('createProviderService', () => {
       openAiAccountInfo: account,
       subscriptionAccountInfo: account,
     });
-    await svc.listProviders({ allowSideEffects: true, snapshotOnly: true });
+    await svc.listProviders({ allowSideEffects: true, snapshotOnly, includeAccountPresentation: false });
     expect(read).toHaveBeenCalledTimes(4);
     for (const [options] of read.mock.calls) {
-      expect(options).toMatchObject({ allowSideEffects: false, snapshotOnly: true });
+      expect(options).toMatchObject({ allowSideEffects: !snapshotOnly, snapshotOnly });
     }
     expect(account).not.toHaveBeenCalled();
     await svc.listProviders();

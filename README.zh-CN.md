@@ -12,19 +12,46 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://cindy.cn/download">下载中国大陆版</a></strong> &nbsp;·&nbsp; <strong><a href="https://cindy.app/download">下载国际版</a></strong> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">一起共创</a> &nbsp;·&nbsp; <a href="SUPPORT.md">使用帮助</a>
+  <strong><a href="https://cindy.cn/download">下载中国版</a></strong> &nbsp;·&nbsp; <strong><a href="https://cindy.app/download">下载国际版</a></strong> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">一起共创</a> &nbsp;·&nbsp; <a href="SUPPORT.md">使用帮助</a>
 </p>
 
 <p align="center">
-  <a href="https://cindy.cn">中国大陆官网</a> &nbsp;·&nbsp; <a href="https://cindy.app">国际版官网</a>
+  <a href="https://cindy.cn">中国版官网</a> &nbsp;·&nbsp; <a href="https://cindy.app">国际版官网</a>
 </p>
 
 <p align="center">
   <a href=".github/assets/star-history/trending-2026-10-26.png">★ GitHub Trending #1 · 2026.10.26</a>
 </p>
 
-Cindy 是一个**开源、开箱即用的 AI Agent**。连接你的多台电脑与手机，把熟悉的
-Agent、模型和已有订阅放在一起，培养一个懂你工作方式的伙伴。
+Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机都能用**。
+
+- **在电脑上开始，在手机上接着干。** 接着对话、打开任务文件，需要时用内置远程桌面
+  直接接管整个屏幕。
+- **活干到一半，从 Claude Code 换到 Codex 或 Pi 接着干。** 下一个 Harness 会拿到前面
+  工作的交接；用你已有的订阅、自己的 API key、本地模型或 Cindy 模型服务都可以。
+- **模型配一次，每台设备都能用。** 一台电脑上配好的模型供应商，其他设备也能调用。
+
+活多了，她还能带一队 Agent 并行开发，按需用独立 Git worktree 隔离改动；也能跟进 PR、
+从聊天软件接活、跑自动化。
+
+## 一眼看懂 Cindy
+
+| | Cindy 能做什么 |
+| --- | --- |
+| **手机与远程** | iOS 与安卓应用：接着做任何任务、浏览任务文件、发起长期目标，并用**内置远程桌面**直接操作已连接的电脑。你的电脑就是服务器，不用另租、不用自己搭。 |
+| **中途换 Harness** | 自动装好 Claude Code、Codex 和 Pi。先用一个开工，干到一半交给另一个接着做，新的 Harness 会拿到前面工作的交接。还能通过 ACP 插件接入更多引擎。 |
+| **模型** | 已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio），或 Cindy 模型服务。**一台电脑配好的模型供应商，其他电脑也能用。** |
+| **并行开发** | 主 Agent 把工作拆给多个 Worker，可**为本机 Worker 分别新建 Git worktree**；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。见[团队架构](docs/dev-rules/orca-team-architecture.md)。 |
+| **Pull Request** | 开 PR 后让 Cindy 在后台跟进：CI 失败、评审意见、合并冲突和合并状态。支持 GitHub 和 GitLab。 |
+| **开发工具** | 应用内有 Diff 审阅、终端和文件编辑器；可为任务创建 worktree，归档后自动清理。 |
+| **不只写代码** | 操作桌面应用（Computer Use）、内置浏览器或你自己的 Chrome、安卓设备；生成 Word、PPT、Excel，生成图片和视频，语音对话。 |
+| **从聊天软件交办** | 微信、飞书/Lark、钉钉、企业微信、Slack、Telegram、Discord。 |
+| **自动化** | Cron、定时间隔和 Webhook 触发；可持续推进的长期目标。 |
+| **记忆与扩展** | 持久记忆、可复用的 Skill、SkillHub、沙箱插件、MCP 与 [MCP Apps](docs/mcp-apps.md)；伙伴可以有自己的角色、Skill 和日常工作。 |
+| **回答** | 图表、表格和交互控件直接显示在对话里，桌面和手机都支持。 |
+| **平台** | macOS · Windows · Linux · iOS · Android。客户端免费，有国际版和中国版。 |
+
+更多问题，包括 Cindy 和其他工具的对比，见[常见问题](docs/faq.zh-CN.md)。
 
 ## 所有设备，同一个 Cindy。
 
@@ -61,8 +88,10 @@ Agent、模型和已有订阅放在一起，培养一个懂你工作方式的伙
 在支持的组合中选择 Harness 和模型，随任务需要切换。任务仍留在 Cindy，
 跨 Harness 时会交接或重建引擎上下文，并非把不同引擎的内部状态原样搬过去。
 
-**一个不够？让她带队。** 把规划、并行执行和独立 Review 交给不同 Agent，
-围绕同一个目标和验收标准一起开工。
+**一个不够？让她带队。** 主 Agent 负责规划，把任务拆给多个 Worker **并行开发**，
+再交给独立的审阅者把关。需要隔离改动时，可以让 Cindy 为本机 Worker 分别新建 Git worktree。
+整个团队可以混用 Claude Code、Codex 和 Pi，共用同一个目标和验收标准。
+工作变成 PR 之后，Cindy 会继续跟进：修 CI 失败、回应评审意见、解决合并冲突，直到可以合并。
 
 ## 在真实工具里，把工作做完。
 
@@ -70,7 +99,7 @@ Agent、模型和已有订阅放在一起，培养一个懂你工作方式的伙
 回答也不只有文字：**图表、交互控件和丰富的 HTML 内容**，都能出现在对话里。
 
 把重复的事情设成**自动化**，或者从接入的 Slack、飞书等聊天渠道交办。
-通过 **Skill、插件和 MCP**，继续连接自己的工具与工作方法。
+通过 **Skill、插件和 [MCP](docs/mcp-apps.md#接入)**，继续连接自己的工具与工作方法。
 
 ## 一开始就好用，任你打扮，任你培养。
 
@@ -89,10 +118,12 @@ Agent、模型和已有订阅放在一起，培养一个懂你工作方式的伙
 
 **macOS · Windows · Linux · iOS · Android**
 
-[下载中国大陆版](https://cindy.cn/download) · [下载国际版](https://cindy.app/download)
-· [中国大陆定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)
+[下载中国版](https://cindy.cn/download) · [下载国际版](https://cindy.app/download)
+· [中国版定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)
 
 Linux 用户可参考 [Ubuntu、Arch Linux 与 Omarchy 安装指南](docs/linux.md)。
+
+需要离线建立伙伴？见[离线建立伙伴](docs/offline-buddy-setup.zh-CN.md)。
 
 <h3 align="center">好像，被一些人发现了。</h3>
 
@@ -128,7 +159,7 @@ Linux 用户可参考 [Ubuntu、Arch Linux 与 Omarchy 安装指南](docs/linux.
 
 | 使用方式 | 账号要求 | 可用范围 |
 | --- | --- | --- |
-| 远程托管 | Cindy 云端账号 | 使用 Cindy 的完整托管服务；[中国大陆定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)。 |
+| 远程托管 | Cindy 云端账号 | 使用 Cindy 的完整托管服务；[中国版定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)。 |
 | 跳过登录 | 无需登录 Cindy 账号 | 在登录页选择「跳过登录」即可使用本机 agent 功能，应用内显示为「未登录」。依赖服务端的能力在该状态下不可用。 |
 
 ### 前置要求
@@ -154,7 +185,7 @@ pnpm install
 ### 开发入口
 
 ```bash
-# 中国大陆版 Cindy 账号
+# 中国版 Cindy 账号
 pnpm restart:desktop:remote --region=cn
 
 # 国际版 Cindy 账号
@@ -162,7 +193,7 @@ pnpm restart:desktop:remote --region=global
 ```
 
 Remote 开发会使用你自己的 Cindy 云端账号和现有登录态，因此可以继续已有的会话与工作。
-中国大陆账号必须使用 `cn`，国际版账号必须使用 `global`，不要依赖内部默认值。完整的
+中国版账号必须使用 `cn`，国际版账号必须使用 `global`，不要依赖内部默认值。完整的
 桌面端、手机端、数据隔离和验证流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 登录页的「跳过登录」不是连接本地服务端，而是无需登录 Cindy 账号即可使用本机
@@ -180,9 +211,11 @@ agent；进入后应用内的账号状态显示为「未登录」。依赖服务
 - [`docs/README.md`](docs/README.md) —— 完整文档与规则索引
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) —— 面向社区贡献者的环境、验证与提交流程
 - [`AGENTS.md`](AGENTS.md) —— 工程规范、启动 / 运行时契约、模块边界
-- [`docs/dev-rules/`](docs/dev-rules/) —— 架构深度文档（如 Orca 多 agent 协同）
+- [`docs/dev-rules/`](docs/dev-rules/) —— 架构深度文档（如多 Agent 团队协同，内部代号 Orca）
 
 ## 贡献
+
+在[贡献墙](CONTRIBUTORS.md)上可以看到哪些改动来自社区的问题反馈和建议。
 
 改动通过 pull request 合入 `main`。请先阅读
 [`CONTRIBUTING.md`](CONTRIBUTING.md)，再按
@@ -199,48 +232,17 @@ agent；进入后应用内的账号状态显示为「未登录」。依赖服务
 
 ## 隐私与遥测
 
-**官方分发的安装包**包含 [TapDB](https://www.taptap.cn/tapdb) 使用统计，结合设备标识、
-系统和应用版本了解启动与回访。登录后，回访使用区域内的账号代号。参与统计的桌面设备
-按同一代号汇总每天选择的模型和模型用量。充值使用单独的代号。桌面使用新的设备标识。
-手机沿用原设备标识，能查看旧记录的人可能据此将新代号关联到原账号 ID。
-对话、提示词、文件和工作目录数据均不在统计范围内。
+- **官方发行版**集成了 [TapDB](https://www.taptap.cn/tapdb) 使用统计（启动、回访、
+  设备标识、系统与应用版本；登录后还有分区账号代号，以及每日模型选择和 Token 总量），
+  **不包含对话、提示词、文件和工作目录数据**。
+- **不改代码也能关闭：** 桌面端在「设置 → 关于 → 使用统计」，移动端在设置里的
+  「使用统计」。本地模式（跳过登录）不向 TapDB 上报；桌面端开发构建默认不初始化。
+- 在线心跳和诊断日志是独立机制。桌面端原生崩溃转储只留在本地；日志默认手动上传，
+  另有默认关闭的自动上传选项。
+- **移动端已知例外：** 企业 SSO 在重启后恢复登录时，可能在用户未明确接受隐私政策的
+  情况下开始统计上报；关闭「使用统计」可避免。
 
-**无需修改代码即可关闭使用统计**：桌面端在「设置 → 关于 → 使用统计」，移动端在
-设置页的「使用统计」关闭。SDK 检查本地记录的隐私同意状态和统计开关，统计开关
-默认开启。同意《隐私政策》会记录同意状态；符合条件的存量已登录用户也会通过一次性
-迁移记录为已同意。升级沿用原开关。每台桌面设备在升级并开始参与后才按账号统计模型用量，
-升级前的用量不会作为账号历史补传。
-
-**移动端已知例外**：企业 SSO 跳过协议勾选。如果本机尚无统计同意记录，并在重启应用后
-恢复该登录态，当前迁移逻辑可能把新装用户也标记为已同意。在已配置 TapDB 且统计开启时，
-即使用户未明确接受隐私政策，也可能开始上报。实现见
-[移动端登录恢复](apps/mobile/src/auth/AuthContext.tsx)与
-[同意状态迁移](apps/mobile/src/analytics/analyticsConsentStore.ts)。
-关闭「使用统计」可避免该迁移放行统计上报。
-
-- 桌面端关闭后立即停止后续统计上报；「跳过登录」的本地模式不上报 TapDB。
-- 移动端关闭后立即解绑账号并停止 Cindy 主动触发的上报；已初始化的原生 SDK
-  不支持反初始化，需彻底退出并重新启动应用，才会保持 SDK 未初始化。
-
-实现依据：[桌面端同意与开关](apps/desktop/src/main/analyticsSettingsService.ts)、
-[桌面端 SDK](apps/desktop/src/renderer/analytics/tapdbClient.ts)、
-[移动端同意状态](apps/mobile/src/analytics/analyticsConsentStore.ts)、
-[移动端 SDK](apps/mobile/src/analytics/mobileTapdb.ts)。
-
-在线心跳与诊断日志是独立机制，不受「使用统计」开关控制。桌面端仅在已验证的云端
-登录态下向 Cindy 服务发送在线心跳（账号 ID、平台与版本号），本地模式不发送。
-桌面端原生崩溃转储只保留在本地，不会自动上传；诊断日志可手动上传，另外有默认关闭的
-「崩溃时自动上传」选项，上传均须通过隐私同意门槛。详见
-[心跳实现](apps/desktop/src/main/heartbeatService.ts)与
-[日志上报规则](docs/dev-rules/log-upload-and-redaction.md)。
-
-**从源码自行构建**时不必保留统计：
-
-- 桌面端开发构建默认不初始化 TapDB；仅显式设置 `XDT_TAPDB_DEV=1` 才放开构建闸，
-  仍须满足同意与开关条件。自行打包的桌面版与官方包使用相同统计门槛，可在设置中关闭；
-- 移动端未注入 TapDB 配置（`clientId` / `clientToken`）时不会初始化 SDK。
-  这不等于所有源码构建都默认关闭：自建正式发布流程要求配置非空，本地开发允许留空，
-  见[移动端构建说明](apps/mobile/docs/simulator-debugging.md)。
+完整说明、已知例外、源码构建行为和实现链接见[隐私与遥测](docs/privacy-and-telemetry.zh-CN.md)。
 
 ## 许可证 / License
 

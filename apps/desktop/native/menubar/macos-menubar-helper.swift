@@ -107,6 +107,17 @@ struct MBModelUsage: Decodable, Equatable {
   let tokens: Double
 }
 
+extension MBModelUsage {
+  /// The usage page's model list: valued models first, then models with tokens only. Plugin
+  /// engines record tokens without a value (and another currency's value is not converted), so a
+  /// value-only filter hid models the user did use; they show "—" in the value column instead.
+  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
+    Array(models.filter { $0.money > 0 || $0.tokens > 0 }
+      .sorted { $0.money != $1.money ? $0.money > $1.money : $0.tokens > $1.tokens }
+      .prefix(limit))
+  }
+}
+
 struct MBActivity: Decodable, Identifiable, Equatable {
   var id: String { sessionId }
   let sessionId: String
@@ -128,6 +139,7 @@ struct MBDaily: Decodable, Equatable {
 }
 
 struct MBScopeData: Decodable, Equatable {
+  let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
   let note: String
@@ -2863,7 +2875,6 @@ struct MonthCard: View {
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
     let last = Array((data?.daily ?? []).suffix(30))
     let days = Array(view.usage.days.suffix(30))
-    let total = last.reduce(0) { $0 + $1.money.reduce(0, +) }
     Button {
       store.usageList = .models
       store.go(.usage)
@@ -2873,12 +2884,14 @@ struct MonthCard: View {
           Text(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
             .font(.system(size: 10.5))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-          CountUpText(text: Fmt.money(total), font: NumFont.font(22), replayToken: store.fillToken, delay: 0.2)
-            .lineLimit(1)
+          ForEach(data?.monthSummary ?? [], id: \.self) { line in
+            Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+          }
         }
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
         UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
+          .frame(minWidth: 40)
           .frame(height: 28)
         HStack(spacing: 4) {
           Text(store.s("expand")).lineLimit(1)
@@ -3452,7 +3465,7 @@ struct UsagePage: View {
 
   @ViewBuilder
   private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = models.filter { $0.money > 0 }.sorted { $0.money > $1.money }.prefix(5)
+    let rows = MBModelUsage.listed(models)
     VStack(spacing: 0) {
       if rows.isEmpty {
         emptyRow(store.s("noUsage"))
@@ -3461,7 +3474,7 @@ struct UsagePage: View {
         HStack(spacing: 8) {
           Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
           Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-          Text(Fmt.money(model.money)).fontWeight(.semibold)
+          Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
         }
         .font(.system(size: 12))
         .monospacedDigit()

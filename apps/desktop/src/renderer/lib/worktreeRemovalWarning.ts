@@ -11,10 +11,23 @@
  * 的 worktree(main 侧只会 auto-stash 兜底,用户拿不到告警和取消机会)。
  * 所以免确认的判据必须是「确认干净」,而不是「不是脏的」。
  */
-export type WorktreeRemovalPreflight = 'clean' | 'dirty' | 'dirty-discardable' | 'unknown';
+export type WorktreeRemovalPreflight =
+  | 'clean'
+  | 'dirty'
+  | 'dirty-discardable'
+  | 'unmerged'
+  | 'unmerged-discardable'
+  | 'unknown';
 
 export function isDirtyWorktree(preflight: WorktreeRemovalPreflight): boolean {
-  return preflight === 'dirty' || preflight === 'dirty-discardable';
+  return preflight === 'dirty'
+    || preflight === 'dirty-discardable'
+    || preflight === 'unmerged'
+    || preflight === 'unmerged-discardable';
+}
+
+export function isUnmergedWorktree(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'unmerged' || preflight === 'unmerged-discardable';
 }
 
 async function queryWorktreeRemovalPreflight(
@@ -27,9 +40,12 @@ async function queryWorktreeRemovalPreflight(
           deviceLinkDeviceId,
           'worktree:removal-preview',
           [sessionId],
-        ) as { hasWorktree: boolean; dirty: boolean; canDiscardChanges?: true }
+        ) as { hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }
       : await window.electronAPI.worktreeRemovalPreview(sessionId);
     if (!preview.hasWorktree || !preview.dirty) return 'clean';
+    if (preview.unmerged === true) {
+      return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+    }
     return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
   } catch {
     return 'unknown';

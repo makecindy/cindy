@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MailCardEditor } from '../GhostToolCard';
+import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
 import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
@@ -104,6 +105,30 @@ it('releases a failed view on unmount and allows the remounted editor to sync', 
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(2);
   expect(pendingGhostCardFormDelivery(props.sessionId)).toBeUndefined();
+});
+
+// User regression (unit): a transient failed mail:change previously left Send
+// silently dead in the same editor view even though Send carries the full form.
+it('still delivers Send with full form values after a transient edit sync failure in the same view', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '40000000-0000-0000-0000-000000000000',
+    from: 'sender', fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '', multiline: name === 'body' })),
+    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From' };
+  render(<MailCardEditor callId="retry-send" sessionId="retry-send-session" height={80} html={renderMailCard(mail)} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  fireEvent.change(screen.getByLabelText('body'), { target: { value: 'Unsynced edit' } });
+  await act(async () => {});
+  expect(await pendingGhostCardFormDelivery('retry-send-session')).toBe(false);
+  fireEvent.click(frame.contentDocument!.querySelector('[data-ghost-submit]')!);
+  await act(async () => {});
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(dispatch.mock.calls[1][1]).toBe(`mail:send:${mail.key}`);
+  expect(dispatch.mock.calls[1][3].body).toBe('Unsynced edit');
+  expect(pendingGhostCardFormDelivery('retry-send-session')).toBeUndefined();
 });
 
 // Regression boundary (unit): two views of one draft. Form-only tests do not
@@ -256,5 +281,72 @@ it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s
   } finally {
     labels.t = originalT;
     prStatuses.clear();
+  }
+});
+
+// Performance optimization (unit): non-mail cards (e.g. PR settings toggle) must update the loaded
+// iframe DOM in place without changing srcdoc, clear the click lock immediately on card-update, and
+// preserve filled Lucide icons on untouched header buttons.
+it('reconciles non-mail card updates in place without reloading srcdoc and clears click locks', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  const closed = '<div><button data-ghost-action="prui:settings" aria-label="PR 设置"><span data-ghost-icon="settings">g</span></button></div>';
+  const opened = '<div><button data-ghost-action="prui:settings" aria-label="收起 PR 设置"><span data-ghost-icon="settings">g</span></button><div data-ghost-pr-settings="PR 设置"><button data-ghost-action="prset:scope:repo">本仓库</button></div></div>';
+  const props = { callId: 'pr-fast-card', sessionId: 'pr-fast-session', height: 120 };
+  const view = render(<MailCardEditor {...props} html={closed} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const initialSrcDoc = frame.srcdoc;
+  const gear = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prui:settings"]')!;
+  const iconSlot = gear.querySelector('[data-ghost-icon="settings"]')!;
+  fireEvent.click(gear);
+  expect(gear.getAttribute('aria-disabled')).toBe('true');
+  expect(gear.style.opacity).toBe('0.5');
+
+  view.rerender(<MailCardEditor {...props} html={opened} />);
+  expect(frame.srcdoc).toBe(initialSrcDoc);
+  expect(frame.contentDocument!.querySelector('button[data-ghost-action="prui:settings"]')).toBe(gear);
+  expect(gear.querySelector('[data-ghost-icon="settings"]')).toBe(iconSlot);
+  expect(gear.getAttribute('aria-disabled')).toBeNull();
+  expect(gear.style.opacity).toBe('');
+  expect(gear.getAttribute('aria-label')).toBe('收起 PR 设置');
+  const repoTab = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prset:scope:repo"]')!;
+  expect(repoTab).not.toBeNull();
+  fireEvent.click(repoTab);
+  await act(async () => {});
+  expect(dispatch).toHaveBeenLastCalledWith('pr-fast-card', 'prset:scope:repo');
+});
+
+// Unit regression (#14199): reusing a card image node must keep the click aligned with the
+// task gallery. A second image appended to a live iframe used to reopen the first one.
+it('opens the appended card image at its current position in the task gallery', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const callId = 'photo-card';
+  const images = ['a', 'b'].map((char, index) => ({
+    src: `cindy-media://blobs/${char.repeat(64)}.png`,
+    galleryId: `ghost-card:${callId}:${index}`,
+  }));
+  const card = (count: number) => (
+    <ImageGalleryContext.Provider value={images.slice(0, count)}>
+      <MailCardEditor callId={callId} sessionId="photo-session" height={120} html={images.slice(0, count).map(({ src }) => `<img src="${src}">`).join('')} />
+    </ImageGalleryContext.Provider>
+  );
+  const view = render(card(1));
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  const complete = vi.spyOn(Object.getPrototypeOf(doc.createElement('img')), 'complete', 'get').mockReturnValue(true);
+  try {
+    fireEvent.load(frame);
+    const first = doc.querySelector('img');
+    view.rerender(card(2));
+    const [retained, appended] = doc.querySelectorAll('img');
+    expect(retained).toBe(first);
+    fireEvent.click(appended);
+    expect(screen.getByText('2 / 2')).toBeTruthy();
+  } finally {
+    complete.mockRestore();
   }
 });

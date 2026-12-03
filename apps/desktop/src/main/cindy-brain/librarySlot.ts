@@ -22,6 +22,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { crc32 } from 'node:zlib';
 
+import { isStrictBase64Chars } from '@cindy/maker-shared';
+
 import {
   GHOST_LIBRARY_CAPABILITIES_V1,
   GHOST_LIBRARY_OPS,
@@ -65,7 +67,7 @@ function decodeStrictBase64(content: string): Buffer | null {
   const compact = content.replace(/[\r\n]/g, '');
   if (compact.length === 0) return Buffer.alloc(0);
   if (compact.length % 4 !== 0) return null;
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return null;
+  if (!isStrictBase64Chars(compact)) return null;
   const decoded = Buffer.from(compact, 'base64');
   if (decoded.toString('base64') !== compact) return null;
   return decoded;
@@ -307,35 +309,44 @@ export class GhostLibrarySlot {
     this.relocationGenerations.set(ghostId, (this.relocationGenerations.get(ghostId) ?? 0) + 1);
   }
 
-  private ghostRequestTarget(ghostId: string, ghost = this.deps.getGhost(ghostId)): string | null {
+  private ghostRequestTarget(ghost: InstalledGhost | null): string | null {
     return ghost ? JSON.stringify([
       ghost.manifest.id, ghost.dir, ghost.namespace ?? null, ghost.enabled !== false,
       ghostInstallApprovalToken(ghost.approval),
     ]) : null;
   }
 
-  private captureRequestTarget(ghostId: string, ownerScopeKey = this.deps.captureOwnerScope()): GhostLibraryRequestTarget {
+  private captureRequestTarget(
+    ghostId: string,
+    ownerScopeKey = this.deps.captureOwnerScope(),
+    ghostTarget = this.ghostRequestTarget(this.deps.getGhost(ghostId)),
+  ): GhostLibraryRequestTarget {
     const relocationGeneration = this.relocationGenerations.get(ghostId) ?? 0;
     this.relocationGenerations.set(ghostId, relocationGeneration);
-    return { relocationGeneration, ownerScopeKey, ghostTarget: this.ghostRequestTarget(ghostId) };
+    return { relocationGeneration, ownerScopeKey, ghostTarget };
   }
 
-  private isRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget): boolean {
+  private isRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget, checkedGhostTarget?: string | null): boolean {
     if (this.closing) return false;
     return !this.relocating.has(ghostId)
       && target.relocationGeneration === this.relocationGenerations.get(ghostId)
       && target.ownerScopeKey === this.deps.captureOwnerScope()
-      && this.isCurrentGhostTarget(ghostId, target.ghostTarget);
+      && target.ghostTarget !== null
+      && target.ghostTarget === (checkedGhostTarget === undefined ? this.eligibleGhostTarget(ghostId) : checkedGhostTarget);
   }
 
-  /** One lookup serves both checks: eligibility and the captured target must see the same ghost. */
-  private isCurrentGhostTarget(ghostId: string, ghostTarget: string | null): boolean {
+  private eligibleGhostTarget(ghostId: string): string | null {
     const ghost = this.deps.getGhost(ghostId);
-    return this.checkEligibility(ghostId, ghost) && ghostTarget === this.ghostRequestTarget(ghostId, ghost);
+    return this.checkEligibility(ghost) ? this.ghostRequestTarget(ghost) : null;
   }
 
-  private assertRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget, session?: GhostLibrarySession): void {
-    if (!this.isRequestCurrent(ghostId, target) || (session && this.sessions.get(ghostId) !== session)) {
+  private assertRequestCurrent(
+    ghostId: string,
+    target: GhostLibraryRequestTarget,
+    session?: GhostLibrarySession,
+    checkedGhostTarget?: string | null,
+  ): void {
+    if (!this.isRequestCurrent(ghostId, target, checkedGhostTarget) || (session && this.sessions.get(ghostId) !== session)) {
       throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
     }
   }
@@ -432,7 +443,8 @@ export class GhostLibrarySlot {
   }
 
   private async dispatch(ghostId: string, payload: unknown): Promise<GhostPipeLibraryResult> {
-    if (!this.checkEligibility(ghostId)) {
+    let ghostTarget = this.eligibleGhostTarget(ghostId);
+    if (ghostTarget === null) {
       return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
     }
     const req = (payload ?? {}) as Record<string, unknown>;
@@ -458,7 +470,8 @@ export class GhostLibrarySlot {
     const preparing = this.deps.prepareRequest?.(ghostId);
     if (preparing) {
       await preparing;
-      if (!this.checkEligibility(ghostId)) {
+      ghostTarget = this.eligibleGhostTarget(ghostId);
+      if (ghostTarget === null) {
         return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
       }
     }
@@ -483,28 +496,29 @@ export class GhostLibrarySlot {
       }
     }
 
-    const target = this.captureRequestTarget(ghostId);
-    const runSessionOp = async (): Promise<GhostPipeLibraryResult> => {
-      this.assertRequestCurrent(ghostId, target);
-      const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
+    const target = this.captureRequestTarget(ghostId, this.deps.captureOwnerScope(), ghostTarget);
+    const runSessionOp = async (checkedGhostTarget?: string): Promise<GhostPipeLibraryResult> => {
+      const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target, checkedGhostTarget);
       this.assertRequestCurrent(ghostId, target, session);
+      this.assertRequestCurrent(ghostId, session.requestTarget, session, target.ghostTarget);
       const result = await this.runOp(ghostId, session, op, req);
       this.assertRequestCurrent(ghostId, target, session);
       return result;
     };
-    if (writeOps.has(op)) return this.runGhostExclusive(ghostId, runSessionOp);
-    return runSessionOp();
+    if (writeOps.has(op)) return this.runGhostExclusive(ghostId, () => runSessionOp());
+    return runSessionOp(ghostTarget);
   }
 
   private async getOrCreateSession(
     ghostId: string,
     scopeKey: string | null,
     target = this.captureRequestTarget(ghostId, scopeKey),
+    checkedGhostTarget?: string,
   ): Promise<GhostLibrarySession> {
-    this.assertRequestCurrent(ghostId, target);
+    this.assertRequestCurrent(ghostId, target, undefined, checkedGhostTarget);
     let session = this.sessions.get(ghostId);
     const capturedScope = session;
-    if (session && !this.isRequestCurrent(ghostId, session.requestTarget)) {
+    if (session && !this.isRequestCurrent(ghostId, session.requestTarget, target.ghostTarget)) {
       await this.teardownSession(ghostId, capturedScope);
       this.assertRequestCurrent(ghostId, target);
       session = this.sessions.get(ghostId);
@@ -548,6 +562,7 @@ export class GhostLibrarySlot {
           && (opened.reason === 'disk-missing' || opened.reason === 'binding-moved')
         ) {
           await this.latchCustomUnavailable(session, ghostId, opened.reason);
+          this.assertRequestCurrent(ghostId, target, session);
         } else {
           if (opened.ok && opened.state === 'ready' && resolution.kind === 'custom' && resolution.root !== null) {
             await this.deps.bindingStore.markLibraryReady(ghostId).catch(() => {});
@@ -557,13 +572,14 @@ export class GhostLibrarySlot {
             // 重装自愈:能走到这里 = 插件已装入且启用,清掉卸载时留的 orphaned
             // 标记(best-effort,失败不影响使用)。
             await session.vault.clearOrphaned().catch(() => {});
+            this.assertRequestCurrent(ghostId, target, session);
           }
         }
       } else if (this.extraDirGrant?.ghostId === ghostId) {
         await this.syncAgentReadonlyExtraDir(ghostId, null);
+        this.assertRequestCurrent(ghostId, target, session);
       }
     }
-    this.assertRequestCurrent(ghostId, target, session);
     return session;
   }
 
@@ -573,7 +589,7 @@ export class GhostLibrarySlot {
    * 与 read 同源校验——面板与电子脑看到同一个库。
    */
   /** 资格审:装入 + 启用 + 声明 library 能力(dispatch 与面板投影共用)。 */
-  private checkEligibility(ghostId: string, ghost = this.deps.getGhost(ghostId)): boolean {
+  private checkEligibility(ghost: InstalledGhost | null): boolean {
     if (!ghost) return false;
     if (ghost.enabled === false) return false;
     if (ghost.approval && ghost.approval.state !== 'approved') return false;
@@ -587,10 +603,10 @@ export class GhostLibrarySlot {
    */
   async resolvePanelFilePath(ghostId: string, relPath: string): Promise<string | null> {
     try {
-      if (!this.checkEligibility(ghostId)) return null;
+      if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
       const preparing = this.deps.prepareRequest?.(ghostId);
       if (preparing) await preparing;
-      if (!this.checkEligibility(ghostId)) return null;
+      if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
       const session = await this.getOrCreateSession(ghostId, this.deps.captureOwnerScope());
       if (session.drift !== null) return null;
       const resolved = await session.vault.resolveExistingFile(relPath);
@@ -609,7 +625,7 @@ export class GhostLibrarySlot {
     assertCurrent(): void;
     onProgress?(bytes: number, total?: number): void;
   }) {
-    if (!this.checkEligibility(ghostId)) {
+    if (!this.checkEligibility(this.deps.getGhost(ghostId))) {
       return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: '插件未声明或未获准使用 Library' };
     }
     const target = this.captureRequestTarget(ghostId);
@@ -619,7 +635,6 @@ export class GhostLibrarySlot {
     // must not overwrite that copy between its final hash and deletion.
     return this.runGhostExclusive(ghostId, async () => {
       input.assertCurrent();
-      this.assertRequestCurrent(ghostId, target);
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
       const assertCurrent = () => {
         input.assertCurrent();
@@ -1111,7 +1126,7 @@ export class GhostLibrarySlot {
     session: GhostLibrarySession,
     cancelledMessage: string,
   ): GhostPipeLibraryResult | null {
-    if (!this.checkEligibility(ghostId)) {
+    if (!this.checkEligibility(this.deps.getGhost(ghostId))) {
       return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
     }
     if (!this.isRequestCurrent(ghostId, session.requestTarget)) {
@@ -1167,7 +1182,6 @@ export class GhostLibrarySlot {
     op: string,
     req: Record<string, unknown>,
   ): Promise<GhostPipeLibraryResult> {
-    this.assertRequestCurrent(ghostId, session.requestTarget, session);
     // 漂移占位会话:open/status 如实报 unavailable+reason,其余操作全拒
     // (绝不当空库、绝不落默认根冒充)。
     if (session.drift !== null && op !== 'open' && op !== 'status') {

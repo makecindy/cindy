@@ -1,3 +1,4 @@
+import { formatCommandArguments } from './commandDisplay.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -22,14 +23,71 @@ export interface AskAnswerConstraints {
   maxLength?: number;
 }
 
+export interface AskQuestionOption {
+  label: string;
+  description?: string;
+  preview?: string;
+}
+
+export interface AskQuestionResponder {
+  kind: 'owner' | 'shared_member';
+  memberId?: string;
+  displayName?: string;
+}
+
 export interface AskQuestion {
   /** Stable provider identity; absent on legacy questions. */
   id?: string;
   question: string;
   header?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: AskQuestionOption[];
   multiSelect?: boolean;
   answerConstraints?: AskAnswerConstraints;
+}
+
+export type AskQuestionItemStatus = 'answered' | 'skipped' | 'unanswered' | 'withdrawn';
+
+export interface ClassifiedAskQuestionItem {
+  question: AskQuestion;
+  key: string;
+  status: AskQuestionItemStatus;
+  answerItems: string[];
+}
+
+export interface AskUserCardClassification {
+  kind: 'answered' | 'partial' | 'skipped' | 'unanswered' | 'withdrawn';
+  items: ClassifiedAskQuestionItem[];
+  answeredCount: number;
+  skippedCount: number;
+  unansweredCount: number;
+  withdrawnCount: number;
+  unansweredQuestions: AskQuestion[];
+  withdrawalReason?: string;
+  answeredBy?: AskQuestionResponder;
+  canFollowUp: boolean;
+}
+
+export interface AskQuestionContextMessage {
+  clientId?: string;
+  id?: string;
+  role: string;
+  text?: string;
+  toolUseId?: string;
+  askUserRequestId?: string;
+  /** True when the message renders one or more images (assistant inline image or tool media). */
+  hasImage?: boolean;
+  /** Optional image URLs/paths produced by this message (for explicit filename/URL matching). */
+  imageRefs?: readonly string[];
+}
+
+export interface AskQuestionContextTarget {
+  clientId: string;
+  kind: 'image' | 'context';
+}
+
+export interface AskUserFollowUpEntry {
+  status: 'sent' | 'sending';
+  clientId: string;
 }
 
 const NATIVE_REPLY_OPEN = '<send_user_message_question_reply>\n';
@@ -40,6 +98,8 @@ const LATE_ANSWER_CONTEXT = `\n\n<cindy_question_context>\nThis is a delayed ans
 export const ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX = 'question-reply:';
 /** The answer already shows on its question card, so the conversation does not repeat it. */
 export const ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX = `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}answered:`;
+/** Follow-up replies to expired/partial history ask_user cards carry this deterministic prefix. */
+export const ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX = `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}followup:`;
 
 export function isAsyncQuestionReplyClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX);
@@ -58,20 +118,28 @@ function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record
 }
 
 function readableQuestionReplies(replies: readonly { question: string; answer: string }[]): string {
-  return replies.map(({ question, answer }) => `${question.split('\n').map((line) => `> ${line}`).join('\n')}\n\n${answer}`).join('\n\n');
+  return replies.map(({ question, answer }) => {
+    const quoted = question.split('\n').map((line) => `> ${line}`).join('\n');
+    return answer ? `${quoted}\n\n${answer}` : quoted;
+  }).join('\n\n');
+}
+
+function asyncQuestionAttachmentReplies(questions: readonly AskQuestion[]) {
+  return questions.map((q) => ({ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: '' }));
 }
 
 /** A late answer is ordinary user input, with the original question attached. This is the text the model receives. */
 export function formatAsyncQuestionSupplement(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
-  context?: { late?: boolean },
+  context?: { late?: boolean; hasAttachments?: boolean },
 ): string {
   const replies = asyncQuestionReplies(questions, answers);
-  if (!replies.length) return '';
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  if (!resolvedReplies.length) return '';
   const message = questions.length && questions.every((q) => q.id?.startsWith('["request_user_input_async",'))
-    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(replies)}${NATIVE_REPLY_CLOSE}`
-    : readableQuestionReplies(replies);
+    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(resolvedReplies)}${NATIVE_REPLY_CLOSE}`
+    : readableQuestionReplies(resolvedReplies);
   return context?.late ? `${message}${LATE_ANSWER_CONTEXT}` : message;
 }
 
@@ -79,8 +147,11 @@ export function formatAsyncQuestionSupplement(
 export function formatAsyncQuestionReplyDisplay(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
+  context?: { hasAttachments?: boolean },
 ): string {
-  return readableQuestionReplies(asyncQuestionReplies(questions, answers));
+  const replies = asyncQuestionReplies(questions, answers);
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  return readableQuestionReplies(resolvedReplies);
 }
 
 /** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */
@@ -152,7 +223,7 @@ export interface IssueEnv {
   platform: string;
   arch: string;
   osVersion?: string;
-  harness?: 'Claude Code' | 'Codex' | 'Pi';
+  harness?: 'Claude Code' | 'Codex' | 'Pi' | 'ACP';
   modelId?: string;
 }
 
@@ -588,6 +659,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   const kind = interactionKind(item);
   if (REMOTE_RESOLVABLE_KINDS.has(kind)) return 'resolvable';
   if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
+  if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
   // 代输入: the controller fills each step through the signed per-step channel
   // and sends value-less decisions (done / cancel / stay / refresh) through resolve.
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
@@ -610,9 +682,9 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
  * 死锁:任何被控端新增的 interaction kind 默认都落进「不阻塞」这一侧。
  */
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
-  // Host-owned input and feedback review keep normal conversation available.
-  // Sending a message does not resolve either confirmation.
-  if (item && ['input_handoff', 'issue_confirm'].includes(interactionKind(item))) return false;
+  // Host-owned input, feedback review, and file-grant confirmations keep normal conversation available.
+  // Sending a message does not resolve them, and older remote clients without a file-grant card stay unlocked.
+  if (item && ['input_handoff', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 
@@ -1014,20 +1086,6 @@ function parseMcpToolName(toolName: string): { server: string; tool: string } | 
   return tool ? { server, tool } : null;
 }
 
-function shellQuote(arg: string): string {
-  return /^[A-Za-z0-9_\/.:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
-}
-
-function commandText(input: Record<string, unknown>): string | null {
-  const command = input.command ?? input.cmd;
-  if (typeof command === 'string' && command.trim()) return command;
-  // argv arrays: quote each element so "one value with a space" and "two values" stay distinguishable.
-  if (Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string')) {
-    return command.map(shellQuote).join(' ');
-  }
-  return null;
-}
-
 function filePaths(input: Record<string, unknown>, search: boolean): string | null {
   const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
   // A search reads everything under its path: show the query and where it looks.
@@ -1091,7 +1149,7 @@ export function describePermissionAction(toolName: string, input: Record<string,
     return { kind: 'plugin', subject: readString(input.ghost_id)!, preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(input) };
   }
   if (COMMAND_TOOLS.has(name)) {
-    const command = commandText(input);
+    const command = formatCommandArguments(input.command ?? input.cmd);
     // The same relative command in two repositories is not the same operation: keep the cwd.
     const cwd = readString(input.cwd) ?? readString(input.workdir);
     if (command) {
@@ -1218,6 +1276,33 @@ function isHighRiskShellCommand(command: string): boolean {
     .test(command);
 }
 
+export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {
+  if (!isRecord(value)) return undefined;
+  const kind = value.kind;
+  if (kind !== 'owner' && kind !== 'shared_member') return undefined;
+  const memberId = readString(value.memberId) ?? undefined;
+  const displayName = readString(value.displayName) ?? undefined;
+  return {
+    kind,
+    ...(memberId ? { memberId } : {}),
+    ...(displayName ? { displayName } : {}),
+  };
+}
+
+export function normalizeAskSkippedKeys(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    keys.push(trimmed);
+  }
+  return keys.length > 0 ? keys : undefined;
+}
+
 export function normalizeAskQuestions(value: unknown): AskQuestion[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
@@ -1231,7 +1316,14 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
         const label = answerConstraints?.choices && typeof option.label === 'string' ? option.label : readString(option.label);
         if (!label) return [];
         const description = readString(option.description);
-        return [{ label, ...(description ? { description } : {}) }];
+        const preview = typeof option.preview === 'string' && option.preview.trim().length > 0
+          ? option.preview
+          : null;
+        return [{
+          label,
+          ...(description ? { description } : {}),
+          ...(preview ? { preview } : {}),
+        }];
       })
       : undefined;
     return [{
@@ -1256,7 +1348,7 @@ function normalizeAskAnswerConstraints(value: unknown): AskAnswerConstraints | u
   };
 }
 
-export function askQuestionOptions(question: AskQuestion | undefined): Array<{ label: string; description?: string }> {
+export function askQuestionOptions(question: AskQuestion | undefined): AskQuestionOption[] {
   return question?.answerConstraints?.choices ? [...(question.options ?? [])] : visibleAskOptions(question?.options);
 }
 
@@ -1358,8 +1450,468 @@ export function visibleAskOptions<T extends { label: string }>(options: readonly
   return (options ?? []).filter((option) => !isFreeTextAskOptionLabel(option.label));
 }
 
-export function buildAskUserQuestionDecision(answers: Record<string, string>): Record<string, unknown> {
-  return { kind: 'ask_user_question', answers };
+export function buildAskUserQuestionDecision(
+  answers: Record<string, string>,
+  options?: { dismissed?: boolean; skippedKeys?: readonly string[] },
+): Record<string, unknown> {
+  const skippedKeys = normalizeAskSkippedKeys(options?.skippedKeys);
+  return {
+    kind: 'ask_user_question',
+    answers,
+    ...(options?.dismissed === true ? { dismissed: true } : {}),
+    ...(skippedKeys ? { skippedKeys } : {}),
+  };
+}
+
+export function parseAskAnswerItems(answer: string): string[] {
+  const trimmed = answer.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return parsed.map((it) => String(it).trim()).filter((s) => s !== '');
+    }
+  } catch {
+    // Plain single-select label or custom answer string.
+  }
+  return [trimmed];
+}
+
+/**
+ * Classify each question in a settled ask_user card and summarize the card's
+ * status so Desktop and Mobile distinguish answered, collaborator-answered,
+ * explicitly skipped, genuinely withdrawn (with reason), and unanswered/expired
+ * questions identically — including partially answered multi-question cards.
+ */
+export function classifyAskUserCard(input: {
+  status?: string;
+  questions?: readonly AskQuestion[];
+  legacyQuestion?: string;
+  legacyReply?: string | null;
+  answers?: Record<string, string> | null;
+  skippedKeys?: readonly string[];
+  withdrawalReason?: string;
+  answeredBy?: AskQuestionResponder;
+}): AskUserCardClassification {
+  const answers = input.answers ?? {};
+  const explicitSkipped = input.skippedKeys ? new Set(normalizeAskSkippedKeys(input.skippedKeys) ?? []) : null;
+  const withdrawalReason = typeof input.withdrawalReason === 'string' && input.withdrawalReason.trim()
+    ? input.withdrawalReason.trim()
+    : undefined;
+  const answeredBy = normalizeAskQuestionResponder(input.answeredBy);
+
+  const questions: AskQuestion[] = input.questions && input.questions.length > 0
+    ? [...input.questions]
+    : input.legacyQuestion?.trim()
+      ? [{ question: input.legacyQuestion.trim() }]
+      : [];
+
+  const items: ClassifiedAskQuestionItem[] = questions.map((question) => {
+    const key = answerKey(question);
+    const hasIdKey = Boolean(question.id && Object.prototype.hasOwnProperty.call(answers, question.id));
+    const hasTextKey = Object.prototype.hasOwnProperty.call(answers, question.question);
+    const raw = hasIdKey
+      ? answers[question.id!]
+      : hasTextKey
+        ? answers[question.question]
+        : (questions.length === 1 && input.questions?.length !== 1 && typeof input.legacyReply === 'string'
+          ? input.legacyReply
+          : undefined);
+    const answerItems = typeof raw === 'string' ? parseAskAnswerItems(raw) : [];
+
+    let status: AskQuestionItemStatus;
+    if (answerItems.length > 0) {
+      status = 'answered';
+    } else if (withdrawalReason) {
+      status = 'withdrawn';
+    } else if (
+      input.status === 'answered' &&
+      (
+        (explicitSkipped !== null && (
+          explicitSkipped.has(key) ||
+          explicitSkipped.has(question.question) ||
+          (question.id ? explicitSkipped.has(question.id) : false)
+        )) ||
+        // Legacy rows without skippedKeys: Desktop/Mobile Skip wrote an explicit empty string
+        // under the question's key, whereas partial IM submits and empty {} closes omitted keys.
+        (explicitSkipped === null && (hasIdKey || hasTextKey))
+      )
+    ) {
+      status = 'skipped';
+    } else {
+      status = 'unanswered';
+    }
+
+    return { question, key, status, answerItems };
+  });
+
+  let answeredCount = 0;
+  let skippedCount = 0;
+  let unansweredCount = 0;
+  let withdrawnCount = 0;
+  const unansweredQuestions: AskQuestion[] = [];
+  for (const item of items) {
+    if (item.status === 'answered') answeredCount += 1;
+    else if (item.status === 'skipped') skippedCount += 1;
+    else if (item.status === 'withdrawn') withdrawnCount += 1;
+    else {
+      unansweredCount += 1;
+      unansweredQuestions.push(item.question);
+    }
+  }
+
+  let kind: AskUserCardClassification['kind'];
+  if (items.length > 0 && answeredCount === items.length) {
+    kind = 'answered';
+  } else if (answeredCount > 0 && unansweredCount === 0) {
+    kind = 'answered';
+  } else if ((answeredCount > 0 || skippedCount > 0) && unansweredCount > 0) {
+    kind = 'partial';
+  } else if (withdrawnCount > 0) {
+    kind = 'withdrawn';
+  } else if (skippedCount > 0 && unansweredCount === 0) {
+    kind = 'skipped';
+  } else {
+    kind = 'unanswered';
+  }
+
+  return {
+    kind,
+    items,
+    answeredCount,
+    skippedCount,
+    unansweredCount,
+    withdrawnCount,
+    unansweredQuestions,
+    ...(withdrawalReason ? { withdrawalReason } : {}),
+    ...(answeredBy ? { answeredBy } : {}),
+    canFollowUp: unansweredQuestions.length > 0 && kind !== 'withdrawn',
+  };
+}
+
+/**
+ * Server-side ask_user_question decision sanitizer:
+ * - Always strips any client-supplied `answeredBy` (prevents spoofing).
+ * - Normalizes `skippedKeys`.
+ * - Marks empty `{}` closes (no answers and no skippedKeys) as `dismissed: true` so
+ *   history never misclassifies them as answered.
+ * - Stamps verified responder attribution (`shared_member` or `owner`) from host auth context.
+ */
+export function normalizeAndStampAskUserDecision<
+  T extends {
+    kind: string;
+    inProgress?: boolean;
+    answers?: Record<string, string>;
+    skippedKeys?: string[];
+    answeredBy?: AskQuestionResponder;
+    attachments?: readonly unknown[];
+    dismissed?: boolean;
+  },
+>(
+  decision: T,
+  context?: {
+    sharedTaskAuthor?: { memberId?: string; displayName?: string };
+    isSharedTaskActive?: boolean;
+  },
+): T & { dismissed?: boolean; answeredBy?: AskQuestionResponder } {
+  if (decision.kind !== 'ask_user_question') return decision;
+  // Always discard any client-provided answeredBy.
+  const { answeredBy: _ignoredClientResponder, ...rest } = decision;
+  if (decision.inProgress === true) return rest as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
+
+  const answers = rest.answers ?? {};
+  const skippedKeys = normalizeAskSkippedKeys(rest.skippedKeys);
+  const hasAnswerEntries = Object.keys(answers).length > 0;
+  const hasAttachments = Array.isArray(rest.attachments) && rest.attachments.length > 0;
+  const dismissed = rest.dismissed === true || (!hasAnswerEntries && !skippedKeys?.length && !hasAttachments);
+
+  let answeredBy: AskQuestionResponder | undefined;
+  if (!dismissed) {
+    if (context?.sharedTaskAuthor) {
+      const displayName = context.sharedTaskAuthor.displayName?.trim();
+      const memberId = context.sharedTaskAuthor.memberId?.trim();
+      answeredBy = {
+        kind: 'shared_member',
+        ...(memberId ? { memberId } : {}),
+        ...(displayName ? { displayName } : {}),
+      };
+    } else if (context?.isSharedTaskActive) {
+      answeredBy = { kind: 'owner' };
+    }
+  }
+
+  return {
+    ...rest,
+    answers,
+    ...(skippedKeys ? { skippedKeys } : { skippedKeys: undefined }),
+    ...(dismissed ? { dismissed: true } : {}),
+    ...(answeredBy ? { answeredBy } : {}),
+  } as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
+}
+
+/**
+ * Parse `question-reply:followup:<requestId>:<sha256>` back to its original `requestId`.
+ * Returns null for non-followup clientIds and strictly excludes the keyless `'history'`
+ * fallback so legacy cards without requestIds never cross-match each other.
+ */
+export function parseAskUserFollowUpClientId(clientId: unknown): string | null {
+  if (typeof clientId !== 'string' || !clientId.startsWith(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX)) {
+    return null;
+  }
+  const rest = clientId.slice(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX.length);
+  // requestId itself may contain colons (e.g. `async-question:<uuid>:0`); split off trailing `:<hash>`.
+  const sep = rest.lastIndexOf(':');
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  const requestId = rest.slice(0, sep).trim();
+  if (!requestId || requestId === 'history') return null;
+  return requestId;
+}
+
+/**
+ * Pure read-time index mapping `requestId -> latest follow-up status & clientId` across
+ * loaded session messages and pending queued inputs. Zero DB writes or wire changes.
+ */
+export function buildAskUserFollowUpIndex(
+  messages: readonly { clientId?: string | null; role?: string }[],
+  pendingClientIds: readonly (string | null | undefined)[] = [],
+): Map<string, AskUserFollowUpEntry> {
+  const index = new Map<string, AskUserFollowUpEntry>();
+  for (const msg of messages) {
+    if (msg.role && msg.role !== 'user') continue;
+    const reqId = parseAskUserFollowUpClientId(msg.clientId);
+    if (reqId && typeof msg.clientId === 'string') {
+      index.set(reqId, { status: 'sent', clientId: msg.clientId });
+    }
+  }
+  // A newly queued follow-up is more recent than an already persisted one.
+  // Keep its sending state visible until it receives a persisted message.
+  for (const pendingId of pendingClientIds) {
+    const reqId = parseAskUserFollowUpClientId(pendingId);
+    if (reqId && typeof pendingId === 'string') {
+      index.set(reqId, { status: 'sending', clientId: pendingId });
+    }
+  }
+  return index;
+}
+
+const CONTEXT_IMAGE_URL_RE = /(?:cindy-media:\/\/blobs\/[^\s"'<>`)\]}]+|xdt-image:\/\/[^\s"'<>`)\]}]+)/gi;
+const CONTEXT_IMAGE_FILENAME_RE = /\b([a-zA-Z0-9._-]{2,120}\.(?:png|jpe?g|webp|gif|bmp|avif|svg))\b/gi;
+
+function skipPlainImageDestinationRun(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && text[end] !== '(' && text[end] !== ')' && !/\s/.test(text[end]!)) {
+    end += 1;
+  }
+  return end;
+}
+
+function plainImageDestinationEnd(text: string, start: number): number {
+  let end = skipPlainImageDestinationRun(text, start);
+  if (end === start) return -1;
+  if (text[end] === '(') {
+    // The plain form accepts a single parenthesized group. Each run stops at
+    // an opening parenthesis, so even failed candidates can overlap only a
+    // bounded number of later candidates.
+    end += 1;
+    while (end < text.length && text[end] !== '(' && text[end] !== ')' && text[end] !== '\n') {
+      end += 1;
+    }
+    if (text[end] !== ')') return -1;
+    end = skipPlainImageDestinationRun(text, end + 1);
+  }
+  return text[end] === ')' ? end : -1;
+}
+
+function* markdownImageDestinations(text: string): Generator<string, void> {
+  let from = 0;
+  let angleEnd = 0;
+  while (from < text.length) {
+    const labelStart = text.indexOf('![', from);
+    if (labelStart === -1) return;
+    const labelEnd = text.indexOf(']', labelStart + 2);
+    if (labelEnd === -1) return;
+
+    // Every opener before this closing bracket would use the same destination.
+    from = labelEnd + 1;
+    if (text[from] !== '(') continue;
+    const start = from + 1;
+
+    if (text[start] === '<') {
+      // A failed angle-bracket destination can overlap a later candidate.
+      // Reuse its delimiter so that each character is scanned at most once here.
+      angleEnd = Math.max(angleEnd, start + 1);
+      while (angleEnd < text.length && text[angleEnd] !== '>' && text[angleEnd] !== '\n') {
+        angleEnd += 1;
+      }
+      if (angleEnd > start + 1 && text[angleEnd] === '>' && text[angleEnd + 1] === ')') {
+        from = angleEnd + 2;
+        yield text.slice(start + 1, angleEnd);
+        continue;
+      }
+    }
+
+    const end = plainImageDestinationEnd(text, start);
+    if (end !== -1) {
+      from = end + 1;
+      yield text.slice(start, end);
+    }
+  }
+}
+
+function extractContextImageTokens(text: string | undefined): string[] {
+  if (!text) return [];
+  const tokens = new Set<string>();
+  for (const m of text.matchAll(CONTEXT_IMAGE_URL_RE)) {
+    tokens.add(m[0].toLowerCase());
+  }
+  for (const destination of markdownImageDestinations(text)) {
+    const target = destination.trim();
+    if (target) {
+      tokens.add(target.toLowerCase());
+      const base = target.split(/[?#]/)[0]?.split(/[\\/]/).pop()?.toLowerCase();
+      if (base && /\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(base)) tokens.add(base);
+    }
+  }
+  for (const m of text.matchAll(CONTEXT_IMAGE_FILENAME_RE)) {
+    tokens.add(m[1].toLowerCase());
+  }
+  return [...tokens];
+}
+
+function messageHasInlineImage(text: string | undefined): boolean {
+  if (!text) return false;
+  if (CONTEXT_IMAGE_URL_RE.test(text)) {
+    CONTEXT_IMAGE_URL_RE.lastIndex = 0;
+    return true;
+  }
+  CONTEXT_IMAGE_URL_RE.lastIndex = 0;
+  return markdownImageDestinations(text).next().done === false;
+}
+
+/**
+ * Resolve a lightweight in-session jump target ("soft link") for an ask_user question
+ * without copying images or rendering thumbnails:
+ * 1. If the question/options explicitly mention an image URL or filename emitted earlier
+ *    in the session, link straight to that source message.
+ * 2. Otherwise, if the same assistant turn (never crossing a `role === 'user'` boundary)
+ *    contains an image-bearing assistant/tool message, link to it (`kind: 'image'`).
+ * 3. For pending questions that newer messages have scrolled past, link back to the
+ *    question's original place in the timeline (`kind: 'context'`).
+ */
+export function findAskQuestionContextTarget(
+  messages: readonly AskQuestionContextMessage[],
+  anchor: {
+    messageClientId?: string | null;
+    persistId?: string | null;
+    requestId?: string | null;
+    questions?: readonly AskQuestion[];
+    isPending?: boolean;
+  },
+): AskQuestionContextTarget | null {
+  if (!messages.length) return null;
+
+  const toolUseClientIdByToolUseId = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.role === 'tool_use' && msg.toolUseId && msg.clientId) {
+      toolUseClientIdByToolUseId.set(msg.toolUseId, msg.clientId);
+    }
+  }
+
+  const jumpClientIdFor = (msg: AskQuestionContextMessage): string | null => {
+    if (msg.role === 'tool_result') {
+      if (msg.toolUseId) {
+        const paired = toolUseClientIdByToolUseId.get(msg.toolUseId);
+        if (paired) return paired;
+      }
+      return null;
+    }
+    return msg.clientId || null;
+  };
+
+  let anchorIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (
+      (anchor.messageClientId && msg.clientId === anchor.messageClientId) ||
+      (anchor.persistId && (msg.id === anchor.persistId || msg.clientId === anchor.persistId)) ||
+      (anchor.requestId && msg.role === 'ask_user' && msg.askUserRequestId === anchor.requestId)
+    ) {
+      anchorIndex = i;
+      break;
+    }
+  }
+
+  const scanStart = anchorIndex >= 0 ? anchorIndex - 1 : messages.length - 1;
+
+  // 1) Explicit image URL / filename reference anywhere earlier in the session.
+  const explicitTokens = new Set<string>();
+  for (const q of anchor.questions ?? []) {
+    for (const tok of extractContextImageTokens(q.question)) explicitTokens.add(tok);
+    for (const opt of q.options ?? []) {
+      for (const tok of extractContextImageTokens(opt.label)) explicitTokens.add(tok);
+      for (const tok of extractContextImageTokens(opt.description)) explicitTokens.add(tok);
+      for (const tok of extractContextImageTokens(opt.preview)) explicitTokens.add(tok);
+    }
+  }
+  if (explicitTokens.size > 0) {
+    for (let i = scanStart; i >= 0; i -= 1) {
+      const msg = messages[i]!;
+      if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
+      const targetId = jumpClientIdFor(msg);
+      if (!targetId) continue;
+      const candidates = new Set<string>();
+      for (const ref of msg.imageRefs ?? []) {
+        const lower = ref.trim().toLowerCase();
+        if (!lower) continue;
+        candidates.add(lower);
+        const base = lower.split(/[?#]/)[0]?.split(/[\\/]/).pop();
+        if (base) candidates.add(base);
+      }
+      for (const tok of extractContextImageTokens(msg.text)) candidates.add(tok);
+      for (const wanted of explicitTokens) {
+        if (candidates.has(wanted)) {
+          return { clientId: targetId, kind: 'image' };
+        }
+      }
+    }
+  }
+
+  // 2) Same-turn image message (stop immediately at the first `role === 'user'` boundary).
+  let nearestAssistantInTurn: string | null = null;
+  for (let i = scanStart; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (msg.role === 'user') break;
+    if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
+    const targetId = jumpClientIdFor(msg);
+    if (!targetId) continue;
+    if (msg.role === 'assistant' && !nearestAssistantInTurn) {
+      nearestAssistantInTurn = targetId;
+    }
+    const hasImg = msg.hasImage === true || (msg.imageRefs && msg.imageRefs.length > 0) || (msg.role === 'assistant' && messageHasInlineImage(msg.text));
+    if (hasImg) {
+      return { clientId: targetId, kind: 'image' };
+    }
+  }
+
+  // 3) Pending card scrolled away by newer messages: offer jump back to its original turn context.
+  if (anchor.isPending && anchorIndex >= 0) {
+    let hasNewerConversationMessage = false;
+    for (let i = anchorIndex + 1; i < messages.length; i += 1) {
+      const role = messages[i]!.role;
+      if (role === 'user' || role === 'assistant') {
+        hasNewerConversationMessage = true;
+        break;
+      }
+    }
+    if (hasNewerConversationMessage) {
+      const fallbackId = nearestAssistantInTurn || messages[anchorIndex]!.clientId || null;
+      if (fallbackId) {
+        return { clientId: fallbackId, kind: 'context' };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function planReviewPlan(request: InteractionRequestLike): string {
@@ -1463,7 +2015,7 @@ export function normalizeIssueConfirm(request: InteractionRequestLike): IssueCon
 }
 
 function readIssueHarness(value: unknown): IssueEnv['harness'] {
-  return value === 'Claude Code' || value === 'Codex' || value === 'Pi' ? value : undefined;
+  return value === 'Claude Code' || value === 'Codex' || value === 'Pi' || value === 'ACP' ? value : undefined;
 }
 
 function normalizeIssueModelId(value: unknown): string | undefined {

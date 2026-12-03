@@ -101,6 +101,33 @@ const CLIPBOARD_PASTE_WAIT_MS = 1000;
 /** A copy shortcut pulls the computer's clipboard after it has had time to change. */
 const CLIPBOARD_COPY_DELAY_MS = 200;
 
+const ROUTE_CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx', 'relay']);
+const ROUTE_NETWORK_TYPES = new Set(['ethernet', 'wifi', 'cellular', 'vpn', 'bluetooth', 'unknown']);
+const ROUTE_PROTOCOLS = new Set(['udp', 'tcp', 'tls']);
+
+function pickAllowed(value: unknown, allowed: Set<string>): string | null {
+  return typeof value === 'string' && allowed.has(value) ? value : null;
+}
+
+function parseRouteDiagnostic(value: unknown): {
+  localType: string | null;
+  remoteType: string | null;
+  localNetwork: string | null;
+  protocol: string | null;
+  relayProtocol: string | null;
+} | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const route = {
+    localType: pickAllowed(raw.localType, ROUTE_CANDIDATE_TYPES),
+    remoteType: pickAllowed(raw.remoteType, ROUTE_CANDIDATE_TYPES),
+    localNetwork: pickAllowed(raw.localNetwork, ROUTE_NETWORK_TYPES),
+    protocol: pickAllowed(raw.protocol, ROUTE_PROTOCOLS),
+    relayProtocol: pickAllowed(raw.relayProtocol, ROUTE_PROTOCOLS),
+  };
+  return Object.values(route).some((entry) => entry !== null) ? route : null;
+}
+
 function connectionBudget(caps: RemoteDesktopCapabilities | null): number {
   // Match Mobile: system consent has its own two-minute host deadline.
   return (
@@ -172,6 +199,7 @@ export class DesktopViewerController {
     code: string;
   } | null = null;
   private streaming = false;
+  private lastLoggedRoute: string | null = null;
   private clipboardQueue: Promise<void> = Promise.resolve();
   private clipboardQueued = 0;
   private clipboardRevision = 0;
@@ -436,6 +464,7 @@ export class DesktopViewerController {
     this.clipboardQueued = 0;
     this.opening = false;
     this.streaming = false;
+    this.lastLoggedRoute = null;
     this.abandonChannelRequests();
     this.media.reset();
     this.runtime?.receive({ type: 'releaseInput' });
@@ -1063,6 +1092,7 @@ export class DesktopViewerController {
       else {
         if (keepVideo) this.media.reset();
         this.streaming = false;
+        this.lastLoggedRoute = null;
         this.abandonChannelRequests();
         this.runtime.receive({
           type: 'videoSettings',
@@ -1245,6 +1275,7 @@ export class DesktopViewerController {
         break;
       case 'streaming':
         this.streaming = true;
+        this.lastLoggedRoute = null;
         this.publish({ transport: 'video', latency: null });
         this.present('live');
         void this.syncHidden();
@@ -1257,6 +1288,7 @@ export class DesktopViewerController {
       case 'fallback':
         this.mediaChanging = false;
         this.streaming = false;
+        this.lastLoggedRoute = null;
         this.abandonChannelRequests();
         this.publish({ transport: 'screenshots', status: 'compatibility', latency: null });
         this.applySettings();
@@ -1295,6 +1327,31 @@ export class DesktopViewerController {
           (transport !== 'video' && transport !== 'direct' && transport !== 'relay')
         )
           break;
+        const latency =
+          typeof message.latencyMs === 'number' &&
+          Number.isFinite(message.latencyMs) &&
+          message.latencyMs >= 0
+            ? message.latencyMs
+            : null;
+        const route = parseRouteDiagnostic(message.route);
+        if (transport === 'direct' || transport === 'relay' || route) {
+          const signature = [
+            transport,
+            route?.localType ?? '',
+            route?.remoteType ?? '',
+            route?.localNetwork ?? '',
+            route?.protocol ?? '',
+            route?.relayProtocol ?? '',
+          ].join(':');
+          if (signature !== this.lastLoggedRoute) {
+            this.lastLoggedRoute = signature;
+            log.info('remote-desktop route', {
+              transport,
+              ...(route ?? {}),
+              latencyMs: latency === null ? null : Math.round(latency),
+            });
+          }
+        }
         this.publish({
           transport,
           receiveRate:
@@ -1303,12 +1360,7 @@ export class DesktopViewerController {
             message.bytesPerSecond >= 0
               ? message.bytesPerSecond
               : null,
-          latency:
-            typeof message.latencyMs === 'number' &&
-            Number.isFinite(message.latencyMs) &&
-            message.latencyMs >= 0
-              ? message.latencyMs
-              : null,
+          latency,
         });
         this.statsAt = Date.now();
         break;

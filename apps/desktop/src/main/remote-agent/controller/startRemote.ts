@@ -33,9 +33,16 @@ import {
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
 import type { AgentEvent, AgentSessionHandle, Effort, StartSessionOptions } from '@cindy/maker-core';
-import { AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError,
-  LOCAL_AGENT_CLIENT } from '@cindy/maker-core';
+import {
+  AgentStartupCleanupPendingError,
+  AgentStartupResourcesReleasedError,
+  AgentStartupStoppedError,
+  createAcpMcpResultBackfiller,
+  LOCAL_AGENT_CLIENT,
+} from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
@@ -54,8 +61,9 @@ import type {
   RemoteAgentWireImportFile,
   RemoteAgentWirePersonal,
 } from '../wire';
-import { encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
+import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
+import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
   createRemoteAgentHandle,
   localizeRemoteError,
@@ -67,6 +75,7 @@ import {
   type SharedReconnectSendEvidence,
 } from './proxyHandle';
 import { ExecServerRelay } from './execServerRelay';
+import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import { isSharedTaskAuthorizationDenied } from './poller';
@@ -118,9 +127,12 @@ export interface PreparedRemoteMcp {
   dispose(): void;
   /** Close only the transports owned by a confirmed remote Agent process run. */
   closeSessionInstance?(): void;
+  /** Backfill empty ACP MCP tool results from this computer's Host MCP bridge. */
+  takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
 }
 
 export interface StartRemoteAgentDeps {
+  runtimeSelectionDeviceId?: string;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
@@ -149,8 +161,9 @@ export interface StartRemoteAgentDeps {
    * 本机 MCP 身份要立即看到，所以登记时必须保留同一个引用。
    */
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
+  fetchMcp?: typeof fetch;
   /** 本机「每轮改动对比」的抓取钩子(按任务绑定)。 */
-  capture?(input: { kind: RemoteAgentKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
+  capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
   /** 读取要同步到对方影子目录的项目说明类文件。 */
   collectProjectFiles(workingDir: string): Promise<RemoteAgentWireFile[]>;
   /** 项目上级目录里的说明文件；缺省不同步。 */
@@ -178,6 +191,16 @@ export interface StartRemoteAgentDeps {
   isGitRepo(workingDir: string): Promise<boolean>;
   /** Read 读 PDF 时取文字(Claude Code)。 */
   extractPdfText?: PdfTextExtractor;
+  /** 远程执行器访问本机工作树（文件/命令工具）前等待后台 worktree 完整检出就绪。 */
+  ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  /** 远程执行器（cindy_exec）工作类后台命令自然退出时自动唤醒当前会话。 */
+  backgroundContinuation?: RemoteExecBackgroundContinuation;
+  /**
+   * 本任务的执行器上「仍在运行、退出时会唤醒会话」的后台命令有没有(与 backgroundContinuation 一起生效)。
+   * 回合在命令跑完前就结束，界面据此显示任务仍在后台工作。`reporterId` 区分同一任务先后的执行器，
+   * 旧执行器关闭时的熄灭不会盖掉新执行器的点亮。
+   */
+  backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   /**
    * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
    * WebFetch 在对方电脑上已关闭)。缺省时不提供。
@@ -512,8 +535,7 @@ async function prepareAndStartRemoteAgentSession(
   const hostToolsOnly = client?.hostToolsOnly === true;
   /**
    * 插件引擎(那台电脑上的插件提供)：本机交过去的 Cindy 工具范围、项目与个人说明文件按内置 Pi 的口径
-   * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行。写入前的改动抓取属于内置引擎，
-   * 本机的插件引擎任务也没有，这里同样不做。
+   * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行，写入前的改动抓取同样在本机执行器完成。
    */
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
@@ -542,11 +564,40 @@ async function prepareAndStartRemoteAgentSession(
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
+  let providerId = opts.providerId;
+  const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
+    ? new RemoteExecBackgroundNotifier({
+        sessionId: opts.sessionId,
+        continuation: deps.backgroundContinuation,
+        newId: deps.newId,
+        log: deps.log,
+      })
+    : undefined;
+  // 后台命令就在这台电脑上跑，退出、被结束、执行器关闭都由本机进程事件确定，与和对方的连接断开、
+  // 让出名额、连回无关：指示只跟着它亮灭，不会因断线留在点亮状态。
+  const backgroundWorkReporterId = backgroundNotifier && deps.backgroundCommandWork ? deps.newId() : undefined;
+  const reportBackgroundWork = backgroundWorkReporterId
+    ? (workingCount: number) =>
+        deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
+    : undefined;
   const executor = new RemoteExecutor({
+    // tools/list is stateless; use the task's current engine on each request.
+    get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
     gate,
     rgPath: deps.rgPath,
-    capture: pluginEngine ? undefined : deps.capture?.({ kind: builtinKind, opts }),
+    capture: deps.capture?.({ kind, opts }),
+    ...(opts.sessionId && deps.ensureWorktreeReady
+      ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
+      : {}),
+    ...(backgroundNotifier
+      ? {
+          backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
+          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
+          onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+          ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
+        }
+      : {}),
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     // 只有 Claude Code 经 cindy_exec 使用这组工具。
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
@@ -580,6 +631,7 @@ async function prepareAndStartRemoteAgentSession(
   let preparedMcp: PreparedRemoteMcp | undefined;
   let executorDisposal: Promise<void> | undefined;
   const disposePreparation = async (): Promise<void> => {
+    backgroundNotifier?.dispose();
     const prepared = preparedMcp;
     preparedMcp = undefined;
     executorDisposal ??= Promise.resolve().then(() => executor.close());
@@ -610,11 +662,10 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments });
+  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
-  let providerId = opts.providerId;
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;
@@ -640,6 +691,8 @@ async function prepareAndStartRemoteAgentSession(
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
   /** 上一次打开时托管 Skill 的映射来源：这次不再有的要撤掉。 */
   let managedAliasFroms = new Set<string>();
+  /** 托管 Skill 在对方影子目录里的位置 → 本机目录(Codex 经执行环境找 Skill 时补齐上级目录，见 managedSkillOverlay)。 */
+  let managedSkillOverlays: ManagedSkillOverlay[] = [];
   /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
   let linkState: LinkState = 'connecting';
@@ -679,6 +732,7 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
         // 后台终端跑完：闲置从这时算起。
         onProcessesEnded: () => touch(),
+        managedSkillOverlays: () => managedSkillOverlays,
       })
     : null;
 
@@ -806,6 +860,8 @@ async function prepareAndStartRemoteAgentSession(
         workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
       } else workspace.setAliases(aliases);
       managedAliasFroms = managed;
+      const shadow = projection.shadowDir.replace(/[\\/]+$/, '');
+      managedSkillOverlays = personalRoots.filter((root) => root.managed).map((root) => ({ agentDir: `${shadow}/${root.relative}`, localDir: root.local }));
       workspace.setVirtualRoot(virtualRoot);
       if (virtualRoot && attachmentRoots) {
         const native = /^[A-Za-z]:|^\\\\/.test(virtualRoot) ? path.win32 : path.posix;
@@ -914,6 +970,9 @@ async function prepareAndStartRemoteAgentSession(
               linkState = unfinished ? 'closed' : 'released';
               idleReclaimedByHost = !unfinished;
               if (unfinished) controller?.onClosed(reason, error?.message, client.runId);
+              // Reclaim is a live idle observation. The host stops its state
+              // timer before closing, so its last snapshot may still be busy.
+              else controller?.onState({ turnRunning: false, preparing: false });
             }
             if (releasing === pendingRelease) releasing = null;
             finishRelease();
@@ -925,11 +984,12 @@ async function prepareAndStartRemoteAgentSession(
           relay?.reset();
           linkState = 'released';
           idleReclaimedByHost = !restart;
+          if (!restart) controller.onState({ turnRunning: false, preparing: false });
           deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
           if (restart) {
             // A first turn may already have changed local files before its first done.
             // Resume the native conversation, never replay the original request.
-            controller.onInterrupted(() => {
+            controller.onInterrupted({ reason, runId: client.runId }, () => {
               hasHistory = true;
               restartResumeRequired = true;
             });
@@ -962,6 +1022,14 @@ async function prepareAndStartRemoteAgentSession(
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       }
       const started = parseStartedInfo(raw, kind);
+      if (payload.requireRuntimeSelection) {
+        assertRemoteRuntimeSelectionReceipt(raw.runtimeSelectionReceipt, {
+          deviceId: deps.runtimeSelectionDeviceId, providerId: payload.options.providerId,
+          requestedModel: payload.options.model, wireModelId: opts.remoteRuntimeWireModelId,
+          effort: payload.options.effort ?? null,
+          fastMode: payload.options.fastMode ?? false,
+        }, started.model);
+      }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
         // 'closed' even on failure, so only its successful receipt can clean up.
@@ -999,14 +1067,20 @@ async function prepareAndStartRemoteAgentSession(
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
       if (!remoteStarted && token && isCurrent()) {
-        if (startupStopped && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED') {
+        const pluginAccountStopped = startupStopped && pluginEngine && (
+          error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+          || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+          || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
+        );
+        if (startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || pluginAccountStopped)) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token);
           });
         } else {
           // Other failures (for example an expired login) retain their existing
-          // offer path. This caller may only replay a confirmed quota rejection.
+          // offer path. This caller may only replay a confirmed quota rejection
+          // (or a confirmed plugin-engine account rejection).
           deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
           deps.groupSwitch?.offer(token);
         }
@@ -1129,6 +1203,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
+      ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions),
       workspace: {
         workingDir: opts.workingDir,
@@ -1186,6 +1261,9 @@ async function prepareAndStartRemoteAgentSession(
       if (caps.virtualWorkspace !== true) {
         throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
       }
+      if (!reconnect && opts.requireRemoteRuntimeSelection && caps.runtimeSelectionReceipt !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before changing this task’s runtime settings.');
+      }
       // 不认识插件引擎的旧版本会把打开请求判成无效；先说清楚要更新，绝不改用那台的内置引擎。
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
@@ -1233,8 +1311,8 @@ async function prepareAndStartRemoteAgentSession(
    * (目录没给到，消息里的虚拟路径就落空；自动审查兜底没恢复则少了一道安全设置)。
    * 目录：打开时给的是第一次的列表，之后的增减在这里按运行中改目录的方式补发，与一直连着时的效果一致。
    */
-  async function reapply(client: RemoteAgentRunClient): Promise<void> {
-    const methods = new Set(firstStarted?.methods ?? []);
+  async function reapply(client: RemoteAgentRunClient, started: RemoteStartedInfo | null = firstStarted): Promise<void> {
+    const methods = new Set((started ?? firstStarted)?.methods ?? []);
     const steps: Array<[RemoteAgentMethod, unknown[]]> = [];
     const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((dir, index) => dir === b[index]);
     if (Object.keys(vendorPatches).length && methods.has('setVendorOptions')) steps.push(['setVendorOptions', [vendorPatches]]);
@@ -1275,7 +1353,9 @@ async function prepareAndStartRemoteAgentSession(
       const connectOnce = async (skipAuthorization = false): Promise<RemoteAgentRunClient> => {
         if (!skipAuthorization) await deps.reconnectAuthorization?.(() => stateNow() !== 'closed');
         requireOpen();
+        let reconnectedStarted: RemoteStartedInfo | null = null;
         const client = await connect(true, (started) => {
+          reconnectedStarted = started;
           controller?.onReconnected(started);
         });
         // M's task-scoped open is the confirmation that the current grant is
@@ -1287,7 +1367,7 @@ async function prepareAndStartRemoteAgentSession(
         touch();
         deps.log?.info('remote agent reconnected', { kind, runId: client.runId });
         try {
-          await reapply(client);
+          await reapply(client, reconnectedStarted);
         } catch (error) {
           deps.onTaskGrantRenewable?.(false);
           // 补发失败：关掉这次开的进程、还回名额，保持已让出；待补发的内容都还在，下次调用重新连回再补。
@@ -1389,6 +1469,7 @@ async function prepareAndStartRemoteAgentSession(
       controller = createRemoteAgentHandle({
         link,
         started,
+        runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
         sharedReconnectSendEvidence: () => {
           const capture = reconnectOfferCapture.getStore();
           return capture && capture.sessionId === opts.sessionId ? capture.evidence : undefined;
@@ -1397,9 +1478,22 @@ async function prepareAndStartRemoteAgentSession(
         getExecutorCwd: () => executor.getCwd(),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
+        onAbort: () => {
+          backgroundNotifier?.onAbort();
+          // 停止前启动的后台命令跑完也不再唤醒会话，不再算作仍在工作。
+          executor.syncBackgroundWork();
+        },
         onInvalidResumeSession: opts.onInvalidResumeSession,
-        // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名。
-        mapEvent: pluginEngine ? undefined : deps.mapEvent?.(builtinKind),
+        // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
+        // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。
+        mapEvent: pluginEngine
+          ? (mcp.takeMcpToolResult
+              ? createAcpMcpResultBackfiller({
+                  takeMcpToolResult: mcp.takeMcpToolResult,
+                  serverNames: [...mcp.servers.keys()],
+                })
+              : undefined)
+          : deps.mapEvent?.(builtinKind),
         newId: deps.newId,
         ...(deps.groupSwitch?.takeNewRound ? { takeGroupNewRound: deps.groupSwitch.takeNewRound } : {}),
         onPermissionMode: (mode) => {

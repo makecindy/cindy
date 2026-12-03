@@ -1,0 +1,194 @@
+{
+  "title": "自動化",
+  "create": "新增",
+  "computer": "電腦",
+  "allComputers": "全部電腦",
+  "offline": "離線",
+  "searchPlaceholder": "搜尋自動化",
+  "partialLoadError": "無法從 {{devices}} 讀取自動化清單。",
+  "projectManagedHint": "由專案設定檔管理，請在電腦上的專案設定檔中修改。",
+  "a11y": {
+    "chooseComputer": "依電腦篩選",
+    "toggleSchedule": "切換自動化 {{name}}",
+    "clearSearch": "清除搜尋"
+  },
+  "filters": {
+    "all": "全部",
+    "active": "活躍",
+    "paused": "已暫停"
+  },
+  "actions": {
+    "runNow": "立即執行",
+    "pause": "暫停",
+    "resume": "恢復",
+    "edit": "編輯",
+    "delete": "刪除",
+    "cancel": "取消",
+    "retry": "重試",
+    "markAllRead": "全部標為已讀"
+  },
+  "delete": {
+    "title": "刪除「{{name}}」？"
+  },
+  "empty": {
+    "noComputerTitle": "尚未連線電腦",
+    "noComputerCopy": "連線一台已開啟遠端控制的電腦，即可在手機上管理其自動化。",
+    "connectComputer": "管理電腦",
+    "offlineTitle": "電腦皆已離線",
+    "offlineCopy": "電腦上線後即可檢視與管理自動化。",
+    "noneTitle": "尚無自動化",
+    "noneCopy": "建立排程或手動觸發的自動化，讓電腦自動為你執行任務。",
+    "filteredTitle": "沒有符合的自動化",
+    "filteredCopy": "請試著清除搜尋關鍵字或調整篩選條件。",
+    "clearFilters": "清除篩選"
+  },
+  "detail": {
+    "selectPrompt": "選擇一個自動化以檢視詳情與執行紀錄。",
+    "linkedTask": "關聯任務",
+    "configuration": "設定詳情",
+    "runs": "最近執行",
+    "noRuns": "尚無執行紀錄。",
+    "unread": "未讀",
+    "expandPrompt": "展開全部",
+    "collapsePrompt": "收合",
+    "loadMoreRuns": "載入更多執行紀錄",
+    "loadConfigError": "無法載入完整設定，請重試。"
+  },
+  "form": {
+    "createTitle": "新增自動化",
+    "editTitle": "編輯自動化",
+    "computer": "執行電腦",
+    "basics": "基本資訊",
+    "name": "名稱",
+    "namePlaceholder": "例如：每日 PR 檢查",
+    "prompt": "任務指令",
+    "promptPlaceholder": "描述此自動化要執行的內容",
+    "scriptModeHint": "此自動化僅執行電腦端設定的腳本，指令可留空。",
+    "schedule": "觸發方式",
+    "presets": {
+      "daily": "每天",
+      "weekdays": "工作日",
+      "interval": "每隔",
+      "manual": "手動",
+      "custom": "自訂"
+    },
+    "time": "時間（24 小時制）",
+    "intervalChip": "{{count}} 分鐘",
+    "intervalMinutes": "間隔分鐘數",
+    "cron": "Cron 表示式",
+    "timezone": "時區",
+    "manualHint": "僅在你手動點擊「立即執行」時觸發。",
+    "workspace": "工作區",
+    "workspaceDialogue": "對話",
+    "workspaceProject": "專案目錄",
+    "workingDir": "電腦上的目錄路徑",
+    "workingDirPlaceholder": "/path/to/project",
+    "options": "執行選項",
+    "persistentSession": "持續重複使用同一任務",
+    "silentWhenIdle": "無變更時保持安靜",
+    "optionsHint": "持續重複使用會在同一任務中累積上下文；安靜模式可在無變更時減少打擾。",
+    "save": "儲存變更",
+    "create": "建立自動化",
+    "saving": "儲存中…",
+    "selectComputerRequired": "請先選擇一台在線電腦。",
+    "invalidTime": "請輸入有效時間（格式 HH:MM）。",
+    "selectTime": "執行時間",
+    "selectInterval": "重複間隔",
+    "hourLabel": "{{value}} 時",
+    "minuteLabel": "{{value}} 分",
+    "intervalHourChip": "{{count}} 小時"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "沒有找到由它產生的任務。",
+      "sessions": "共關聯 {{count}} 個已產生的任務，刪除自動化不會刪除這些任務。",
+      "withInflight": "{{sessions}} 目前還有 {{count}} 次執行尚未結束。"
+    },
+    "duration": {
+      "days": "{{count}} 天",
+      "hours": "{{count}} 小時",
+      "minutes": "{{count}} 分鐘",
+      "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
+      "seconds": "{{count}} 秒"
+    },
+    "pause": {
+      "title": "暫停「{{name}}」？",
+      "detail": "目前有 {{count}} 次執行正在進行。暫停會停止這些執行並阻止後續觸發。",
+      "preview": "執行中：{{count}} 次"
+    },
+    "relative": {
+      "justNow": "剛剛",
+      "minutesAgo": "{{count}} 分鐘前",
+      "hoursAgo": "{{count}} 小時前",
+      "daysAgo": "{{count}} 天前"
+    },
+    "run": {
+      "canRestart": "可重跑",
+      "delete": "刪除",
+      "duration": "耗時 {{duration}}",
+      "durationUnknown": "耗時未知",
+      "markRead": "標為已讀",
+      "noSession": "未建立任務",
+      "open": "開啟",
+      "restart": "重跑",
+      "runningFor": "已執行 {{duration}}",
+      "session": "任務 {{id}}",
+      "unknownTime": "未知時間",
+      "status": {
+        "running": "執行中",
+        "success": "成功",
+        "failed": "失敗",
+        "aborted": "已中止",
+        "interrupted": "已中斷",
+        "skipped": "已略過"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "對話",
+      "every": "每 {{duration}}",
+      "imminent": "即將執行",
+      "lastRun": "上次 {{relative}}",
+      "manual": "手動觸發",
+      "nextRun": "{{duration}}後",
+      "noDirectory": "未設目錄",
+      "once": "單次",
+      "paused": "已暫停",
+      "recurring": "週期",
+      "waitingFirstRun": "等待首次執行",
+      "webhook": "Webhook 觸發",
+      "status": {
+        "active": "活躍",
+        "paused": "已暫停",
+        "expired": "已完成"
+      },
+      "session": {
+        "bound": "綁定任務",
+        "boundWithId": "綁定至 {{id}}",
+        "fresh": "新任務",
+        "persistent": "持續任務",
+        "persistentDetail": "首次觸發後持續重複使用同一任務",
+        "persistentWithId": "持續任務 {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "請選擇要綁定的任務。",
+      "cron": "請輸入 Cron 表示式。",
+      "effort": "推理強度只能是：{{values}}。",
+      "intervalPositiveInteger": "請輸入正整數分鐘數。",
+      "intervalUnsupported": "請選擇支援的分鐘間隔。",
+      "name": "請輸入名稱。",
+      "preRunHookTimeout": "檢查逾時必須是正整數毫秒。",
+      "prompt": "請輸入任務指令。",
+      "templateParameter": "請輸入範本參數：{{label}}",
+      "timezone": "請輸入時區。",
+      "workingDir": "請輸入專案目錄路徑。"
+    }
+  },
+  "syncingDevices": "正在同步 {{devices}}…",
+  "loadMoreItems": "已顯示 {{shown}} / {{total}} 筆 · 載入更多",
+  "computerStatus": {
+    "syncing": "同步中…",
+    "failed": "載入失敗",
+    "count": "{{count}} 個自動化"
+  }
+}

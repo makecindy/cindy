@@ -1,4 +1,5 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
+import type { GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
 /** Transport only. The execution-side dispatcher checks every request. */
@@ -55,6 +56,10 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     finally { uiSending = false; if (uiUpdates.size) scheduleUiUpdates(); }
   }
   const api = {
+  checks: {
+    list: (): Promise<unknown> => ports.send({ type: 'change-checks-request', action: 'list' }),
+    probe: (checks: unknown[]): Promise<unknown> => ports.send({ type: 'change-checks-request', action: 'probe', checks }),
+  },
   ping: async (): Promise<{ ok: true; id: string }> => {
     const revision = consumerRevision;
     const result = await ports.ping();
@@ -83,8 +88,11 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   },
   send: (payload: unknown): Promise<unknown> => ports.send(payload),
   host: {
-    call: (server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> =>
-      ports.send({ type: 'host-tool-request', server, tool, args }),
+    call: (server: string, tool: string, args: Record<string, unknown> = {}, options?: { callId?: string }): Promise<unknown> =>
+      ports.send({
+        type: 'host-tool-request', server, tool, args,
+        ...(typeof options?.callId === 'string' && options.callId.length > 0 ? { callId: options.callId } : {}),
+      }),
   },
   recommendations: (items: unknown[]): Promise<unknown> =>
     ports.send({ type: 'recommendations-update', items }),
@@ -130,7 +138,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     },
   ])),
   tasks: Object.fromEntries(
-    ['capabilities', 'models', 'imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject', 'setModel', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'create', 'list', 'get', 'send', 'getRun', 'listRuns', 'cancel', 'readMessages', 'setHidden', 'archive'].map(kind => [
+    ['capabilities', 'models', 'imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject', 'setModel', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'create', 'createPage', 'updatePage', 'list', 'get', 'send', 'getRun', 'listRuns', 'cancel', 'readMessages', 'setHidden', 'archive'].map(kind => [
       kind, async (req: Record<string, unknown> = {}): Promise<unknown> => {
         const result = await ports.send({ ...req, type: 'tasks-request', kind });
         if (result?.ok === true) return result.data;
@@ -177,6 +185,8 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   // 在任务右侧栏打开 / 聚焦本插件的任务页(taskView);缺省落台前任务,回执带回落点任务。
   taskView: (req: Record<string, unknown> = {}): Promise<unknown> =>
     ports.send({ ...req, type: 'task-view-request' }),
+  sessionStates: (req: Omit<GhostPipeSessionStateRequest, 'type'>): Promise<GhostPipeSessionStateResult> =>
+    ports.send({ ...req, type: 'session-state-request' } satisfies GhostPipeSessionStateRequest),
   workspace: (req: Record<string, unknown>): Promise<unknown> =>
     ports.send({ ...req, type: 'workspace-request' }),
   confirm: (req: Record<string, unknown>): Promise<unknown> =>

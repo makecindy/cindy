@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "Connexion à un ordinateur",
+    "connecting": "Connexion en cours",
+    "waiting": "En attente d’un ordinateur disponible",
+    "connected": "Connecté à un ordinateur",
+    "offline": "Déconnecté"
+  },
   "cachedHistory": {
     "title": "Ordinateur non connecté",
     "hint": "Le contenu enregistré est disponible. Connectez votre ordinateur pour en charger davantage."
@@ -74,12 +81,17 @@
     "noOauth": "{{agent}} ne peut pas être utilisé, car l'autorisation du compte n'est pas finalisée sur l'ordinateur. Reconnectez le compte dans {{appName}} sur l'ordinateur, dans Paramètres → Fournisseurs de modèles, puis réessayez.",
     "noCredentials": "{{agent}} ne peut pas être utilisé, car il n'est pas connecté sur l'ordinateur. Connectez-vous via {{appName}} sur l'ordinateur, dans Paramètres → Fournisseurs de modèles, puis réessayez.",
     "noEncryption": "{{agent}} ne peut pas être utilisé, car le stockage système sécurisé de l'ordinateur est indisponible. Vérifiez le Trousseau sous macOS ou le chiffrement du compte sous Windows, puis redémarrez {{appName}} sur l'ordinateur.",
+    "engineMissing": "Aucun moteur n’est disponible sur l’ordinateur distant. Installez un moteur sur cet ordinateur, redémarrez Cindy, puis réessayez.",
+    "engineMissingOnDevice": "Aucun moteur n’est disponible sur {{deviceName}}. Installez un moteur sur cet ordinateur, redémarrez {{appName}}, puis réessayez.",
+    "piSelectionInvalid": "La version de Pi sélectionnée est indisponible sur l’ordinateur distant. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez. Pour un ordinateur dans le cloud, ouvrez sa carte de gestion des versions de Pi.",
+    "piSelectionInvalidOnDevice": "La version de Pi sélectionnée est indisponible sur {{deviceName}}. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez. Pour un ordinateur dans le cloud, ouvrez sa carte de gestion des versions de Pi.",
     "proxyNotReady": "{{agent}} n'est pas encore prêt sur l'ordinateur. Réessayez dans un instant ; si le problème persiste, redémarrez {{appName}} sur l'ordinateur.",
     "sharedLinkUnavailable": "{{agent}} ne peut pas être utilisé pour le moment : Codex est connecté sur l’ordinateur, mais {{appName}} ne peut pas l’utiliser (le lien vers ce compte ne peut pas être créé ; avec un profil Windows standard, c’est généralement impossible). Vérifiez que {{appName}} a le droit de créer ce lien sur l’ordinateur (sous Windows, exécutez-le une fois en tant qu’administrateur ou activez le mode développeur), puis réessayez.",
     "default": "{{agent}} ne peut pas être utilisé, car sa connexion sur l'ordinateur est indisponible. Reconnectez-vous via {{appName}} sur l'ordinateur, dans Paramètres → Fournisseurs de modèles. ({{reason}})"
   },
   "remoteError": {
     "remoteDisabled": "L'ordinateur distant a désactivé le contrôle à distance.",
+    "capabilityUnavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
     "channelNotAllowed": "La version actuelle de l'app de bureau ne prend pas en charge cette fonction à distance.",
     "accessRevoked": "Cet ordinateur a révoqué l'accès mobile.",
     "deviceUnresponsive": "Aucune réponse reçue pour l'instant. Nouvelle tentative automatique.",
@@ -95,5 +107,24 @@
     "callFailed": "L'appel distant n'a pas abouti. Réessayez dans un instant.",
     "unclassified": "Cette action n'a pas abouti. Réessayez dans un instant.",
     "notFound": "Cet élément n'existe plus. Revenez à la liste et actualisez-la avant de réessayer."
+  },
+  "piKernel": {
+    "title": "Gestion des versions de Pi",
+    "statusTitle": "Gestion des versions de Pi",
+    "selectionInvalid": "La version sélectionnée est indisponible. Installez une version pour récupérer.",
+    "current": "Version actuelle : {{version}}",
+    "notInstalled": "Aucune version de Pi n’est installée",
+    "restartRequired": "Redémarrez le service d’arrière-plan Cindy après l’installation.",
+    "check": "Rechercher des mises à jour",
+    "source": "Source",
+    "official": "Officielle",
+    "upstream": "Amont",
+    "version": "Version",
+    "versionPlaceholder": "ex. 0.1.2",
+    "install": "Installer",
+    "readFailed": "Impossible de lire la gestion des versions de Pi.",
+    "installFailed": "Échec de l’installation.",
+    "checkFailed": "Échec de la vérification.",
+    "offline": "Cet ordinateur est hors ligne."
   }
 }

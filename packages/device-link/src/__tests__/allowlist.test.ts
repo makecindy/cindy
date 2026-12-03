@@ -4,6 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { TASK_MIGRATION_CHANNEL } from '../taskMigration.js';
+import { PEER_APP_UPDATE_CHANNEL } from '../peerAppUpdate.js';
 import {
   REMOTE_INVOKE_ALLOWLIST,
   REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS,
@@ -16,17 +17,38 @@ import {
   DL_VOICE_TRANSCRIBE_CHANNEL,
   DL_VOICE_CREDENTIAL_SYNC_CHANNEL,
   DL_VOICE_DICTIONARY_LEARNING_CHANNEL,
+  DL_VOICE_DICTIONARY_GET_CHANNEL,
+  DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
   DL_HISTORY_MESSAGES_CHANNEL,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
 } from '../allowlist.js';
-import { SESSION_ACTIVITY_CHANNEL, topicForPush } from '../topics.js';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  SESSION_ACTIVITY_CHANNEL,
+  topicForPush,
+} from '../topics.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from '../remoteResources.js';
 
 describe('REMOTE_INVOKE_ALLOWLIST', () => {
+  it('allows the scoped same-account peer app update channel while keeping raw update IPCs forbidden', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(PEER_APP_UPDATE_CHANNEL)).toBe(true);
+    for (const raw of ['update-check-now', 'update-get-status', 'update-auto-settings-set', 'relaunch-to-update']) {
+      expect(REMOTE_INVOKE_ALLOWLIST.has(raw)).toBe(false);
+    }
+  });
+
+  it('allows scoped voice dictionary snapshot and mutation channels while keeping raw voice settings local', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DL_VOICE_DICTIONARY_GET_CHANNEL)).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DL_VOICE_DICTIONARY_MUTATE_CHANNEL)).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('voice-input:update-settings')).toBe(false);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('voice-input:dictionary:import')).toBe(false);
+  });
+
   it('allows the public composer projection without exposing the full installed plugin records', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('ghosts:composer-list')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('ghosts:list')).toBe(false);
@@ -92,6 +114,15 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(topicForPush(REMOTE_RESOURCE_CHANGED_CHANNEL, {
       collectionId: 'teammates',
     })).toBe('sessions');
+  });
+
+  it('allows the empty plugin-engines invalidation push while keeping the full local view push off the wire', () => {
+    expect(PUSH_FORWARD_ALLOWLIST.has(PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    expect(PUSH_FORWARD_ALLOWLIST.has(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    // The local Electron push carries icons and settings-only fields; it must never cross device-link.
+    expect(PUSH_FORWARD_ALLOWLIST.has('maker:plugin-engines-changed')).toBe(false);
   });
 
   it('放行核心会话链路', () => {

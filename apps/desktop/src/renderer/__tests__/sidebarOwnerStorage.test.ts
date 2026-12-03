@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  __testing as dataOwnerGenerationTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import {
   __testing,
   clearClaimedLegacySidebarStorage,
   readClaimedLegacySidebarStorage,
@@ -74,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   __testing.setOwnerAuthorityReader(null);
+  dataOwnerGenerationTesting.reset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -428,5 +433,99 @@ describe('sidebar owner-scoped renderer storage', () => {
     expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-a', '["new"]')).toBe(false);
     expect(localStorage.getItem(PROJECTS_KEY)).toBe('["legacy"]');
     expect(localStorage.getItem(__testing.OWNER_CLAIM_KEY)).toBeNull();
+  });
+
+  it('reuses settled session authority across Renderer turns once the envelope is published and invalidates on owner or generation change', async () => {
+    __testing.setOwnerAuthorityReader(null);
+    localStorage.setItem(
+      __testing.OWNER_CLAIM_KEY,
+      JSON.stringify({
+        version: 1,
+        ownerId: 'owner-a',
+        legacy: {
+          schemaVersion: 1,
+          values: Object.fromEntries(__testing.LEGACY_SIDEBAR_KEYS.map((key) => [key, null])),
+        },
+      }),
+    );
+    let currentClaim = OWNER_A;
+    const claimLegacyRendererOwner = vi.fn(() => currentClaim);
+    vi.stubGlobal('window', {
+      electronAPI: { sidebarSettings: { claimLegacyRendererOwner } },
+    });
+
+    setDataOwnerGeneration('owner-a', 1);
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(1);
+
+    // Subsequent turns for the same generation reuse the settled authority without sync IPC.
+    await Promise.resolve();
+    expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-a', '["scoped-a"]')).toBe(true);
+    await Promise.resolve();
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["scoped-a"]');
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(1);
+
+    // Same-owner generation bump invalidates the settled cache immediately.
+    currentClaim = { ...OWNER_A, ownerGeneration: 2 };
+    setDataOwnerGeneration('owner-a', 2);
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["scoped-a"]');
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(2);
+
+    // Switching to another owner (foreign envelope) invalidates and then settles for owner-b.
+    currentClaim = { ...OWNER_B, ownerGeneration: 3 };
+    setDataOwnerGeneration('owner-b', 3);
+    expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-b', '["scoped-b"]')).toBe(true);
+    await Promise.resolve();
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toBe('["scoped-b"]');
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(3);
+
+    // Pre-commit auth boundary (null owner) invalidates immediately.
+    setDataOwnerGeneration(null, 3);
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toBe('["scoped-b"]');
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
+  });
+
+  it('never reuses settled session authority before envelope publication, while unclaimed, or before pinned legacy is consumed', async () => {
+    __testing.setOwnerAuthorityReader(null);
+    let currentClaim = { ...OWNER_A, claimed: false, canInitialize: false };
+    const claimLegacyRendererOwner = vi.fn(() => currentClaim);
+    vi.stubGlobal('window', {
+      electronAPI: { sidebarSettings: { claimLegacyRendererOwner } },
+    });
+    setDataOwnerGeneration('owner-a', 1);
+
+    // Envelope absent + unclaimed: must not cache across turns so recovery is immediate.
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
+    await Promise.resolve();
+    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(2);
+
+    // Next turn: once published, unconsumed pinned legacy still checks Main across turns until consumed flips true.
+    await Promise.resolve();
+    localStorage.setItem(
+      __testing.OWNER_CLAIM_KEY,
+      JSON.stringify({
+        version: 1,
+        ownerId: 'owner-a',
+        legacy: {
+          schemaVersion: 1,
+          values: {
+            ...Object.fromEntries(__testing.LEGACY_SIDEBAR_KEYS.map((key) => [key, null])),
+            [PINNED_ORDER_KEY]: '["legacy-pin"]',
+          },
+        },
+      }),
+    );
+    currentClaim = OWNER_A;
+    expect(readClaimedLegacySidebarStorage(PINNED_ORDER_KEY, 'owner-a')).toBe('["legacy-pin"]');
+    await Promise.resolve();
+    currentClaim = OWNER_A_CONSUMED;
+    expect(readClaimedLegacySidebarStorage(PINNED_ORDER_KEY, 'owner-a')).toBeNull();
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
+
+    // Once pinnedLegacyConsumed is true (monotonic), subsequent turns reuse the settled authority.
+    await Promise.resolve();
+    expect(readClaimedLegacySidebarStorage(PINNED_ORDER_KEY, 'owner-a')).toBeNull();
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
   });
 });

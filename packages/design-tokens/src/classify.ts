@@ -127,7 +127,7 @@ export const PROTECTED_IDS: Readonly<Record<string, ProtectedRule>> = {
 };
 
 /**
- * 语义豁免色（DESIGN.md §10 Semantic Exemption Colors，theme-invariant）：
+ * 语义豁免色（docs/design-rules/exceptions/color.md「Semantic Exemption Colors」，theme-invariant）：
  * 与 PROTECTED_IDS 的区别——豁免色**照常进 semantic 建模**（消费方按语义
  * 角色引用），但外部主题不可覆盖、跨主题恒定。治理合同 §3.2 要求 Tier-3
  * 豁免色作为 semantic 中的 protected 角色迁移；这里用独立的 exemption

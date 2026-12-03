@@ -86,7 +86,9 @@ export function readAutoReviewProjection(
         }
         if (projector.isSynthetic(row))
           return JSON.stringify(state);
-        const reset = projector.readText(row.content) === null;
+        const receipt = row.agentMeta?.autoReviewUserText;
+        const isVerbatimReceiptText = typeof receipt === 'string' && row.content === receipt;
+        const reset = !isVerbatimReceiptText && projector.readText(row.content) === null;
         if (row.sessionId === target && !state.sessionAmbiguous) {
           const text = projector.restore([row]) as string;
           state.sessionIntent = projector.append(reset ? '' : state.sessionIntent, text);

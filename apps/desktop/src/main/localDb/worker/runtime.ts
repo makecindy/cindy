@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
+import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import type {
   LogEvent,
   VecStatusEvent,
@@ -51,6 +53,7 @@ export function createWorkerDatabase(
     registerCjkSeg(db);
     assertCjkSegRegistered(db);
     ensureCjkFtsTempTriggersInstalled(db);
+    installHistorySessionWriteCounters(db);
 
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVecAtPath(db, opts.sqliteVecExtPath);
@@ -59,6 +62,7 @@ export function createWorkerDatabase(
         scope: 'db-worker',
         payload: { event: 'dbWorker.sqliteVec', dbPath, ...vec },
       });
+      if (vec.loaded) installDeletedTaskVectorCleanup(db);
       events.postVecStatus(vec);
       assertNoPendingMigrations(db, dbPath, opts.drizzleDir, events);
       reportSchemaDrift(db, dbPath, opts.drizzleDir, events);

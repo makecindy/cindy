@@ -9,8 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tmp = vi.hoisted(() => ({ dir: '' }));
 
-vi.mock('../../im/ownerScopedStorage.js', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
 }));
 
 import {
@@ -26,6 +27,9 @@ import {
   replaceChannelWorkspacePrefs,
   resolveWorkspacePrefOverrides,
   setWorkspacePref,
+  setWorkspacePrefsBatch,
+  getHostWorkspacePrefsStore,
+  commitHostWorkspacePrefs,
 } from '../workspacePrefsStore';
 import {
   getWorkspaceProviderSource,
@@ -41,6 +45,20 @@ describe('workspacePrefsStore', () => {
     fs.rmSync(tmp.dir, { recursive: true, force: true });
   });
 
+  it('Host CAS keeps mirror metadata, preserves other rows, and produces a native reset tombstone', async () => {
+    setWorkspacePref('slack', 'team-a', 'repo', { model: 'model-a', agentKind: 'pi' });
+    setWorkspacePref('telegram', null, 'repo', { model: 'model-b' });
+    const store = getHostWorkspacePrefsStore(); const first = store.inspect();
+    if(first.status !== 'ready') throw new Error('fixture');
+    const beforeOther = first.value.entries.find(row => row.channel === 'telegram');
+    const result = await commitHostWorkspacePrefs([{channel:'slack',teamId:'team-a',workspace:'repo',patch:{effort:'high'}}],{expectedRevision:first.revision});
+    expect(result.value.entries.find(row=>row.channel==='telegram')).toEqual(beforeOther);
+    expect(result.value.entries.find(row=>row.channel==='slack')).toMatchObject({model:'model-a',effort:'high',dirty:true,dirtyPatch:{model:'model-a',effort:'high'},rev:2});
+    await expect(commitHostWorkspacePrefs([{channel:'telegram',teamId:null,workspace:'repo',patch:{model:'stale'}}],{expectedRevision:first.revision})).rejects.toMatchObject({code:'CONFLICT'});
+    const reset=await commitHostWorkspacePrefs([{channel:'slack',teamId:'team-a',workspace:'repo',patch:{model:null,agentKind:null,effort:null,permissionMode:null}}],{expectedRevision:result.revision});
+    expect(reset.value.entries.find(row=>row.channel==='slack')).toMatchObject({model:null,agentKind:null,effort:null,permissionMode:null,dirty:true,rev:3});
+    expect(getWorkspacePref('telegram',null,'repo').model).toBe('model-b');
+  });
   it('写读一条偏好；不同渠道/目录互不串', () => {
     setWorkspacePref('slack', null, 'chat', { model: 'claude-opus-4-8', agentKind: 'claude-code' });
     setWorkspacePref('telegram', null, 'chat', { model: 'gpt-5.5', agentKind: 'codex' });
@@ -675,6 +693,40 @@ describe('workspacePrefsStore', () => {
     }
     expect(moveWorkspacePrefsToRenamed([{ from: 'p0', to: 'renamed' }])).toEqual(['feishu']);
     expect(getWorkspacePref('feishu', null, 'renamed').model).toBe('m');
+
+    // 批量投影仍逐行检查容量: 一行超限不妨碍后续清理和替换, 成功部分真实落盘。
+    expect(setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+      { teamId: null, workspace: 'p1', patch: { model: null } },
+      { teamId: null, workspace: 'replacement', patch: { model: 'm' } },
+    ])).toBe(true);
+    expect(getWorkspacePref('feishu', null, 'overflow').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'p1').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'replacement').model).toBe('m');
+    const before = fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8');
+    expect(() => setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+    ])).toThrow('too many workspace prefs entries');
+    expect(fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8')).toBe(before);
+  });
+
+  // 批量投影的整批落盘失败必须报错且保留原文件, 不能把内存中的成功误报为已提交。
+  // 最小输入: 两行变更, 原子替换失败。tier: unit, 真实临时文件, 只注入 rename 故障。
+  it('批量偏好原子替换失败时不发布任何一行', () => {
+    setWorkspacePref('telegram', null, 'repo', { model: 'old' });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('injected rename failure');
+    });
+    try {
+      expect(() => setWorkspacePrefsBatch('telegram', [
+        { teamId: null, workspace: 'repo', patch: { model: 'new' } },
+        { teamId: null, workspace: 'another', patch: { model: 'm' } },
+      ])).toThrow('injected rename failure');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(getWorkspacePref('telegram', null, 'repo').model).toBe('old');
+    expect(getWorkspacePref('telegram', null, 'another').model).toBeNull();
   });
 
   it('项目改名: 新名称下已有偏好时不覆盖; 来源偏好一并挪过去', () => {

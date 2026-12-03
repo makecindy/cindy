@@ -409,9 +409,12 @@ export class GhostHandoffStore {
   }
 
   /** Uninstall: every copy of this instance goes; nothing here is user work. */
-  async removeInstance(instance: string): Promise<void> {
+  async removeInstance(instance: string, assertCurrent?: () => void): Promise<void> {
     const dir = this.instanceDir(instance);
-    await this.exclusive(instance, () => fs.rm(dir, { recursive: true, force: true }));
+    await this.exclusive(instance, () => {
+      assertCurrent?.();
+      return fs.rm(dir, { recursive: true, force: true });
+    });
   }
 
   /** Startup / account-switch sweep: expired entries, stale staging and interrupted deletes. */

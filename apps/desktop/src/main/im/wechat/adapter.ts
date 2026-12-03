@@ -24,6 +24,10 @@ export function buildWechatAdapter(
     companionLane: (userId) => wechatIm.isOwner(userId)
       ? { kind: 'owner-dm' }
       : { kind: 'guest-dm', userId },
+    // 主人在微信显式选择「完全访问」时遵守 bypassPermissions，不再静默降回 Auto 或拒跑；
+    // 非主人访客轮次仍保留策略。
+    turnPolicyOptionalForMode: (mode, policy) =>
+      mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     sessions: {
       source: 'wechat',
       sessionIdFor,

@@ -13,6 +13,7 @@ import {
   MCP_APP_MAX_HEIGHT,
   McpAppHeightGuard,
   mcpAppFailureKey,
+  type McpAppResourceSource,
   type AppRpc,
   type AppInvoker,
 } from '@cindy/maker-shared/mcp-app-controller';
@@ -21,7 +22,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
-import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
+import { desktopMcpAppHeights, desktopSidebarMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { createLogger } from '@/lib/logger';
 import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -42,13 +43,15 @@ const appFailureCodes = new Set([
   'MCP_APP_VIEW_LIMIT', 'MCP_APP_SESSION_UNAVAILABLE', 'MCP_APP_OWNER_CHANGED',
   'MCP_APP_OWNER_ONLY', 'MCP_APP_OWNER_UNAVAILABLE', 'MCP_APP_CONNECTION_CLOSED',
   'MCP_APP_CONNECTION_LIMIT', 'MCP_APP_INVALID_POLL', 'MCP_APP_CHANNEL_NOT_ALLOWED',
-  'MCP_PLUGIN_UNAVAILABLE', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED',
+  'MCP_APP_INVALID_CSP_DOMAIN', 'MCP_PLUGIN_UNAVAILABLE', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED',
   'CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_FOUND', 'UNKNOWN_CHANNEL', 'NOT_FOUND',
 ]);
 const MCP_APP_DEFAULT_HEIGHT = 320;
 const MCP_APP_SIDEBAR_LOADING_HEIGHT = 48;
 const MCP_APP_LOADING_INDICATOR_DELAY_MS = 400;
 const MCP_APP_HEIGHT_FALLBACK_DELAY_MS = 500;
+const MCP_APP_RESTORED_SHRINK_GRACE_MS = 2_000;
+const MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS = 15_000;
 // A history page can mount several cards in one React commit. Read all settled
 // column widths before React commits any of their restored heights.
 const pendingHeightRestores = new Set<() => void>();
@@ -159,7 +162,11 @@ interface McpAppCardProps {
   composerPlacement?: string;
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
-  source?: { instanceId: string; viewId: string };
+  source?: McpAppResourceSource | 'session';
+  /** Explicit origin for a Session page. null is the local provider. */
+  pageSessionDeviceId?: string | null;
+  onPageReady?(ready: boolean): void;
+  onManagePlugin?(): void;
   contextSource?: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
   onUnavailable?(): void;
 }
@@ -178,11 +185,12 @@ export function McpAppCard(props: McpAppCardProps) {
   const { t } = useTranslation();
   const deviceId = useSyncExternalStore(
     remoteProjectsStore.subscribe,
-    () => props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
+    () => props.source === 'session' ? props.pageSessionDeviceId ?? undefined
+      : props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
     () => undefined,
   );
   // Shared-task peers can read history, but must not create an interactive View.
-  if (isSharedTaskPeer(deviceId)) {
+  if (isSharedTaskPeer(deviceId) && props.source !== 'session') {
     const title = props.title ? t('mcpApps.cardTitle', { title: props.title }) : t('mcpApps.appName');
     return (
       <section className="my-3 overflow-hidden rounded-xl border border-border" aria-label={title}>
@@ -200,22 +208,30 @@ export function McpAppCard(props: McpAppCardProps) {
 }
 
 /** Untrusted HTML always sits across an origin boundary, without Cindy's preload. */
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
+  const isPageSession = source === 'session';
+  const declaredSource = isPageSession ? undefined : source;
+  const composerActionId = declaredSource?.composerAction?.id;
+  const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<McpAppController | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
+  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
   const [loading, setLoading] = useState(true);
   const heights = desktopMcpAppHeights;
   const heightKey = JSON.stringify([deviceId ?? null, sessionId, clientId]);
   const rememberLayout = !source && sizing === 'content' && chrome === 'card';
+  const sidebarSection = sizing === 'sidebar-section';
+  const sidebarHeights = sidebarSection ? desktopSidebarMcpAppHeights : undefined;
+  const sidebarHeightKey = sidebarSection
+    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
+    : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
-  const sidebarSection = sizing === 'sidebar-section';
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
   const [border, setBorder] = useState(true);
@@ -236,27 +252,29 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
 
   useLayoutEffect(() => {
     if (fixed) return;
+    if (sidebarHeightKey) { setHeight(sidebarHeights?.get(sidebarHeightKey)); return; }
     if (!rememberLayout) { setHeight(undefined); return; }
     // The session sets its column width in a parent layout effect, after the
     // card's effect. Read the settled width and apply the height before paint.
     return afterCardLayout(() => {
       if (root.current) setHeight(heights.get(heightKey, root.current.clientWidth));
     });
-  }, [heightKey, heights, rememberLayout, fixed]);
+  }, [heightKey, heights, rememberLayout, fixed, sidebarHeights, sidebarHeightKey]);
 
   useEffect(() => {
     // A failed View collapses; observe the card so its retry stays visible.
     const element = card.current;
     if (!element) return;
-    let intersecting = false;
+    let intersecting = !!composerActionId;
     let windowHidden = isWindowHidden();
     const update = () => {
       const windowVisible = !windowHidden && document.visibilityState !== 'hidden';
       const regionVisible = isPluginUiElementVisible(element);
       const next = intersecting && windowVisible && regionVisible;
+      if (composerActionId && !next) unavailableRef.current?.();
       visibleRef.current = next;
       if (!windowVisible) releaseAllRetainedLocalViews();
-      if (!next && windowVisible && regionVisible && deviceId === undefined && controllerRef.current?.document) {
+      if (!composerActionId && !next && windowVisible && regionVisible && deviceId === undefined && controllerRef.current?.document) {
         retainLocalView(retentionKey, () => setRetained(false));
         setRetained(true);
       } else {
@@ -265,11 +283,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       setVisible(next);
     };
-    const observer = new IntersectionObserver(([entry]) => {
+    // The native button already passed the visible composer gate. Its inert
+    // action frame has no viewport share to observe and can never be retained.
+    const observer = composerActionId ? undefined : new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;
       update();
     }, { rootMargin: '80px 0px' });
-    observer.observe(element);
+    observer?.observe(element);
+    if (composerActionId) update();
     document.addEventListener('visibilitychange', update);
     const stopWindowHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => { windowHidden = hidden; update(); });
     const stopRegions = subscribePluginUiRegions(() => {
@@ -279,20 +300,21 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       update();
     });
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       document.removeEventListener('visibilitychange', update);
       stopWindowHidden?.();
       stopRegions();
       forgetRetainedLocalView(retentionKey);
       visibleRef.current = false;
     };
-  }, [deviceId, retentionKey]);
+  }, [deviceId, retentionKey, composerActionId]);
 
   useLayoutEffect(() => {
     const element = root.current;
     if (!element || !enabled) return;
     if (!visibleRef.current) { setRetained(false); return; }
     setRevealed(false);
+    pageReady.current?.(false);
     setCanFullscreen(false);
     let disposed = false;
     let revealedFrame = false;
@@ -301,20 +323,50 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     let sizeDelivered = false;
     let latestHeight: number | undefined;
     let measuredWidth = 0;
-    const adoptHeight = (height: number) => {
-      if (rememberLayout && visibleRef.current && measuredWidth > 0 && measuredWidth === element.clientWidth)
-        heights.remember(heightKey, measuredWidth, height);
+    const openingWidth = element.clientWidth;
+    let restoredHeight = rememberLayout ? heights.get(heightKey, openingWidth) : undefined;
+    let heightFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const adoptHeight = (height: number, remember = true) => {
+      if (initialized && restoredHeight !== undefined && height < restoredHeight &&
+          (measuredWidth === openingWidth || heights.get(heightKey, measuredWidth) === restoredHeight)) return;
+      restoredHeight = undefined;
+      if (remember) {
+        clearTimeout(heightFallbackTimer);
+        if (rememberLayout && visibleRef.current && measuredWidth > 0 && measuredWidth === element.clientWidth)
+          heights.remember(heightKey, measuredWidth, height);
+        if (sidebarHeightKey && visibleRef.current) sidebarHeights?.remember(sidebarHeightKey, height);
+      }
       setHeight(height);
     };
+    let revealedAt: number | undefined;
+    let initialToolActive = false;
+    let toolSettledAt: number | undefined;
+    const finishHeightFallback = () => {
+      restoredHeight = undefined;
+      if (disposed || fixedRef.current || latestHeight === undefined || measuredWidth !== element.clientWidth) return;
+      adoptHeight(latestHeight);
+    };
+    const scheduleRestoredShrink = () => {
+      if (restoredHeight === undefined || revealedAt === undefined) return;
+      const limit = revealedAt + MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS;
+      // The reply goes to the guest first. Give its promise handler and the SDK's
+      // layout observer time to report. If nothing changes, use the last report.
+      const deadline = initialToolActive ? limit : Math.min(limit, Math.max(
+        revealedAt + MCP_APP_RESTORED_SHRINK_GRACE_MS,
+        (toolSettledAt ?? -Infinity) + MCP_APP_HEIGHT_FALLBACK_DELAY_MS,
+      ));
+      clearTimeout(heightFallbackTimer);
+      heightFallbackTimer = setTimeout(finishHeightFallback, Math.max(0, deadline - performance.now()));
+    };
     let handshakeStarted = false;
+    let sessionReady = false;
     let revealTimer: ReturnType<typeof setTimeout> | undefined;
     let staticTimer: ReturnType<typeof setTimeout> | undefined;
     let maxTimer: ReturnType<typeof setTimeout> | undefined;
     let loadingTimer: ReturnType<typeof setTimeout> | undefined;
-    let heightFallbackTimer: ReturnType<typeof setTimeout> | undefined;
     let phase: 'open' | 'sandbox' | 'initialize' | 'active' = 'open';
     const heightGuard = new McpAppHeightGuard(() => createLogger('mcp-apps').warn('App height feedback loop bounded'));
-    heightGuard.resize(element.clientWidth);
+    heightGuard.resize(openingWidth);
     let frame: HTMLIFrameElement | undefined;
     let localViewId: string | undefined;
     const paintFrameBackdrop = () => {
@@ -332,7 +384,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     // Drafts are stored per data owner. A delivery that arrives after an account
     // switch belongs to the previous owner and must not enter the new one's draft.
     const draftOwner = getDataOwnerGeneration();
-    const stopComposerAttachment = deviceId === undefined && sessionId !== null
+    const stopComposerAttachment = !isPageSession && deviceId === undefined && sessionId !== null
       ? window.electronAPI?.maker?.onMcpAppComposerAttachment?.((payload) => {
           // Accept a delivery that crosses teardown: the listener lives until close()
           // settles, after which Main can no longer send for this View.
@@ -357,7 +409,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (!disposed) {
         logAppFailure(error, phase, sessionId, clientId);
         setLoading(false);
-        setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : plugin && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error));
+        if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
+        else if (isPageSession && /MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) setError('mcpApps.sessionUninstalled');
+        else if (/\bMCP_APP_INVALID_CSP_DOMAIN\b/.test(String(error))) setError('mcpApps.invalidCspDomain');
+        else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error));
         setMode('inline');
         dispose();
         unavailableRef.current?.();
@@ -370,7 +425,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       post,
       (message) => {
         if (disposed) return;
-        if (message.method === 'ui/notifications/sandbox-handshake-started') handshakeStarted = true;
+        if (message.method === 'ui/notifications/sandbox-handshake-started') {
+          if (composerActionId && handshakeStarted) { fail(new Error('MCP_APP_VIEW_UNAVAILABLE')); return; }
+          handshakeStarted = true;
+          if (isPageSession) initialized = false;
+        }
         if (message.method === 'ui/notifications/sandbox-result-delivered') resultDelivered = true;
         if (message.method === 'ui/notifications/initialized') { phase = 'active'; initialized = true; }
         if (message.method === 'ui/notifications/size-changed') {
@@ -382,13 +441,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
             measuredWidth = element.clientWidth;
             const nextHeight = heightGuard.accept(value);
             latestHeight = nextHeight;
-            if (initialized && resultDelivered) {
-              clearTimeout(heightFallbackTimer);
-              heightFallbackTimer = undefined;
-              adoptHeight(nextHeight);
-            } else if (revealedFrame) {
-              if (initialized) setHeight(nextHeight);
-              else adoptHeight(nextHeight);
+            if ((initialized && resultDelivered) || revealedFrame) {
+              adoptHeight(nextHeight, !initialized || resultDelivered);
             }
           }
         }
@@ -400,12 +454,22 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           const controls = message.params?.['cindy/host-controls'];
           if (controls && typeof controls === 'object') setCanFullscreen((controls as { fullscreenButton?: unknown }).fullscreenButton === true);
           const mode = message.params?.displayMode;
-          if (mode === 'inline' || mode === 'fullscreen') setMode(mode);
+          if (!composerActionId && (mode === 'inline' || mode === 'fullscreen')) setMode(mode);
         }
       },
       fail,
       undefined,
       source,
+      isPageSession ? ready => {
+        if (disposed) return;
+        sessionReady = ready;
+        if (ready && controller.document?.readyWhen === 'document-load' && !revealedFrame) {
+          phase = 'active';
+          reveal();
+        } else if (!ready || revealedFrame) {
+          pageReady.current?.(ready);
+        }
+      } : undefined,
     );
     controllerRef.current = controller;
     setLoading(false);
@@ -415,6 +479,19 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const receive = (event: MessageEvent) => {
       if (!frame || event.source !== frame.contentWindow) return;
       const message = event.data as AppRpc;
+      if (message?.method === 'ui/notifications/sandbox-initial-tool-active') {
+        const active = message.params?.active;
+        if (!disposed && deviceId === undefined && restoredHeight !== undefined &&
+            event.origin === `cindy-mcp-app://${localViewId}` && message.jsonrpc === '2.0' &&
+            typeof active === 'boolean' && active !== initialToolActive) {
+          initialToolActive = active;
+          if (!active) toolSettledAt = performance.now();
+          scheduleRestoredShrink();
+        }
+        return;
+      }
+      if (message?.method === 'ui/notifications/sandbox-resource-loaded' &&
+          event.origin !== `cindy-mcp-app://${localViewId}`) return;
       if (message?.method === 'ui/notifications/sandbox-proxy-ready') {
         controller.sandboxReady(`cindy-mcp-app://${localViewId}-view/resource`);
       } else controller.receive(message);
@@ -422,20 +499,21 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const reveal = () => {
       if (disposed || revealedFrame) return;
       revealedFrame = true;
+      revealedAt = performance.now();
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer);
       clearTimeout(loadingTimer);
       if (frame) { frame.style.opacity = '1'; frame.style.pointerEvents = 'auto'; }
-      // Static pages may reveal without initialized; apply their latest size
-      // immediately. For SDK pages, keep the remembered height until a
-      // post-result size arrives, with a bounded fallback for pages that never
-      // emit another size notification.
+      // Result delivery can precede an SDK page's first content render. Give a
+      // restored frame one fixed window from reveal before accepting a shrink.
+      // Repeated spinner sizes update latestHeight but never restart the timer.
+      if (!initialized || fixedRef.current ||
+          (restoredHeight !== undefined && latestHeight !== undefined && latestHeight >= restoredHeight)) {
+        restoredHeight = undefined;
+      }
       if (!fixedRef.current && !initialized && latestHeight !== undefined) adoptHeight(latestHeight);
-      if (!fixedRef.current && initialized && !sizeDelivered && latestHeight !== undefined) {
-        heightFallbackTimer = setTimeout(() => {
-          heightFallbackTimer = undefined;
-          if (disposed || fixedRef.current || sizeDelivered || latestHeight === undefined) return;
-          adoptHeight(latestHeight);
-        }, MCP_APP_HEIGHT_FALLBACK_DELAY_MS);
+      if (restoredHeight !== undefined) scheduleRestoredShrink();
+      else if (!fixedRef.current && initialized && !sizeDelivered && latestHeight !== undefined) {
+        heightFallbackTimer = setTimeout(finishHeightFallback, MCP_APP_HEIGHT_FALLBACK_DELAY_MS);
       }
       // A sidebar already waiting on a reported size keeps its compact footprint.
       // Give pages with no size notification the standard viewport once visible.
@@ -443,6 +521,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         setHeight(current => current ?? MCP_APP_DEFAULT_HEIGHT);
       }
       setRevealed(true);
+      if (isPageSession && sessionReady) pageReady.current?.(true);
       setLoading(false);
     };
     window.addEventListener('message', receive);
@@ -512,7 +591,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       observer.observe(card.current!);
     });
     void controller
-      .open(initialContext, async waiting => {
+      .open(initialContext, composerActionId ? undefined : async waiting => {
         if (disposed || !visibleRef.current) return false;
         clearTimeout(loadingTimer);
         if (!waiting) {
@@ -542,6 +621,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           // A theme change during navigation can precede the wrapper's message listener.
           syncSandboxScheme();
           if (phase === 'sandbox') phase = 'initialize';
+          // This fallback only renders the frame. The controller owns Session readiness.
           staticTimer = setTimeout(() => { if (!handshakeStarted) reveal(); }, 150);
         }, { once: true });
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
@@ -570,6 +650,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     function dispose() {
       if (disposed) return;
       disposed = true;
+      pageReady.current?.(false);
       waitingObserver?.disconnect();
       firstIntersection?.(false);
       forgetRetainedLocalView(retentionKey);
@@ -620,7 +701,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, source?.instanceId, source?.viewId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
@@ -665,6 +746,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
   };
   const showSpinner = loading && visible && !revealed;
+  const pluginUnavailable = isPageSession &&
+    (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
   const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (
@@ -711,13 +794,16 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         </div>
       </div>}
       {chrome === 'panel' && mode !== 'fullscreen' && !sidebarSection && showSpinner && <div className="flex justify-center p-3"><Spinner size={16} /></div>}
-      {chrome === 'panel' && mode !== 'fullscreen' && error && <div className="p-3"><Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button></div>}
-      {sessionId !== null && <McpAppPermissionPrompt sessionId={sessionId} clientId={clientId} />}
+      {chrome === 'panel' && mode !== 'fullscreen' && error && error !== 'mcpApps.sessionDisabled' && error !== 'mcpApps.sessionUninstalled' && <div className="p-3"><Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button></div>}
+      {!isPageSession && sessionId !== null && !composerActionId && <McpAppPermissionPrompt sessionId={sessionId} clientId={clientId} />}
       {error && (
         <p role="alert" className="px-3 pb-3 text-13 text-[var(--text-secondary)]">
           {t(error)}
         </p>
       )}
+      {pluginUnavailable && onManagePlugin && <div className="px-3 pb-3">
+        <Button variant="secondary" size="sm" onClick={onManagePlugin}>{t('mcpApps.sessionPluginDetails')}</Button>
+      </div>}
       {error && fallbackText && (
         <p className="whitespace-pre-wrap break-words px-3 pb-3 text-14 text-[var(--text-primary)]">
           {fallbackText}

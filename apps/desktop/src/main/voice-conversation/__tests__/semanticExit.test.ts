@@ -20,7 +20,7 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => h.log }));
 
-import { classifyVoiceExit } from '../semanticExit.js';
+import { classifyVoiceExit, isVoiceCompanionBindingValid, readVoiceCompanionRoute } from '../semanticExit.js';
 
 const row = {
   hiddenAt: null,
@@ -145,6 +145,20 @@ describe('ephemeral semantic voice exit', () => {
     h.query.mockResolvedValue({ ...row, agentKind });
     expect(await classifyVoiceExit(input())).toBe(true);
     expect(h.request.mock.calls[0]![1].agentKind).toBe(agentKind === 'cc' ? 'claude-code' : 'pi');
+  });
+
+  // Regression (P0-2): ACP plugin-engine companions are valid bindings for
+  // realtime voice calls & handoff_task even though utility-text exit returns null.
+  it('accepts local ACP companion bindings while keeping utility-text route null', async () => {
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: 'plugin-engine:ag', model: '' });
+    expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(true);
+
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: null, model: '' });
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(false);
+
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', botStatus: 'archived' });
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(false);
   });
 
   it.each([

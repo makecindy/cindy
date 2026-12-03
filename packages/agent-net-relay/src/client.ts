@@ -16,8 +16,9 @@ export type { Identity, TenantJoinRequest } from './identity.js';
 export { createPrivateNetwork } from './bootstrap.js';
 export { uploadEncryptedMedia, openEncryptedMedia } from './media.js';
 export { sealNotification } from './notification.js';
-export { UDP_RELAY_HEADER, UDP_RELAY_REGISTER_ACK, UDP_RELAY_DOWN, UDP_RELAY_UP_OVERHEAD, encodeUdpRegister, encodeUdpUp, isUdpRelayPacket, udpRelayPeerHash,
-  verifyUdpDown, verifyUdpRegisterAck, type UdpRelayCredentials } from './udpRelay.js';
+export { UDP_RELAY_HEADER, UDP_RELAY_REGISTER_ACK, UDP_RELAY_DOWN, UDP_RELAY_PROBE, UDP_RELAY_PROBE_ACK, UDP_RELAY_PROBE_BYTES, UDP_RELAY_PROBE_FEATURE,
+  UDP_RELAY_UP_OVERHEAD, encodeUdpProbe, encodeUdpRegister, encodeUdpUp, isUdpRelayPacket, udpRelayPeerHash,
+  verifyUdpDown, verifyUdpProbeAck, verifyUdpRegisterAck, type UdpRelayCredentials } from './udpRelay.js';
 /**
  * Whether this relay WebSocket URL may carry UDP credentials: they are a reusable secret, so only over TLS or on this
  * machine. Owner-pinned private relays on plain http stay on the WebSocket (2026-11-17 review: the key travelled in clear).
@@ -26,6 +27,8 @@ export function udpCredentialsAllowed(wsUrl: string): boolean {
   const url = new URL(wsUrl);
   return url.protocol === 'wss:' || (url.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
 }
+const MAX_ACCEPTED_DELEGATION_REQUESTS = 512;
+
 export class AgentNetClientError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
@@ -38,6 +41,7 @@ export interface AgentNetClientTransport {
   ownerPinnedHttp?: boolean;
   fetch?: typeof globalThis.fetch;
   createWebSocket?: (url: string, options: WebSocket.ClientOptions) => WebSocket | Promise<WebSocket>;
+  directReadTimeoutMs?: number;
 }
 /** The host supplies its existing account-authenticated HTTP client for enrollment/renewal. */
 export function createEnrollmentRequest(identity: Identity, name: string): EnrollmentRequest {
@@ -101,6 +105,7 @@ export async function pollTenantJoin(base: string, requestId: string, pollToken:
 }
 /** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
+export const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 export class AgentNetClient {
   readonly base: string;
   /** Uploads the relay granted direct transfer for (until complete). */
@@ -163,6 +168,25 @@ export class AgentNetClient {
       || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
     return result.devices;
   }
+  /**
+   * Read the encrypted directory together with any delegations visible to this principal.
+   * Older relays that omit `delegations` still return `{ devices }` without failing.
+   */
+  async directorySnapshot(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }> {
+    const result = await this.request<{ rootPublicKey: string; devices: DeviceView[]; delegations?: Delegation[] }>(
+      'GET', '/directory', undefined, signal ? { signal } : undefined);
+    if (result.rootPublicKey !== this.rootPublicKey || !Array.isArray(result.devices)
+      || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
+    if (result.delegations !== undefined) {
+      if (!Array.isArray(result.delegations)
+        || result.delegations.some((d) => !verifyDelegation(this.rootPublicKey, d)
+          || d.networkId !== this.certificate.networkId
+          || !delegationVisibleTo(d, this.identity, this.delegation))) {
+        throw new Error('UNTRUSTED_DELEGATION');
+      }
+    }
+    return { devices: result.devices, ...(result.delegations !== undefined ? { delegations: result.delegations } : {}) };
+  }
   private trustedDirectoryEntry(device: DeviceView): boolean {
     const c = device?.certificate;
     // An offline device remains visible after expiry. Its historical binding is verifiable,
@@ -176,7 +200,7 @@ export class AgentNetClient {
       if (devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
       if (delegations.some((d) => !verifyDelegation(this.rootPublicKey, d) || d.networkId !== this.certificate.networkId
         || !delegationVisibleTo(d, this.identity, this.delegation))) throw new Error('UNTRUSTED_DELEGATION');
-      if (requests.length > 128 || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
+      if (requests.length > MAX_ACCEPTED_DELEGATION_REQUESTS || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
     }, this.transport.createWebSocket);
   }
   /** Only call for requests received from this pinned network's authenticated
@@ -306,7 +330,7 @@ export class AgentNetClient {
   }
   private async directRead(target: DirectMediaRequest, range: string | undefined, signal?: AbortSignal): Promise<Response | undefined> {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 30_000); unrefTimer(timer);
+    const timer = setTimeout(() => deadline.abort(), this.transport.directReadTimeoutMs ?? DIRECT_READ_HEADER_TIMEOUT_MS); unrefTimer(timer);
     try {
       let response: Response;
       try {
@@ -341,7 +365,8 @@ export class AgentNetClient {
  * signatures stay on the host and never enter the relay or a worker broker. */
 export function createDelegationApprover(client: AgentNetClient, assertCurrent: () => void,
   authorize: (request: DelegationRequest) => Promise<boolean>,
-  onError: (code: string) => void = () => undefined) {
+  onError: (code: string, request: DelegationRequest, error: unknown, phase: 'authorize' | 'issue') => void = () => undefined,
+  onIssued: (request: DelegationRequest, delegation: Delegation) => void = () => undefined) {
   let closed = false;
   const latest = new Map<string, DelegationRequest>(), pending = new Map<string, DelegationRequest>();
   const running = new Map<string, AbortController>(), attempted = new Set<string>(), retried = new Set<string>();
@@ -352,12 +377,16 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       const [key, request] = pending.entries().next().value!; pending.delete(key);
       if (latest.get(request.id) !== request || attempted.has(key)) continue;
       attempted.add(key); const controller = new AbortController(); running.set(key, controller);
+      let phase: 'authorize' | 'issue' = 'authorize';
       void Promise.resolve().then(async () => {
         if (!await authorize(request)) throw new Error('SHARING_AUTHORIZATION_DENIED');
         if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
-        return client.acceptDelegationRequest(request, () => {
-        if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
+        phase = 'issue';
+        const delegation = await client.acceptDelegationRequest(request, () => {
+          if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
         }, controller.signal);
+        onIssued(request, delegation);
+        return delegation;
       }).catch(error => {
         if (closed || latest.get(request.id) !== request) return;
         if (!retried.has(key)) {
@@ -366,7 +395,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
             timers.delete(timer);
             if (!closed && latest.get(request.id) === request) { attempted.delete(key); pending.set(key, request); drain(); }
           }, 1000); unrefTimer(timer); timers.add(timer);
-        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED');
+        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED', request, error, phase);
       }).finally(() => { running.delete(key); drain(); });
     }
   }
@@ -375,7 +404,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       if (closed) return;
       assertCurrent();
       const previous = new Map(latest); latest.clear(); pending.clear();
-      for (const request of requests.slice(0, 128)) {
+      for (const request of requests.slice(0, MAX_ACCEPTED_DELEGATION_REQUESTS)) {
         if (!delegationRequestPolicyValid(request, client.certificate)) continue;
         const key = version(request), old = previous.get(request.id);
         const current = old && version(old) === key ? old : request;
@@ -395,10 +424,11 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
 /** A malformed credential only disables UDP for this session; it never fails the WebSocket handshake. */
 function udpCredentials(value: unknown): UdpRelayCredentials | null {
   if (!value || typeof value !== 'object') return null;
-  const { session, key } = value as { session?: unknown; key?: unknown };
+  const { session, key, probe } = value as { session?: unknown; key?: unknown; probe?: unknown };
   if (typeof session !== 'string' || typeof key !== 'string') return null;
   const sessionBytes = Buffer.from(session, 'base64url'), keyBytes = Buffer.from(key, 'base64url');
-  return sessionBytes.length === UDP_RELAY_SESSION_BYTES && keyBytes.length === UDP_RELAY_KEY_BYTES ? { session: sessionBytes, key: keyBytes } : null;
+  if (sessionBytes.length !== UDP_RELAY_SESSION_BYTES || keyBytes.length !== UDP_RELAY_KEY_BYTES) return null;
+  return probe === true ? { session: sessionBytes, key: keyBytes, probe: true } : { session: sessionBytes, key: keyBytes };
 }
 export class AgentNetUplink extends EventEmitter {
   readonly kind = 'agent-net' as const;
@@ -429,10 +459,20 @@ export class AgentNetUplink extends EventEmitter {
       const timer = setTimeout(() => { ws.terminate(); reject(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')); }, 10_000);
       unrefTimer(timer);
       let established = false;
-      const fail = (error: Error) => { clearTimeout(timer); if (!established) reject(error); ws.terminate(); };
+      // Why this side ended an established connection (a frame it refused); goes with 'close' so the host log can say so.
+      let ended: string | undefined;
+      const fail = (error: Error) => {
+        clearTimeout(timer);
+        if (!established) reject(error);
+        else ended ??= /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_UPLINK_FAILED';
+        ws.terminate();
+      };
       ws.on('error', fail);
       ws.once('unexpected-response', (_request, response) => { response.resume(); fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode)); });
-      ws.on('close', (code) => { clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + code)); uplink.emit('close', code); });
+      ws.on('close', (code, reason) => {
+        clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + code));
+        uplink.emit('close', code, reason?.toString() || undefined, ended);
+      });
       ws.on('message', (raw, binary) => {
         const bytes = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
         if (binary) {
@@ -468,7 +508,7 @@ export class AgentNetUplink extends EventEmitter {
     });
   }
   send(deviceId: string, datagram: Uint8Array): void {
-    if (this.ws.readyState !== WebSocket.OPEN || datagram.length === 0 || datagram.length > 65_000 || this.queuedBytes + datagram.length > 1024 * 1024 || this.queues.size >= 256) return;
+    if (this.ws.readyState !== WebSocket.OPEN || datagram.length === 0 || datagram.length > 65_000 || this.queuedBytes + datagram.length > 1024 * 1024 || this.queues.size >= 512) return;
     const existing = this.queues.get(deviceId) ?? [];
     existing.push(datagram.slice());
     this.queues.set(deviceId, existing);
@@ -499,7 +539,8 @@ export class AgentNetUplink extends EventEmitter {
   }
   presence(remoteControlEnabled: boolean, capabilities: string[], metadata: import('@cindy/agent-net-protocol').DeviceMetadata = {}): void {
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled, capabilities,
-      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName }));
+      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName,
+      ...(typeof metadata.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: metadata.remoteDesktopEnabled } : {}) }));
   }
   close(): void { this.pending = []; this.queues.clear(); this.ws.terminate(); }
 }

@@ -266,6 +266,7 @@ export interface ThreadStartResponse {
   cwd: string;
   runtimeWorkspaceRoots?: string[];
   activePermissionProfile?: { id: string; extends?: string | null };
+  reasoningEffort?: ReasoningEffort | null;
   serviceTier?: ServiceTier | null;
   [k: string]: unknown;
 }
@@ -426,6 +427,7 @@ export interface ThreadResumeResponse {
   activePermissionProfile?: { id: string; extends?: string | null };
   approvalPolicy: AskForApproval;
   sandbox: SandboxPolicy;
+  reasoningEffort?: ReasoningEffort | null;
   serviceTier?: ServiceTier | null;
   [k: string]: unknown;
 }
@@ -558,6 +560,7 @@ export type ThreadSettingsUpdateResponse = Record<string, unknown>;
 export interface ThreadSettings {
   serviceTier?: ServiceTier | null;
   model?: string;
+  modelProvider?: string;
   effort?: ReasoningEffort | null;
   [k: string]: unknown;
 }
@@ -874,9 +877,11 @@ export type CodexErrorInfo =
   | 'contextWindowExceeded'
   | 'sessionBudgetExceeded'
   | 'usageLimitExceeded'
+  | 'rateLimitExceeded'
   /** 上游临时过载: HTTP 503 + `server_is_overloaded` / `slow_down`。 */
   | 'serverOverloaded'
   | 'cyberPolicy'
+  | 'misalignmentPolicyViolation'
   | 'internalServerError'
   | 'unauthorized'
   | 'badRequest'

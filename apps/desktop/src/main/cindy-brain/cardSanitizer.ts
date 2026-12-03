@@ -158,8 +158,16 @@ function modelSelectValue(raw: string): string {
   try {
     const value: unknown = JSON.parse(raw);
     if (!isGhostCardModelSelection(value)) return '';
-    const { agentKind, providerId, model, effort, fastMode, agentDeviceId } = value;
-    return JSON.stringify({ agentKind, providerId, model, effort, fastMode, ...(agentDeviceId ? { agentDeviceId } : {}) });
+    const { agentKind, providerId, model, effort, fastMode, agentDeviceId, modelGroup } = value;
+    return JSON.stringify({
+      agentKind,
+      providerId,
+      model,
+      effort,
+      fastMode,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
+    });
   } catch {
     return '';
   }
@@ -320,9 +328,16 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   // 标题栏同一份状态显示这条 PR 已合并或关闭后,宿主把它藏起来(电脑)或不投影(手机)。
   const prOpenOnly = tag === 'div' || tag === 'span' || tag === 'button' ? (attrs['data-ghost-pr-open-only'] ?? '').trim() : '';
   if (cardPrSlotKey(prOpenOnly)) parts.push(` data-ghost-pr-open-only="${escapeAttr(prOpenOnly)}"`);
-  // 手机端呈现提示(只挂 button):data-ghost-primary 画成主按钮;data-ghost-toggle="on|off"
-  // 画成原生开关。电脑端不读,卡内样式照旧由插件决定。
+  // PR 设置区标记(data-ghost-pr-settings="PR 设置"):只挂 div,值可为空串或 ≤64 字标题。
+  // 标题栏 PR 弹窗和手机端据此定位设置面板与标题,无需猜测内层 DOM 结构。
+  if (tag === 'div' && attrs['data-ghost-pr-settings'] !== undefined) {
+    const label = attrs['data-ghost-pr-settings'].trim();
+    if (label.length <= 64) parts.push(` data-ghost-pr-settings="${escapeAttr(label)}"`);
+  }
+  // 手机端呈现提示(只挂 button):data-ghost-primary 画成主按钮;data-ghost-selected 标分段/选项当前态;
+  // data-ghost-toggle="on|off" 画成原生开关。电脑端不读,卡内样式照旧由插件决定。
   if (tag === 'button' && attrs['data-ghost-primary'] !== undefined) parts.push(' data-ghost-primary=""');
+  if (tag === 'button' && attrs['data-ghost-selected'] !== undefined) parts.push(' data-ghost-selected=""');
   // data-ghost-live-label:持续状态的名字(如「跟进中」),手机端画成带呼吸点的状态;只挂 div / span。
   const liveLabel = tag === 'div' || tag === 'span' ? (attrs['data-ghost-live-label'] ?? '').trim() : '';
   if (liveLabel && liveLabel.length <= 64) parts.push(` data-ghost-live-label="${escapeAttr(liveLabel)}"`);
@@ -331,7 +346,15 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   // 交互卡(v2):data-ghost-action 声明可点区域(任意允许标签都可挂)。
   // 值过 GHOST_CARD_ACTION_ID_RE 才落地——不合法只丢这条属性(元素与文字
   // 保留,只是点不动),不牵连整个元素。点击由宿主受信桥委托回传,卡内零脚本。
-  const action = audioSlot ? '' : (attrs['data-ghost-action'] ?? '').trim();
+  // PR 合并就绪按钮(data-ghost-pr-merge-ready="owner/repo#123"):只挂带动作的 button。
+  // 插件也可把未就绪时的休眠按钮写成 display:none + data-ghost-pr-merge-action="pr:merge"
+  // (不含 data-ghost-action,旧宿主和旧手机都不会露出);新宿主在这里把动作提升为
+  // data-ghost-action,再按标题栏同源 PR 状态(mergeState === 'CLEAN')实时显隐。
+  const mergeReady = tag === 'button' && !audioSlot ? (attrs['data-ghost-pr-merge-ready'] ?? '').trim() : '';
+  const mergeReadyValid = Boolean(cardPrSlotKey(mergeReady));
+  const rawAction = audioSlot ? '' : (attrs['data-ghost-action'] ?? '').trim();
+  const deferredMergeAction = !rawAction && mergeReadyValid ? (attrs['data-ghost-pr-merge-action'] ?? '').trim() : '';
+  const action = rawAction || deferredMergeAction;
   const actionValid = GHOST_CARD_ACTION_ID_RE.test(action);
   if (actionValid) {
     parts.push(` data-ghost-action="${escapeAttr(action)}"`);
@@ -339,6 +362,13 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     // (ghostCardDeclaresModelSelect 依赖它紧跟在动作之后)。值 = 当前模型 JSON,不合格只清空值。
     if (tag === 'button' && attrs['data-ghost-model-select'] !== undefined) {
       parts.push(` data-ghost-model-select="${escapeAttr(modelSelectValue(attrs['data-ghost-model-select']))}"`);
+      // 可选的“恢复默认/跟随当前任务”首项:仅与 data-ghost-model-select 成对出现,点击派发 clearAction(不带 modelSelection)。
+      const clearAction = (attrs['data-ghost-model-clear-action'] ?? '').trim();
+      const clearLabel = (attrs['data-ghost-model-clear-label'] ?? '').trim();
+      if (GHOST_CARD_ACTION_ID_RE.test(clearAction) && clearLabel.length > 0 && clearLabel.length <= 64) {
+        parts.push(` data-ghost-model-clear-action="${escapeAttr(clearAction)}"`);
+        parts.push(` data-ghost-model-clear-label="${escapeAttr(clearLabel)}"`);
+      }
     }
     if (attrs['data-ghost-submit'] === 'true') parts.push(' data-ghost-submit="true"');
     // data-ghost-prompt:该动作需要用户输入文字(宿主点击时弹输入框收集,
@@ -348,6 +378,7 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     if (typeof promptDecl === 'string' && promptDecl.length <= GHOST_CARD_PROMPT_PLACEHOLDER_MAX_LEN) {
       parts.push(` data-ghost-prompt="${escapeAttr(promptDecl)}"`);
     }
+    if (mergeReadyValid) parts.push(` data-ghost-pr-merge-ready="${escapeAttr(mergeReady)}"`);
   }
   // 卡内外链(v3):data-ghost-link 声明"点击经宿主确认框后 openExternal"。
   // <a href> 转写为同一声明——真实 href 不落地(无脚本 iframe 里点真链接会把

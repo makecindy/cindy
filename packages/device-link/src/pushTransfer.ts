@@ -2,6 +2,7 @@ import type { DeviceLinkTransferCodec } from './invokeTransfer.js';
 import type { PushPayload } from './protocol.js';
 import { PUSH_TRANSFER_DICTIONARY_V1 } from './pushTransferDictionary.js';
 import { byteLength } from './transport.js';
+import { DL_VOICE_CALL_EVENT_CHANNEL } from './voiceCall.js';
 
 /**
  * push 的传输编码（弱网减流量），与 invoke 结果的 transfer（invokeTransfer.ts）并列。
@@ -90,6 +91,16 @@ export function encodePushTransfer(
   codec: DeviceLinkTransferCodec,
   dict: number,
 ): PushPayload | EncodedPushPayload {
+  // High-frequency base64 PCM16 audio frames are nearly incompressible; skip
+  // synchronous deflate to keep both Desktop Main and Mobile JS latency minimal.
+  if (
+    push.channel === DL_VOICE_CALL_EVENT_CHANNEL &&
+    push.payload &&
+    typeof push.payload === 'object' &&
+    (push.payload as { event?: { type?: unknown } }).event?.type === 'realtime-audio-chunk'
+  ) {
+    return push;
+  }
   const dictionary = dictionaryById(dict);
   if (!dictionary || !codec.deflateRawBase64 || push.payload === null || push.payload === undefined) return push;
   let text: string | undefined;

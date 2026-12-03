@@ -10,12 +10,18 @@ export type { ClaudeCliLoginStatus } from '@cindy/maker-core/claude-cli-login-st
 
 let cachedStatus: ClaudeCliLoginStatus | null = null;
 let cachedAt = 0;
+let loginStatusRevision = 0;
 const statusListeners = new Map<(status: ClaudeCliLoginStatus) => void, boolean>();
 let onListenerError: (error: unknown) => void = () => {};
 
 /** 最近一次读到的 CLI 登录态;尚未读过时为 null(调用方按未登录处理)。 */
 export function peekClaudeCliLoginStatus(): ClaudeCliLoginStatus | null {
   return cachedStatus;
+}
+
+/** 默认 CLI 登录态的单调世代号：每次实质登录态变化（换号、登出、令牌变化等）递增。 */
+export function peekClaudeCliLoginStatusRevision(): number {
+  return loginStatusRevision;
 }
 
 /** 缓存是否不超过 maxAgeMs(从未读到过 = 不新鲜)。 */
@@ -37,7 +43,8 @@ export function setClaudeCliLoginStatusListenerErrorHandler(handler: (error: unk
   onListenerError = handler;
 }
 
-function sameLoginStatus(a: ClaudeCliLoginStatus | null, b: ClaudeCliLoginStatus): boolean {
+/** 判断两次登录态是否在账号/凭证维度等价（忽略仅展示文案 planDisplayName）。 */
+export function isSameClaudeCliLoginStatus(a: ClaudeCliLoginStatus | null, b: ClaudeCliLoginStatus): boolean {
   return (
     a !== null &&
     a.loggedIn === b.loggedIn &&
@@ -46,16 +53,20 @@ function sameLoginStatus(a: ClaudeCliLoginStatus | null, b: ClaudeCliLoginStatus
     a.loginExpiresAt === b.loginExpiresAt &&
     a.subscriptionType === b.subscriptionType &&
     a.planTier === b.planTier &&
-    a.authMethod === b.authMethod
+    a.authMethod === b.authMethod &&
+    a.longLivedToken === b.longLivedToken &&
+    a.longLivedTokenVersion === b.longLivedTokenVersion &&
+    a.storedLogin === b.storedLogin
   );
 }
 
 /** @internal 由 claude-native-cli 写入最新读取结果;变化时通知监听器。 */
 export function publishClaudeCliLoginStatus(status: ClaudeCliLoginStatus): void {
-  const loginChanged = !sameLoginStatus(cachedStatus, status);
+  const loginChanged = !isSameClaudeCliLoginStatus(cachedStatus, status);
   const changed = loginChanged || cachedStatus?.planDisplayName !== status.planDisplayName;
   cachedStatus = status;
   cachedAt = Date.now();
+  if (loginChanged) loginStatusRevision += 1;
   if (!changed) return;
   for (const [listener, includeDisplayNameChanges] of statusListeners) {
     if (!loginChanged && !includeDisplayNameChanges) continue;
@@ -71,5 +82,6 @@ export function publishClaudeCliLoginStatus(status: ClaudeCliLoginStatus): void 
 export function resetClaudeCliLoginStatusForTest(): void {
   cachedStatus = null;
   cachedAt = 0;
+  loginStatusRevision = 0;
   statusListeners.clear();
 }

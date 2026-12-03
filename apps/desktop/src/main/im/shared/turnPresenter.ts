@@ -51,6 +51,11 @@ import {
   type TurnActivityState,
 } from './turnActivity.js';
 import { turnRetryNotice } from './turnRetryNotice.js';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  projectOutboundImText,
+  type ClientRenderCapabilities,
+} from './outboundRichAnswer.js';
 
 /**
  * 进度快照节流(trailing-edge): 事件密集时最多每 1.5s 发一帧, 与 IM 流式卡的
@@ -314,6 +319,8 @@ export interface TurnPresenterOptions {
   progressBodyMode?: ProgressBodyMode;
   /** 纯呈现策略(节流/长度上限/惰性占位); 省略 = DEFAULT_PRESENTER_POLICY(两侧同值)。 */
   policy?: PresenterPolicy;
+  /** 目标客户端渲染能力；默认外部 IM（不支持 cindy-ui，流式进度自动降级为可读 Markdown）。 */
+  renderCapabilities?: ClientRenderCapabilities;
   /** 渠道 id。个人微信不能建议切到完全访问。 */
   channel?: string;
 }
@@ -676,19 +683,28 @@ function createSegmentsEngine(): BodyEngine {
 export function createTurnPresenter(options: TurnPresenterOptions): TurnPresenter {
   const startedAt = options.startedAt ?? Date.now();
   const policy = options.policy ?? DEFAULT_PRESENTER_POLICY;
+  const renderCapabilities = options.renderCapabilities ?? EXTERNAL_IM_RENDER_CAPABILITIES;
   const body: BodyEngine =
     options.mode === 'finalized-segments' ? createSegmentsEngine() : createBufferEngine();
   const activity = createTurnActivity(startedAt);
   const composeRunning = (b: string): string =>
     composeProgressView(renderActivity(activity, Date.now()), b);
+  const projectProgressBody = (raw: string): string =>
+    projectOutboundImText(raw, {
+      final: false,
+      capabilities: renderCapabilities,
+      hideLocalImages: !renderCapabilities.supportsCindyUi,
+    });
   const composeProgress = (): string => {
-    if (options.progressBodyMode !== 'whole') return composeRunning(body.progressBody());
-    const whole = composeRunning(body.wholeText());
+    if (options.progressBodyMode !== 'whole') {
+      return composeRunning(projectProgressBody(body.progressBody()));
+    }
+    const whole = composeRunning(projectProgressBody(body.wholeText()));
     // 累计正文跨过单帧上限后不能继续头截断：那会让最新答案永远落在截点外。
     // 退回当前消息，至少保住最新进展；终稿仍由 turn.end 带完整正文。
     return whole.length <= policy.intermediateMaxRenderedChars
       ? whole
-      : composeRunning(body.progressBody());
+      : composeRunning(projectProgressBody(body.progressBody()));
   };
   const emitter = options.onProgress
     ? createProgressEmitter(options.onProgress, composeProgress, policy)

@@ -91,4 +91,55 @@ describe('createOffThreadGunzip', () => {
     await expect(gunzip(base64('a'.repeat(100_000)), 10)).rejects.toThrow(RangeError);
     expect(decodeOnThread).not.toHaveBeenCalled();
   });
+
+  it('prefers the optional native zlib decoder over worklets and on-thread pako', async () => {
+    const createSchedule = vi.fn(() => null);
+    const decodeOnThread = vi.fn(() => 'wrong');
+    const decodeNative = vi.fn(async () => 'native-decoded');
+    const gunzip = createOffThreadGunzip({
+      minBase64Chars: 1,
+      loadNative: () => decodeNative,
+      createSchedule,
+      decodeOnThread,
+    });
+    await expect(gunzip(LARGE, 10_000)).resolves.toBe('native-decoded');
+    expect(decodeNative).toHaveBeenCalledTimes(1);
+    expect(createSchedule).not.toHaveBeenCalled();
+    expect(decodeOnThread).not.toHaveBeenCalled();
+  });
+
+  it('propagates native DECOMPRESSED_LIMIT_EXCEEDED as RangeError without falling back', async () => {
+    const createSchedule = vi.fn(() => null);
+    const decodeOnThread = vi.fn(() => 'expanded');
+    const onFallback = vi.fn();
+    const gunzip = createOffThreadGunzip({
+      minBase64Chars: 1,
+      loadNative: () => async () => {
+        const error = new Error('decompressed text exceeds limit') as Error & { code: string };
+        error.code = 'DECOMPRESSED_LIMIT_EXCEEDED';
+        throw error;
+      },
+      createSchedule,
+      decodeOnThread,
+      onFallback,
+    });
+    await expect(gunzip(LARGE, 10)).rejects.toThrow(RangeError);
+    expect(createSchedule).not.toHaveBeenCalled();
+    expect(decodeOnThread).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it('falls back from native failure to worklet and logs each fallback reason once', async () => {
+    const onFallback = vi.fn();
+    const gunzip = createOffThreadGunzip({
+      minBase64Chars: 1,
+      loadNative: () => async () => { throw new Error('native boom'); },
+      createSchedule: () => (input, limit, done) => done(gunzipBase64Worklet(input, limit)),
+      onFallback,
+    });
+    await expect(gunzip(LARGE, 10_000)).resolves.toContain('回到前台');
+    await expect(gunzip(LARGE, 10_000)).resolves.toContain('回到前台');
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledWith('native-failed');
+  });
 });

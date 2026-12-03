@@ -910,7 +910,9 @@ describe('BrowserProxyAuthCoordinator', () => {
     // channel is a no-op (command() rejects when the socket is not OPEN), so
     // teardown must dial the endpoint again.
     const userDataDir = '/managed/browser/Cindy/user-data';
-    const cdp = await createFakeCdp({ reportedUserDataDir: userDataDir });
+    // Model a successful browser exit, not just an ACK from a surviving CDP
+    // listener: otherwise dispose() waits for survivor detection and OS fallback.
+    const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
     const coordinator = new BrowserProxyAuthCoordinator({
       mode: 'proxied',
       server: 'http://proxy.test:8080',
@@ -927,6 +929,8 @@ describe('BrowserProxyAuthCoordinator', () => {
       expect(after).toBeGreaterThan(before);
     }, { timeout: 10_000 });
     await coordinator.dispose();
+    // Keep the fixture honest: receipt of Browser.close alone is not exit.
+    expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
   it('closes and verifies an adopted managed browser through loopback CDP', async () => {

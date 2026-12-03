@@ -53,7 +53,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         requests.push(body);
         expect(body).toMatchObject({ model: 'gemini-4-carbon', stream: true });
         expect(body).not.toHaveProperty('store');
-        expect(body).not.toHaveProperty('reasoning_effort');
+        expect(body.reasoning_effort).toBe('high');
         expect(body.messages.some((message: { role: string }) => message.role === 'developer')).toBe(false);
         return new Response(requests.length === 1 ? frames : reply, { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -207,16 +207,26 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
   // PR server#1096 P1: route-label checks missed the SDK appending /v1/messages
   // to a versioned base. Exercise the production default and official serializer.
-  it.each(['agnes', 'openhubs', 'tokenrhythm'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
+  it.each(['agnes', 'openhubs', 'tokenrhythm', 'command-code'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
   ('sends %s %s defaults to a single version prefix', async (id, agent) => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === id)!;
     const runtime = preset.runtimes[agent]!;
-    const host = id === 'agnes' ? 'apihub.agnes-ai.com' : id === 'openhubs' ? 'openhubs.zhidemai.com' : 'tokenrhythm.studio';
+    const roots: Record<string, string> = {
+      agnes: 'https://apihub.agnes-ai.com',
+      openhubs: 'https://openhubs.zhidemai.com',
+      tokenrhythm: 'https://tokenrhythm.studio',
+      'command-code': 'https://api.commandcode.ai/provider',
+    };
+    const root = roots[id];
     const provider = buildUserProvider({ id: 'agnes-request', name: 'Agnes', runtimes: {
-      [agent]: { ...runtime, catalogPresetId: id, models: id === 'tokenrhythm' ? [{ id: 'tokenrhythm-fixture', name: 'Simulated account model' }] : runtime.models },
+      [agent]: { ...runtime, catalogPresetId: id, models: runtime.models.length ? runtime.models : [{ id: 'vendor/model-fixture', name: 'Simulated account model' }] },
     } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
     const model = provider.models[agent]![0];
-    const row = invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl)!;
+    const api = id === 'command-code'
+      ? { 'claude-code': 'anthropic-messages', codex: 'openai-responses', pi: 'openai-completions' } as const
+      : undefined;
+    const row = invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl, api?.[agent])!;
+    expect(row).toBeDefined();
     let destination = '';
     const decision = buildRouteDecision(provider.routing[agent]!, null, agent, 'fixture-key')!;
     const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key', headers: decision.headerOverride, fetchImpl: async (url, init) => {
@@ -236,10 +246,10 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const result = await (await send('https://unused.invalid', { body: JSON.stringify({
       model: model.id, input: 'Hello', max_output_tokens: 1024, stream: true,
     }) })).text();
-    expect(destination.split('?')[0]).toBe(`https://${host}/v1/${agent === 'pi' ? 'chat/completions' : agent === 'codex' ? 'responses' : 'messages'}`);
+    expect(destination.split('?')[0]).toBe(`${root}/v1/${agent === 'pi' ? 'chat/completions' : agent === 'codex' ? 'responses' : 'messages'}`);
     expect(result).toContain('response.completed');
     expect(result).not.toContain('response.failed');
-    expect(runtime.modelsUrl).toBe(`https://${host}/v1/models`);
+    expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
   // Tier 2: exercise official serializers, not just selected API labels. Responses
@@ -656,25 +666,30 @@ it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses edito
 // #11326, unit: the bundled-model tests cannot catch missing defaults for a newly
 // discovered Responses model. Observe the transparent route and the SDK's fetch input.
 it.each([
-  ['official account', 'https://api.business.githubcopilot.com', true],
-  ['edited endpoint', 'https://api.business.githubcopilot.com.example.org', false],
-] as const)('scopes discovered Copilot Responses headers to the %s', async (_label, upstream, applies) => {
-  const discoveryBase = 'https://api.individual.githubcopilot.com';
-  const id = 'gpt-6.2-sol';
+  ['individual', '/chat/completions', true],
+  ['business', '/responses', true],
+  ['enterprise', '/v1/messages', true],
+  ['business', '/responses', false],
+  ['enterprise', '/v1/messages', false],
+  ['individual', '/chat/completions', false],
+] as const)('routes discovered Copilot %s %s (official destination=%s)', async (account, path, applies) => {
+  const discoveryBase = `https://api.${account}.githubcopilot.com`;
+  const upstream = applies ? discoveryBase : discoveryBase + '.example.org';
+  const id = 'future-unlisted-model';
   const discovered = parseModelsListResponse(
-    { data: [{ id, supported_endpoints: ['/responses'] }] }, discoveryBase + '/models',
+    { data: [{ id, supported_endpoints: [path] }] }, discoveryBase + '/models',
   );
   const models = mergeDiscoveredRuntimeModels([], discovered!);
   const config = {
     id: 'discovered-copilot',
     name: 'Copilot',
-    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'anthropic-messages' as const, catalogPresetId: 'github-copilot', models } },
+    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'openai-responses' as const, catalogPresetId: 'github-copilot', models } },
   };
   const provider = buildUserProvider(config, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
   const defaults = providerPresetModelRecord('github-copilot', 'gpt-6.1-sol', 'openai-responses')!.execution.pi.headers!;
-  const route = { upstreamOverride: upstream, pathOverride: '/v1/responses' };
+  const route = { upstreamOverride: upstream, pathOverride: path };
   const forward = withCopilotForwardHeaders(route, true, {
-    reqId: 1, method: 'POST', url: '/responses', headers: { 'editor-version': 'custom-editor' },
+    reqId: 1, method: 'POST', url: path, headers: { 'editor-version': 'custom-editor' },
   });
   expect(forward?.pathOverride).toBe(route.pathOverride);
   const forwardHeaders = new Headers(forward?.headerOverride);
@@ -692,7 +707,7 @@ it.each([
   });
   await (await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: 'ping', max_output_tokens: 16 }) })).text();
   const [url, init] = outbound.mock.calls[0];
-  expect(String(url)).toBe(upstream + '/responses');
+  expect(String(url)).toBe(upstream + path + (path === '/v1/messages' ? '?beta=true' : ''));
   const requestHeaders = new Headers(init?.headers);
   expect(requestHeaders.get('editor-version')).toBe('custom-editor');
   expect(requestHeaders.get('editor-plugin-version')).toBe(applies ? defaults['Editor-Plugin-Version'] : null);

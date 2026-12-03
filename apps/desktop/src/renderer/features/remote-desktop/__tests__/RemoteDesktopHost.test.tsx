@@ -126,7 +126,7 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
       this.onconnectionstatechange();
     });
     addIceCandidate = vi.fn(async () => {});
-    constructor() {
+    constructor(public configuration: any) {
       peers.push(this);
     }
     addTrack() {}
@@ -173,6 +173,7 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
   };
   await act(async () => command(offer));
   expect(reply).toHaveBeenCalledWith('offer', 'answer'); // No gather delay for new endpoints.
+  expect(peers[0].configuration.bundlePolicy).toBe('max-bundle');
   const channel = {
     label: 'input-v1',
     readyState: 'open',
@@ -228,4 +229,44 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
   expect(reply).toHaveBeenCalledWith('old', { error: 'DESKTOP_VIDEO_STOPPED' });
   expect(peers[1].addIceCandidate).not.toHaveBeenCalled();
   expect(peers[1].close).not.toHaveBeenCalled();
+  // Link-local host candidates are skipped and excess local candidates are capped without stopping.
+  peers[1].onicecandidate({
+    candidate: {
+      candidate: 'candidate:1 1 udp 2122260223 169.254.49.51 60254 typ host',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    },
+  });
+  for (let i = 0; i < 132; i++) {
+    peers[1].onicecandidate({
+      candidate: {
+        candidate: `candidate:${i + 2} 1 udp 2122063615 192.168.68.96 ${20000 + i} typ host`,
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      },
+    });
+  }
+  expect(peers[1].close).not.toHaveBeenCalled();
+  await act(async () =>
+    command({ op: 'ice', id: 'cap-head', lease: 'lease', attemptId: 'b', after: 0, candidates: [] }),
+  );
+  const headReply = reply.mock.calls.find(([id]) => id === 'cap-head')?.[1];
+  expect(headReply.next).toBe(16);
+  expect(headReply.candidates.every((c: any) => !c.candidate.includes('169.254.'))).toBe(true);
+  await act(async () =>
+    command({
+      op: 'ice',
+      id: 'cap-tail',
+      lease: 'lease',
+      attemptId: 'b',
+      after: 128,
+      candidates: [],
+    }),
+  );
+  expect(reply).toHaveBeenCalledWith('cap-tail', {
+    attemptId: 'b',
+    candidates: [],
+    next: 128,
+    complete: false,
+  });
 });

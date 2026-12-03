@@ -1,7 +1,7 @@
 /**
  * ProtocolMark —— 一台设备用哪种连接方式:图标 + 名称(拓扑行与设备卡片共用)。
  * Agent-Net 是网络节点图标、紫色 --remote-agent-net-accent;Device Link 是链环图标、跟随所在文字的灰色
- * (用户裁决 2026-11-13,DESIGN.md §2「Remote connection V2 topology」)。紫色只表示协议，不表示状态。
+ * (用户裁决 2026-11-13,docs/design-rules/remote-connection-v2.md「Status colors」)。紫色只表示协议，不表示状态。
  */
 
 import { Link2, Waypoints } from 'lucide-react';

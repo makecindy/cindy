@@ -10,6 +10,12 @@ import {
   customWallpaperStore,
   readReferencedClientWallpaperUrls,
 } from './custom-wallpaper-settings.js';
+import {
+  clearCompanionCustomWallpaperUrl,
+  deleteCompanionWallpaperEntry,
+  setCompanionCustomWallpaperUrl,
+} from './companion-wallpaper-settings.js';
+import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { sniffMediaMime } from './cindy-media/sniffMediaMime.js';
 import { createLogger } from './logger.js';
 import type { PluginAppearanceSource } from '../shared/pluginAppearance.js';
@@ -38,14 +44,16 @@ export async function prepareWallpaperImage(bytes: Buffer): Promise<Buffer> {
 }
 
 /** Paths come only from this native picker, never from the renderer or remote peers. */
-export async function importCustomWallpaper(parent: BrowserWindow): Promise<boolean> {
+async function pickAndPrepareCustomWallpaper(
+  parent: BrowserWindow,
+): Promise<{ buffer: Buffer; mimeType: 'image/webp' | 'video/mp4' } | null> {
   const selected = await dialog.showOpenDialog(parent, {
     properties: ['openFile'],
     filters: [
       { name: 'PNG / JPEG / WebP / MP4', extensions: ['png', 'jpg', 'jpeg', 'webp', 'mp4'] },
     ],
   });
-  if (selected.canceled || !selected.filePaths[0]) return false;
+  if (selected.canceled || !selected.filePaths[0]) return null;
   let bytes: Buffer;
   try {
     const read = await readBoundedFileNoFollow(selected.filePaths[0], MAX_VIDEO_BYTES, {
@@ -63,11 +71,15 @@ export async function importCustomWallpaper(parent: BrowserWindow): Promise<bool
   }
   const isVideo = sniffMediaMime(bytes) === 'video/mp4';
   const buffer = isVideo ? bytes : await prepareWallpaperImage(bytes);
+  return { buffer, mimeType: isVideo ? 'video/mp4' : 'image/webp' };
+}
+
+/** Paths come only from this native picker, never from the renderer or remote peers. */
+export async function importCustomWallpaper(parent: BrowserWindow): Promise<boolean> {
+  const prepared = await pickAndPrepareCustomWallpaper(parent);
+  if (!prepared) return false;
   return withClientWallpaperLock(async () => {
-    const media = await ingestClientWallpaper({
-      buffer,
-      mimeType: isVideo ? 'video/mp4' : 'image/webp',
-    });
+    const media = await ingestClientWallpaper(prepared);
     try {
       await customWallpaperStore.writePatchAtomic({ url: media.url, fallbackUrl: undefined, pluginSource: undefined });
     } catch (error) {
@@ -85,6 +97,43 @@ export async function removeCustomWallpaper(): Promise<void> {
   return withClientWallpaperLock(async () => {
     await customWallpaperStore.resetAtomic();
     await recycleUnusedWallpapers();
+  });
+}
+
+/** Reuses the exact app custom wallpaper picker, validation, media store and lock for a buddy. */
+export async function importCompanionCustomWallpaper(
+  parent: BrowserWindow,
+  key: string,
+): Promise<CompanionWallpaperMap | null> {
+  const prepared = await pickAndPrepareCustomWallpaper(parent);
+  if (!prepared) return null;
+  return withClientWallpaperLock(async () => {
+    const media = await ingestClientWallpaper(prepared);
+    let next: CompanionWallpaperMap;
+    try {
+      next = await setCompanionCustomWallpaperUrl(key, media.url);
+    } catch (error) {
+      await recycleUnusedWallpapers();
+      throw error;
+    }
+    await recycleUnusedWallpapers();
+    return next;
+  });
+}
+
+export async function removeCompanionCustomWallpaper(key: string): Promise<CompanionWallpaperMap> {
+  return withClientWallpaperLock(async () => {
+    const next = await clearCompanionCustomWallpaperUrl(key);
+    await recycleUnusedWallpapers();
+    return next;
+  });
+}
+
+export async function deleteCompanionWallpaper(key: string): Promise<CompanionWallpaperMap> {
+  return withClientWallpaperLock(async () => {
+    const next = await deleteCompanionWallpaperEntry(key);
+    await recycleUnusedWallpapers();
+    return next;
   });
 }
 

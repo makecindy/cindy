@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { activeScheduleFailures, compareFailedScheduleRuns, scheduleFailureMessageKey, scheduleFailureMessageParams, shouldShowFailedScheduleNotice } from '../scheduleModel';
+import {
+  activeScheduleFailures,
+  compareFailedScheduleRuns,
+  formatScheduledUpstreamOverloadError,
+  isAutoResumeFailureSupersededBySession,
+  isScheduleFailureSupersededBySession,
+  isScheduleModelOverloaded,
+  scheduleFailureMessageKey,
+  scheduleFailureMessageParams,
+  shouldShowFailedScheduleNotice,
+  summarizeRun,
+} from '../scheduleModel';
+import { taskInboxSection } from '../liveTaskPriority';
 import { buildSessionScheduleIndex } from '../sessionList';
 import type { RemoteScheduleRun } from '../scheduleTypes';
 const run = { runId: 'b', firedAt: 10 };
@@ -30,16 +42,27 @@ describe('historical schedule failure notice', () => {
     expect([...activeScheduleFailures(rows)]).toEqual(['old-a', 'new-b']);
     expect([...activeScheduleFailures([...rows].reverse())].sort()).toEqual(['new-b', 'old-a']);
   });
-  it('only an explicitly healthy check can recover a precheck failure, never an execution failure', () => {
+  it('only a healthy check recovers precheck failures and unbound agent restarts, not interrupted scripts or bound runs', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'execution', scheduleId: 'a', status: 'failed', firedAt: 1 },
       { id: 'check', scheduleId: 'a', status: 'failed', firedAt: 2, preRunHookResult: { decision: 'block' } },
+      { id: 'pre-session-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable' },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'zero' },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
+      { id: 'in-session-restart', scheduleId: 'a', sessionId: 'sess-1', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
       { id: 'backoff', scheduleId: 'a', status: 'skipped', firedAt: 3 },
     ];
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'check']);
+    expect([...activeScheduleFailures(rows)]).toEqual([
+      'execution',
+      'check',
+      'pre-session-restart',
+      'script-restart',
+      'post-check-restart',
+      'in-session-restart',
+    ]);
     rows.push({ id: 'healthy', scheduleId: 'a', status: 'skipped', firedAt: 4,
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution']);
+    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'script-restart', 'post-check-restart', 'in-session-restart']);
   });
   it('uses the displayed classification to recover legacy and projected checks only', () => {
     const variants: Partial<RemoteScheduleRun>[] = [
@@ -77,6 +100,135 @@ describe('historical schedule failure notice', () => {
       expect(shouldShowFailedScheduleNotice({ ...state, latestFailedRun: { ...latestFailedRun, finishedAt: undefined } })).toBe(true);
       expect(shouldShowFailedScheduleNotice({ ...state, latestFailedRun: { ...latestFailedRun, errorMsg: 'pre-run hook failed' } })).toBe(true);
     });
+  // Unit regression: when pre-send account failover recorded an auto-resume failure slightly
+  // after userSendAt and the replacement turn then started and finished cleanly, both in-task
+  // and inbox health views must treat the auto-resume failure as superseded without hiding
+  // errored/crashed turns or persistent authorization/catalog failures.
+  it('supersedes auto-resume failures after a strictly newer clean turn, not errored turns or auth/catalog failures', () => {
+    const overloadRun = {
+      runId: 'fail-1',
+      firedAt: 100,
+      finishedAt: 200,
+      failureKind: 'execution' as const,
+      errorMsg: 'scheduled task auto-resume failed: upstream 503',
+    };
+    // Strictly newer turn started after finishedAt and completed cleanly, even if userSendAt <= finishedAt.
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 280,
+      hasErrorTail: false,
+    })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible,
+      latestFailedRun: overloadRun,
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 280,
+    })).toBe(false);
+    // Newer turn still running / interrupted (endedAt < startedAt) or ended with an error tail does not supersede.
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 200,
+      hasErrorTail: false,
+    })).toBe(false);
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 203,
+      lastTurnEndedAt: 280,
+      hasErrorTail: true,
+    })).toBe(false);
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 250,
+      activeTurnStartedAt: 251,
+      lastTurnEndedAt: 280,
+      hasErrorTail: true,
+    })).toBe(false);
+    // Late turn-ended write for the failed turn itself (startedAt <= finishedAt) does not supersede.
+    expect(isAutoResumeFailureSupersededBySession(overloadRun, {
+      userSendAt: 170,
+      activeTurnStartedAt: 150,
+      lastTurnEndedAt: 210,
+      hasErrorTail: false,
+    })).toBe(false);
+    // Persistent authorization / unconfirmed-catalog errors are not superseded by session activity alone.
+    expect(isAutoResumeFailureSupersededBySession(
+      { ...overloadRun, errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED' },
+      { userSendAt: 300, activeTurnStartedAt: 301, lastTurnEndedAt: 350, hasErrorTail: false },
+    )).toBe(false);
+    expect(isAutoResumeFailureSupersededBySession(
+      { ...overloadRun, errorMsg: 'scheduled task auto-resume failed: [MODEL_CATALOG_UNCONFIRMED] unconfirmed' },
+      { userSendAt: 300, activeTurnStartedAt: 301, lastTurnEndedAt: 350, hasErrorTail: false },
+    )).toBe(false);
+  });
+
+  // Unit regression: direct scheduled execution failures (without the auto-resume prefix)
+  // must also retire after a strictly newer clean turn on the bound session, while
+  // persistent schedule blockers (quota pool limits, unavailable pinned models, plugin
+  // refusals, precheck blocks) remain visible even after subsequent session turns.
+  it('supersedes direct non-persistent execution failures after a clean turn while keeping persistent blockers', () => {
+    const cleanSession = {
+      userSendAt: 170,
+      activeTurnStartedAt: 205,
+      lastTurnEndedAt: 290,
+      hasErrorTail: false,
+    };
+    for (const errorMsg of [
+      'upstream 503',
+      formatScheduledUpstreamOverloadError('Selected model is at capacity.'),
+      '⚠️ 模型服务繁忙：上游暂时没有可用容量。请直接在这里重发这条消息重试，或在 Cindy 里换一个模型。',
+    ]) {
+      const directRun = { runId: 'direct-1', firedAt: 100, finishedAt: 200, failureKind: 'execution' as const, errorMsg };
+      expect(isScheduleFailureSupersededBySession(directRun, cleanSession)).toBe(true);
+      expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: directRun, ...cleanSession })).toBe(false);
+      // Direct execution failures require a completed newer turn, not userSendAt alone.
+      expect(isScheduleFailureSupersededBySession(directRun, { userSendAt: 250, hasErrorTail: false })).toBe(false);
+      expect(isScheduleFailureSupersededBySession(directRun, { ...cleanSession, hasErrorTail: true })).toBe(false);
+    }
+
+    for (const blocker of [
+      { errorMsg: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=1796320799000' },
+      { errorMsg: '[MODEL_SELECTION_UNAVAILABLE] Scheduled model is unavailable' },
+      { errorMsg: '[PLUGIN_ENGINE_RESUME_UNAVAILABLE] Plugin engine unavailable' },
+      { errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5" (explicit-source-disabled)' },
+      { errorMsg: 'schedule remote route unavailable before dispatch: provider unavailable' },
+      { errorMsg: 'scheduled task auto-resume failed: schedule route unavailable: the plugin engine route changed before dispatch' },
+      { errorMsg: 'TASK_ACTION_AUTHORIZATION_EXPIRED' },
+      { errorMsg: 'pre-run hook failed with exit code 1' },
+      { errorMsg: 'upstream 503', preRunBlocked: true as const },
+    ]) {
+      expect(
+        isScheduleFailureSupersededBySession(
+          { finishedAt: 200, failureKind: 'execution', ...blocker },
+          cleanSession,
+        ),
+      ).toBe(false);
+    }
+  });
+  it.each([
+    ['Selected model is at capacity. Please try a different model.', true],
+    ['scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.', true],
+    ['[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.', true],
+    ['scheduled task auto-resume failed: [UPSTREAM_OVERLOADED] Upstream model service is temporarily overloaded.', true],
+    ['⚠️ 模型服务繁忙：上游暂时没有可用容量。请直接在这里重发这条消息重试，或在 Cindy 里换一个模型。', true],
+    ['⚠️ 模型服務繁忙：上游暫時沒有可用容量。', true],
+    ['⚠️ The model service is busy — the upstream has no capacity right now.', true],
+    ['⚠️ モデルサービスが混雑しています。上流に空き容量がありません。', true],
+    ['scheduled task auto-resume failed: The engine is currently overloaded', true],
+    ['scheduled task auto-resume failed: API Error: 529 {"type":"overloaded_error"}', true],
+    ['HTTP 529 Service Unavailable', true],
+    ['PR #529 failed', false],
+    ['pre-run hook failed: [UPSTREAM_OVERLOADED] capacity', false],
+    ['pre-run hook failed: ⚠️ 模型服务繁忙：上游暂时没有可用容量。', false],
+    ['pre-run hook failed: Selected model is at capacity', false],
+    ['pre-run hook failed: HTTP 529', false],
+    ['schedule route unavailable: model "currently overloaded" is disabled in settings (model-disabled)', false],
+    ['Subscription provider was disconnected', false],
+  ])('classifies model overload messages strictly: %s -> %s', (message, expected) => {
+    expect(isScheduleModelOverloaded(message)).toBe(expected);
+  });
   // Unit regression: a stored unconfirmed-model failure needs guidance before details
   // expand on both clients; a pre-run script quoting the code remains a precheck failure.
   it('explains an unconfirmed execution catalog without reclassifying prechecks', () => {
@@ -93,6 +245,43 @@ describe('historical schedule failure notice', () => {
     expect(scheduleFailureMessageKey({ ...run, errorMsg, nextFireAt: Date.now() + 60_000 })).toBe('actionScheduled');
     expect(scheduleFailureMessageKey({ ...run, errorMsg: 'scheduled task auto-resume failed: ' + errorMsg })).toBe('actionExpired');
     expect(scheduleFailureMessageKey({ ...run, errorMsg: 'script output: ' + errorMsg })).toBe('text');
+  });
+
+  // Unit: capacity/529 execution failures explain model overload without reclassifying prechecks or bare 529s.
+  it('classifies execution model-overload failures without false positives', () => {
+    for (const msg of [
+      'Selected model is at capacity. Please try a different model.',
+      'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+      'The engine is currently overloaded',
+      'API Error: 529 overloaded_error',
+      'HTTP 529',
+      // Keep the existing status formats when whitespace is normalized for CodeQL #576.
+      'API\t Error:\n 529',
+      'status\tcode \t=\n529',
+      'statusCode529',
+    ]) {
+      expect(isScheduleModelOverloaded(msg)).toBe(true);
+      expect(scheduleFailureMessageKey({ ...run, errorMsg: msg })).toBe('modelOverloaded');
+      expect(scheduleFailureMessageKey({ ...run, errorMsg: msg, failureKind: 'execution' })).toBe('modelOverloaded');
+      expect(scheduleFailureMessageKey({ ...run, errorMsg: msg, failureKind: 'precheck' })).toBe('precheck');
+    }
+    expect(isScheduleModelOverloaded('PR #529 failed')).toBe(false);
+    expect(isScheduleModelOverloaded('APIError: 529')).toBe(false);
+    expect(isScheduleModelOverloaded('status code: 5290')).toBe(false);
+    expect(isScheduleModelOverloaded('pre-run hook failed: HTTP 529')).toBe(false);
+    expect(scheduleFailureMessageKey({ ...run, errorMsg: 'PR #529 failed' })).toBe('text');
+    const described = summarizeRun(
+      {
+        id: 'r1',
+        scheduleId: 's1',
+        status: 'failed',
+        firedAt: 10,
+        errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity.',
+      },
+      20,
+      { translate: (key) => key },
+    );
+    expect(described.detail).toBe('session.failedScheduleNotice.modelOverloaded');
   });
   // Unit: a remote PR probe carried the DNS error in details only. Exercise
   // both a full mobile record and the sidebar projection with the same deadline.
@@ -119,5 +308,36 @@ describe('historical schedule failure notice', () => {
       errorMsg: 'pre-run hook failed', preRunHookResult: { decision: 'block', missingPlugin } }];
     const failed = buildSessionScheduleIndex([], new Map([['a', rows]])).get('s')?.latestFailedRun;
     expect(failed && scheduleFailureMessageKey(failed)).toBe(key);
+  });
+
+  // Born-read transient precheck failures keep an active follow-up task in Inbox "Working"
+  // while still surfacing the in-task notice until recovery.
+  it('keeps born-read transient failures out of unread/pending while retaining latestFailedRun', () => {
+    const diagnosis = { kind: 'rate-limit', device: 'Mac Studio', failures: 1, retryAt: 1_800_000 };
+    const rows: RemoteScheduleRun[] = [{
+      id: 'rl-1',
+      scheduleId: 'a',
+      sessionId: 's',
+      status: 'failed',
+      firedAt: 100,
+      readAt: 101,
+      failureKind: 'rate-limit',
+      prCheckDiagnosis: diagnosis,
+    }];
+    const info = buildSessionScheduleIndex(
+      [{ id: 'a', name: 'PR follow', status: 'active', targetSessionId: 's' }],
+      new Map([['a', rows]]),
+    ).get('s')!;
+    expect(info.unreadRunIds).toEqual([]);
+    expect(info.unreadCount).toBe(0);
+    expect(info.hasUnreadFailedRun).toBe(false);
+    expect(info.latestFailedRun && scheduleFailureMessageKey(info.latestFailedRun)).toBe('prCheck_rate-limit');
+    expect(
+      taskInboxSection(
+        { status: 'active' },
+        { waiting: info.hasUnreadFailedRun === true, unread: info.unreadCount > 0, running: false, following: info.hasActiveFollowUp === true },
+        200,
+      ),
+    ).toBe('working');
   });
 });
