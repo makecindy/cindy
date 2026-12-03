@@ -1690,14 +1690,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const seqDiff = latestSeqForRoot(b) - latestSeqForRoot(a);
       return seqDiff > 0n ? 1 : seqDiff < 0n ? -1 : 0;
     });
-    // Cap legacy hydration to a stable top-N window well within the 120-summary cache retention
-    // limit so hydrated entries cannot evict each other and re-trigger endless summary reads.
-    const hydrateWindowIds = orderedRootIds.slice(0, THREAD_HYDRATE_MAX_THREADS);
+    // Cap legacy hydration to a stable top-N window of surviving roots well within the 120-summary
+    // cache retention limit so hydrated entries cannot evict each other, while ensuring known or
+    // newly-resolved deleted root tombstones cannot exhaust the window ahead of surviving threads.
+    const isKnownDeletedRoot = (id: string) => deletedRoots.has(id) || knownById.get(id)?.deleted === true;
+    const liveOrderedRootIds = orderedRootIds.filter(id => !isKnownDeletedRoot(id));
     const needsRemoteRoot = (id: string) =>
       !knownById.has(id) && !deletedRoots.has(id) && (!cachedEntries[id]?.rootResolved || !!cachedEntries[id]?.dirty);
-    const remoteRootIds = hydrateHistorical
-      ? hydrateWindowIds.filter(needsRemoteRoot)
-      : orderedRootIds.filter(needsRemoteRoot);
+    const remoteRootIds = (hydrateHistorical
+      ? liveOrderedRootIds.slice(0, THREAD_HYDRATE_MAX_THREADS)
+      : liveOrderedRootIds
+    ).filter(needsRemoteRoot);
     const rootLookupIds = [
       ...orderedRootIds.filter(id => knownById.has(id)),
       ...remoteRootIds,
@@ -1740,12 +1743,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       return true;
     };
-    const summaryCandidates = hydrateWindowIds
+    const summaryCandidates = orderedRootIds
       .filter(id => {
         if (deletedRoots.has(id)) return false;
         const r = resolveRoot(id);
-        return r !== null && !r?.deleted && needsSummaryHydration(id);
-      });
+        return r !== null && !r?.deleted;
+      })
+      .slice(0, THREAD_HYDRATE_MAX_THREADS)
+      .filter(needsSummaryHydration);
     if (hydrateHistorical && summaryCandidates.length) {
       const entries = summaryCandidates.map(rootId => {
         const expected = Math.max(resolveRoot(rootId)?.replyCount ?? 0, cachedEntries[rootId]?.summary.replyCount ?? 0);

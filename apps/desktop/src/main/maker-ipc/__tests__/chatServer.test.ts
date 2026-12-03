@@ -7323,6 +7323,62 @@ describe('Chat Server result delivery and refresh', () => {
       });
     });
 
+    // Unit, PR #15099 Codex Wave-7 (exclude deleted roots before applying legacy 40-thread summary budget):
+    // Existing hydration tests had <40 threads, so deleted root tombstones never exhausted the 40-slot window.
+    // Minimal input: 40 deleted followed root tombstones in snapshot + 1 surviving unfollowed historical root whose only self reply is outside the 100-msg snapshot.
+    it('excludes deleted root tombstones before applying the legacy 40-thread summary hydration budget', async () => {
+      const deletedCount = 40;
+      const deletedRootIds = Array.from({ length: deletedCount }, (_, i) => `70000000-0000-4000-8000-00000001${String(i).padStart(4, '0')}`);
+      const deletedTombstones = deletedRootIds.map((id, i) => ({
+        ...msg(id, 100 + i, aliceId),
+        deleted: true,
+        replyCount: 1,
+        content: [],
+      }));
+      const survivingRootId = '70000000-0000-4000-8000-000000019999';
+      const survivingRoot = { ...msg(survivingRootId, 50, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Surviving historical thread' }] };
+      const survivingSelfReply = msg('70000000-0000-4000-8000-00000001999a', 51, selfId, {
+        threadRootId: survivingRootId,
+        content: [{ type: 'text', text: 'My historical reply' }],
+      });
+      const filler = Array.from({ length: 59 }, (_, i) => msg(`70000000-0000-4000-8000-00000002${String(i).padStart(4, '0')}`, 200 + i, aliceId));
+      const snapshotMessages = [...filler, ...deletedTombstones, survivingRoot].reverse();
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members,
+              messages: snapshotMessages,
+              cursor: '300',
+              reads: [
+                { thread_key: 'main', read_seq: '300' },
+                ...deletedRootIds.map((id, i) => ({ thread_key: id, read_seq: String(100 + i), following: true })),
+              ],
+            },
+          };
+        }
+        if (route.includes(`threadRootId=${survivingRootId}`)) return { body: [survivingSelfReply] };
+        if (route.includes('/messages?limit=100')) return { body: snapshotMessages };
+        return threadResponse(route, method, body);
+      });
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            rootId: survivingRootId,
+            rootText: 'Surviving historical thread',
+            participated: true,
+            lastReply: expect.objectContaining({ text: 'My historical reply' }),
+          }),
+        ]));
+      });
+    });
+
     // Unit tier: when the server advertises capabilities.groupThreadIndex = 1, Desktop exposes
     // supportsGroupThreadIndex, skips client historical backfill fan-out, and serves paginated
     // server-filtered thread summaries via chatServer.listThreads in one request per page.
