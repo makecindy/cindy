@@ -1,0 +1,425 @@
+import {
+  REMOTE_DESKTOP_ICE_SERVERS,
+  type DesktopIceServer,
+  type DesktopInput,
+  type RemoteDesktopCapabilities,
+  type RemoteDesktopCursorFrame,
+  type RemoteDesktopDisplay,
+  type RemoteDesktopIceReply,
+  type RemoteDesktopIceRequest,
+  type RemoteDesktopLease,
+  type RemoteDesktopVideoSettings,
+} from '@cindy/device-link';
+import {
+  RemoteDesktopController,
+  type DesktopStopReason,
+} from '../../desktop/src/main/remote-desktop/controller.js';
+import type { RemoteCredentialProvider } from './credentials/credentialProvider.js';
+import type { ActiveRemoteDesktopSummary, RemoteDaemonSettings } from './protocol.js';
+import {
+  NativeMediaClient,
+  type NativeMediaReadyInfo,
+  type NativeVideoSource,
+} from './media/nativeMediaClient.js';
+
+/** Default macOS ScreenCaptureKit settle delay after OS unlock (aligned with PR #15027). */
+export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
+const RECENT_UNLOCK_WINDOW_MS = 2500;
+
+export interface ResolveVideoSourceContext {
+  cursorOverlay?: boolean;
+  /** Non-zero immediately after an OS auto-unlock so SCStream lets WindowServer settle. */
+  postUnlockDelayMs?: number;
+}
+
+export interface PlatformDesktopAdapter {
+  readonly platform: NodeJS.Platform;
+  listDisplays(): Promise<RemoteDesktopDisplay[]>;
+  canControl(): Promise<boolean>;
+  readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
+  startInput?(displayId: string): Promise<void>;
+  injectInput?(events: DesktopInput[]): void | Promise<boolean>;
+  stopInput?(): void;
+  releaseInput?(): Promise<void>;
+  lockScreen?(isCurrent: () => boolean, signal: AbortSignal): Promise<void>;
+  resolveVideoSource?(
+    lease: RemoteDesktopLease,
+    settings?: RemoteDesktopVideoSettings,
+    context?: ResolveVideoSourceContext,
+  ): Promise<NativeVideoSource>;
+  loadIceServers?(): Promise<DesktopIceServer[]>;
+  requestKeyframe?(lease: string): void;
+  isAwayPrivacyCoverActive?(): boolean;
+}
+
+export interface RemoteDesktopServiceOptions {
+  adapter: PlatformDesktopAdapter;
+  getSettings: () => RemoteDaemonSettings;
+  credentialProvider?: RemoteCredentialProvider;
+  mediaBinaryPath?: string;
+  mediaClient?: NativeMediaClient;
+  onActivityChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
+  now?: () => number;
+}
+
+function isCredentialRequest(value: unknown): value is { op: 'credential'; version?: unknown; kind?: unknown } {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'op' in value &&
+    (value as { op?: unknown }).op === 'credential'
+  );
+}
+
+/**
+ * Pure Node + Native Rust Remote Desktop service for the independent daemon.
+ * Reuses Cindy's exact Electron-free `RemoteDesktopController` state machine
+ * (lease ownership, 12s heartbeat expiry, takeover, resume, idle protection,
+ * signalingContinuity media heartbeats, and `authenticationSession` auto-unlock
+ * gate) and backs video/DataChannel with `cindy-remote-media`.
+ *
+ * Tick lifecycle (aligned with PR #15021):
+ * - Runs ZERO background 1s timers while idle (0 active sessions and no away cover).
+ * - Automatically arms the 1s `controller.tick()` interval when a session starts
+ *   and clears it the moment the session ends.
+ */
+export class RemoteDesktopService {
+  readonly controller: RemoteDesktopController;
+  readonly media: NativeMediaClient;
+  private readonly adapter: PlatformDesktopAdapter;
+  private readonly getSettings: () => RemoteDaemonSettings;
+  private readonly credentialProvider?: RemoteCredentialProvider;
+  private readonly onActivityChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
+  private readonly now: () => number;
+  private activeLease: string | null = null;
+  private activeConnectedAt = 0;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private started = false;
+
+  constructor(options: RemoteDesktopServiceOptions) {
+    this.adapter = options.adapter;
+    this.getSettings = options.getSettings;
+    this.credentialProvider = options.credentialProvider;
+    this.onActivityChanged = options.onActivityChanged;
+    this.now = options.now ?? (() => Date.now());
+
+    this.media =
+      options.mediaClient ??
+      new NativeMediaClient({
+        binaryPath: options.mediaBinaryPath,
+        callbacks: {
+          onInput: (lease, sequence, events) => {
+            try {
+              this.controller.input(lease, sequence, events);
+            } catch {
+              // Controller handles lease/view-only rejection cleanly.
+            }
+          },
+          onViewHeartbeat: (lease) => {
+            this.controller.viewHeartbeat(lease);
+          },
+          onChannelRequest: (lease, id, request) => {
+            void this.handleMediaChannelRequest(lease, id, request);
+          },
+          onKeyframeNeeded: (lease) => {
+            this.adapter.requestKeyframe?.(lease);
+          },
+          onStopped: (lease) => {
+            if (this.activeLease === lease) {
+              this.activeLease = null;
+            }
+          },
+        },
+      });
+
+    this.controller = new RemoteDesktopController({
+      authorized: (peer) => {
+        const settings = this.getSettings();
+        return (
+          settings.remoteControlEnabled &&
+          settings.remoteDesktopEnabled &&
+          !settings.revokedControllers.includes(peer)
+        );
+      },
+      ...(this.credentialProvider
+        ? {
+            authenticationSession: (peer: string) =>
+              this.credentialProvider!.authenticationSession(peer),
+          }
+        : {}),
+      capabilities: async (): Promise<RemoteDesktopCapabilities> => {
+        const settings = this.getSettings();
+        const enabled = settings.remoteControlEnabled && settings.remoteDesktopEnabled;
+        const displays = enabled ? await this.adapter.listDisplays() : [];
+        const canControl = enabled ? await this.adapter.canControl() : false;
+        return {
+          version: 1,
+          enabled,
+          canControl,
+          platform: this.adapter.platform,
+          displays,
+          automaticReconnect: true,
+          connectionTakeover: true,
+          lockOnExit: typeof this.adapter.lockScreen === 'function',
+          idleLock: typeof this.adapter.lockScreen === 'function',
+          videoSettings: true,
+          trickleIce: true,
+          backgroundViewing: true,
+          cursorOverlay: true,
+          channelRequests: true,
+          signalingContinuity: true,
+          viewerHidden: true,
+        };
+      },
+      frame: async (displayId, cursorOverlay) => {
+        if (!this.adapter.readFrame) return null;
+        return this.adapter.readFrame(displayId, cursorOverlay);
+      },
+      startInput: async (displayId) => {
+        if (!this.adapter.startInput) return;
+        await this.adapter.startInput(displayId);
+      },
+      input: (events) => {
+        if (!this.adapter.injectInput) return;
+        return this.adapter.injectInput(events);
+      },
+      stopInput: () => {
+        this.adapter.stopInput?.();
+      },
+      releaseInput: this.adapter.releaseInput
+        ? () => this.adapter.releaseInput!()
+        : undefined,
+      lockScreen: this.adapter.lockScreen
+        ? (isCurrent, signal) => this.adapter.lockScreen!(isCurrent, signal)
+        : undefined,
+      offer: async (lease, sdp, settings, cursorOverlay, attemptId) => {
+        const iceServers: DesktopIceServer[] = this.adapter.loadIceServers
+          ? await this.adapter.loadIceServers()
+          : REMOTE_DESKTOP_ICE_SERVERS.map((entry) => ({
+              urls: Array.isArray(entry.urls) ? entry.urls : [entry.urls],
+            }));
+        const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
+        const recentlyUnlocked =
+          lastUnlockedAt !== null && this.now() - lastUnlockedAt <= RECENT_UNLOCK_WINDOW_MS;
+        const videoSource = this.adapter.resolveVideoSource
+          ? await this.adapter.resolveVideoSource(lease, settings, {
+              cursorOverlay: cursorOverlay === true,
+              postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
+            })
+          : { kind: 'external' as const };
+        this.activeLease = lease.lease;
+        return this.media.offer({
+          lease: lease.lease,
+          attemptId,
+          sdp,
+          iceServers,
+          settings,
+          cursorOverlay: cursorOverlay === true,
+          videoSource,
+        });
+      },
+      ice: async (request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> => {
+        return this.media.ice({
+          lease: request.lease,
+          attemptId: request.attemptId,
+          candidates: request.candidates,
+          after: request.after,
+        });
+      },
+      stopVideo: () => {
+        const lease = this.activeLease;
+        this.activeLease = null;
+        void this.media.stop(lease ?? undefined);
+      },
+      viewerHidden: async (lease, hidden) => {
+        await this.media.setViewerHidden(lease, hidden);
+      },
+      videoBackground: async (lease, background) => {
+        await this.media.setBackgroundViewing(lease, background);
+      },
+      changed: () => {
+        const summary = this.getActiveSummary();
+        if (summary && this.activeConnectedAt === 0) {
+          this.activeConnectedAt = this.now();
+        } else if (!summary) {
+          this.activeConnectedAt = 0;
+        }
+        this.syncTickTimer();
+        this.onActivityChanged?.(summary);
+      },
+    });
+  }
+
+  /**
+   * Enable lifecycle tick management. Does NOT arm a 1s interval until an active
+   * session or away privacy cover actually exists (zero idle wakeups).
+   */
+  start(): void {
+    this.started = true;
+    this.syncTickTimer();
+  }
+
+  isTickTimerRunning(): boolean {
+    return this.tickTimer !== null;
+  }
+
+  private syncTickTimer(): void {
+    const shouldTick =
+      this.started && (this.controller.state !== null || this.isAwayPrivacyCoverActive());
+    if (shouldTick) {
+      if (!this.tickTimer) {
+        this.tickTimer = setInterval(() => {
+          this.controller.tick();
+          this.syncTickTimer();
+        }, 1000);
+        this.tickTimer.unref?.();
+      }
+      return;
+    }
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+  }
+
+  async warmMedia(): Promise<NativeMediaReadyInfo> {
+    return this.media.ensureStarted();
+  }
+
+  private async handleMediaChannelRequest(
+    lease: string,
+    id: string,
+    rawRequest: unknown,
+  ): Promise<void> {
+    const state = this.controller.state;
+    if (!state || !this.controller.hasLease(lease)) {
+      this.media.sendChannelReply(lease, {
+        type: 'reply',
+        id,
+        ok: false,
+        error: 'DESKTOP_LEASE_EXPIRED',
+      });
+      return;
+    }
+    try {
+      const result = await this.handleControllerRequest(state.peer, rawRequest, 'media');
+      this.media.sendChannelReply(lease, {
+        type: 'reply',
+        id,
+        ok: true,
+        result,
+      });
+    } catch (err) {
+      this.media.sendChannelReply(lease, {
+        type: 'reply',
+        id,
+        ok: false,
+        error: err instanceof Error ? err.message : 'DESKTOP_REQUEST_FAILED',
+      });
+    }
+  }
+
+  private async handleControllerRequest(
+    peer: string,
+    raw: unknown,
+    source: 'relay' | 'media',
+  ): Promise<unknown> {
+    const result = await this.controller.request(peer, raw, source);
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      (raw as { op?: unknown }).op === 'start' &&
+      result &&
+      typeof result === 'object' &&
+      typeof (result as { lease?: unknown }).lease === 'string'
+    ) {
+      this.activeLease = (result as { lease: string }).lease;
+      this.activeConnectedAt = this.now();
+      this.syncTickTimer();
+      this.onActivityChanged?.(this.getActiveSummary());
+    }
+    return result;
+  }
+
+  async handleRequest(
+    peer: string,
+    raw: unknown,
+    source: 'relay' | 'media' = 'relay',
+  ): Promise<unknown> {
+    if (isCredentialRequest(raw)) {
+      if (raw.version === 1 && raw.kind === 'status') {
+        const state = this.credentialProvider
+          ? await this.credentialProvider.readLockState()
+          : 'unavailable';
+        return { version: 1, state };
+      }
+      if (raw.version === 1 && raw.kind === 'prepare') {
+        if (!this.credentialProvider) throw new Error('CREDENTIAL_UNAVAILABLE');
+        const descriptor = await this.credentialProvider.prepare();
+        return { version: 1, ready: true, descriptor };
+      }
+      if (!this.credentialProvider) {
+        throw new Error('CREDENTIAL_UNAVAILABLE');
+      }
+      try {
+        return await this.credentialProvider.handleCredentialRequest(peer, raw, (body) =>
+          this.handleControllerRequest(peer, body, source),
+        );
+      } finally {
+        this.syncTickTimer();
+        this.onActivityChanged?.(this.getActiveSummary());
+      }
+    }
+    return this.handleControllerRequest(peer, raw, source);
+  }
+
+  hasActiveSession(): boolean {
+    return this.controller.state !== null;
+  }
+
+  hasActiveCredentialSession(): boolean {
+    return this.credentialProvider?.hasActiveAuthSessions() === true;
+  }
+
+  isAwayPrivacyCoverActive(): boolean {
+    return this.adapter.isAwayPrivacyCoverActive?.() === true;
+  }
+
+  getActiveSummary(): ActiveRemoteDesktopSummary | null {
+    const state = this.controller.state;
+    const displayId = this.controller.displayId;
+    if (!state || !displayId) return null;
+    return {
+      lease: this.activeLease ?? '',
+      peer: state.peer,
+      displayId,
+      controlling: state.controlling,
+      connectedAt: this.activeConnectedAt || this.now(),
+    };
+  }
+
+  signalingLost(peer?: string): void {
+    this.controller.signalingLost(peer);
+  }
+
+  stop(peer?: string, lockScreen?: boolean, reason: DesktopStopReason = 'host-stop'): void {
+    this.controller.stop(peer, lockScreen, reason);
+    if (peer) {
+      void this.credentialProvider?.closePeer(peer).catch(() => {});
+    } else if (reason === 'shutdown') {
+      void this.credentialProvider?.closeAll().catch(() => {});
+    }
+    this.syncTickTimer();
+  }
+
+  dispose(): void {
+    this.started = false;
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    this.controller.stop(undefined, undefined, 'shutdown');
+    this.credentialProvider?.dispose();
+    this.media.dispose();
+  }
+}

@@ -92,6 +92,20 @@ const TARGETS = [
     destDir: resolve(DESKTOP_ROOT, 'resources', 'pi-manager'),
     destFile: 'pi-manager.mjs',
   },
+  {
+    // 独立零 Electron 远程桌面与远程连接守护进程（升级 Cindy 不断连，无人连接才自升级）。
+    pkgName: '@cindy/remote-daemon',
+    dependencyDirs: [
+      resolve(MONOREPO_ROOT, 'packages', 'device-link'),
+      resolve(MONOREPO_ROOT, 'packages', 'device-link-protocol'),
+      resolve(MONOREPO_ROOT, 'packages', 'agent-net'),
+      resolve(DESKTOP_ROOT, 'src', 'main', 'remote-desktop'),
+    ],
+    pkgDir: resolve(MONOREPO_ROOT, 'apps', 'remote-daemon'),
+    bundleFile: 'dist/daemon.mjs',
+    destDir: resolve(DESKTOP_ROOT, 'resources', 'remote-daemon'),
+    destFile: 'daemon.mjs',
+  },
 ];
 
 function bundleIfStale(target) {

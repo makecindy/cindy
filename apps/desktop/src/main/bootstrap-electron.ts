@@ -794,6 +794,13 @@ import {
   revokeController,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
+import {
+  ensureAndAttachIndependentRemoteDaemon,
+  isIndependentRemoteDaemonOptIn,
+  registerActiveViewerTargetProvider,
+} from './remote-daemon-bridge/index.desktop.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
@@ -3106,6 +3113,12 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
+registerActiveViewerTargetProvider(() => {
+  const active = remoteDesktopViewerWindows.getPrimaryActiveTarget();
+  const ownerKey = activeOwnerScopeKey();
+  if (!active || !ownerKey) return null;
+  return { ownerKey, deviceId: active.deviceId, deviceName: active.deviceName };
+});
 
 const rsbBrowserRegistry = getRsbBrowserBridge();
 registerRsbNativePopupSurfaceIpc(rsbBrowserRegistry);
@@ -11696,6 +11709,22 @@ app.on('ready', async () => {
       }
     },
   });
+  if (isIndependentRemoteDaemonOptIn()) {
+    const initialDeviceLinkSettings = readDeviceLinkSettings();
+    void ensureAndAttachIndependentRemoteDaemon({
+      onInvoke: async (_src, channel, args) => {
+        if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
+          throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
+        }
+        return dispatchLocalInvoke(channel, args);
+      },
+      initialSettings: {
+        remoteControlEnabled: initialDeviceLinkSettings.remoteControlEnabled,
+        remoteDesktopEnabled: initialDeviceLinkSettings.remoteDesktopEnabled,
+        revokedControllers: initialDeviceLinkSettings.revokedControllers,
+      },
+    });
+  }
   const instance = getInstanceConfig();
   if (instance) {
     const readInstanceReadiness = () => ({

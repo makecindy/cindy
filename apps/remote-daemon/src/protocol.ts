@@ -1,0 +1,170 @@
+/**
+ * Local bridge protocol between the independent Cindy Remote Daemon
+ * and attached Cindy runtimes (Cindy Desktop Electron or cindy-host).
+ *
+ * Security invariant: loopback / user-private socket only, authenticated with
+ * a 0600 per-profile bearer token and instance ID. Never exposed off-host.
+ */
+
+export const REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION = 1 as const;
+export const REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS = [1] as const;
+export const REMOTE_DAEMON_VERSION = '0.1.0';
+
+export type UpgradeBlockReason =
+  | 'remote-desktop-active'
+  | 'disconnect-grace-period'
+  | 'media-transfer-active'
+  | 'away-privacy-cover-active'
+  | 'critical-remote-op-in-flight'
+  | 'no-staged-update'
+  | 'already-applying'
+  | `${string}-probe-failed`;
+
+export type DaemonUpgradeStatus =
+  | 'idle'
+  | 'staged-waiting-idle'
+  | 'applying'
+  | 'rollback-pending';
+
+export interface UpgradeStateSnapshot {
+  runningVersion: string;
+  stagedVersion: string | null;
+  previousVersion: string | null;
+  status: DaemonUpgradeStatus;
+  blockReasons: UpgradeBlockReason[];
+  stagedAt: number | null;
+  lastBusyAt: number | null;
+  disconnectGraceMs: number;
+  applyAttempts: number;
+}
+
+export interface DaemonEndpointRecord {
+  protocolVersion: number;
+  daemonVersion: string;
+  instanceId: string;
+  url: string;
+  wsUrl: string;
+  pid: number;
+  startedAt: number;
+  installRoot: string;
+  activeVersionDir: string | null;
+  platform: NodeJS.Platform;
+}
+
+export interface ActiveRemoteDesktopSummary {
+  lease: string;
+  peer: string;
+  displayId: string;
+  controlling: boolean;
+  connectedAt: number;
+}
+
+export type DeviceLinkTransportMode = 'agent-net' | 'relay-ws' | 'disconnected';
+
+export interface DaemonStatusSnapshot {
+  protocolVersion: number;
+  supportedProtocolVersions: readonly number[];
+  daemonVersion: string;
+  instanceId: string;
+  pid: number;
+  uptimeMs: number;
+  deviceLinkConnected: boolean;
+  deviceLinkTransport: DeviceLinkTransportMode;
+  selfDeviceId: string | null;
+  activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
+  upstream: {
+    attached: boolean;
+    kind: 'desktop' | 'host' | null;
+    appVersion: string | null;
+    upgrading: boolean;
+    detachedAt: number | null;
+  };
+  upgrade: UpgradeStateSnapshot;
+}
+
+export interface RemoteDaemonSettings {
+  remoteControlEnabled: boolean;
+  remoteDesktopEnabled: boolean;
+  revokedControllers: string[];
+}
+
+export interface StageUpgradeRequest {
+  version: string;
+  sourceDir: string;
+  sha256: string;
+  /** Optional explicit flag for downgrade testing; production upgrades are strictly monotonic. */
+  allowSameOrOlder?: boolean;
+}
+
+/** Messages sent from Cindy Desktop / cindy-host upstream to Remote Daemon over /ws/upstream. */
+export type UpstreamToDaemonMessage =
+  | {
+      type: 'hello';
+      protocolVersion: number;
+      kind: 'desktop' | 'host';
+      appVersion: string;
+      pid: number;
+    }
+  | {
+      type: 'invoke-result';
+      id: string;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+    }
+  | {
+      type: 'push';
+      targetDeviceId: string;
+      channel: string;
+      payload: unknown;
+    }
+  | {
+      type: 'settings-sync';
+      settings: Partial<RemoteDaemonSettings>;
+    }
+  | {
+      type: 'prepare-app-upgrade';
+      targetAppVersion: string;
+    }
+  | {
+      type: 'ping';
+      id: string;
+    };
+
+/** Messages sent from Remote Daemon to attached Cindy Desktop / cindy-host upstream. */
+export type DaemonToUpstreamMessage =
+  | {
+      type: 'welcome';
+      protocolVersion: number;
+      daemonVersion: string;
+      instanceId: string;
+      activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
+      upgrade: UpgradeStateSnapshot;
+    }
+  | {
+      type: 'invoke';
+      id: string;
+      srcDeviceId: string;
+      channel: string;
+      args: unknown[];
+    }
+  | {
+      type: 'remote-desktop-changed';
+      active: ActiveRemoteDesktopSummary | null;
+    }
+  | {
+      type: 'upgrade-state-changed';
+      upgrade: UpgradeStateSnapshot;
+    }
+  | {
+      type: 'pong';
+      id: string;
+    };
+
+export function isSupportedBridgeProtocol(version: unknown): version is number {
+  return (
+    typeof version === 'number' &&
+    Number.isInteger(version) &&
+    (REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(version)
+  );
+}

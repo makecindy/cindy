@@ -1,0 +1,283 @@
+import fs from 'node:fs/promises';
+import WebSocket from 'ws';
+import { buildRemoteDaemonPaths } from './paths.js';
+import {
+  REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
+  type ActiveRemoteDesktopSummary,
+  type DaemonEndpointRecord,
+  type DaemonStatusSnapshot,
+  type DaemonToUpstreamMessage,
+  type RemoteDaemonSettings,
+  type StageUpgradeRequest,
+  type UpgradeStateSnapshot,
+  type UpstreamToDaemonMessage,
+} from './protocol.js';
+
+export interface RemoteDaemonBridgeClientOptions {
+  rootDir: string;
+  kind: 'desktop' | 'host';
+  appVersion: string;
+  /** Dispatches non-remote-desktop remote RPCs forwarded by the Remote Daemon. */
+  onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+  onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
+  onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
+  onDisconnected?: (reason: string) => void;
+}
+
+function assertLoopbackUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname)) {
+    throw new Error(`REMOTE_DAEMON_NON_LOOPBACK_REFUSED: ${parsed.hostname}`);
+  }
+  return parsed;
+}
+
+export async function discoverRemoteDaemon(rootDir: string): Promise<{
+  endpoint: DaemonEndpointRecord;
+  token: string;
+} | null> {
+  const paths = buildRemoteDaemonPaths(rootDir);
+  try {
+    const [endpointRaw, tokenRaw] = await Promise.all([
+      fs.readFile(paths.endpointFile, 'utf8'),
+      fs.readFile(paths.tokenFile, 'utf8'),
+    ]);
+    const endpoint = JSON.parse(endpointRaw) as DaemonEndpointRecord;
+    const token = tokenRaw.trim();
+    if (!endpoint?.url || !endpoint?.wsUrl || !endpoint?.instanceId || token.length < 32) {
+      return null;
+    }
+    assertLoopbackUrl(endpoint.url);
+    assertLoopbackUrl(endpoint.wsUrl);
+    return { endpoint, token };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pure-Node upstream bridge client shared by Cindy Desktop and cindy-host.
+ *
+ * Connects to the independent Cindy Remote Daemon over authenticated loopback
+ * HTTP/WebSocket, handles forwarded business RPCs, signals `prepare-app-upgrade`
+ * right before Cindy exits to upgrade (so remote desktop NEVER disconnects),
+ * and stages newer daemon releases (which wait until zero viewers are connected).
+ */
+export class RemoteDaemonBridgeClient {
+  private readonly options: RemoteDaemonBridgeClientOptions;
+  private endpoint: DaemonEndpointRecord | null = null;
+  private token = '';
+  private ws: WebSocket | null = null;
+  private connected = false;
+  private daemonVersion: string | null = null;
+  private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
+  private upgradeSnapshot: UpgradeStateSnapshot | null = null;
+  private intentionalDisconnect = false;
+
+  constructor(options: RemoteDaemonBridgeClientOptions) {
+    this.options = options;
+  }
+
+  get isConnected(): boolean {
+    return this.connected && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  get connectedDaemonVersion(): string | null {
+    return this.daemonVersion;
+  }
+
+  get currentRemoteDesktop(): ActiveRemoteDesktopSummary | null {
+    return this.activeRemoteDesktop;
+  }
+
+  get currentUpgradeState(): UpgradeStateSnapshot | null {
+    return this.upgradeSnapshot;
+  }
+
+  async connect(): Promise<{
+    daemonVersion: string;
+    instanceId: string;
+    activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
+    upgrade: UpgradeStateSnapshot;
+  }> {
+    const discovered = await discoverRemoteDaemon(this.options.rootDir);
+    if (!discovered) {
+      throw new Error('REMOTE_DAEMON_NOT_FOUND');
+    }
+    this.endpoint = discovered.endpoint;
+    this.token = discovered.token;
+    this.intentionalDisconnect = false;
+
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(discovered.endpoint.wsUrl, {
+        headers: {
+          authorization: `Bearer ${discovered.token}`,
+          'x-cindy-daemon-instance': discovered.endpoint.instanceId,
+        },
+      });
+      this.ws = ws;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          ws.close();
+          reject(new Error('REMOTE_DAEMON_HANDSHAKE_TIMEOUT'));
+        }
+      }, 5_000);
+      timer.unref?.();
+
+      ws.once('open', () => {
+        this.send({
+          type: 'hello',
+          protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
+          kind: this.options.kind,
+          appVersion: this.options.appVersion,
+          pid: process.pid,
+        });
+      });
+
+      ws.on('message', (data) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(data));
+        } catch {
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        const msg = parsed as DaemonToUpstreamMessage;
+        if (msg.type === 'welcome') {
+          clearTimeout(timer);
+          this.connected = true;
+          this.daemonVersion = msg.daemonVersion;
+          this.activeRemoteDesktop = msg.activeRemoteDesktop;
+          this.upgradeSnapshot = msg.upgrade;
+          if (!settled) {
+            settled = true;
+            resolve({
+              daemonVersion: msg.daemonVersion,
+              instanceId: msg.instanceId,
+              activeRemoteDesktop: msg.activeRemoteDesktop,
+              upgrade: msg.upgrade,
+            });
+          }
+          return;
+        }
+        if (msg.type === 'remote-desktop-changed') {
+          this.activeRemoteDesktop = msg.active;
+          this.options.onRemoteDesktopChanged?.(msg.active);
+          return;
+        }
+        if (msg.type === 'upgrade-state-changed') {
+          this.upgradeSnapshot = msg.upgrade;
+          this.options.onUpgradeStateChanged?.(msg.upgrade);
+          return;
+        }
+        if (msg.type === 'invoke') {
+          void this.handleInvoke(msg.id, msg.srcDeviceId, msg.channel, msg.args);
+        }
+      });
+
+      ws.once('error', (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+
+      ws.once('close', (code, reasonBuf) => {
+        clearTimeout(timer);
+        this.connected = false;
+        if (this.ws === ws) this.ws = null;
+        const reason = reasonBuf.toString('utf8') || `code-${code}`;
+        if (!settled) {
+          settled = true;
+          reject(new Error(`REMOTE_DAEMON_CLOSED_BEFORE_WELCOME: ${reason}`));
+        } else if (!this.intentionalDisconnect) {
+          this.options.onDisconnected?.(reason);
+        }
+      });
+    });
+  }
+
+  private async handleInvoke(
+    id: string,
+    srcDeviceId: string,
+    channel: string,
+    args: unknown[],
+  ): Promise<void> {
+    try {
+      const result = await this.options.onInvoke(srcDeviceId, channel, args);
+      this.send({ type: 'invoke-result', id, ok: true, result });
+    } catch (err) {
+      this.send({
+        type: 'invoke-result',
+        id,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private send(msg: UpstreamToDaemonMessage): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  syncSettings(settings: Partial<RemoteDaemonSettings>): void {
+    this.send({ type: 'settings-sync', settings });
+  }
+
+  /**
+   * Notify the Remote Daemon that Cindy Desktop / cindy-host is about to exit
+   * for an upgrade. The daemon keeps all remote desktop sessions 100% live!
+   */
+  prepareForAppUpgrade(targetAppVersion: string): void {
+    this.send({ type: 'prepare-app-upgrade', targetAppVersion });
+  }
+
+  async fetchStatus(): Promise<DaemonStatusSnapshot> {
+    if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    const res = await fetch(`${this.endpoint.url}/api/status`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw new Error(`REMOTE_DAEMON_STATUS_FAILED: ${res.status}`);
+    return (await res.json()) as DaemonStatusSnapshot;
+  }
+
+  async stageDaemonUpgrade(request: StageUpgradeRequest): Promise<UpgradeStateSnapshot> {
+    if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    const res = await fetch(`${this.endpoint.url}/api/upgrade/stage`, {
+      method: 'POST',
+      headers: {
+        ...this.authHeaders(),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(request),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`REMOTE_DAEMON_STAGE_FAILED: ${res.status} ${text}`);
+    }
+    const snapshot = (await res.json()) as UpgradeStateSnapshot;
+    this.upgradeSnapshot = snapshot;
+    return snapshot;
+  }
+
+  private authHeaders(): Record<string, string> {
+    return {
+      authorization: `Bearer ${this.token}`,
+      'x-cindy-daemon-instance': this.endpoint?.instanceId ?? '',
+    };
+  }
+
+  disconnect(): void {
+    this.intentionalDisconnect = true;
+    this.connected = false;
+    if (this.ws) {
+      this.ws.close(1000, 'client-disconnect');
+      this.ws = null;
+    }
+  }
+}

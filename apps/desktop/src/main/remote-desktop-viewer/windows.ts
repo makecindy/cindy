@@ -182,6 +182,16 @@ export class RemoteDesktopViewerWindows {
     // The spare shell is created off the next click path, never connects to a peer.
     this.prewarm();
   }
+  /** Read-only snapshot of the primary active whole-desktop viewer target (for post-upgrade resume). */
+  getPrimaryActiveTarget(): { deviceId: string; deviceName?: string } | null {
+    for (const entry of this.entries) {
+      const target = entry.connection.target;
+      if (target && !target.handoff && entry.connection.active) {
+        return { deviceId: target.deviceId, deviceName: target.name };
+      }
+    }
+    return null;
+  }
   setLocale(locale: SupportedLocale): void {
     this.locale = locale;
     for (const e of this.entries) e.controller.setLocale(locale);

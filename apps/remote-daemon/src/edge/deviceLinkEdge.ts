@@ -1,0 +1,281 @@
+import os from 'node:os';
+import WebSocket from 'ws';
+import {
+  AgentNetSocket,
+  type AgentNetAppSocket,
+  type AgentNetSocketOptions,
+} from '@cindy/agent-net';
+import {
+  computeAllowlistHash,
+  DeviceLinkClient,
+  REMOTE_INVOKE_ALLOWLIST,
+  type DeviceLinkClientOptions,
+  type DeviceLinkStatus,
+  type Envelope,
+  type InvokePayload,
+  type LinkClosePayload,
+  type LinkOpenPayload,
+} from '@cindy/device-link';
+import type { DeviceLinkTransportMode } from '../protocol.js';
+import type { RemoteDaemonServer } from './daemonServer.js';
+
+export interface AgentNetEdgeConfig {
+  /**
+   * Custom `@cindy/agent-net` socket factory (e.g., `AgentNetWorkerSocket.open(...)`
+   * or a pre-configured `AgentNetSocket.open(...)`). When omitted and `socketOptions`
+   * is supplied, `AgentNetSocket.open(socketOptions)` is invoked directly.
+   */
+  openSocket?: () => Promise<AgentNetAppSocket | null>;
+  /** Direct options passed to `AgentNetSocket.open(...)` when `openSocket` is omitted. */
+  socketOptions?: AgentNetSocketOptions;
+  /**
+   * Whether to fall back to the WebSocket relay when Agent-Net is unavailable or fails
+   * to open. Defaults to `true` so self-hosted & legacy relay paths remain reachable.
+   */
+  fallbackToRelayWs?: boolean;
+}
+
+export interface DeviceLinkEdgeOptions {
+  daemon: RemoteDaemonServer;
+  getWsUrl: () => string;
+  getToken: () => Promise<string | null>;
+  deviceName?: string;
+  authorizationScheme?: DeviceLinkClientOptions['authorizationScheme'];
+  frameAuth?: DeviceLinkClientOptions['frameAuth'];
+  createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
+  /**
+   * Optional `@cindy/agent-net` LAN direct + UDP/QUIC transport layer.
+   * When configured, the independent daemon inherits LAN direct signaling and
+   * direct-path re-verification (PR #15013 + PR #15049), including before
+   * first auto-unlock.
+   */
+  agentNet?: AgentNetEdgeConfig;
+}
+
+/**
+ * Connects the independent Cindy Remote Daemon to the Device Link network:
+ * - Prefers `@cindy/agent-net` (LAN direct + UDP/QUIC + relay fallback) when
+ *   configured, inheriting PR #15013 & #15049 direct-path stability.
+ * - Seamlessly supports official and self-hosted WebSocket relays
+ *   (`packages/device-link-relay`) using the exact existing wire protocol.
+ * - Handles `device-link:remote-desktop:v1` (including `op: 'credential'`
+ *   auto-unlock handshakes) locally inside the daemon.
+ * - Routes all other allowlisted business channels to the attached Cindy
+ *   Desktop / cindy-host upstream.
+ * - Preserves live remote desktop WebRTC leases across transient relay drops
+ *   and `transport-timeout` resets via `signalingContinuity`.
+ */
+export class DeviceLinkEdge {
+  readonly client: DeviceLinkClient;
+  private readonly daemon: RemoteDaemonServer;
+  private readonly unbind: Array<() => void> = [];
+  private activeAgentNetSocket: AgentNetAppSocket | null = null;
+  private activeTransport: DeviceLinkTransportMode = 'disconnected';
+
+  constructor(options: DeviceLinkEdgeOptions) {
+    this.daemon = options.daemon;
+    const deviceName = options.deviceName ?? os.hostname();
+
+    const createWebSocket: DeviceLinkClientOptions['createWebSocket'] = async (url, headers) => {
+      this.activeAgentNetSocket = null;
+      if (options.agentNet) {
+        const allowFallback = options.agentNet.fallbackToRelayWs !== false;
+        try {
+          const sock = options.agentNet.openSocket
+            ? await options.agentNet.openSocket()
+            : options.agentNet.socketOptions
+              ? await AgentNetSocket.open(options.agentNet.socketOptions)
+              : null;
+          if (sock) {
+            this.activeAgentNetSocket = sock;
+            this.activeTransport = 'agent-net';
+            sock.once('close', () => {
+              if (this.activeAgentNetSocket === sock) {
+                this.activeAgentNetSocket = null;
+              }
+            });
+            return sock as unknown as WebSocket;
+          }
+          if (!allowFallback) {
+            throw new Error('AGENT_NET_SOCKET_UNAVAILABLE');
+          }
+        } catch (err) {
+          if (!allowFallback) throw err;
+        }
+      }
+      this.activeTransport = 'relay-ws';
+      if (options.createWebSocket) {
+        return options.createWebSocket(url, headers);
+      }
+      return new WebSocket(url, { headers }) as unknown as WebSocket;
+    };
+
+    this.client = new DeviceLinkClient({
+      getWsUrl: options.getWsUrl,
+      getToken: options.getToken,
+      authorizationScheme: options.authorizationScheme,
+      frameAuth: options.frameAuth,
+      getHello: () => {
+        const settings = this.daemon.getSettings();
+        return {
+          platform: process.platform,
+          deviceName,
+          appVersion: this.daemon.version,
+          remoteControlEnabled: settings.remoteControlEnabled,
+          remoteDesktopEnabled: settings.remoteControlEnabled && settings.remoteDesktopEnabled,
+          busy: this.daemon.remoteDesktop.hasActiveSession(),
+          capabilities: [],
+        };
+      },
+      createWebSocket,
+    });
+
+    this.unbind.push(
+      this.client.onStatusChange((status: DeviceLinkStatus) => {
+        const connected = status === 'online';
+        this.daemon.setDeviceLinkState(
+          connected,
+          this.client.getSelfDeviceId(),
+          connected ? this.activeTransport : 'disconnected',
+        );
+        if (!connected) {
+          // Preserve active media-channel leases via signalingContinuity!
+          this.daemon.remoteDesktop.signalingLost();
+        }
+      }),
+    );
+
+    this.unbind.push(
+      this.client.onPresenceChanged((presence) => {
+        if (!presence.online) {
+          this.daemon.remoteDesktop.signalingLost(presence.deviceId);
+        }
+      }),
+    );
+
+    this.unbind.push(
+      this.client.onFrame((env: Envelope) => {
+        void this.handleFrame(env);
+      }),
+    );
+  }
+
+  start(): void {
+    this.client.start();
+  }
+
+  stop(): void {
+    for (const off of this.unbind.splice(0)) off();
+    this.client.stop();
+    this.activeAgentNetSocket = null;
+    this.activeTransport = 'disconnected';
+    this.daemon.setDeviceLinkState(false, null, 'disconnected');
+  }
+
+  getTransportMode(): DeviceLinkTransportMode {
+    return this.daemon.getStatus().deviceLinkConnected ? this.activeTransport : 'disconnected';
+  }
+
+  getActiveAgentNetSocket(): AgentNetAppSocket | null {
+    return this.activeAgentNetSocket;
+  }
+
+  /** Query the current `@cindy/agent-net` route (`direct` / `relay` / `unknown`) to a peer. */
+  getPeerPath(deviceId: string): string | null {
+    if (!this.activeAgentNetSocket) return null;
+    return this.activeAgentNetSocket.pathTo(deviceId) ?? null;
+  }
+
+  /** Trigger immediate LAN / direct path re-verification on OS network or wake change. */
+  notifyNetworkChanged(): void {
+    this.activeAgentNetSocket?.networkChanged?.();
+  }
+
+  sendPresence(): void {
+    const settings = this.daemon.getSettings();
+    this.client.sendPresence({
+      remoteControlEnabled: settings.remoteControlEnabled,
+      remoteDesktopEnabled: settings.remoteControlEnabled && settings.remoteDesktopEnabled,
+      busy: this.daemon.remoteDesktop.hasActiveSession(),
+    });
+  }
+
+  private async handleFrame(env: Envelope): Promise<void> {
+    const src = env.src;
+    if (!src) return;
+
+    if (env.kind === 'link-open' && env.id) {
+      const settings = this.daemon.getSettings();
+      const revoked = settings.revokedControllers.includes(src);
+      const allowed = settings.remoteControlEnabled && !revoked;
+      const openPayload = env.payload as LinkOpenPayload | undefined;
+      if (!allowed) {
+        this.client.closeLink(src, revoked ? 'revoked' : 'toggle-off', 'inbound');
+        return;
+      }
+      this.client.sendLinkAccept(src, env.id, {
+        appVersion: this.daemon.version,
+        allowlistHash: computeAllowlistHash(),
+        ...(openPayload?.capabilities ? { capabilities: [] } : {}),
+      });
+      return;
+    }
+
+    if (env.kind === 'link-close') {
+      const reason = (env.payload as LinkClosePayload | undefined)?.reason;
+      if (reason === 'transport-timeout') return;
+      this.daemon.remoteDesktop.stop(src, undefined, 'peer-closed');
+      return;
+    }
+
+    if (env.kind === 'invoke' && env.id) {
+      const payload = env.payload as InvokePayload | undefined;
+      if (!payload || typeof payload.channel !== 'string') {
+        this.client.sendInvokeResult(src, env.id, {
+          ok: false,
+          error: { code: 'IPC_ERROR', message: '[INVALID_REQUEST] missing channel' },
+        });
+        return;
+      }
+      const settings = this.daemon.getSettings();
+      const revoked = settings.revokedControllers.includes(src);
+      if (!settings.remoteControlEnabled || revoked) {
+        this.client.sendInvokeResult(src, env.id, {
+          ok: false,
+          error: {
+            code: revoked ? 'ACCESS_REVOKED' : 'REMOTE_DISABLED',
+            message: '[PERMISSION_DENIED] remote control not allowed',
+          },
+        });
+        return;
+      }
+      if (!REMOTE_INVOKE_ALLOWLIST.has(payload.channel)) {
+        this.client.sendInvokeResult(src, env.id, {
+          ok: false,
+          error: {
+            code: 'CHANNEL_NOT_ALLOWED',
+            message: `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${payload.channel}' not allowed remotely`,
+          },
+        });
+        return;
+      }
+
+      try {
+        const result = await this.daemon.routeInboundInvoke(
+          src,
+          payload.channel,
+          Array.isArray(payload.args) ? payload.args : [],
+        );
+        this.client.sendInvokeResult(src, env.id, { ok: true, result });
+      } catch (err) {
+        this.client.sendInvokeResult(src, env.id, {
+          ok: false,
+          error: {
+            code: 'IPC_ERROR',
+            message: err instanceof Error ? err.message : String(err),
+          },
+        });
+      }
+    }
+  }
+}

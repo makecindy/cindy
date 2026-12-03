@@ -88,6 +88,7 @@ import {
   SSH_ACCESS_ANNOUNCE_CHANNEL,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
+import { syncSettingsToRemoteDaemon } from '../remote-daemon-bridge/index.desktop.js';
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
@@ -2565,6 +2566,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   // receiving link-close, and it must run before an in-flight inspect/admit
   // can resume after the permission change.
   syncRemoteControlAccessGeneration();
+  syncSettingsToRemoteDaemon({ remoteControlEnabled: enabled });
   client?.sendPresence({ remoteControlEnabled: enabled });
   if (!enabled && client) {
     // 开关关闭立即踢断所有在控链路(server 侧此后也拒转发,双保险)
@@ -2589,6 +2591,7 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
   }
   pollExternalSettingsChange();
   if (readDeviceLinkSettings().remoteDesktopEnabled === enabled) {
+    syncSettingsToRemoteDaemon({ remoteDesktopEnabled: enabled });
     client?.sendPresence({ remoteDesktopEnabled: enabled });
   }
 }
@@ -2630,6 +2633,9 @@ export async function revokeController(deviceId: string): Promise<void> {
     await updateDeviceLinkSetting('revokedControllers', (latest) =>
       latest.includes(deviceId) ? latest : [...latest, deviceId],
     );
+    syncSettingsToRemoteDaemon({
+      revokedControllers: readDeviceLinkSettings().revokedControllers,
+    });
     pluginSyncAccess.invalidate(deviceId);
     // A revocation is a per-device permission boundary: retire only this
     // controller's retained routing contexts before closing its link.
@@ -2666,6 +2672,9 @@ export async function restoreController(deviceId: string): Promise<void> {
   await updateDeviceLinkSetting('revokedControllers', (latest) =>
     latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest,
   );
+  syncSettingsToRemoteDaemon({
+    revokedControllers: readDeviceLinkSettings().revokedControllers,
+  });
   const { remoteControlEnabled } = readDeviceLinkSettings();
   // Restoration is a new permission for this controller, not another closure.
   // The revoke bump already fenced every context from before it; advancing the
