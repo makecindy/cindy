@@ -134,8 +134,9 @@ export async function prepareNewProject(
       assertCurrent();
       try {
         cloneStarted = true;
-        await deps.git([...args, 'clone', '--', repository.url, directory], {
-          timeoutMs: 5 * 60_000,
+        await deps.git([...args, 'clone', '--progress', '--', repository.url, directory], {
+          timeoutMs: 60 * 60_000,
+          cloneIdleTimeoutMs: 5 * 60_000,
           killProcessGroup: true,
           extraEnv: {
             GIT_TERMINAL_PROMPT: '0',
@@ -149,7 +150,9 @@ export async function prepareNewProject(
         if (error instanceof GitRunError && error.timeoutMs !== undefined) {
           throwIpcError(
             'PRECONDITION_FAILED',
-            `Repository clone timed out after ${error.timeoutMs / 60_000} minutes.`,
+            error.cloneStalled
+              ? `Git reported no clone progress for ${error.timeoutMs / 60_000} minutes. The clone timed out.`
+              : `Repository clone timed out after ${error.timeoutMs / 60_000} minutes.`,
           );
         }
         throwIpcError(
