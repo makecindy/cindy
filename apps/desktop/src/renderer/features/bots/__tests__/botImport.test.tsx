@@ -250,3 +250,44 @@ it('shows messaging bots as their own row with the source handover note, owner a
   // Choosing the other owner replaces the first one.
   await waitFor(() => expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['lark', 'owner-b'] })));
 });
+
+// Regression: BotImportForm must show loading feedback before sources resolve, auto-open a deep-linked
+// initialSourceId preview, and return to the source picker on Back when multiple sources exist.
+it('shows loading feedback, auto-opens initialSourceId, and returns to source picker on Back with multiple sources', async () => {
+  let resolveSources!: (value: Array<{ id: string; name: string; kind: 'openclaw' | 'hermes' }>) => void;
+  const api: CompanionImportApi = {
+    sources: vi.fn(() => new Promise<Array<{ id: string; name: string; kind: 'openclaw' | 'hermes' }>>((resolve) => { resolveSources = resolve; })),
+    preview: vi.fn(async (sourceId) => ({
+      id: `preview-${sourceId}`,
+      name: sourceId === 's1' ? 'Atlas' : 'Hermes',
+      source: { id: sourceId, name: sourceId === 's1' ? 'Atlas' : 'Hermes', kind: sourceId === 's1' ? 'openclaw' as const : 'hermes' as const },
+      entries: [],
+    })),
+    status: async () => undefined,
+    start: vi.fn(),
+  };
+  const onBack = vi.fn();
+  render(<BotImportForm api={api} initialSourceId="s2" onCreated={() => {}} onBack={onBack} onBusy={() => {}} />);
+
+  // While sources are pending, loading feedback renders instead of an empty form.
+  expect(screen.getByText('bots.import.loading')).toBeTruthy();
+
+  resolveSources([
+    { id: 's1', name: 'Atlas', kind: 'openclaw' },
+    { id: 's2', name: 'Hermes', kind: 'hermes' },
+  ]);
+
+  // Auto-selects the deep-linked source straight into preview.
+  await screen.findByRole('button', { name: 'bots.import.submit' });
+  expect(api.preview).toHaveBeenCalledExactlyOnceWith('s2');
+
+  // Back from preview returns to the multi-source picker rather than exiting the whole form.
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
+  expect(onBack).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: /Atlas.*OpenClaw/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Hermes.*Hermes/ })).toBeTruthy();
+
+  // Clicking Back on the source list exits the import form.
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
+  expect(onBack).toHaveBeenCalledTimes(1);
+});

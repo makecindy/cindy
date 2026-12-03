@@ -1,10 +1,12 @@
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
+import type { DeviceConnectionReadings } from './deviceManagementConnection';
 import type { MachineStatusEntry } from './machineStatusStore';
 import type { PeerUpdateConfirmTarget, PeerUpdateEntry } from './peerAppUpdateStore';
 
 export interface DeviceManagementListProps {
   rows: DeviceListItem<DeviceView>[];
+  connections?: DeviceConnectionReadings;
   busy: boolean;
   onOpen(device: DeviceView): void;
   onRename(device: DeviceView): void;

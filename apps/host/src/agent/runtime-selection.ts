@@ -328,9 +328,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionPatched,
     projectModelGroupBinding,
   }));
-  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline) => {
+  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline, opts) => {
     settlement.observeControl(id);
-    return publishProjection(id, baseline);
+    return publishProjection(id, baseline, opts);
   };
   // The task read projector (register.ts setSessionRuntimeProjector), which bindHostSessionRuntimeHooks
   // installs: every task read shows what the task runs on, an accepted runtime override included.
@@ -455,6 +455,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // Task switching onto a local plugin engine (docs/plans/acp-plugin-bridge.md), using the same
     // live admission and engine display name as Desktop (register.ts).
     canSwitchCompletedAutomationSession: undefined,
+    resolveBuiltinPermissionMode: undefined,
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
     admitRemotePluginEngineTarget: undefined,
     describePluginEngine,
@@ -1299,7 +1300,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           {
             readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
             evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
-            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution }) =>
+            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
               applySessionRuntimeSelection(
                 sid,
                 model,
@@ -1311,8 +1312,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                   configStaged: true,
                   persistRoute: true,
                   preserveModelGroupBinding: true,
-                  effortExplicit: Boolean(effort),
-                  fastExplicit: Boolean(fastMode),
+                  effortExplicit: effortExplicit ?? Boolean(effort),
+                  fastExplicit: fastExplicit ?? Boolean(fastMode),
                   routeChangeAttribution,
                 },
               ),

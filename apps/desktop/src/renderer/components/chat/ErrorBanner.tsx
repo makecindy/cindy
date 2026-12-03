@@ -101,7 +101,9 @@ interface ErrorBannerProps {
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
   retryText?: string | null;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, confirmedRecoveryClientId?: string | null) => void;
+  /** Captures the live recovery item clientId synchronously at click time, before any switch await. */
+  getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   /** 已停止且有任务上下文，但无原始恢复记录：发送现有隐藏续跑指令。 */
   onContinueAfterError?: () => Promise<void>;
@@ -203,6 +205,7 @@ export function ErrorBanner({
   outputLimit,
   retryText,
   onRetry,
+  getRecoveryClientId,
   queuedSendRecovery,
   onContinueAfterError,
   onCancel,
@@ -577,10 +580,16 @@ export function ErrorBanner({
       ? onContinueAfterError : undefined;
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
-  const handleRetry = async () => {
+  const handleRetry = async (capturedRecoveryClientId?: string | null) => {
     if (!retryAction || retryInFlight.current) return;
     if (safeRetryText) {
-      onRetry(safeRetryText);
+      if (capturedRecoveryClientId !== undefined) {
+        onRetry(safeRetryText, capturedRecoveryClientId);
+      } else if (getRecoveryClientId) {
+        onRetry(safeRetryText, getRecoveryClientId());
+      } else {
+        onRetry(safeRetryText);
+      }
       return;
     }
     retryInFlight.current = true;
@@ -597,6 +606,7 @@ export function ErrorBanner({
   const [switchingModelGroupSource, setSwitchingModelGroupSource] = useState(false);
   const handleModelGroupSwitch = async () => {
     if (!modelGroupSwitch || switchingModelGroupSource || retryInFlight.current) return;
+    const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
     setSwitchingModelGroupSource(true);
     let switched = false;
     try {
@@ -607,7 +617,7 @@ export function ErrorBanner({
       setSwitchingModelGroupSource(false);
     }
     // 取消了确认或没换成：什么都不动，错误、等待与重试照旧。
-    if (switched) await handleRetry();
+    if (switched) await handleRetry(capturedRecoveryClientId);
   };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
