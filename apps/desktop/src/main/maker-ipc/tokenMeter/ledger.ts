@@ -28,6 +28,14 @@ const MIN_INTERCEPT_SAMPLES = 3;
 const INTERCEPT_WINDOW = 12;
 /** 同时拟合的路由上限。 */
 const MAX_ROUTES = 64;
+/** 每会话最多留存的用量桶；超出视为流态异常，弃样防积累。 */
+const MAX_BUCKETS = 64;
+/**
+ * 窗口语义下的并发派发判定：同一桶内相邻请求派发间隔小于该值时，
+ * 认为是并发子代理流，响应序可能与派发序不一致，弃样不校准。
+ * 顺序回回的间隔至少是上一次请求的时延（远大于该值）。
+ */
+const BURST_MS = 250;
 /** 门控阈值：前瞻残差中位数不超过该比例才对外展示数字。 */
 export const RESIDUAL_GATE = 0.015;
 
@@ -41,6 +49,15 @@ export function routeKeyOf(route: TokenMeterRouteKey): string {
   return `${route.agentKind}\u0000${route.providerId}\u0000${route.model}`;
 }
 
+/** 用量行的报告语义：决定与请求队列怎么配对。 */
+export type TokenMeterUsageMode =
+  /** 累计快照：同键后到者替换（Pi segments）；无键时按追加处理，靠数量核对保护。 */
+  | 'snapshot'
+  /** 逐边界增量桶：每桶只含上一桶之后发出的请求（Claude Code usageSegments、ACP 回执）。 */
+  | 'window'
+  /** 语义未知（旧引擎兜底的回合总量）：无法可靠配对，不用于校准。 */
+  | 'unknown';
+
 /** 每请求真实输入用量（input + cacheRead + cacheCreate），按发出顺序。 */
 export interface TokenMeterUsageRow {
   /**
@@ -50,10 +67,14 @@ export interface TokenMeterUsageRow {
    */
   key: string | null;
   input: number;
+  /** 行级语义提示；配对以整批的 mode 为准（同一 done 只有一种口径）。 */
+  mode?: TokenMeterUsageMode;
 }
 
 export interface TokenMeterTurnUsage {
   inputTokens: TokenMeterUsageRow[];
+  /** 本批行的报告语义；缺省按 unknown 处理（不用于校准）。 */
+  mode?: TokenMeterUsageMode;
 }
 
 export interface PendingRequest {
@@ -83,6 +104,14 @@ interface RouteState {
 interface PendingEntry {
   route: TokenMeterRouteKey;
   request: PendingRequest;
+  /** 派发时刻（毫秒）；窗口语义下用于识别并发派发。 */
+  at: number;
+}
+
+/** 一次 done 事件带来的逐请求用量行，按到达顺序保存。 */
+interface UsageBucket {
+  mode: TokenMeterUsageMode;
+  rows: Array<{ key: string | null; input: number }>;
 }
 
 interface SessionState {
@@ -91,10 +120,8 @@ interface SessionState {
   interceptSamples: number[];
   /** 已配对但尚未随 did-turn-end 下发的结算结果。 */
   ready: RequestSettlement[];
-  /** 逐请求用量行，跨续跑边界按身份键合并；结算时一次性配对。 */
-  usageRows: Map<string, number>;
-  /** null 键用量行的自增序号（每个边界一份编号，保证按序追加）。 */
-  usageRowSeq: number;
+  /** 逐边界用量桶，结算时一次性配对。 */
+  buckets: UsageBucket[];
 }
 
 function median(values: number[]): number {
@@ -112,15 +139,19 @@ export class TokenMeterLedger {
   private readonly sessions = new Map<string, SessionState>();
 
   /** 记录一次已发出的请求（折叠前后的特征）。 */
-  record(sessionId: string, route: TokenMeterRouteKey, request: PendingRequest): void {
+  record(
+    sessionId: string,
+    route: TokenMeterRouteKey,
+    request: PendingRequest,
+    at = Date.now(),
+  ): void {
     let session = this.sessions.get(sessionId);
     if (!session) {
       session = {
         pending: [],
         interceptSamples: [],
         ready: [],
-        usageRows: new Map(),
-        usageRowSeq: 0,
+        buckets: [],
       };
       this.sessions.set(sessionId, session);
       if (this.sessions.size > MAX_SESSIONS) {
@@ -140,6 +171,7 @@ export class TokenMeterLedger {
         unchanged: request.unchanged,
         bodyOnly: request.bodyOnly,
       },
+      at,
     });
     this.routeState(routeKeyOf(route));
   }
@@ -151,30 +183,21 @@ export class TokenMeterLedger {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     session.pending.length = 0;
-    session.usageRows.clear();
-    session.usageRowSeq = 0;
+    session.buckets.length = 0;
   }
 
   /**
-   * 回合结束：用该回合逐请求的真实用量配对，产出每请求结果并更新路由系数。
+   * 用配好的每请求真实输入量给样本记账并更新路由系数；不改动队列与桶。
    *
-   * 不回轮次（自动化、子代理）的事件不会到达这里，它们的请求会留在队列里；
-   * 流式截断也可能少回几条 usage。两种情况都无法判断队列里哪几条属于本轮，
-   * 猜错会把真实用量安到别的请求上、污染系数，所以数量不等就整轮弃样并清空。
-   * 队列随干随空，下一次轮次重新开始，不会持续积累。
-   *
-   * @param actualInputs 每请求的真实输入用量（input + cacheRead + cacheCreate）。
+   * 真实用量是插件处理后发出的那份正文产生的，校准只能用 sent 的特征：
+   * 拿 orig 训练会把较小的实际用量配给较大的原始正文，持续折叠会把系数压低。
    */
-  settleTurn(sessionId: string, actualInputs: number[]): RequestSettlement[] {
-    const session = this.sessions.get(sessionId);
-    if (!session) return [];
-    session.usageRows.clear();
-    session.usageRowSeq = 0;
-    const pending = session.pending;
-    session.pending = [];
-    if (pending.length === 0 || actualInputs.length === 0) return [];
-    if (pending.length !== actualInputs.length) return [];
-
+  private score(
+    session: SessionState,
+    pending: PendingEntry[],
+    actualInputs: number[],
+    calibratable: boolean,
+  ): RequestSettlement[] {
     const fits = new Map<string, TokenEstimatorState>();
     for (const entry of pending) {
       fits.set(routeKeyOf(entry.route), this.routeState(routeKeyOf(entry.route)).estimator);
@@ -191,9 +214,9 @@ export class TokenMeterLedger {
       const key = routeKeyOf(entry.route);
       const state = this.routeState(key);
       const fit = fitBefore.get(key) ?? null;
-      if (Number.isFinite(actual) && actual > 0 && !request.bodyOnly) {
-        // 真实用量是插件处理后发出的那份正文产生的，校准只能用 sent 的特征：
-        // 拿 orig 训练会把较小的实际用量配给较大的原始正文，持续折叠会把系数压低。
+      // 并发派发时响应序可能错位；宁可少拟合也不把真实用量安到别的请求上。
+      if (calibratable && Number.isFinite(actual) && actual > 0 && !request.bodyOnly) {
+        // 校准只用 sent 的特征：拿 orig 训练会持续把系数压低（用量属于发出正文）。
         addEstimationSample(state.estimator, request.sent, actual);
         const estimate = estimateWithFit(fit, request.sent);
         if (actual > 0) {
@@ -246,35 +269,99 @@ export class TokenMeterLedger {
   }
 
   /**
-   * 回合内的一个 done 事件把逐请求用量交给账本，跨续跑边界按身份键合并：
-   * 同键替换（Pi 的 segments 是同一 settlementId 的累计快照），
-   * 新键/null 键追加（Claude Code 与 ACP 逐边界只报增量）。
-   * 真正的配对延迟到 takeSettlements，最后一个边界到齐后再算，
-   * 数量不符仍整轮弃样：子代理、断点续跑、压缩插入都会让两边行数对不上，
-   * 按位置硬配会以「拟合很好、外推很差」的形式污染系数。
+   * 回合内的一个 done 事件把逐请求用量交给账本，跨续跑边界按桶累积；
+   * 真正的配对延迟到 takeSettlements，最后一个边界到齐后再算。
    */
   noteTurnUsage(sessionId: string, usage: TokenMeterTurnUsage): void {
     const session = this.sessions.get(sessionId);
     if (!session) return;
-    for (const row of usage.inputTokens) {
-      if (!(row.input > 0)) continue;
-      const key = row.key ?? `${++session.usageRowSeq}`;
-      session.usageRows.set(key, row.input);
+    const rows = usage.inputTokens
+      .filter((row) => row.input > 0)
+      .map((row) => ({ key: row.key, input: row.input }));
+    if (rows.length === 0) return;
+    const mode = usage.mode ?? usage.inputTokens[0]?.mode ?? 'unknown';
+    const last = session.buckets[session.buckets.length - 1];
+    if (mode === 'snapshot' && last?.mode === 'snapshot') {
+      // 同语义的累计快照原位合并：同键替换（重投递/累计重报），新键追加（新边界）。
+      for (const row of rows) {
+        const i = row.key === null ? -1 : last.rows.findIndex((r) => r.key === row.key);
+        if (i >= 0) last.rows[i] = row;
+        else last.rows.push(row);
+      }
+      return;
+    }
+    session.buckets.push({ mode, rows });
+    if (session.buckets.length > MAX_BUCKETS) {
+      // 流态异常（桶远多于请求）：弃样防积累。
+      session.pending.length = 0;
+      session.buckets.length = 0;
     }
   }
 
-  /** 取走本回合已配对的结算结果；有未结算的用量行时先结算一次。 */
+  /** 取走本回合已配对的结算结果；还有没配对的请求与用量时先配对一次。 */
   takeSettlements(sessionId: string): RequestSettlement[] {
     const session = this.sessions.get(sessionId);
     if (!session) return [];
-    if (session.usageRows.size > 0) {
-      session.ready = this.settleTurn(sessionId, [...session.usageRows.values()]);
+    if (session.ready.length === 0 && session.pending.length > 0) {
+      session.ready = this.pair(session);
     }
     const ready = session.ready;
     session.ready = [];
-    // 回合边界兜底：本回合的请求没等到用量（流式截断/旧引擎）时不留给下一回合。
-    session.pending.length = 0;
     return ready;
+  }
+
+  /**
+   * 回合结束配对：把跨边界累积的用量桶与请求队列按报告语义对齐。
+   *
+   * 不回轮次（自动化、子代理）的事件不会到达这里，它们的请求会在回合边界被清掉；
+   * 数量对不上说明有请求没等到用量（流式截断/压缩插入），整轮弃样——
+   * 猜错会把真实用量安到别的请求上，以「拟合很好、外推很差」的形式污染系数。
+   *
+   * 窗口语义（Claude Code / ACP）的桶只含上一桶之后派发的请求，用光标逐桶对齐；
+   * 同桶相邻请求派发间隔过近（并发子代理流）时响应序可能错位，样本不进系数，
+   * 结算仍按派发序发布估计值（估计只依赖特征，不依赖配对）。
+   */
+  private pair(session: SessionState): RequestSettlement[] {
+    const buckets = session.buckets;
+    const pending = session.pending;
+    session.buckets = [];
+    session.pending = [];
+    if (buckets.length === 0 || pending.length === 0) return [];
+
+    const modes = new Set(buckets.map((bucket) => bucket.mode));
+    if (modes.has('unknown') || modes.size !== 1) return [];
+
+    const actuals: number[] = [];
+    let calibratable = true;
+    if (modes.has('window')) {
+      let cursor = 0;
+      for (const bucket of buckets) {
+        if (cursor + bucket.rows.length > pending.length) return [];
+        for (let i = 0; i < bucket.rows.length; i += 1) {
+          const entry = pending[cursor + i]!;
+          actuals.push(bucket.rows[i]!.input);
+          if (i > 0 && entry.at - pending[cursor + i - 1]!.at < BURST_MS) calibratable = false;
+        }
+        cursor += bucket.rows.length;
+      }
+      if (cursor !== pending.length) return [];
+    } else {
+      // 累计快照：同键后到者替换，按首次出现顺序即派发顺序。
+      const rows: Array<{ key: string | null; input: number }> = [];
+      for (const bucket of buckets) {
+        for (const row of bucket.rows) {
+          const i = row.key === null ? -1 : rows.findIndex((r) => r.key === row.key);
+          if (i >= 0) rows[i] = row;
+          else rows.push(row);
+        }
+      }
+      if (rows.length !== pending.length) return [];
+      for (let i = 0; i < rows.length; i += 1) {
+        actuals.push(rows[i]!.input);
+        if (i > 0 && pending[i]!.at - pending[i - 1]!.at < BURST_MS) calibratable = false;
+      }
+    }
+    return this.score(session, pending, actuals, calibratable);
   }
 
   /** 某路由当前的拟合结果；样本不足返回 null（调用方退回纯先验）。 */

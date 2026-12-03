@@ -273,23 +273,35 @@ describe('token meter estimator', () => {
   });
 });
 
-/** 记一条请求样本：latin 正文、折叠 savedChars 个字符。 */
+/** 记一条请求样本：latin 正文、折叠 savedChars 个字符；派发时间递增，避免被判成并发。 */
+let recordAt = 1_700_000_000_000;
 function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false): void {
+  recordAt += 1_000;
   const orig = emptyFeatureCounts();
   orig.latin = 10_000;
   const sent = emptyFeatureCounts();
   sent.latin = 10_000 - savedChars;
-  ledger.record('session-1', ROUTE, {
-    orig,
-    sent,
-    unchanged: savedChars === 0,
-    bodyOnly,
-  });
+  ledger.record(
+    'session-1',
+    ROUTE,
+    {
+      orig,
+      sent,
+      unchanged: savedChars === 0,
+      bodyOnly,
+    },
+    recordAt,
+  );
 }
 
 /** 逐边界增量用量行（null 键按序追加）。 */
 function usageRows(...inputs: number[]): Array<{ key: string | null; input: number }> {
-  return inputs.map((input) => ({ key: null, input }));
+  return inputs.map((input) => ({ key: null, input, mode: 'window' as const }));
+}
+
+/** 累计快照用量行（同键后到者替换）。 */
+function snapshotRows(...entries: Array<[string, number]>): Array<{ key: string; input: number }> {
+  return entries.map(([key, input]) => ({ key, input, mode: 'snapshot' as const }));
 }
 
 describe('token meter ledger', () => {
@@ -387,7 +399,12 @@ describe('token meter ledger', () => {
       const orig = emptyFeatureCounts();
       orig.latin = sent.latin + 9_000;
       orig.han = sent.han + 1_200;
-      ledger.record('session-1', ROUTE, { orig, sent, unchanged: false, bodyOnly: false });
+      ledger.record(
+        'session-1',
+        ROUTE,
+        { orig, sent, unchanged: false, bodyOnly: false },
+        (recordAt += 1_000),
+      );
       ledger.noteTurnUsage('session-1', { inputTokens: usageRows(sampleFor(sent)) });
       ledger.takeSettlements('session-1');
       last = sent;
@@ -459,22 +476,19 @@ describe('token meter usage collection', () => {
     expect(tokenMeterTurnUsageOf({ type: 'done', data: { usage: { segments: [] } } })).toBeNull();
   });
 
-  it('merges continuation boundaries: cumulative snapshots replace, increments append', () => {
+  it('merges continuation boundaries within one reporting semantics', () => {
     // 一个产品回合可能跨多个 done：Pi 同一 settlementId 下报累计快照（同键替换），
-    // Claude Code/ACP 逐边界报增量（null 键按序追加）。两种口径合并后都应能配对。
-    const ledger = new TokenMeterLedger();
-    record(ledger, 4_000);
-    record(ledger, 2_000);
-    record(ledger, 1_000);
-    ledger.noteTurnUsage('session-1', {
-      inputTokens: [
-        { key: 'pi/s1/#0', input: 40_000 },
-        { key: 'pi/s1/#1', input: 20_000 },
-      ],
+    // Claude Code/ACP 逐边界报增量（null 键按序追加）。同回合内口径恒定，两种都能配对。
+    const incremental = new TokenMeterLedger();
+    record(incremental, 4_000);
+    record(incremental, 2_000);
+    record(incremental, 1_000);
+    incremental.noteTurnUsage('session-1', {
+      inputTokens: usageRows(40_000, 20_000),
     });
-    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(10_000) });
+    incremental.noteTurnUsage('session-1', { inputTokens: usageRows(10_000) });
 
-    const settlements = ledger.takeSettlements('session-1');
+    const settlements = incremental.takeSettlements('session-1');
     expect(settlements).toHaveLength(3);
     expect(settlements[0]!.sentTokens).toBeLessThan(settlements[2]!.sentTokens);
 
@@ -483,20 +497,49 @@ describe('token meter usage collection', () => {
     record(cumulative, 2_000);
     record(cumulative, 1_000);
     cumulative.noteTurnUsage('session-1', {
-      inputTokens: [
-        { key: 'pi/s1/#0', input: 40_000 },
-        { key: 'pi/s1/#1', input: 20_000 },
-      ],
+      inputTokens: snapshotRows(['pi/s1/#0', 40_000], ['pi/s1/#1', 20_000]),
     });
     // 同一 settlementId 的累计快照：第二个 done 覆盖前两段并新增第三段。
     cumulative.noteTurnUsage('session-1', {
-      inputTokens: [
-        { key: 'pi/s1/#0', input: 40_000 },
-        { key: 'pi/s1/#1', input: 20_000 },
-        { key: 'pi/s1/#2', input: 10_000 },
-      ],
+      inputTokens: snapshotRows(['pi/s1/#0', 40_000], ['pi/s1/#1', 20_000], ['pi/s1/#2', 10_000]),
     });
 
     expect(cumulative.takeSettlements('session-1')).toHaveLength(3);
+  });
+
+  it('drops samples but still publishes estimates when a window looks concurrent', () => {
+    // 并发子代理流的响应到达序可能与派发序不一致；位置配对会教坏系数，
+    // 但估计值只依赖特征，仍可发布（样本不入账，残差门控保持关闭）。
+    const ledger = new TokenMeterLedger();
+    const base = 1_700_000_000_000;
+    for (let i = 0; i < 3; i += 1) {
+      const orig = emptyFeatureCounts();
+      orig.latin = 10_000;
+      const sent = emptyFeatureCounts();
+      sent.latin = 10_000 - (4_000 - i * 1_000);
+      ledger.record(
+        'session-1',
+        ROUTE,
+        { orig, sent, unchanged: false, bodyOnly: false },
+        base + i,
+      );
+    }
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000, 20_000, 10_000) });
+
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(3);
+    expect(ledger.inspectRoute(ROUTE).samples).toBe(0);
+    expect(ledger.inspectRoute(ROUTE).residuals).toBe(0);
+  });
+
+  it('ignores turn-total fallbacks when pairing', () => {
+    // 旧引擎只有回合总量，无法判断哪条请求对应哪段用量：不发布、不校准、不积累。
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: [{ key: 'total/x', input: 40_000, mode: 'unknown' }],
+    });
+    expect(ledger.takeSettlements('session-1')).toEqual([]);
+    expect(ledger.inspectRoute(ROUTE).samples).toBe(0);
   });
 });

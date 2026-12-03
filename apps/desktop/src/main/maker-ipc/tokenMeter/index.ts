@@ -80,12 +80,7 @@ export class TokenMeter {
     this.ledger.discardTurn(sessionId);
   }
 
-  /** 回合结束：用逐请求真实用量配对，返回每请求结算结果。 */
-  settleTurn(sessionId: string, actualInputs: number[]): RequestSettlement[] {
-    return this.ledger.settleTurn(sessionId, actualInputs);
-  }
-
-  /** 收官：真实用量到达时配对，结果留在账本里等下—条 did-turn-end 取走。 */
+  /** 收官：真实用量到达时按口径合并，等下—条 did-turn-end 配对。 */
   noteTurnUsage(sessionId: string, usage: TokenMeterTurnUsage): void {
     this.ledger.noteTurnUsage(sessionId, usage);
   }

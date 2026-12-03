@@ -17,17 +17,19 @@ export function tokenMeterTurnUsageOf(ev: MinimalAgentEvent): TokenMeterTurnUsag
   if (!data) return null;
 
   const usage = data.usage as { segments?: unknown; settlementId?: unknown } | undefined;
-  // Pi：segments 是同一 settlementId 内的累计快照，同键替换才不会在续跑边界上重复累加。
-  const fromPi = perRequestInputs(usage?.segments, settlementPrefix('pi', usage?.settlementId));
-  if (fromPi) return { inputTokens: fromPi };
+  // Pi：segments 在 turn 开始时重置并随请求累积；带 settlementId 时同一结算号内
+  // 重投递/重报是累计快照（同键替换），没有结算号就当逐边界增量（追加+数量核对保护）。
+  const piPrefix = settlementPrefix('pi', usage?.settlementId);
+  const fromPi = perRequestInputs(usage?.segments, piPrefix);
+  if (fromPi) return { inputTokens: fromPi, mode: piPrefix ? 'snapshot' : 'window' };
 
   // Claude Code 把逐请求用量放在 done 事件顶层的 usageSegments（每边界只报增量桶，
   // 元素字段名与 Pi 一致），逐边界追加。
   const fromClaudeCode = perRequestInputs(data.usageSegments);
-  if (fromClaudeCode) return { inputTokens: fromClaudeCode };
+  if (fromClaudeCode) return { inputTokens: fromClaudeCode, mode: 'window' };
 
   const fromAcp = perRequestInputs(data.usageParts);
-  if (fromAcp) return { inputTokens: fromAcp };
+  if (fromAcp) return { inputTokens: fromAcp, mode: 'window' };
 
   // Older or partial payloads: the turn total is the only figure available, and
   // a single row keeps a one-request turn usable without inventing a split.
@@ -39,10 +41,13 @@ export function tokenMeterTurnUsageOf(ev: MinimalAgentEvent): TokenMeterTurnUsag
       total.cacheCreateTokens ?? total.cacheCreationTokens ?? total.cache_creation_input_tokens,
     );
   if (sum <= 0) return null;
+  // Older or partial payloads: the turn total is the only figure available.
+  // 语义未知（回合总量），不用于校准，也不据此发布每请求结算。
   return {
     inputTokens: [
       { key: settlementPrefix('total', usage?.settlementId ?? total.settlementId), input: sum },
     ],
+    mode: 'unknown',
   };
 }
 
