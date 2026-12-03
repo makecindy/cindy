@@ -2698,6 +2698,11 @@ export class Session {
    * 回收后由既有 lazy bootstrap 在下次
    * 发送时重扫项目资源、重算 argv。
    */
+  /** 软退役意图仍登记（发送事务的重建判定；硬退役由 send 守卫拒收）。 */
+  hasPendingSoftRetirement(): boolean {
+    return this.softRetirementRequested && !this.terminationStarted;
+  }
+
   hasRecyclableProjectResourceDrift(): boolean {
     if (!this.isIdleForRuntimeRecycling()) return false;
     return this.handle.hasProjectResourceDrift?.() === true;

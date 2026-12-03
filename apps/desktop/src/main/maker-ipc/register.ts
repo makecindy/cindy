@@ -9997,6 +9997,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         mutable.startupUserPromptGeneration = latest.generation;
       } catch { /* 预检快照兜底，保存即退役收敛 */ }
     }
+    // 托管实例（getInstanceConfig）：captureHostPersonalization 的早读
+    // 同样会被预检横跨 —— 同一最终边界重读并绑定启动代数，发布点栅栏
+    // 对托管启动同样成立；读取失败保留快照，由保存即退役在下次发送收敛。
+    if (getInstanceConfig()) {
+      try {
+        const hosted = await maker.readLatestStartupUserPrompt(async () => {
+          await captureHostPersonalization(o);
+          return o.userPrompt;
+        });
+        if (typeof hosted.userPrompt === 'string') {
+          (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration = hosted.generation;
+        }
+      } catch { /* 预检快照兜底，保存即退役收敛 */ }
+    }
     // Codex 冷恢复标记的竞态窗闭合（清扫写入与启动读标记无串行化，见
     // user-prompt-runtime-invalidation 的冷清扫）：请求里的
     // codexHistoryHasProductPrompt 是行快照，可能早于一次保存的清扫写入。
@@ -10006,8 +10020,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 维持请求快照原语义。
     if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
       try {
-        if (await readCodexHistoryHasProductPrompt(o.id)) {
-          await writeCodexHistoryHasProductPrompt(o.id, false);
+        const rowMarker = await readCodexHistoryHasProductPrompt(o.id);
+        // 两种读值都把启动选项压成 false：true 是清扫漏网的行值，先清再传
+        // false；false 说明清扫已写入、快照里的 true 已过期。resume 都走
+        // 「重投最新 developerInstructions」分支（投递回调随后把标记写回
+        // true，后续未改提示词的恢复仍跳过）。读取失败维持请求快照语义。
+        if (rowMarker === true) await writeCodexHistoryHasProductPrompt(o.id, false);
+        if (typeof rowMarker === 'boolean') {
           (o as { codexHistoryHasProductPrompt?: boolean }).codexHistoryHasProductPrompt = false;
         }
       } catch { /* 行读取失败则维持请求快照语义 */ }
