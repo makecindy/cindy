@@ -20,9 +20,10 @@ vi.mock('../worktree/runtimeLeases', () => ({
  *   - dirty → stash 失败保留 / 成功后继续删
  *   - clean 无引用 → git remove + store.del
  */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 
 import type { WorktreeMeta } from '../worktree/types';
@@ -39,6 +40,7 @@ import { withWorktreeRestoreMutation } from '../worktree/restoreLock';
 const gitExecMock = vi.fn();
 const crossProcessLockMock = vi.fn();
 const isWorktreeDirtyMock = vi.fn();
+const inspectWorktreeStatusMock = vi.fn();
 const isIncompleteCheckoutDirtyMock = vi.fn();
 const autoStashMock = vi.fn();
 const restoreAutoStashMock = vi.fn();
@@ -71,6 +73,7 @@ vi.mock('../device-link/crossProcessLock', () => ({
 }));
 
 vi.mock('../worktree/dirty', () => ({
+  inspectWorktreeStatus: (...args: unknown[]) => inspectWorktreeStatusMock(...args),
   isWorktreeDirty: (...args: unknown[]) => isWorktreeDirtyMock(...args),
   isIncompleteCheckoutWorktreeDirty: (...args: unknown[]) => isIncompleteCheckoutDirtyMock(...args),
   autoStashDirtyWorktree: (...args: unknown[]) => autoStashMock(...args),
@@ -1305,6 +1308,156 @@ describe('removeWorktreeForSession', () => {
       expect(removeCall?.[0]?.[2]).toBe('--force');
       expect(storeMap.has('s1')).toBe(false);
     } finally {
+      fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// Protects getRemovalPreview fast-path classification, concurrent-op recheck, and bounded timeout:
+// orphan REBASE_HEAD must not false-warn dirty, real active ops short-circuit without spawning git,
+// and budget exhaustion returns timed-out without canDiscardChanges.
+describe('getRemovalPreview classification and budget', () => {
+  let getRemovalPreview: typeof import('../worktree/WorktreeManager').getRemovalPreview;
+
+  beforeAll(async () => {
+    ({ getRemovalPreview } = await import('../worktree/WorktreeManager'));
+  });
+
+  const createTempLinkedWorktree = () => {
+    const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'cindy-preview-unit-'));
+    const gitDir = path.join(tmpRoot, 'gitdir');
+    const wtPath = path.join(tmpRoot, 'wt');
+    fsSync.mkdirSync(gitDir, { recursive: true });
+    fsSync.mkdirSync(wtPath, { recursive: true });
+    fsSync.writeFileSync(path.join(wtPath, '.git'), `gitdir: ${gitDir}\n`);
+    storeMap.set('s-preview', {
+      sessionId: 's-preview',
+      baseRepo: tmpRoot,
+      path: wtPath,
+      branch: 'cindy/preview',
+      name: 'preview',
+      sourceBranch: 'main',
+      createdAt: '2026-12-02T00:00:00.000Z',
+    });
+    return { tmpRoot, gitDir, wtPath };
+  };
+
+  afterEach(() => {
+    storeMap.delete('s-preview');
+    inspectWorktreeStatusMock.mockReset();
+    gitExecMock.mockReset();
+  });
+
+  it('treats an orphan REBASE_HEAD on a clean tree as clean without touching the marker or spawning rev-parse', async () => {
+    const { tmpRoot, gitDir } = createTempLinkedWorktree();
+    const rebaseHead = path.join(gitDir, 'REBASE_HEAD');
+    fsSync.writeFileSync(rebaseHead, '639c929bd09587dcc5b592fc08cc9d904c357ab2\n');
+    inspectWorktreeStatusMock.mockResolvedValueOnce({ status: 'clean' });
+    try {
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: false,
+        state: 'clean',
+        orphanRebaseHead: true,
+      });
+      expect(fsSync.readFileSync(rebaseHead, 'utf8').trim()).toBe('639c929bd09587dcc5b592fc08cc9d904c357ab2');
+      expect(gitExecMock).not.toHaveBeenCalled();
+    } finally {
+      fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('short-circuits active rebase-merge without waiting for git status', async () => {
+    const { tmpRoot, gitDir } = createTempLinkedWorktree();
+    fsSync.mkdirSync(path.join(gitDir, 'rebase-merge'));
+    try {
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'git-operation',
+        canDiscardChanges: true,
+      });
+      expect(inspectWorktreeStatusMock).not.toHaveBeenCalled();
+    } finally {
+      fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('catches a concurrent Git operation started while git status was running', async () => {
+    const { tmpRoot, gitDir } = createTempLinkedWorktree();
+    inspectWorktreeStatusMock.mockImplementationOnce(async () => {
+      fsSync.writeFileSync(path.join(gitDir, 'MERGE_HEAD'), `${'a'.repeat(40)}\n`);
+      return { status: 'clean' };
+    });
+    try {
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'git-operation',
+        canDiscardChanges: true,
+      });
+    } finally {
+      fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes dirty changes, budget timeouts, and git errors without offering discard on unknown states', async () => {
+    const { tmpRoot } = createTempLinkedWorktree();
+    try {
+      inspectWorktreeStatusMock.mockResolvedValueOnce({ status: 'dirty' });
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'dirty',
+        canDiscardChanges: true,
+      });
+
+      inspectWorktreeStatusMock.mockResolvedValueOnce({ status: 'error' });
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'check-failed',
+      });
+
+      inspectWorktreeStatusMock.mockImplementationOnce(() => new Promise(() => {}));
+      await expect(getRemovalPreview('s-preview', { budgetMs: 30 })).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'timed-out',
+      });
+    } finally {
+      fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // Protects path-existence probe inside OperationBudget (disconnected SMB/NFS mount stall vs ENOENT vs EACCES).
+  it('bounds the initial fs.access probe inside the removal budget and distinguishes ENOENT from access errors', async () => {
+    const { tmpRoot } = createTempLinkedWorktree();
+    const accessSpy = vi.spyOn(fsPromises, 'access');
+    try {
+      accessSpy.mockImplementationOnce(() => new Promise(() => {}));
+      await expect(getRemovalPreview('s-preview', { budgetMs: 30 })).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'timed-out',
+      });
+      expect(inspectWorktreeStatusMock).not.toHaveBeenCalled();
+
+      accessSpy.mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: true,
+        dirty: true,
+        state: 'check-failed',
+      });
+      expect(inspectWorktreeStatusMock).not.toHaveBeenCalled();
+
+      accessSpy.mockRejectedValueOnce(Object.assign(new Error('missing dir'), { code: 'ENOENT' }));
+      await expect(getRemovalPreview('s-preview')).resolves.toEqual({
+        hasWorktree: false,
+        dirty: false,
+      });
+    } finally {
+      accessSpy.mockRestore();
       fsSync.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

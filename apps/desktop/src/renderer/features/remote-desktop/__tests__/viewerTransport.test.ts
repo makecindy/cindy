@@ -40,7 +40,7 @@ beforeEach(async () => {
     onActive: () => () => {},
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' }),
     clipboard: async () => {},
     close: async () => {},
     fullscreen: async () => {},
@@ -83,20 +83,25 @@ it('identifies the first screenshot before video negotiation settles', () => {
   expect(snapshot).toMatchObject({ ready: true, transport: 'screenshots', latency: null });
 });
 
-it('clears old route and RTT during fallback and waits for the recovered video route', () => {
-  receive({ type: 'streaming' });
-  receive({ type: 'network', transport: 'direct', latencyMs: 23 });
-  expect(snapshot).toMatchObject({ transport: 'direct', latency: 23 });
+// Unit, controller's transport transition (§3.2): retry can reuse the lease,
+// but must not reuse the replaced peer's snapshot or accept its late metrics.
+it('clears reception statistics for JPEG and rejects a retired attempt on the recovered lease', () => {
+  receive({ type: 'iceConfig', attemptId: 'first' });
+  receive({ type: 'streaming', attemptId: 'first' });
+  receive({ type: 'network', attemptId: 'first', transport: 'direct', latencyMs: 23, decodedFps: 1.4 });
+  expect(snapshot).toMatchObject({ transport: 'direct', latency: 23, videoQuality: { decodedFps: 1.4 } });
   receive({ type: 'framePresented' }); // A late JPEG must not replace presented video.
   expect(snapshot.transport).toBe('direct');
-  receive({ type: 'fallback' });
-  expect(snapshot).toMatchObject({ transport: 'screenshots', latency: null });
-  receive({ type: 'network', transport: 'direct', latencyMs: 24 });
-  expect(snapshot).toMatchObject({ transport: 'screenshots', latency: null });
-  receive({ type: 'streaming' });
-  expect(snapshot).toMatchObject({ transport: 'video', latency: null });
-  receive({ type: 'network', transport: 'relay', latencyMs: 96 });
-  expect(snapshot).toMatchObject({ transport: 'relay', latency: 96 });
+  receive({ type: 'fallback', attemptId: 'first' });
+  expect(snapshot).toMatchObject({ transport: 'screenshots', latency: null, videoQuality: null });
+  receive({ type: 'network', attemptId: 'first', transport: 'direct', latencyMs: 24, decodedFps: 60 });
+  expect(snapshot).toMatchObject({ transport: 'screenshots', latency: null, videoQuality: null });
+  receive({ type: 'iceConfig', attemptId: 'second' });
+  receive({ type: 'streaming', attemptId: 'second' });
+  receive({ type: 'network', attemptId: 'first', transport: 'direct', latencyMs: 24, decodedFps: 60 });
+  expect(snapshot).toMatchObject({ transport: 'video', latency: null, videoQuality: null });
+  receive({ type: 'network', attemptId: 'second', transport: 'relay', latencyMs: 96 });
+  expect(snapshot).toMatchObject({ transport: 'relay', latency: 96, videoQuality: null });
 });
 
 it('does not present unrecognized routes or invalid latency as confirmed measurements', () => {

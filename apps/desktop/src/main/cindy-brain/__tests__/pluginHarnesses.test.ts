@@ -119,9 +119,9 @@ describe('plugin harness registry', () => {
     expect(await registry.readUsage(key, undefined, remote)).toBeNull();
   });
 
-  // Host-level adaptive usage caching: protects plugin CLI/API workers across all surfaces
-  // (menubar, widget, composer chip, remote device-link) with 60m idle / 5m active / 5m reset
-  // recheck, in-flight dedup, failure backoff, owner isolation, and immediate revocation eviction.
+  // Host-level adaptive usage caching: aligns plugin CLI/API workers with built-in subscriptions
+  // (30m idle / 3m active / 3m reset recheck), in-flight dedup, failure backoff, owner isolation,
+  // and immediate revocation eviction.
   it('caches and adaptively throttles plugin usage across idle, active, reset, force, and login transitions', async () => {
     let now = 1_000_000;
     let ownerScope = 'owner-a:1';
@@ -149,32 +149,32 @@ describe('plugin harness registry', () => {
     expect(await Promise.all([p1, p2])).toEqual([initial, initial]);
     expect(read).toHaveBeenCalledTimes(1);
 
-    // Idle reads within 60m (before resetAt) reuse cached snapshot.
+    // Idle reads within 30m (before resetAt) reuse cached snapshot.
     now += 10 * 60_000;
     expect(await registry.readUsage(key)).toEqual(initial);
     expect(read).toHaveBeenCalledTimes(1);
 
-    // Crossing resetAt (+15m, age >= 5m) rechecks once even while idle.
+    // Crossing resetAt (+15m, age >= 3m) rechecks once even while idle.
     now += 5 * 60_000;
     const afterReset = usage(100);
     read.mockResolvedValueOnce(afterReset);
     expect(await registry.readUsage(key)).toEqual(afterReset);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // After crossing reset, idle reads stay cached for 60m.
-    now += 59 * 60_000;
+    // After crossing reset, idle reads stay cached for 30m.
+    now += 29 * 60_000;
     expect(await registry.readUsage(key)).toEqual(afterReset);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // Real task activity switches to the 5m active tier (already >= 5m since last refresh).
+    // Real task activity switches to the 3m active tier (already >= 3m since last refresh).
     registry.recordActivity(key);
     const afterActivity1 = usage(70);
     read.mockResolvedValueOnce(afterActivity1);
     expect(await registry.readUsage(key)).toEqual(afterActivity1);
     expect(read).toHaveBeenCalledTimes(3);
 
-    // Further activity within 5m stays throttled until 5m elapses.
-    now += 4 * 60_000;
+    // Further activity within 3m stays throttled until 3m elapses.
+    now += 2 * 60_000;
     registry.recordActivity(key);
     expect(await registry.readUsage(key)).toEqual(afterActivity1);
     expect(read).toHaveBeenCalledTimes(3);
@@ -258,8 +258,8 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     expect(await registry.readUsage(key)).toEqual(good);
-    // Advance past 60m idle TTL -> worker failure keeps last good snapshot locally and backs off 5m.
-    now += 60 * 60_000;
+    // Advance past 30m idle TTL -> worker failure keeps last good snapshot locally and backs off 5m.
+    now += 30 * 60_000;
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
@@ -284,7 +284,7 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(4);
 
     // Manual force failure 1m after a fresh success still retries as soon as 5m backoff expires
-    // (does not wait out the remaining 60m idle TTL from the earlier success).
+    // (does not wait out the remaining 30m idle TTL from the earlier success).
     now += 60_000;
     read.mockResolvedValueOnce(PLUGIN_USAGE_WORKER_FAILURE);
     expect(await registry.readUsage(key, undefined, { force: true })).toMatchObject({ balances: [{ amount: '11.00' }] });
@@ -296,6 +296,55 @@ describe('plugin harness registry', () => {
     read.mockResolvedValueOnce({ updatedAt: now, balances: [{ currency: 'USD', amount: '10.00' }] });
     expect(await registry.readUsage(key)).toMatchObject({ balances: [{ amount: '10.00' }] });
     expect(read).toHaveBeenCalledTimes(6);
+  });
+
+  // 2026-12-02 user report (unit): an idle Antigravity account hit a transient 0-byte `agy /usage`
+  // probe failure; the worker answered `null`, which wiped the cached quota and slept for the full
+  // idle TTL. Minimal input: a valid snapshot followed by `null` after idle TTL, plus an initial
+  // `null`. Observable: last snapshot is preserved locally, retried after 5m backoff (not 30m idle),
+  // and remote callers do not mistake `null` for a worker crash.
+  it('preserves last snapshot and backs off 5m when a plugin usage probe transiently returns null', async () => {
+    let now = 1_000_000;
+    const good = { updatedAt: now, windows: [{ label: 'Gemini · 5h', remainingPercent: 95 }] };
+    const recovered = { updatedAt: now + 35 * 60_000, windows: [{ label: 'Gemini · 5h', remainingPercent: 100 }] };
+    const read = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(good)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(recovered);
+    const { registry } = setup(
+      [ghost()],
+      { harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] },
+      'en',
+      { now: () => now, readUsage: read },
+    );
+    const key = 'dsh-plugin:dsh';
+
+    // Initial null backs off 5m instead of sleeping for the 30m idle TTL.
+    expect(await registry.readUsage(key, undefined, { reportWorkerFailure: true })).toBeNull();
+    now += 4 * 60_000;
+    expect(await registry.readUsage(key, undefined, { reportWorkerFailure: true })).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    now += 60_000;
+    expect(await registry.readUsage(key)).toEqual(good);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // After idle TTL, a transient null keeps the previous snapshot and retries after 5m backoff.
+    now += 30 * 60_000;
+    const onProbeResult = vi.fn();
+    const options = { reportWorkerFailure: true, onProbeResult };
+    const probes = await Promise.all([registry.readUsage(key, undefined, options), registry.readUsage(key, undefined, options)]);
+    expect(probes).toEqual([good, good]);
+    expect(onProbeResult.mock.calls).toEqual([[null], [null]]);
+    expect(read).toHaveBeenCalledTimes(3);
+    now += 4 * 60_000;
+    expect(await registry.readUsage(key, undefined, options)).toEqual(good);
+    expect(onProbeResult).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    expect(await registry.readUsage(key, undefined, options)).toEqual(recovered);
+    expect(onProbeResult).toHaveBeenLastCalledWith(recovered);
+    expect(read).toHaveBeenCalledTimes(4);
   });
 
   it('invalidates in-flight usage probes on loginAccount so post-login reads never reuse or cache pre-login data', async () => {

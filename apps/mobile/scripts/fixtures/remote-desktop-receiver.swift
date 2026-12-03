@@ -16,9 +16,10 @@ final class RTCDefaultVideoEncoderFactory {}
 final class RTCDefaultVideoDecoderFactory {}
 final class RTCPeerConnectionFactory {
   static var latest: RTCPeerConnection!
+  static var latestConfig: RTCConfiguration!
   init(encoderFactory: RTCDefaultVideoEncoderFactory, decoderFactory: RTCDefaultVideoDecoderFactory) {}
   func peerConnection(with: RTCConfiguration, constraints: RTCMediaConstraints, delegate: RTCPeerConnectionDelegate) -> RTCPeerConnection? {
-    let peer = RTCPeerConnection(); peer.delegate = delegate; Self.latest = peer; return peer
+    let peer = RTCPeerConnection(); peer.delegate = delegate; Self.latest = peer; Self.latestConfig = with; return peer
   }
 }
 enum RTCSignalingState { case stable }
@@ -28,11 +29,18 @@ enum RTCPeerConnectionState: Int { case new, connected, disconnected, failed, cl
 final class RTCIceCandidateErrorEvent { var errorCode = 701; var url = "stun:test.invalid:3478" }
 final class RTCConfiguration {
   enum Semantics { case unifiedPlan }
+  enum BundlePolicy { case balanced, maxBundle }
+  var bundlePolicy = BundlePolicy.balanced
   var sdpSemantics = Semantics.unifiedPlan
   var iceServers: [RTCIceServer] = []
 }
 final class RTCIceServer {
-  init(urlStrings: [String], username: String?, credential: String?) {}
+  let urls: [String]
+  let username: String?
+  let credential: String?
+  init(urlStrings: [String], username: String?, credential: String?) {
+    self.urls = urlStrings; self.username = username; self.credential = credential
+  }
 }
 final class RTCMediaConstraints {
   init(mandatoryConstraints: [String: String]?, optionalConstraints: [String: String]?) {}
@@ -103,7 +111,8 @@ final class RTCPeerConnection {
   func setLocalDescription(_ description: RTCSessionDescription, completionHandler: @escaping (Error?) -> Void) { localDescription = description; completionHandler(nil) }
   func setRemoteDescription(_ description: RTCSessionDescription, completionHandler: @escaping (Error?) -> Void) { answers += 1; remoteDescription = description; answerCallback = completionHandler }
   func add(_ candidate: RTCIceCandidate, completionHandler: @escaping (Error?) -> Void) { candidateCallbacks.append(completionHandler) }
-  func statistics(_ completionHandler: @escaping (RTCStatisticsReport) -> Void) { completionHandler(RTCStatisticsReport()) }
+  var statsReport = RTCStatisticsReport()
+  func statistics(_ completionHandler: @escaping (RTCStatisticsReport) -> Void) { completionHandler(statsReport) }
   func close() { closes += 1; connectionState = .closed }
 }
 
@@ -119,6 +128,18 @@ struct ReceiverTests {
       receiver.receive(message(receiver, "iceConfig"))
       return (receiver, RTCPeerConnectionFactory.latest)
     }
+    // The native receiver consumes the selected group through its existing array bridge.
+    // Two selected nodes, including turns TCP, must reach the actual receiver's RTCConfiguration.
+    let bridge = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
+    bridge.receive(message(bridge, "iceConfig", ["iceServers": [
+      ["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"],
+      ["urls": ["turns:second.test:5349?transport=tcp"], "username": "unit", "credential": "placeholder"],
+    ]]))
+    let applied = RTCPeerConnectionFactory.latestConfig!
+    assert(applied.bundlePolicy == .maxBundle)
+    assert(applied.iceServers.map(\.urls) == [["turn:first.test:3478"], ["turns:second.test:5349?transport=tcp"]])
+    assert(applied.iceServers.allSatisfy { $0.username == "unit" && $0.credential == "placeholder" })
+    bridge.stop()
     // A replacement attempt must reject SDP and ICE from its predecessor.
     let (old, oldPeer) = start()
     old.stop(); old.stop()
@@ -235,6 +256,34 @@ struct ReceiverTests {
     failed.peerConnection(failedPeer, didChange: RTCPeerConnectionState.disconnected); drain(0.08)
     assert(failures == 1 && failedPeer.closes == 1)
     failed.stop(); assert(failedPeer.closes == 1)
-    print("Receiver lifecycle tests passed")
+    // Native integration (§3.2), real receiver timer + SDK report double.
+    // Unlike the lifecycle fixture above this covers the emitted network values.
+    let (measured, measuredPeer) = start()
+    measuredPeer.connectionState = .connected
+    var samples: [[String: Any]] = []
+    measured.emit = { if $0["type"] as? String == "network" { samples.append($0) } }
+    func sample(_ us: Double, _ frames: Int, _ received: Int, _ lost: Int) {
+      let rtp = RTCStatistics(); rtp.type = "inbound-rtp"; rtp.id = "stream"; rtp.timestamp_us = us
+      rtp.values = ["kind": "video", "framesDecoded": NSNumber(value: frames),
+                    "packetsReceived": NSNumber(value: received), "packetsLost": NSNumber(value: lost)]
+      let transport = RTCStatistics(); transport.type = "transport"
+      transport.values = ["selectedCandidatePairId": "pair"]
+      let pair = RTCStatistics(); pair.id = "pair"; pair.type = "candidate-pair"
+      measuredPeer.statsReport.statistics = ["stream": rtp, "transport": transport, "pair": pair]
+      // real-wait: validate the production one-second receiver timer and callback queue.
+      drain(1.04)
+    }
+    sample(1_000_000, 13, 0, -2)
+    assert(samples.last?["type"] as? String == "network" && samples.last?["decodedFps"] == nil)
+    sample(2_500_000, 15, 99, -1)
+    assert(samples.last?["decodedFps"] as? Double == 4.0 / 3.0)
+    assert(samples.last?["packetLossPercent"] as? Double == 1)
+    sample(3_500_000, 15, 100, -2)
+    assert(samples.last?["decodedFps"] as? Double == 0 && samples.last?["packetLossPercent"] == nil)
+    measured.resetStats()
+    sample(4_500_000, 16, 101, -2)
+    assert(samples.last?["decodedFps"] == nil && samples.last?["packetLossPercent"] == nil)
+    measured.stop()
+    print("Receiver lifecycle and network sampling tests passed")
   }
 }
