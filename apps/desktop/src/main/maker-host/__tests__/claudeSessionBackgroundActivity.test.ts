@@ -543,6 +543,104 @@ describe('claude-session-background-activity', () => {
       vi.advanceTimersByTime(14 * 60_000 + 100); // 距 tool-b 满 31min 后熄灭
       expect(getClaudeSessionBackgroundActivity(sidMulti)).toBe(false);
     });
+
+    // 2026-12-03 回归(前台主回合报错/取消只结束主回合工具,不应清除仍在运行的独立 acp:subagent;
+    // 只有进程/连接终态或子代理自身 tool_result_full 才清除独立子代理):
+    // - 生产入口与可观察结果: 回合 1 遗留独立 acp:subagent 后,回合 2 触发主回合工具并因额度/请求报错
+    //   或取消收尾时,主回合工具被清、独立子代理后台提示保留;进程退出/远端重启或 tool_result_full 后熄灭。
+    // - 现有覆盖缺口: 上方终态清理用例仅覆盖主回合普通工具,未覆盖主回合失败与独立子代理共存场景。
+    // - 最小失败输入: acp:subagent 运行中 → 新回合发普通 tool_use 并报 isTerminal:true 额度错误 → 回合结束。
+    // - tier: unit。
+    it('主回合报错或取消只清主回合工具、保留独立 acp:subagent;进程退出或子代理完成后才清账', () => {
+      const sid = 'acp-subagent-survives-turn-error';
+      noteClaudeSessionTurnState(sid, true);
+      observePluginEngineEvent(sid, {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-subagent-live', toolName: 'acp:subagent', input: { name: 'Worker' } },
+      });
+      noteClaudeSessionTurnState(sid, false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // 回合 2 遇到额度错误:只清本回合普通工具,保留上一回合仍在跑的独立子代理。
+      noteClaudeSessionTurnState(sid, true);
+      observePluginEngineEvent(sid, toolUse('main-turn-tool'));
+      observePluginEngineEvent(sid, {
+        type: 'error',
+        data: { message: 'quota exceeded', isTerminal: true },
+      });
+      noteClaudeSessionTurnState(sid, false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // 回合 3 被用户取消:独立子代理依然保留。
+      noteClaudeSessionTurnState(sid, true);
+      observePluginEngineEvent(sid, toolUse('cancelled-turn-tool'));
+      observePluginEngineEvent(sid, {
+        type: 'done',
+        data: { status: 'cancelled', stopReason: 'cancelled' },
+      });
+      noteClaudeSessionTurnState(sid, false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // 子代理收到 tool_result_full 后熄灭(说明主回合工具早已清理,不靠主回合工具撑着)。
+      observePluginEngineEvent(sid, {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-subagent-live', fullText: '', isError: false },
+      });
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+
+      // ACP 进程退出或远端重启(runtime 级终态)连同独立子代理一并清账。
+      const sidExited = 'acp-subagent-cleared-on-runtime-exit';
+      noteClaudeSessionTurnState(sidExited, true);
+      observePluginEngineEvent(sidExited, {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-subagent-dead', toolName: 'acp:subagent', input: { name: 'Worker' } },
+      });
+      noteClaudeSessionTurnState(sidExited, false);
+      expect(getClaudeSessionBackgroundActivity(sidExited)).toBe(true);
+
+      noteClaudeSessionTurnState(sidExited, true);
+      observePluginEngineEvent(sidExited, {
+        type: 'error',
+        data: { reason: 'acp-agent-exited', isTerminal: true },
+      });
+      noteClaudeSessionTurnState(sidExited, false);
+      expect(getClaudeSessionBackgroundActivity(sidExited)).toBe(false);
+    });
+
+    // 2026-12-03 回归(同一工具晚到的普通 acpInputPatch 不得重置已有 waitSince,也不得复活已过期工具):
+    // - 生产入口与可观察结果: 跨回合等待 20 分钟的工具在新前台回合收到普通 acpInputPatch 后,
+    //   仍按原 31 分钟基准熄灭;超时逐出后晚到的普通补参不会复活;常驻服务补参仍立即撤回。
+    // - 现有覆盖缺口: 既有 acpInputPatch 用例仅验证常驻服务撤回,未验证普通补参对既有 waitSince 的保护。
+    // - 最小失败输入: 回合 1 留工具 → +20min 新回合发普通 acpInputPatch → +11min 应按原基准熄灭。
+    // - tier: unit。
+    it('普通 acpInputPatch 保留既有等待起点、不顺延 31 分钟上限也不复活已逐出工具', () => {
+      const sid = 'acp-patch-preserves-wait-since';
+      noteClaudeSessionTurnState(sid, true);
+      observePluginEngineEvent(sid, toolUse('long-tool'));
+      noteClaudeSessionTurnState(sid, false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // 等待 20 分钟后进入新前台回合,收到同一工具的普通补参(非服务)。
+      vi.advanceTimersByTime(20 * 60_000);
+      noteClaudeSessionTurnState(sid, true);
+      observePluginEngineEvent(sid, {
+        type: 'tool_use',
+        data: { toolUseId: 'long-tool', input: { command: 'pnpm test' }, acpInputPatch: true },
+      });
+      noteClaudeSessionTurnState(sid, false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(true);
+
+      // 距最初进入回合外等待满 31 分钟即熄灭,而非被新回合重置后再等 31 分钟。
+      vi.advanceTimersByTime(11 * 60_000 + 100);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+
+      // 已逐出后再来普通 acpInputPatch,不复活该工具。
+      observePluginEngineEvent(sid, {
+        type: 'tool_use',
+        data: { toolUseId: 'long-tool', input: { command: 'pnpm test' }, acpInputPatch: true },
+      });
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+    });
   });
 
   // 「后台命令仍在工作」:回合收尾时测试、构建这类命令没跑完,任务列表要显示运行中而不是已结束

@@ -114,6 +114,13 @@ export function isLongRunningPluginEngineTool(input: unknown): boolean {
   return false;
 }
 
+interface EngineOpenToolEntry {
+  /** 进入回合外等待的基准时刻;null = 仍在发起它的前台回合内运行(等该回合结束时钉为 lastTurnEndAt)。 */
+  waitSince: number | null;
+  /** 是否为独立 ACP 子代理(`acp:subagent`):不随主回合报错/取消结束,只随子代理终态或进程结束/释放清账。 */
+  subagent: boolean;
+}
+
 interface SessionActivityState {
   lastActivityAt: number;
   /** 最近一次 turn 结束时刻;0 = 本次 app 生命周期内还没跑完过 turn。 */
@@ -124,12 +131,11 @@ interface SessionActivityState {
   /** 插件引擎最近一次回合外输出的时刻;0 = 没有。 */
   engineActivityAt: number;
   /**
-   * 插件引擎已开始、还没报完成的工具调用: toolUseId → 进入回合外等待的起始时刻。
-   * null = 仍在发起它的前台回合内运行(等该回合结束时钉为 lastTurnEndAt);
-   * number = 进入回合外等待的基准时刻,超 PLUGIN_ENGINE_OPEN_WORK_CAP_MS 无动静后逐出,
+   * 插件引擎已开始、还没报完成的工具调用: toolUseId → 等待起点与类型。
+   * waitSince 超 PLUGIN_ENGINE_OPEN_WORK_CAP_MS 无动静后逐出,
    * 避免陈旧 ID 在后续新回合结束时被反复重新点亮 31 分钟。
    */
-  engineOpenTools: Map<string, number | null>;
+  engineOpenTools: Map<string, EngineOpenToolEntry>;
   /** 插件引擎本身（未完成工具 / turnScope:'background'）是否在回合外工作。 */
   engineActive: boolean;
   /** 本机执行器(cindy_exec)工作类后台命令在回合外运行中(含 5s 续跑空窗)。 */
@@ -204,33 +210,55 @@ function openToolActiveUntil(waitSince: number | null, engineActivityAt: number)
 /** 清理已超过静默上限的陈旧未完成工具调用,防止它们在后续新回合结束时再次点亮 31 分钟。 */
 function pruneExpiredEngineOpenTools(st: SessionActivityState, now: number): void {
   if (st.engineOpenTools.size === 0) return;
-  for (const [id, waitSince] of st.engineOpenTools) {
-    if (waitSince !== null && now > openToolActiveUntil(waitSince, st.engineActivityAt)) {
+  for (const [id, entry] of st.engineOpenTools) {
+    if (entry.waitSince !== null && now > openToolActiveUntil(entry.waitSince, st.engineActivityAt)) {
       st.engineOpenTools.delete(id);
     }
   }
 }
 
+type EngineTerminalClearScope = 'none' | 'turn' | 'runtime';
+
 /**
- * 判定插件引擎事件是否表明本轮异常/取消/中断收尾,因此此前遗留的未完成工具调用不可能再继续:
- *  - 前台终态 `error`(如 `remote_agent_restarted` / `remote_agent_closed` / `acp-agent-exited`);
- *    非终态提醒(`isTerminal: false` / `willRetry: true`)保留未完成调用;
- *  - 前台非正常携带未完成调用的 `done`(`status === 'cancelled'`、`reason === 'remote_agent_restarted'`,
- *    或显式上报 `stopReason !== 'end_turn'`,与 `AcpUpdateTranslator.finish` 的 `carryOpen` 同口径)。
+ * 判定插件引擎终态事件需要清理哪一层未完成调用:
+ *  - 'runtime': ACP 进程或远程连接本身已结束/重启(`acp-agent-exited`、`remote_agent_restarted`、
+ *    `remote_agent_closed` 或带 `remoteCloseReason` 的断连终态),主回合工具与独立子代理(`acp:subagent`)
+ *    都已随进程终止,全部清账;
+ *  - 'turn': 仅前台主回合异常/取消/非 `end_turn` 结束(如额度错误、请求错误、用户取消),
+ *    `AcpUpdateTranslator.finish` 会结算主回合工具但 `AcpSession.finishTurn` 不会杀死独立子代理,
+ *    因此只清主回合工具,保留仍在运行的 `acp:subagent`;
+ *  - 'none': 后台回合事件(`turnScope === 'background'`)、非终态错误(`isTerminal: false` / `willRetry: true`)、
+ *    正常 `done(stopReason === 'end_turn')` 等,不清空未完成调用。
  */
-function shouldClearEngineOpenToolsOnTerminalEvent(
+function terminalClearScopeForPluginEngineEvent(
   event: AgentEvent,
   data: Record<string, unknown>,
-): boolean {
-  if (event.turnScope === 'background') return false;
-  if (event.type === 'error') return isTerminalAgentErrorEvent(event);
+): EngineTerminalClearScope {
+  if (event.turnScope === 'background') return 'none';
+  if (event.type === 'error') {
+    if (!isTerminalAgentErrorEvent(event)) return 'none';
+    const reason = typeof data.reason === 'string' ? data.reason : undefined;
+    if (
+      reason === 'acp-agent-exited'
+      || reason === 'remote_agent_restarted'
+      || reason === 'remote_agent_closed'
+      || typeof data.remoteCloseReason === 'string'
+    ) {
+      return 'runtime';
+    }
+    return 'turn';
+  }
   if (event.type === 'done') {
-    if (data.status === 'cancelled' || data.reason === 'remote_agent_restarted') return true;
+    const reason = typeof data.reason === 'string' ? data.reason : undefined;
+    if (reason === 'remote_agent_restarted' || typeof data.remoteCloseReason === 'string') {
+      return 'runtime';
+    }
+    if (data.status === 'cancelled') return 'turn';
     if (typeof data.stopReason === 'string' && data.stopReason.length > 0 && data.stopReason !== 'end_turn') {
-      return true;
+      return 'turn';
     }
   }
-  return false;
+  return 'none';
 }
 
 /** 插件引擎这两条单独能撑住「后台活动」到何时;0 = 撑不住。 */
@@ -239,8 +267,8 @@ function engineActiveUntil(st: SessionActivityState): number {
   if (st.engineActivityAt > 0 && st.engineActivityAt >= st.lastTurnEndAt) {
     until = st.engineActivityAt + ACTIVITY_WINDOW_MS;
   }
-  for (const waitSince of st.engineOpenTools.values()) {
-    const toolUntil = openToolActiveUntil(waitSince, st.engineActivityAt);
+  for (const entry of st.engineOpenTools.values()) {
+    const toolUntil = openToolActiveUntil(entry.waitSince, st.engineActivityAt);
     if (toolUntil > until) until = toolUntil;
   }
   return until;
@@ -359,18 +387,38 @@ export function observePluginEngineEvent(sessionId: string, event: AgentEvent): 
     // 才带常驻标记时,先前已记下的 id 必须撤掉,否则服务照样点亮。
     if (data.runtimeActivity === 'snapshot' || isLongRunningPluginEngineTool(data.input)) {
       st?.engineOpenTools.delete(data.toolUseId);
+    } else if (data.acpInputPatch === true) {
+      // 补参事件只维持已登记调用的既有等待起点(常驻服务已在上方分支撤回),不重置计时、也不复活已逐出的旧调用。
+      const existing = st?.engineOpenTools.get(data.toolUseId);
+      if (existing && data.toolName === 'acp:subagent') existing.subagent = true;
     } else {
       st ??= ensureState(sessionId);
-      st.engineOpenTools.set(data.toolUseId, st.turnRunning ? null : now);
+      const existing = st.engineOpenTools.get(data.toolUseId);
+      if (existing) {
+        if (data.toolName === 'acp:subagent') existing.subagent = true;
+      } else {
+        st.engineOpenTools.set(data.toolUseId, {
+          waitSince: st.turnRunning ? null : now,
+          subagent: data.toolName === 'acp:subagent',
+        });
+      }
     }
   } else if ((event.type === 'tool_result' || event.type === 'tool_result_full') && st) {
     // ACP 子代理(`acp:subagent`)变 idle 只发 `tool_result_full` 不发 `tool_result`,
     // 与 maker-core/session.ts 及 messagePersistBroadcaster 同口径,两类结果均视为收口。
     const ids = Array.isArray(data.toolUseIds) ? data.toolUseIds : [data.toolUseId];
     for (const id of ids) if (typeof id === 'string') st.engineOpenTools.delete(id);
-  } else if (st && shouldClearEngineOpenToolsOnTerminalEvent(event, data)) {
-    st.engineOpenTools.clear();
-    st.engineActivityAt = 0;
+  } else if (st) {
+    const clearScope = terminalClearScopeForPluginEngineEvent(event, data);
+    if (clearScope === 'runtime') {
+      st.engineOpenTools.clear();
+      st.engineActivityAt = 0;
+    } else if (clearScope === 'turn') {
+      for (const [id, entry] of st.engineOpenTools) {
+        if (!entry.subagent) st.engineOpenTools.delete(id);
+      }
+      if (st.engineOpenTools.size === 0) st.engineActivityAt = 0;
+    }
   }
   if (background) {
     st ??= ensureState(sessionId);
@@ -437,8 +485,8 @@ export function noteClaudeSessionTurnState(sessionId: string, running: boolean):
     st.turnRunning = false;
     st.lastTurnEndAt = now;
     // 只为本回合新遗留的未完成工具(null)锚定等待起点;更早回合遗留的保持原起点,不被顺延。
-    for (const [id, waitSince] of st.engineOpenTools) {
-      if (waitSince === null) st.engineOpenTools.set(id, now);
+    for (const entry of st.engineOpenTools.values()) {
+      if (entry.waitSince === null) entry.waitSince = now;
     }
     // turn 刚结束:此刻的 lastActivityAt 必然 ≤ lastTurnEndAt,proxy 信号不会立即误亮;
     // 之后若仍有请求进来(后台子 agent),record 路径会重新评估点亮。插件引擎回合结束时
