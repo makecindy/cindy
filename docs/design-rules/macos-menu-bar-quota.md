@@ -71,11 +71,22 @@ only keeps which scope and layer the user is looking at.
   flat headline are always sent as before: older helpers and the phone widgets keep reading them, and so does the Windows tray
   card, which still shows the flat row, without the glass highlight below, until it is brought to parity with this section
   (new controls must reach both renderers; owed before this ships on Windows).
-- **Two scopes, Providers first.** “Providers” (`供应商`) opens by default and includes every provider — merged providers as
-  single drillable tubes alongside every unmerged standalone provider; “Smart routing” (`智能路由`) sits beside it (owner
-  decision, 2026-12-04). The switch is a two-segment control with a sliding thumb that hugs its labels, so it fits every
-  language; with a single scope there is no switch, only its name as a quiet caption. The scope picked in the panel is
-  remembered (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
+- **Compact header, frameless scope tabs, and automatic refresh.** Above the tubes, the routing tree replaces the two-line
+  display headline and pill segmented control with a compact two-row header (owner approval of Option A, 2026-12-04):
+  - Row 1 holds the Cindy wordmark, the relative update time, and (on the right) the smart-routing settings button. There is
+    no visible refresh button (owner decision, 2026-12-04): automatic refresh keeps readings healthy via panel-open refresh,
+    a 60-second interactive timer while the panel stays on screen (stopped immediately on close), event-driven rebuilds on
+    task/usage/account changes, and a reset-deadline timer that re-reads right after the earliest window resets (`⌘R` stays
+    as an invisible shortcut).
+  - Row 2 holds frameless text tabs — **“Providers”** (`供应商`, default, containing both merged providers and every
+    unmerged standalone provider) and **“Smart routing”** (`智能路由`) — with a sliding bottom underline matching the task
+    tabs below. With a single scope there is no underline, only its quiet label. The scope picked in the panel is remembered
+    (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
+  - When expiring-unused quota exists in the current layer, a compact amber pill (`QuotaLeftPie` + `headlineExpiringBadge`,
+    e.g. `1 份快过期` / `1 expiring`, tooltip carrying the full sentence) sits right-aligned on Row 2 (`ViewThatFits` drops
+    it neatly below the tabs only in long locales on narrow panels).
+  - Inside a drilled-in layer, Row 2's tabs give way to a clickable breadcrumb carrying the opened layer's aggregate
+    percentage right beside its title (`‹ 供应商 › Anthropic 50%`), above a thin branch rail connecting down to the tubes.
 - **What each scope lists.** Providers: one tube per merged provider, plus every standalone provider/account no merged
   provider took whole (single-account subscriptions, unmerged pools, Cindy balance, received shares, and any pay-as-you-go
   source turned on in Manage), in the user's source order. On the top row of Providers, a standalone single-account

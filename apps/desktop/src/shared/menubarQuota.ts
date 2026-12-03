@@ -264,6 +264,8 @@ export interface MenubarRouteNode {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
+  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  headlineExpiringBadge?: string;
   /** Next layer, in display order; empty for a leaf. */
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
@@ -278,6 +280,8 @@ export interface MenubarRoutingScope {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
+  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  headlineExpiringBadge?: string;
   /** Top layer, in display order. */
   nodeIds: string[];
 }

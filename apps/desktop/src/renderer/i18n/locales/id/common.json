@@ -1607,6 +1607,8 @@
       "expiring_one": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
       "expiring_other": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
       "expiringShort": "Segera kedaluwarsa",
+      "expiringBadge_one": "{{count}} segera habis",
+      "expiringBadge_other": "{{count}} segera habis",
       "accounts_one": "{{count}} akun",
       "accounts_other": "{{count}} akun",
       "sources_one": "{{count}} sumber",

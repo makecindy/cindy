@@ -101,6 +101,11 @@ const log = createLogger('quota-overview');
 
 const REBUILD_DEBOUNCE_MS = 400;
 const PERIODIC_REBUILD_MS = 5 * 60_000;
+/** While a panel stays open on screen, refresh sources whose while-open TTL (60s) has elapsed. */
+const INTERACTIVE_REFRESH_MS = 60_000;
+/** Small grace past a window's reset deadline so the upstream counter has rolled over before re-reading. */
+const RESET_DEADLINE_GRACE_MS = 1_500;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 /** A usage payload marked stale is being re-aggregated; look again shortly. */
 const STALE_FOLLOW_UP_MS = 3_000;
 const STALE_FOLLOW_UP_MAX = 5;
@@ -211,6 +216,8 @@ export class QuotaOverviewService {
   private rebuildTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
+  private interactiveTimer: ReturnType<typeof setInterval> | null = null;
+  private resetTimer: ReturnType<typeof setTimeout> | null = null;
   private building = false;
   private rebuildQueued = false;
   private forceNext = false;
@@ -281,9 +288,21 @@ export class QuotaOverviewService {
    */
   setInteractive(open: boolean, refresh = true): void {
     this.interactive = open;
+    this.syncInteractiveTimer();
     this.sharedReader?.repace();
     if (open && refresh) this.refresh(false);
     else if (open) this.scheduleRebuild(0);
+  }
+
+  private syncInteractiveTimer(): void {
+    if (this.started && this.interactive) {
+      if (!this.interactiveTimer) {
+        this.interactiveTimer = setInterval(() => this.refresh(false), INTERACTIVE_REFRESH_MS);
+      }
+    } else if (this.interactiveTimer) {
+      clearInterval(this.interactiveTimer);
+      this.interactiveTimer = null;
+    }
   }
 
   /** Locale or presentation changed; rebuild from the caches. */
@@ -421,6 +440,7 @@ export class QuotaOverviewService {
       );
     }
     this.periodicTimer = setInterval(() => this.scheduleRebuild(), PERIODIC_REBUILD_MS);
+    this.syncInteractiveTimer();
     this.sharedReader ??= new SharedQuotaReader({
       scope: sharedQuotaScope,
       shares: getReceivedShares,
@@ -452,6 +472,10 @@ export class QuotaOverviewService {
     }
     if (this.periodicTimer) clearInterval(this.periodicTimer);
     this.periodicTimer = null;
+    if (this.interactiveTimer) clearInterval(this.interactiveTimer);
+    this.interactiveTimer = null;
+    if (this.resetTimer) clearTimeout(this.resetTimer);
+    this.resetTimer = null;
     if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
     this.rebuildTimer = null;
     if (this.remoteRetryTimer) clearTimeout(this.remoteRetryTimer);
@@ -479,6 +503,7 @@ export class QuotaOverviewService {
     if (!build || build.input.gate) return;
     this.publish({
       sources: build.input.sources.filter((source) => !isSharedSource(source)),
+      ...(build.input.routes?.length ? { routes: [...build.input.routes] } : {}),
       tasks: build.input.tasks,
       usage: build.usage,
       updatedAtMs: build.input.updatedAtMs,
@@ -639,6 +664,7 @@ export class QuotaOverviewService {
     };
     const build: QuotaOverviewBuild = { view: buildMenubarView(input), input, usage: collected.usage, stale, builtAtMs: Date.now(), ownerId: getActiveAppSession().dataOwnerId };
     this.lastBuild = build;
+    this.scheduleResetRefresh(gate ? [] : input.sources);
     for (const listener of [...this.listeners]) {
       try {
         listener(build);
@@ -646,6 +672,21 @@ export class QuotaOverviewService {
         log.warn('quota overview listener failed', { error: errorMessage(error) });
       }
     }
+  }
+
+  /** Automatically re-reads right after the earliest subscription/quota reset passes, so tubes roll over without a manual refresh button. */
+  private scheduleResetRefresh(sources: readonly MenubarSourceInput[]): void {
+    if (this.resetTimer) clearTimeout(this.resetTimer);
+    this.resetTimer = null;
+    if (!this.started) return;
+    const now = Date.now();
+    const nextReset = nextResetDeadlineMs(sources, now);
+    if (nextReset === null) return;
+    const delayMs = Math.min(Math.max(1_000, nextReset - now + RESET_DEADLINE_GRACE_MS), MAX_TIMER_DELAY_MS);
+    this.resetTimer = setTimeout(() => {
+      this.resetTimer = null;
+      if (this.started) this.refresh(false);
+    }, delayMs);
   }
 
   /** Cached usage history; a stale payload is re-read on the next build. */
@@ -1012,6 +1053,26 @@ function shouldFallbackToLegacyBalance(error: unknown): boolean {
         ? row.httpStatus
         : null;
   return status === 404 || status === 405 || status === 501;
+}
+
+/**
+ * Earliest future reset timestamp across non-shared subscription windows and period quotas
+ * (received shares manage their own expiry timer inside `SharedQuotaReader`).
+ */
+export function nextResetDeadlineMs(sources: readonly MenubarSourceInput[], nowMs: number): number | null {
+  let earliest: number | null = null;
+  const consider = (ms: number | null | undefined) => {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= nowMs) return;
+    if (earliest === null || ms < earliest) earliest = ms;
+  };
+  for (const source of sources) {
+    if (source.kind === 'subscription' && !source.shared) {
+      for (const window of source.windows) consider(window.resetsAtMs);
+    } else if (source.kind === 'balance') {
+      consider(source.quota?.resetsAtMs);
+    }
+  }
+  return earliest;
 }
 
 function errorMessage(error: unknown): string {

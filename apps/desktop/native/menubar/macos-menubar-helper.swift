@@ -208,6 +208,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let headlineSecondary: String?
   let headlineAlert: Bool
   let headlineExpiringPercent: Double?
+  let headlineExpiringBadge: String?
   let childIds: [String]
   let detailId: String?
 }
@@ -219,6 +220,7 @@ struct MBRoutingScope: Decodable, Equatable, Identifiable {
   let headlineSecondary: String?
   let headlineAlert: Bool
   let headlineExpiringPercent: Double?
+  let headlineExpiringBadge: String?
   let nodeIds: [String]
 }
 
@@ -2288,9 +2290,14 @@ struct MainPage: View {
             .padding(.leading, 8)
         }
         Spacer(minLength: 0)
-        RefreshButton(store: store)
+        if view.routing != nil {
+          IconButton(systemName: "slider.horizontal.3", label: store.s("routingManage")) {
+            controller.emitAndClose(["type": "open-routing-settings"])
+          }
+        }
       }
-      .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 12))
+      .frame(minHeight: 28)
+      .padding(EdgeInsets(top: 10, leading: 18, bottom: 0, trailing: 10))
       if view.remotelyControlled == true {
         RemoteControlStatus(
           title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
@@ -2506,21 +2513,6 @@ enum WordmarkAsset {
 
   static func image(dark isDark: Bool) -> NSImage? {
     isDark ? (dark ?? light) : (light ?? dark)
-  }
-}
-
-struct RefreshButton: View {
-  @ObservedObject var store: MenubarStore
-  @State private var angle: Double = 0
-
-  var body: some View {
-    IconButton(systemName: "arrow.clockwise", label: store.s("refresh"), help: store.s("refresh") + " ⌘R", rotation: angle) {
-      store.refresh()
-    }
-    .onChange(of: store.refreshing) { _, refreshing in
-      guard refreshing else { return }
-      withAnimation(.timingCurve(0.4, 0.1, 0.3, 1, duration: 0.9)) { angle += 360 }
-    }
   }
 }
 
@@ -3029,6 +3021,7 @@ struct RouteLayer: Equatable {
   var headlineSecondary: String? { parent.map(\.headlineSecondary) ?? scope.headlineSecondary }
   var headlineAlert: Bool { parent?.headlineAlert ?? scope.headlineAlert }
   var headlineExpiringPercent: Double? { parent.map(\.headlineExpiringPercent) ?? scope.headlineExpiringPercent }
+  var headlineExpiringBadge: String? { parent.map(\.headlineExpiringBadge) ?? scope.headlineExpiringBadge }
 }
 
 /// The tube a layer came out of, as one of that layer's tubes sees it.
@@ -3077,33 +3070,50 @@ struct RouteCellContext {
 }
 
 /// Above the tubes: the scope switch at the top of the tree, the way back once inside it.
+/// Scope tabs at the top of the tree, or the breadcrumb back out of a layer, with an inline
+/// expiring-quota pill on the right whenever unused quota is resetting soon.
 struct RouteBar: View {
   @ObservedObject var store: MenubarStore
   let routing: MBRouting
   let layer: RouteLayer
-  let controller: StatusController
 
   var body: some View {
-    HStack(spacing: 4) {
-      ZStack(alignment: .leading) {
-        if layer.crumbs.isEmpty {
-          top
-            .transition(.asymmetric(
-              insertion: .offset(x: -16).combined(with: .opacity),
-              removal: .offset(x: -16).combined(with: .opacity).animation(Motion.routeExit)))
-        } else {
-          RouteBreadcrumb(store: store, layer: layer)
-            .transition(.asymmetric(
-              insertion: .offset(x: 16).combined(with: .opacity),
-              removal: .offset(x: 16).combined(with: .opacity).animation(Motion.routeExit)))
+    if let percent = layer.headlineExpiringPercent, let badge = layer.headlineExpiringBadge, !badge.isEmpty {
+      // Single row whenever tabs/breadcrumb and the expiring pill fit together; long locales
+      // (Spanish, Portuguese) drop the pill cleanly underneath rather than clipping either side.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          leading.fixedSize(horizontal: true, vertical: false)
+          Spacer(minLength: 4)
+          expiringPill(percent: percent, badge: badge)
+        }
+        .frame(minHeight: 28)
+
+        VStack(alignment: .leading, spacing: 4) {
+          leading.frame(maxWidth: .infinity, alignment: .leading)
+          expiringPill(percent: percent, badge: badge)
         }
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      IconButton(systemName: "slider.horizontal.3", label: store.s("routingManage")) {
-        controller.emitAndClose(["type": "open-routing-settings"])
+    } else {
+      leading
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    }
+  }
+
+  private var leading: some View {
+    ZStack(alignment: .leading) {
+      if layer.crumbs.isEmpty {
+        top
+          .transition(.asymmetric(
+            insertion: .offset(x: -14).combined(with: .opacity),
+            removal: .offset(x: -14).combined(with: .opacity).animation(Motion.routeExit)))
+      } else {
+        RouteBreadcrumb(store: store, layer: layer)
+          .transition(.asymmetric(
+            insertion: .offset(x: 14).combined(with: .opacity),
+            removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
       }
     }
-    .frame(height: 30)
   }
 
   @ViewBuilder
@@ -3112,58 +3122,77 @@ struct RouteBar: View {
       RouteScopeSwitch(store: store, scopes: routing.scopes, selectedId: layer.scope.id)
     } else {
       Text(layer.scope.label)
-        .font(.system(size: 11.5, weight: .semibold))
-        .foregroundStyle(Palette.ink3)
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(Palette.ink2)
         .lineLimit(1)
-        .padding(.leading, 4)
     }
+  }
+
+  private func expiringPill(percent: Double, badge: String) -> some View {
+    HStack(spacing: 5) {
+      QuotaLeftPieView(percent: percent, size: 9)
+      Text(badge)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(Palette.warn)
+        .lineLimit(1)
+    }
+    .padding(.leading, 6)
+    .padding(.trailing, 8)
+    .frame(height: 22)
+    .background(
+      Capsule()
+        .fill(Palette.warn.opacity(0.13))
+        .overlay(Capsule().strokeBorder(Palette.warn.opacity(0.24), lineWidth: 0.5))
+    )
+    .fixedSize()
+    .help(layer.headlineSecondary ?? badge)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(layer.headlineSecondary ?? badge)
+    .transition(.opacity.combined(with: .scale(scale: 0.94)))
   }
 }
 
-/// Two scopes, one thumb that slides between them. Hugs its labels, so it fits every language.
+/// Frameless text tabs with a sliding underline, matching the task tabs below.
 struct RouteScopeSwitch: View {
   @ObservedObject var store: MenubarStore
   let scopes: [MBRoutingScope]
   let selectedId: String
-  @Namespace private var thumbSpace
+  @Namespace private var underlineSpace
 
   var body: some View {
-    HStack(spacing: 2) {
+    HStack(spacing: 14) {
       ForEach(scopes) { scope in
         let active = scope.id == selectedId
         Button {
           store.selectRouteScope(scope.id)
         } label: {
           Text(scope.label)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(active ? Palette.ink : Palette.ink2)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(active ? Palette.ink : Palette.ink3)
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background {
+            .fixedSize()
+            .frame(height: 26)
+            .overlay(alignment: .bottom) {
               if active {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                  .fill(Palette.segmentThumb)
-                  .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-                  .shadow(color: Color.black.opacity(0.10), radius: 2.5, y: 1)
-                  .matchedGeometryEffect(id: "route-scope-thumb", in: thumbSpace)
+                Capsule()
+                  .fill(Palette.ink)
+                  .frame(height: 1.5)
+                  .matchedGeometryEffect(id: "route-scope-underline", in: underlineSpace)
               }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PressScaleStyle())
+        .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
       }
     }
-    .padding(3)
-    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Palette.ink5))
     .accessibilityElement(children: .contain)
     .accessibilityLabel(store.s("routingScope"))
   }
 }
 
-/// Back, then every level walked through. Each earlier level is a way straight back to it.
+/// Back, then every level walked through. Each earlier level is a way straight back to it, and
+/// the current layer carries its aggregate percentage right beside its title.
 struct RouteBreadcrumb: View {
   @ObservedObject var store: MenubarStore
   let layer: RouteLayer
@@ -3171,14 +3200,16 @@ struct RouteBreadcrumb: View {
   var body: some View {
     HStack(spacing: 2) {
       IconButton(systemName: "chevron.left", label: store.s("back")) { store.popRoute() }
-        .padding(.leading, -4)
-      crumb(layer.scope.label, depth: 0, last: false)
+        .padding(.leading, -6)
+      crumb(layer.scope.label, value: nil, depth: 0, last: false)
       ForEach(Array(layer.crumbs.enumerated()), id: \.element.id) { index, node in
+        let isLast = index == layer.crumbs.count - 1
+        let pct: String? = isLast ? node.cell.value.map { $0 + (node.cell.valueUnit ?? "") } : nil
         Image(systemName: "chevron.right")
           .font(.system(size: 8, weight: .semibold))
           .foregroundStyle(Palette.ink4)
           .accessibilityHidden(true)
-        crumb(label(at: index), depth: index + 1, last: index == layer.crumbs.count - 1)
+        crumb(label(at: index), value: pct, depth: index + 1, last: isLast)
           .transition(.asymmetric(
             insertion: .offset(x: 10).combined(with: .opacity),
             removal: .opacity.animation(Motion.routeExit)))
@@ -3195,15 +3226,25 @@ struct RouteBreadcrumb: View {
   }
 
   @ViewBuilder
-  private func crumb(_ title: String, depth: Int, last: Bool) -> some View {
+  private func crumb(_ title: String, value: String?, depth: Int, last: Bool) -> some View {
     if last {
-      Text(title)
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1)
-        .layoutPriority(1)
-        .padding(.horizontal, 4)
-        .accessibilityAddTraits(.isHeader)
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        Text(title)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        if let value {
+          Text(value)
+            .font(NumFont.font(14, .semibold))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .fixedSize()
+        }
+      }
+      .layoutPriority(1)
+      .padding(.horizontal, 3)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
     } else {
       RouteCrumbButton(title: title) { store.popRoute(to: depth) }
     }
@@ -3321,11 +3362,12 @@ struct RouteLayerView: View {
         if parent != nil, !measured.isEmpty {
           BranchRail(progress: collapsing ? 0 : rail, columns: measured.count, spacing: spacing)
             .stroke(Palette.ink4, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+            .frame(height: Self.railHeight)
         } else {
           Color.clear
+            .frame(height: store.short ? 6 : 10)
         }
       }
-      .frame(height: Self.railHeight)
       .padding(.horizontal, Self.inset)
       .accessibilityHidden(true)
       if !measured.isEmpty {
@@ -3379,7 +3421,7 @@ struct RouteLayerView: View {
   }
 }
 
-/// Headline, bar and tubes of the routing view; replaces the flat row of sources on the main page.
+/// Compact bar and tubes of the routing view; replaces the flat row of sources on the main page.
 struct RouteSection: View {
   @ObservedObject var store: MenubarStore
   let routing: MBRouting
@@ -3388,26 +3430,8 @@ struct RouteSection: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      // Two lines are reserved, so stepping between levels never moves what is below.
-      ZStack(alignment: .topLeading) {
-        Headline(primary: "X", secondary: "X", short: store.short).hidden().accessibilityHidden(true)
-        Headline(
-          primary: layer.headlinePrimary,
-          secondary: layer.headlineSecondary,
-          alert: layer.headlineAlert,
-          expiringPercent: layer.headlineExpiringPercent,
-          short: store.short
-        )
-        .id(layer.key)
-        .transition(.asymmetric(
-          insertion: .offset(y: 8).combined(with: .opacity),
-          removal: .offset(y: -6).combined(with: .opacity).animation(Motion.routeExit)))
-      }
-      .frame(maxWidth: .infinity, alignment: .topLeading)
-      .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 20, bottom: 0, trailing: 20))
-
-      RouteBar(store: store, routing: routing, layer: layer, controller: controller)
-        .padding(EdgeInsets(top: store.short ? 6 : 8, leading: 14, bottom: 0, trailing: 10))
+      RouteBar(store: store, routing: routing, layer: layer)
+        .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
 
       ZStack(alignment: .top) {
         RouteLayerView(store: store, layer: layer, motion: store.routeMotion, collapsing: store.routeCollapsing)

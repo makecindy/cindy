@@ -1587,6 +1587,7 @@
       "unread": "{{name}} はまだ取得できていません。",
       "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
       "expiringShort": "まもなく失効",
+      "expiringBadge_other": "{{count}} 件まもなく失効",
       "accounts_other": "アカウント {{count}} 件",
       "sources_other": "ソース {{count}} 件",
       "models_other": "モデル {{count}} 件",

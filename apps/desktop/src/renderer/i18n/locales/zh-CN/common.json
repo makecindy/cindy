@@ -1587,6 +1587,7 @@
       "unread": "{{name}} 还没读到余量。",
       "expiring_other": "{{count}} 份配额快过期，还没用完",
       "expiringShort": "快过期",
+      "expiringBadge_other": "{{count}} 份快过期",
       "accounts_other": "{{count}} 个账号",
       "sources_other": "{{count}} 个来源",
       "models_other": "{{count}} 个模型",

@@ -926,7 +926,13 @@ describe('buildMenubarView routing tree', () => {
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
     expect(routing.nodes['a:plugin:antigravity'].cell).toMatchObject({ value: '8', when: '4d' });
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
-    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 44 });
+    expect(routing.scopes[0]).toMatchObject({
+      headlineSecondary: '1 quota expiring unused.',
+      headlineAlert: true,
+      headlineExpiringPercent: 44,
+      headlineExpiringBadge: '1 expiring',
+    });
+    expect(provider.headlineExpiringBadge).toBe('1 expiring');
   });
 
   it('shows the earliest expiring time in yellow with the model-picker pie, and the next reset time otherwise', () => {

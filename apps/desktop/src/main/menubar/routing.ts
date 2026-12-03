@@ -258,6 +258,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const orderOf = new Map(host.visible.map((source, index) => [source.id, index]));
 
   const expiringLine = (count: number): string => t('headline.sentence', { text: t('routing.expiring', { count, n: count }) });
+  const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
@@ -384,7 +385,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         ? expiringLine(uniqueExpiring.length)
         : best && valued > 1 ? t('headline.recommend', { name: best.node.title }) : null,
       headlineAlert: uniqueExpiring.length > 0,
-      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent } : {}),
+      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent, headlineExpiringBadge: expiringBadge(uniqueExpiring.length) } : {}),
       childIds: children.map((child) => child.node.id),
     };
     return keep({ node, value, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
@@ -566,7 +567,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlinePrimary: top ? t('headline.recommend', { name: top.node.title }) : host.flat.primary,
       headlineSecondary: uniqueExpiring.length > 0 ? expiringLine(uniqueExpiring.length) : host.flat.secondary,
       headlineAlert: uniqueExpiring.length > 0 ? true : host.flat.alert,
-      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent } : {}),
+      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent, headlineExpiringBadge: expiringBadge(uniqueExpiring.length) } : {}),
       nodeIds: built.map((item) => item.node.id),
     };
   };

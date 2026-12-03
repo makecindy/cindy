@@ -1607,6 +1607,8 @@
       "expiring_one": "{{count}} quota expiring unused",
       "expiring_other": "{{count}} quotas expiring unused",
       "expiringShort": "Expiring",
+      "expiringBadge_one": "{{count}} expiring",
+      "expiringBadge_other": "{{count}} expiring",
       "accounts_one": "{{count}} account",
       "accounts_other": "{{count}} accounts",
       "sources_one": "{{count}} source",

@@ -1607,6 +1607,8 @@
       "expiring_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
       "expiring_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
       "expiringShort": "Läuft ab",
+      "expiringBadge_one": "{{count}} läuft ab",
+      "expiringBadge_other": "{{count}} laufen ab",
       "accounts_one": "{{count}} Konto",
       "accounts_other": "{{count}} Konten",
       "sources_one": "{{count}} Quelle",
