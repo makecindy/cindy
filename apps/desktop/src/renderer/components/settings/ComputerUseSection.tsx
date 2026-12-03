@@ -225,7 +225,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     'browser detection',
     useCallback(() => window.electronAPI.maker.browser.status(), []),
   );
-  const { value: availability, retry: retryAvailability } = availabilityRead;
+  const {
+    value: availability,
+    retry: retryAvailability,
+    refresh: refreshAvailability,
+  } = availabilityRead;
   const [androidStatus, setAndroidStatus] = useState<AndroidStatusSummary | null>(null);
   const [androidConfig, setAndroidConfig] = useState<AndroidAutomationConfigState | null>(null);
   const [androidAdbPathDraft, setAndroidAdbPathDraft] = useState('');
@@ -467,6 +471,24 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
   const { value: backendConfig, setValue: setBackendConfig } = backendRead;
   const browserBackendKind = backendConfig?.active ?? null;
+  const shouldRefreshAvailabilityOnReturn =
+    browserBackendKind === 'external' &&
+    availability !== null &&
+    (!availability.detected || availability.snapPackaged === true);
+
+  useEffect(() => {
+    if (!shouldRefreshAvailabilityOnReturn) return;
+    const handleReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshAvailability();
+    };
+    window.addEventListener('focus', handleReturn);
+    document.addEventListener('visibilitychange', handleReturn);
+    return () => {
+      window.removeEventListener('focus', handleReturn);
+      document.removeEventListener('visibilitychange', handleReturn);
+    };
+  }, [refreshAvailability, shouldRefreshAvailabilityOnReturn]);
   const setBrowserBackendKind = useCallback(
     (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
       setBackendConfig((current) => (current && active ? { ...current, active } : current));

@@ -757,4 +757,53 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
   });
+
+  // 依据：评审 #14385 (PRRT_kwDOTgdRUs697Kwm) 指出 Linux 独立浏览器仅检测到 Snap 时，用户点下载并安装
+  // 原生浏览器后切回设置页，必须在窗口聚焦/恢复可见时重新探测以自动恢复登录入口（不加轮询）。
+  // 覆盖缺口：已有测试仅覆盖切换登录态开关后的刷新，未覆盖独立模式下安装原生浏览器后切回页面自动恢复。
+  // 最小失败输入：external 模式 + snapPackaged: true，触发 window focus 返回页面且二次探测返回原生 Chrome。
+  // tier: unit/jsdom。
+  it('refreshes Snap browser availability when returning to the settings window after installing a native browser', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    const recheck = deferred<BrowserAvailability>();
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chromium',
+        executablePath: '/snap/bin/chromium',
+        snapPackaged: true,
+      })
+      .mockReturnValueOnce(recheck.promise);
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    // Returning to the window triggers a single deduplicated refresh while keeping current UI visible.
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+
+    await act(async () => {
+      recheck.resolve({
+        detected: true,
+        browserKind: 'chrome',
+        executablePath: '/usr/bin/google-chrome',
+      });
+    });
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+
+    // Once a native browser is detected, subsequent window focus events do not re-probe unnecessarily.
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
 });

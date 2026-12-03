@@ -97,23 +97,43 @@ describe('Snap browser detection', () => {
       Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]), Buffer.from('/snap/bin/chromium')]),
     );
 
-    const fakeSnapTarget = path.join(dir, 'target');
-    await writeFile(fakeSnapTarget, '#!/bin/sh\n', 'utf8');
-    const linkPath = path.join(dir, 'link-to-snap');
-    await symlink(fakeSnapTarget, linkPath);
-
     expect(await detectSnapBrowserExecutable('/snap/bin/chromium', { platform: 'linux' })).toBe(true);
     expect(await detectSnapBrowserExecutable(wrapperPath, { platform: 'linux' })).toBe(true);
     expect(await detectSnapBrowserExecutable(snapRunWrapper, { platform: 'linux' })).toBe(true);
     expect(await detectSnapBrowserExecutable(nativeWrapper, { platform: 'linux' })).toBe(false);
     expect(await detectSnapBrowserExecutable(elfPath, { platform: 'linux' })).toBe(false);
+    // Symlink-to-Snap resolution is verified via injected realpath so non-Developer-Mode
+    // Windows accounts never fail with EPERM on real filesystem symlink creation.
     expect(
-      await detectSnapBrowserExecutable(linkPath, {
+      await detectSnapBrowserExecutable('/usr/local/bin/chromium', {
         platform: 'linux',
         realpath: async () => '/snap/bin/chromium',
       }),
     ).toBe(true);
     expect(await detectSnapBrowserExecutable('/snap/bin/chromium', { platform: 'darwin' })).toBe(false);
+  });
+
+  // 依据：评审 #14385 (PRRT_kwDOTgdRUs697Kwr) 与 engineering-conventions.md §3.3 —
+  // 真实符号链接测试必须先做 capability probe，避免未开启 Developer Mode 的 Windows 账号报 EPERM。
+  // 覆盖缺口：上述主用例用注入 realpath 覆盖链接路径；此用例在宿主支持 symlink 时额外验证真实 fsRealpath 链路。
+  // 最小失败输入：指向 Snap wrapper 脚本的真实符号链接。tier: unit。
+  it('resolves real filesystem symlinks to Snap wrapper scripts when host supports symlinks', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-snap-symlink-'));
+    tempDirs.push(dir);
+
+    const wrapperPath = path.join(dir, 'chromium-browser');
+    await writeFile(wrapperPath, '#!/bin/sh\nexec /snap/bin/chromium "$@"\n', 'utf8');
+    const linkPath = path.join(dir, 'chromium-link');
+
+    try {
+      await symlink(wrapperPath, linkPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPERM' || code === 'EACCES') return;
+      throw error;
+    }
+
+    expect(await detectSnapBrowserExecutable(linkPath, { platform: 'linux' })).toBe(true);
   });
 
   it('sets snapPackaged only when Linux external browser resolves to Snap', async () => {
