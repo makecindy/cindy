@@ -63,6 +63,11 @@ const NO_REPLY = 'NO_REPLY';
 // 后继续发请求；否则小时级限流会一直挡住 turn.end 和同一任务的下一轮。
 const CLIENT_FINAL_TIMEOUT_MS = 120_000;
 
+/** 服务端/渠道 429 退避已超出客户端终稿剩余预算，立即中止并交回服务端。 */
+class FinalCooldownExceedsDeadlineError extends Error {
+  readonly name = 'FinalCooldownExceedsDeadlineError';
+}
+
 /** Telegram 完整应答后的 4xx(渠道错误码; 服务端自判的 RATE_LIMITED 也映射为 429)。 */
 function isTelegramClientError(err: unknown): boolean {
   if (!(err instanceof TelegramMsgOpError)) return false;
@@ -145,6 +150,7 @@ export function createOfficialTelegramTurnCarrier(
   const finalAttempt = new Map<number, number>();
   const abort = new AbortController();
   const sleep = abortableSleep(abort.signal);
+  let finalDeadlineAt: number | null = null;
   const isLive = (): boolean => !closed && !turnStopped;
   const isProgressLive = (): boolean => isLive() && !progressStopped;
 
@@ -277,6 +283,22 @@ export function createOfficialTelegramTurnCarrier(
   const retry = <T>(call: () => Promise<T>, live: () => boolean = isLive): Promise<T> =>
     callWithTelegramRateLimitRetry(call, { sleep, isLive: live });
 
+  const retryFinal = <T>(call: () => Promise<T>): Promise<T> =>
+    callWithTelegramRateLimitRetry(call, {
+      sleep: (ms) => {
+        if (finalDeadlineAt !== null && ms >= Math.max(0, finalDeadlineAt - Date.now())) {
+          close();
+          return Promise.reject(
+            new FinalCooldownExceedsDeadlineError(
+              `telegram retryAfter ${ms}ms exceeds remaining client final budget`,
+            ),
+          );
+        }
+        return sleep(ms);
+      },
+      isLive,
+    });
+
   const streamingDeps: TelegramStreamingDeps = {
     async send(markdown) {
       const { html } = markdownToTelegramHtml(markdown);
@@ -310,7 +332,7 @@ export function createOfficialTelegramTurnCarrier(
     async sendFinalChunk(markdown, part) {
       const { html } = markdownToTelegramHtml(markdown);
       const result = await sendTelegramHtmlWithFallback(html, markdown, (text, parseHtml) =>
-        retry(() =>
+        retryFinal(() =>
           finalOp(part, {
             kind: 'send',
             text,
@@ -326,7 +348,7 @@ export function createOfficialTelegramTurnCarrier(
       // Rich 没有落地, 交给 finalize 回落 HTML —— 与个人 bot sendRichFinal 同一判据。
       // 拿不到应答 / 服务端自判拒绝码(无渠道错误码)必须抛出, 不能伪装成可安全降级。
       try {
-        const result = await retry(() =>
+        const result = await retryFinal(() =>
           finalOp(0, { kind: 'send', text: markdown, tier: 'rich', ...effectFor(0) }),
         );
         return messageIdOf(result, 'rich final');
@@ -367,6 +389,7 @@ export function createOfficialTelegramTurnCarrier(
         close();
         return false;
       }
+      finalDeadlineAt = Date.now() + CLIENT_FINAL_TIMEOUT_MS;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<boolean>((resolve) => {
         timer = setTimeout(() => {

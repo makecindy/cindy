@@ -376,6 +376,15 @@ describe('任务失败原因进主日志(issue #5912)', () => {
       expectedReason: 'codex_reconnect_stalled',
     },
     {
+      requestId: 'req-session-closed-live',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: 'Session closed before the current turn delivered a terminal event',
+      },
+      expectedReason: 'session_closed_mid_turn',
+    },
+    {
       requestId: 'req-unknown-reason',
       outcome: {
         status: 'error' as const,
@@ -387,6 +396,7 @@ describe('任务失败原因进主日志(issue #5912)', () => {
     },
   ])('classifies hook failure log reason for $requestId -> $expectedReason', async ({ requestId, outcome, expectedReason }) => {
     const fr = fakeRunner();
+    fr.runner.inspect = async () => ({ workingDir: '/repo', usable: true });
     const log = { info: vi.fn(), warn: vi.fn() };
     const { d } = makeDispatcher({ runner: fr.runner, log });
     const c = collector();
@@ -400,6 +410,37 @@ describe('任务失败原因进主日志(issue #5912)', () => {
       `hook task ${requestId} failed: im=feishu via=outcome reason=${expectedReason}`,
     );
     expect(log.warn.mock.calls.flat().join('\n')).not.toContain('/Users/dash');
+    d.dispose();
+  });
+
+  it('settles as cancelled when bound session is archived mid-turn', async () => {
+    const fr = fakeRunner();
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const { d } = makeDispatcher({ runner: fr.runner, log });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    await d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'req-archived-mid-turn', source: { im: 'telegram' } }),
+      c.send,
+    );
+    await tick();
+    const sid = fr.calls[0]!.sessionId;
+    fr.runner.inspect = vi.fn(async () => ({ workingDir: '/repo', usable: false }));
+    fr.finish({
+      status: 'error',
+      finalText: '',
+      errorMessage: 'Session closed before the current turn delivered a terminal event',
+    });
+    await tick();
+
+    const turnEnd = c.ofType('turn.end').find((m) => m.payload.requestId === 'req-archived-mid-turn');
+    expect(turnEnd?.payload).toMatchObject({
+      status: 'cancelled',
+      errorMessage: null,
+    });
+    expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining('req-archived-mid-turn failed'));
+    expect(fr.runner.inspect).toHaveBeenCalledWith(sid);
     d.dispose();
   });
 });
@@ -5972,9 +6013,10 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     }
   });
 
-  // 2026-10-27 长期 pending 回归：经真实 dispatcher 验证小时级 429 后完整正文
-  // 进入既有出箱交接，且下一轮能执行；已有未知回执用例不覆盖长退避。unit 假时钟。
-  it('终稿长退避到期后交回完整正文、释放同任务队列，不重跑已完成轮次', async () => {
+  // 2026-10-27 长期 pending 回归：经真实 dispatcher 验证小时级 429 超出客户端
+  // 终稿 120s 预算时立即交回完整正文进入既有出箱交接，释放同任务队列，不干等 120s
+  // 也不重跑已完成轮次。unit 假时钟。
+  it('终稿长退避超出预算时立即交回完整正文、释放同任务队列，不重跑已完成轮次', async () => {
     vi.useFakeTimers();
     const ledger = memoryTerminalLedger();
     const fr = fakeRunner();
@@ -5992,11 +6034,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       await tick();
       expect(c.last('task.ack')?.payload.result).toBe('queued');
       fr.finish({ finalText: '已经生成的完整答案' });
-      await tick(40);
-      expect(ledger.get('conn-1', 'req-1')?.delivery).toBe('pending');
-      expect(c.ofType('turn.end')).toHaveLength(0);
-
-      await vi.advanceTimersByTimeAsync(120_000);
       await tick(40);
       expect(c.last('turn.end')?.payload).toMatchObject({
         requestId: 'req-1',

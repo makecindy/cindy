@@ -1,5 +1,6 @@
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { createHookQuestionPublisher } from './questionPublisher';
 /**
@@ -627,6 +628,7 @@ function hookFailureReasonForLog(
   }
   if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
   if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
+  if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return 'session_closed_mid_turn';
   if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -2202,9 +2204,27 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     // 取消收口: 无论 abort 后 runner 以 ok 还是 error 收口, 对上游统一
-    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)
+    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)。
+    // 另外, 若桌面端在排队/执行期间归档或删除了该会话导致 session_closed_mid_turn,
+    // 同样按取消收口, 避免往群里报英文内部错误「任务失败：Session closed...」。
     const wasCancelled = cancelRequested.delete(requestKey);
-    const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+    let closedByArchiveOrDelete = false;
+    if (
+      !wasCancelled &&
+      outcome.status === 'error' &&
+      outcome.errorMessage?.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)
+    ) {
+      try {
+        const info = await runner.inspect(sessionId);
+        if (!info || !info.usable) {
+          closedByArchiveOrDelete = true;
+        }
+      } catch {
+        // fail closed: 无法核实会话状态时保留原始 error
+      }
+    }
+    const status: 'ok' | 'error' | 'cancelled' =
+      wasCancelled || closedByArchiveOrDelete ? 'cancelled' : outcome.status;
     // 协议约束: error 必须带非空 errorMessage, ok / cancelled 必须为 null
     const isError = status === 'error';
     if (isError) {

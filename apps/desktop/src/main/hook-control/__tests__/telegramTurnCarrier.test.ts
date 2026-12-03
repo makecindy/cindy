@@ -560,6 +560,19 @@ describe('官方 Telegram 终稿由客户端发布(turn-final)', () => {
     await expect(done).resolves.toBe(true);
     expect(h.sent.filter((m) => m.payload.purpose === 'turn-final')).toHaveLength(1);
   });
+
+  it('终稿收到超长 RATE_LIMITED(超出 120s 客户端预算) → 立即交回服务端, 不干等 120s 也不回落重发', async () => {
+    const h = autoHarness(() => ({
+      ok: false,
+      errorCode: MESSAGE_OP_ERROR_RATE_LIMITED,
+      retryAfterMs: 900_000,
+    }));
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: '答案' });
+    // 不推进 120s 定时器，仅推进 0ms 即可立即收到交回服务端结果
+    await advance(0);
+    await expect(done).resolves.toBe(false);
+    expect(h.sent.filter((m) => m.payload.purpose === 'turn-final')).toHaveLength(1);
+  });
 });
 
 describe('isClientFinalEligible', () => {
