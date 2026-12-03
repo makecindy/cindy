@@ -1696,7 +1696,10 @@
       "resetExpires": "{{date}}前可用",
       "resetAtLimit": "耗用至上限时可用",
       "device": "所在之机",
-      "deviceSub": "君之他机"
+      "deviceSub": "君之他机",
+      "full": "满额",
+      "notStarted": "尚未启计",
+      "fromDevice": "出自 {{name}}"
     },
     "action": {
       "newTask": "以 {{name}} 新开差事",

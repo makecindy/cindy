@@ -1748,7 +1748,10 @@
       "resetAtLimit": "Se puede usar al alcanzar un límite de uso",
       "device": "Computadora",
       "deviceSub": "Una de tus otras computadoras",
-      "resetCount_many": "{{n}} restablecimientos"
+      "resetCount_many": "{{n}} restablecimientos",
+      "full": "Completo",
+      "notStarted": "Comienza al usar",
+      "fromDevice": "Desde {{name}}"
     },
     "action": {
       "newTask": "Iniciar una tarea con {{name}}",

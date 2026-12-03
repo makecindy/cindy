@@ -1696,7 +1696,10 @@
       "resetExpires": "{{date}}前有效",
       "resetAtLimit": "達到用量上限時可用",
       "device": "所在電腦",
-      "deviceSub": "我的其他電腦"
+      "deviceSub": "我的其他電腦",
+      "full": "滿額",
+      "notStarted": "尚未開始計窗",
+      "fromDevice": "來自 {{name}}"
     },
     "action": {
       "newTask": "用 {{name}} 開新任務",

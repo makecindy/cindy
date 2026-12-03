@@ -1748,7 +1748,10 @@
       "resetAtLimit": "Utilisable une fois la limite atteinte",
       "device": "Ordinateur",
       "deviceSub": "L'un de vos autres ordinateurs",
-      "resetCount_many": "{{n}} réinitialisations"
+      "resetCount_many": "{{n}} réinitialisations",
+      "full": "Plein",
+      "notStarted": "Démarre à l'usage",
+      "fromDevice": "Depuis {{name}}"
     },
     "action": {
       "newTask": "Démarrer une tâche avec {{name}}",

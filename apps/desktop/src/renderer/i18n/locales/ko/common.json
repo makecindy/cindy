@@ -1696,7 +1696,10 @@
       "resetExpires": "{{date}}까지 유효",
       "resetAtLimit": "한도에 도달하면 사용 가능",
       "device": "컴퓨터",
-      "deviceSub": "내 다른 컴퓨터"
+      "deviceSub": "내 다른 컴퓨터",
+      "full": "가득 참",
+      "notStarted": "사용 시 시작",
+      "fromDevice": "{{name}}에서"
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",

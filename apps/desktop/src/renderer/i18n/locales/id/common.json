@@ -1718,7 +1718,10 @@
       "resetExpires": "Berlaku sampai {{date}}",
       "resetAtLimit": "Bisa dipakai saat mencapai batas penggunaan",
       "device": "Komputer",
-      "deviceSub": "Salah satu komputer lainmu"
+      "deviceSub": "Salah satu komputer lainmu",
+      "full": "Penuh",
+      "notStarted": "Mulai saat dipakai",
+      "fromDevice": "Dari {{name}}"
     },
     "action": {
       "newTask": "Jalankan tugas baru dengan {{name}}",
