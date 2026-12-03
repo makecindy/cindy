@@ -27,7 +27,7 @@
  * - 现有覆盖缺口：上面的通知器用例用「总是立刻入队」的 continuation，不区分会话忙闲。
  * - 最小失败输入：作业在会话忙时退出（canStartNow=false）——修复前防抖结束即入队；以及忙时模型已读到结果、用户停止、
  *   入队前一刻用户发来消息各一格；到点投递被拒一次（下次空闲重试）、空闲时直接投递被拒、连续被拒到上限（下一批
- *   带上这批命令）各一格。
+ *   带上这批命令）、会话排队快照尚未恢复（先恢复再判断）各一格。
  */
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -381,14 +381,23 @@ describe('BackgroundWakeDeferral', () => {
   });
 
   /** 真实通知器接暂存；`ready` 模拟会话能否立刻开新一轮，`sent` 是真正交给会话输入队列的续跑。 */
-  function setup(opts?: { beforeEnqueue?: (state: { ready: boolean }) => void; rejectSends?: number }) {
+  function setup(opts?: {
+    beforeEnqueue?: (state: { ready: boolean }) => void;
+    rejectSends?: number;
+    /** 会话的排队快照尚未恢复：恢复前 canStartNow 为假，只有 prepare 能完成恢复。 */
+    unrestored?: boolean;
+  }) {
     vi.useFakeTimers();
     const state = { ready: false };
     const sent: string[] = [];
     let rejectionsLeft = opts?.rejectSends ?? 0;
+    let restored = !opts?.unrestored;
     const deferral = new BackgroundWakeDeferral({
       port: {
-        canStartNow: () => state.ready,
+        canStartNow: () => state.ready && restored,
+        prepare: async () => {
+          restored = true;
+        },
         send: async (input) => {
           if (rejectionsLeft > 0) {
             rejectionsLeft -= 1;
@@ -455,6 +464,15 @@ describe('BackgroundWakeDeferral', () => {
     t.state.ready = true;
     await t.signal();
     expect(t.sent).toEqual([]);
+  });
+
+  // 判定在排队快照恢复前一律为假；暂存器不先让会话恢复，续跑就一直等下去。
+  it('restores the session queue before deciding, so an unrestored session still gets its wake', async () => {
+    const t = setup({ unrestored: true });
+    t.state.ready = true;
+    await t.exit('bash_cold');
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_cold');
   });
 
   // PR #14850 Codex P2：到点投递被拒（如远程会话正在重连）时，通知器已把这一批记成「已入队」。只记日志就丢掉，

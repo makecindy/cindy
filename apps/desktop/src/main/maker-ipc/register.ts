@@ -14971,6 +14971,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         isIdleForRouteApply: (id) => isSessionIdleForRouteApply(id),
         pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
       }),
+      prepare: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
       send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
         // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
         runTaskActionRequest(async () => {

@@ -305,6 +305,11 @@ export interface BackgroundWakeSessionPort {
    * 只有这时投递，协调器才会同步派发，不在排队区留下一行。
    */
   canStartNow(sessionId: string): boolean;
+  /**
+   * 判断前的准备：让会话的排队快照恢复完成（`ensureQueueRestored`）。恢复前 `canStartNow` 一律为假，
+   * 不先恢复，暂存的续跑会一直等下去。失败时保持未恢复，下次复核再试。
+   */
+  prepare?(sessionId: string): Promise<void>;
   /** 经会话输入队列投递；`assertDispatchCurrent` 在真正入队前同步调用，抛错即不入队。 */
   send(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
   /** 撤回已交给队列、尚未派发的续跑。 */
@@ -363,6 +368,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
 
   async dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }> {
     const wake: HeldWake = { input, rejections: 0 };
+    await this.prepare(input.sessionId);
     if (this.delivering.has(input.sessionId) || !this.opts.port.canStartNow(input.sessionId)) {
       return this.hold(wake);
     }
@@ -400,6 +406,18 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     this.timers.set(sessionId, timer);
   }
 
+  private async prepare(sessionId: string): Promise<void> {
+    try {
+      await this.opts.port.prepare?.(sessionId);
+    } catch (error) {
+      // 恢复失败时 canStartNow 保持为假，续跑留在暂存，下次复核再试。
+      this.opts.log?.debug?.('remote-exec background wake prepare failed', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private hold(wake: HeldWake): { ok: true; queuedMessageId: string } {
     const { sessionId, clientId } = wake.input;
     let bucket = this.held.get(sessionId);
@@ -419,6 +437,8 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   }
 
   private async flush(sessionId: string): Promise<void> {
+    if (this.delivering.has(sessionId) || !this.held.has(sessionId)) return;
+    await this.prepare(sessionId);
     if (this.delivering.has(sessionId) || !this.opts.port.canStartNow(sessionId)) return;
     const bucket = this.held.get(sessionId);
     const next = bucket?.values().next().value;

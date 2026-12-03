@@ -825,7 +825,8 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 - **续跑不进排队区（2026-12-02）**：续跑是给模型的隐藏信号，不是用户输入。命令在 Agent 这一轮还在跑时
   先结束，续跑原先照常入队，在对话的排队区停成一行「系统指令」，带着取消、上移、下移，用户只能手动删掉，
   删掉后模型又收不到提醒。现在宿主的 `BackgroundWakeDeferral` 只在 `canStartBackgroundWake` 为真时投递：
-  输入协调器 `canDispatchImmediately`（空闲、队列为空、没有暂停／中止／恢复／插话等阻塞），加上已保存路由
+  输入协调器 `canDispatchImmediately`（排队快照已恢复——与 `shouldQueueNewTurn` 一致，判断前暂存器先
+  `ensureQueueRestored`；空闲、队列为空、没有暂停／中止／恢复／插话等阻塞），加上已保存路由
   应用时要求的空闲（`isSessionIdleForRouteApply`：没有进行中的回合、智能体自己的原生后台任务和待答交互）、
   没有即将启动的原生唤醒——否则派发会抛 `BotRouteWaitingForIdleError` 或被伙伴能力刷新延后，输入被放回
   排队区。满足时入队同步派发、排队区不出现这一行；否则先暂存，回合收尾、每次队列状态广播和原生后台任务表

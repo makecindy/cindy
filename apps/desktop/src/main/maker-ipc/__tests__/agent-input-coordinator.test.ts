@@ -8683,6 +8683,7 @@ describe('AgentInputCoordinator send transaction', () => {
   ])('canDispatchImmediately matches whether enqueue skips the queue row: $name', async ({ setup, expected }) => {
     const h = createHarness();
     const sid = 'can-dispatch-immediately';
+    await h.coordinator.ensureQueueRestored(sid);
     setup(h, sid);
     await flush();
 
@@ -8697,6 +8698,20 @@ describe('AgentInputCoordinator send transaction', () => {
   // PR #14850 review P1：已保存路由／模型选择要等空闲才应用，派发时抛 BotRouteWaitingForIdleError，输入被放回排队区
   // 等路由空闲。修复前续跑只看 canDispatchImmediately，会在这时投递，随即以「系统指令」停在排队区。
   // 智能体自己的原生后台任务（如子任务）还在跑时就是这种状态；cindy_exec 后台命令不在原生任务表里。
+  // PR #14850 Codex P1：与 shouldQueueNewTurn 一致，排队快照恢复前不能算「可立刻派发」，否则会越过崩溃前排着的输入。
+  it('canDispatchImmediately stays false until the queue snapshot is restored', async () => {
+    const h = createHarness();
+    const empty = 'snapshot-empty';
+    expect(h.coordinator.canDispatchImmediately(empty)).toBe(false);
+    await h.coordinator.ensureQueueRestored(empty);
+    expect(h.coordinator.canDispatchImmediately(empty)).toBe(true);
+
+    const crashed = 'snapshot-with-input';
+    h.setLoadQueueSnapshot(async () => [makeItem('queued-before-crash', 'queued before the crash')]);
+    await h.coordinator.ensureQueueRestored(crashed);
+    expect(h.coordinator.canDispatchImmediately(crashed)).toBe(false);
+  });
+
   it('holds a background wake while a saved route waits for idle instead of bouncing it into the queue', async () => {
     const h = createHarness();
     const sid = 'bg-wake-route-wait';
@@ -8715,6 +8730,7 @@ describe('AgentInputCoordinator send transaction', () => {
           isIdleForRouteApply: routeIdle,
           pendingNativeWakes: () => 0,
         }),
+        prepare: (id) => h.coordinator.ensureQueueRestored(id),
         send: async (input) => {
           input.assertDispatchCurrent?.();
           h.coordinator.enqueue(input.sessionId, makeItem(input.clientId, input.message));
