@@ -86,6 +86,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     modelGroupDraftEffort: null,
     activeHostModelGroup: null as { id: string; name: string } | null,
     activeAttachedSourceRouteId: null as string | null,
+    activeDraftSourceRouteId: null as string | null,
     sourcePinned: false,
     hostModelGroupsPayload: null,
     implicitMobileSourceRouteSelection,
@@ -145,6 +146,9 @@ function existingHarness(args = 'target') {
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
+    readSendButtonOrigin: () => null, sendButtonRef: { current: null },
+    inboxCelebrationRowKey: noop, markInboxDisposition: noop, trackMobileOutboxReplyDisposition: noop,
+    armReplyInboxClearWatch: noop, settleMobileOutboxReplyDisposition: noop,
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });
