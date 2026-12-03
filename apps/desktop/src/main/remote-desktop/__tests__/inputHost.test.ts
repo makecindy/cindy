@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { screen } from 'electron';
+import { powerMonitor, screen } from 'electron';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DesktopInputHost } from '../inputHost';
+import { DesktopInputHost, readDesktopLockState } from '../inputHost';
 import { x11InputGeometry, isX11Desktop } from '../linuxInput';
 import { HUMAN_INPUT_QUIET_MS, withAgentDesktopInput } from '../inputOwnership';
 import { openWindowsDesktopConnection } from '../windowsHost';
@@ -19,8 +19,15 @@ const flush = async () => {
 
 // The system cursor, which the local user can move between the viewer's batches.
 let cursor = { x: 0, y: 0 };
-vi.mock('electron', () => ({
-  app: {},
+const probe = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (original) => {
+  const child = await original<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  return { ...child, execFile: Object.assign(vi.fn(), { [promisify.custom]: probe }) };
+});
+vi.mock('electron', async () => ({
+  app: { isPackaged: true },
+  powerMonitor: new (await import('node:events')).EventEmitter(),
   screen: {
     getAllDisplays: () => [
       { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 100, height: 100 } },
@@ -29,6 +36,36 @@ vi.mock('electron', () => ({
     getCursorScreenPoint: () => cursor,
   },
 }));
+
+// Unit: repeated status requests used to launch one process each. A later OS
+// event must win over a pending helper reply, including after sleep or user switch.
+it('shares a macOS lock probe and invalidates reads across screen and power events', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' }, resourcesPath: { value: '/test-resources' },
+  }));
+  let finish!: (value: { stdout: string }) => void;
+  probe.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  try {
+    const first = readDesktopLockState(), second = readDesktopLockState();
+    await flush();
+    expect(probe).toHaveBeenCalledTimes(1);
+    powerMonitor.emit('lock-screen');
+    finish({ stdout: 'unlocked' });
+    await expect(Promise.all([first, second])).resolves.toEqual(['locked', 'locked']);
+    await expect(readDesktopLockState()).resolves.toBe('locked');
+    expect(probe).toHaveBeenCalledTimes(1);
+    powerMonitor.emit('resume');
+    probe.mockResolvedValueOnce({ stdout: 'unlocked' });
+    await expect(readDesktopLockState()).resolves.toBe('unlocked');
+    await vi.advanceTimersByTimeAsync(30_001);
+    probe.mockResolvedValueOnce({ stdout: 'unavailable' });
+    await expect(readDesktopLockState()).resolves.toBe('unavailable');
+    expect(probe).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 vi.mock('../windowsHost', () => ({
   openWindowsDesktopConnection: vi.fn(),
   readWindowsDesktopSupport: async () => 'ready',
