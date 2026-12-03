@@ -429,6 +429,7 @@ async function resolveForkNativeSource(
     clearedAt: number | null;
   },
   target: { createdAt: number; rowid: number },
+  historyTarget?: ForkTarget,
 ): Promise<ForkNativeSource> {
   if (source.clearedAt !== null && target.createdAt <= source.clearedAt) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息位于已清除的上下文中');
@@ -451,7 +452,7 @@ async function resolveForkNativeSource(
   );
   const rebuildBoundary = invalidated ? parseContextRebuildBoundary(invalidated.content) : null;
   const rebuildReason = rebuildBoundary?.reason ?? null;
-  if (invalidated && !rebuildBoundary) {
+  if (!historyTarget && invalidated && !rebuildBoundary) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
   }
   const nextSwitch = await client.queryOne<{
@@ -468,6 +469,19 @@ async function resolveForkNativeSource(
       LIMIT 1`,
     positionParams,
   );
+  // An explicitly admitted target starts a fresh engine from Cindy's visible prefix.
+  // Only the segment's exit position matters; missing native metadata cannot block it.
+  // /clear, rewind, owner checks and the frozen message digest still apply upstream.
+  if (historyTarget) {
+    return {
+      ...historyTarget,
+      agentKind: historyTarget.agentKind === 'claude-code' ? 'cc' : historyTarget.agentKind,
+      sdkSessionId: null,
+      nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
+      reuseVendorSession: false,
+      rebuildReason: 'native-session-recovery',
+    };
+  }
   const parsedNextSwitch = nextSwitch ? parseAgentSwitchBoundary(nextSwitch.content) : null;
   const pluginEngineExit = nextSwitch && !parsedNextSwitch
     ? parsePluginEngineSwitchExit(nextSwitch.content)
@@ -1050,24 +1064,14 @@ export async function forkSessionAtMessage(
     throw forkError('NOT_USER_MESSAGE', 'fork 只能在 user 或 assistant 消息上发起');
   }
 
-  const nativeSource = await resolveForkNativeSource(sourceSessionId, source, target);
-  let forkSource = nativeSource;
   let selectedTarget: ForkTarget | undefined;
   if (options.target) {
     if (!options.admitTarget) throw forkError('UNSUPPORTED_HISTORY', 'History handoff is not supported by this host');
     selectedTarget = await options.admitTarget(options.target);
     await options.assertCurrent?.();
-    forkSource = {
-      ...nativeSource,
-      agentKind: selectedTarget.agentKind === 'claude-code' ? 'cc' : selectedTarget.agentKind,
-      model: selectedTarget.model,
-      providerId: selectedTarget.providerId,
-      agentDeviceId: selectedTarget.agentDeviceId,
-      sdkSessionId: null,
-      reuseVendorSession: false,
-      rebuildReason: 'native-session-recovery',
-    };
   }
+  const nativeSource = await resolveForkNativeSource(sourceSessionId, source, target, selectedTarget);
+  const forkSource = nativeSource;
   // Plugin engine forks open a fresh session on the same engine (sdkSessionId = null) with a
   // copied-history handoff; when the engine lives on another computer or a received share, that
   // host still runs its full admission on the child's first turn (open / send). Only reject

@@ -1390,6 +1390,14 @@ function isScheduledQuotaRecovery(
     isAccountUsageLimitError({ ...signals, message });
 }
 
+function isScheduledRestartRecovery(
+  item: AgentInputQueuedMessage | null | undefined,
+  signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
+): boolean {
+  return signals?.reason === 'remote_agent_restarted' &&
+    item?.origin?.kind === 'scheduler' && Boolean(item.origin.runId);
+}
+
 /** Scheduler / Orca / tool-sent session inputs are automation, not a fresh human intervention. */
 function isAutomaticOriginItem(item: AgentInputQueuedMessage | null | undefined): boolean {
   return !isManualSchedulerContinuation(item) && isAutomaticInputOriginKind(item?.origin?.kind);
@@ -2297,6 +2305,24 @@ export class AgentInputCoordinator {
 
   hasPendingQueueItem(sessionId: string, clientId: string): boolean {
     return this.getState(sessionId).pendingQueue.some((item) => item.clientId === clientId);
+  }
+
+  /**
+   * 现在入队一条新输入会不会被立刻派发：与 explainDrainBlockGate 对空队列的判定一致（另要求没有
+   * 待执行的压缩）。为 true 时 enqueue 走同步派发、不发中间态 projection，排队区不会出现这一行。
+   * 后台命令完成唤醒只在这时投递（BackgroundWakeDeferral），不在排队区停成用户能操作的一行。
+   * 与 shouldQueueNewTurn 一致：排队快照恢复完成前一律为 false（崩溃前排着的输入可能还没回到队列），
+   * 调用方先 ensureQueueRestored。
+   */
+  canDispatchImmediately(sessionId: string): boolean {
+    if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return false;
+    const state = this.getState(sessionId);
+    if (state.pendingQueue.length > 0 || state.pendingCompacts.length > 0) return false;
+    if (state.queuePaused || state.queueAbortPending) return false;
+    if (state.queueInteractionLocks.length > 0 || state.steeringQueueClientIds.length > 0) return false;
+    if (state.recovery) return false;
+    if (this.deps.hasPendingCredentialSwitch?.(sessionId)) return false;
+    return !this.isDispatchBoundaryBusy(sessionId, state);
   }
 
   /**
@@ -5586,9 +5612,10 @@ export class AgentInputCoordinator {
         const schedulerItem = item && isSchedulerManagedInput(item);
         const resumableCandidate = this.isResumableTurnErrorCandidate(sessionId, message, signals, item);
         const scheduledQuota = isScheduledQuotaRecovery(item, message, signals);
+        const scheduledRestart = isScheduledRestartRecovery(item, signals);
         setErrorProjectionSignals(state, signals);
         const outcome = this.setActiveTurnRecovery(state, item, {
-          allowSchedulerAutoResume: Boolean(schedulerItem && resumableCandidate) || scheduledQuota,
+          allowSchedulerAutoResume: Boolean(schedulerItem && resumableCandidate) || scheduledQuota || scheduledRestart,
           persistedFailure: true,
         });
         if (active && (activePastDispatchHooks || pendingSteerWorkerItem) &&
@@ -5645,7 +5672,7 @@ export class AgentInputCoordinator {
         } else {
           state.error = message ?? previousError;
           // 限额失败保留 Retry 与等待；其它确定性错误仍交给 runner 收口。
-          if (schedulerItem && !scheduledQuota) {
+          if (schedulerItem && !scheduledQuota && !(scheduledRestart && state.providerGroupSwitchHold)) {
             this.setActiveTurnRecovery(state, item, { persistedFailure: true });
             this.markPendingExternalTerminalDone(sessionId, state);
             this.emit(sessionId);
@@ -8915,7 +8942,8 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
-    return cause === 'overload' || cause === 'usage-limit';
+    return cause === 'overload' || cause === 'usage-limit'
+      || (signals?.reason === 'remote_agent_restarted' && cause !== null);
   }
 
   private notifyResumableTurnError(
@@ -9226,9 +9254,6 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): void {
     state.providerGroupSwitchHold = null;
-    // Scheduled recovery belongs to the runner callback, which claims the group
-    // budget itself. Do not claim or hide its error through this ordinary hold.
-    if (isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return;
     if (!this.willNotifyUsageLimitedTurnError(state, item)) return;
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, true);
     if (!cause) return;
@@ -9261,7 +9286,8 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     consumeBudget = false,
   ): AutoResumeAgentSwitchCause | null {
-    if (!this.deps.onUsageLimitedTurnError || isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return null;
+    if (!this.deps.onUsageLimitedTurnError || ((isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item))
+      && !isScheduledRestartRecovery(item, signals))) return null;
     try {
       const cause = this.deps.providerGroupSwitchCandidate?.(sessionId, { ...(signals ?? {}), message }, item) ?? null;
       if (!cause) return null;
@@ -9984,9 +10010,10 @@ export class AgentInputCoordinator {
       const deferredPersistSuppressed = terminalEvent.resumableCandidate === true;
       const schedulerItem = active.item && isSchedulerManagedInput(active.item);
       const scheduledQuota = isScheduledQuotaRecovery(active.item, terminalEvent.message, terminalEvent.signals);
+      const scheduledRestart = isScheduledRestartRecovery(active.item, terminalEvent.signals);
       setErrorProjectionSignals(state, terminalEvent.signals);
       const outcome = this.setActiveTurnRecovery(state, active.item, {
-        allowSchedulerAutoResume: Boolean(schedulerItem && deferredPersistSuppressed) || scheduledQuota,
+        allowSchedulerAutoResume: Boolean(schedulerItem && deferredPersistSuppressed) || scheduledQuota || scheduledRestart,
         persistedFailure: true,
       });
       if (outcome === 'dropped-scheduler') {
@@ -10070,7 +10097,7 @@ export class AgentInputCoordinator {
             ...(holdId !== null ? { providerGroupSwitchHoldId: holdId } : {}),
           });
         }
-        if (schedulerItem && !scheduledQuota) {
+        if (schedulerItem && !scheduledQuota && !(scheduledRestart && state.providerGroupSwitchHold)) {
           this.setActiveTurnRecovery(state, active.item, { persistedFailure: true });
           this.markPendingExternalTerminalDone(sessionId, state);
           this.emit(sessionId);

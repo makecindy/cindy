@@ -20,7 +20,15 @@ import { decodeWindowsCursorFrame } from './windowsCursorFrame';
 import { resolveLinuxCaptureBinary } from './linuxCapture';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
 import { linuxMonitor } from './linuxDesktop';
-import { isX11Desktop, x11InputGeometry } from './linuxInput';
+import {
+  isX11Desktop,
+  resolveX11InputGeometry,
+  x11InputGeometry,
+  x11LayoutSignature,
+  type X11DisplayLike,
+  type X11RandrOutputBounds,
+} from './linuxInput';
+import { linuxX11Modes } from './linuxX11Modes';
 import { GNOME_DISPLAY, gnomeMonitor, resolveGnomeCaptureBinary } from './gnomeDesktop';
 
 const log = createLogger('remote-desktop:native-capture');
@@ -172,21 +180,116 @@ export async function photographMacWindow(
 }
 
 /** The X root pixel rectangle of one Electron display, shared with XTest input
- * so pointer coordinates and cursor positions use the same mapping. Mixed
- * scaling, and monitors beyond the helper's buffer bound (`x11_geometry` in
- * linux-capture/x11.h: 8192 per side, 16777216 pixels), keep the existing
- * Chromium capture instead of failing the cursor-overlay connection. */
-export function x11CaptureDisplay(display: string): { output: string; scale: number } | null {
+ * so pointer coordinates and cursor positions use the same mapping. Monitors
+ * beyond the helper's buffer bound (`x11_geometry` in linux-capture/x11.h:
+ * 8192 per side, 16777216 pixels), or mixed-DPI layouts without RandR outputs,
+ * keep the existing Chromium capture instead of failing the connection. */
+function formatX11CaptureDisplay(
+  displays: readonly { id: number; scaleFactor: number }[],
+  display: string,
+  geometry: readonly string[],
+): { output: string; scale: number } | null {
+  const [, , width, height] = geometry.map(Number);
+  if (width > 8192 || height > 8192 || width * height > 16_777_216) return null;
+  const scale = displays.find((item) => String(item.id) === display)?.scaleFactor ?? 1;
+  return { output: `x11:${geometry.join(',')}`, scale };
+}
+
+export function x11CaptureDisplay(
+  display: string,
+  randrOutputs?: readonly X11RandrOutputBounds[],
+): { output: string; scale: number } | null {
   try {
     const displays = screen.getAllDisplays();
-    const geometry = x11InputGeometry(displays, display);
-    const [, , width, height] = geometry.map(Number);
-    if (width > 8192 || height > 8192 || width * height > 16_777_216) return null;
-    const scale = displays.find((item) => String(item.id) === display)?.scaleFactor ?? 1;
-    return { output: `x11:${geometry.join(',')}`, scale };
+    const geometry = x11InputGeometry(
+      displays,
+      display,
+      randrOutputs,
+      screen.getPrimaryDisplay?.()?.id,
+    );
+    return formatX11CaptureDisplay(displays, display, geometry);
   } catch {
     return null;
   }
+}
+
+type CachedX11CaptureLayout = {
+  signature: string;
+  results: Map<string, Promise<{ output: string; scale: number } | null>>;
+};
+let cachedX11CaptureLayout: CachedX11CaptureLayout | null = null;
+
+function x11CaptureLayoutKey(
+  displays: readonly (X11DisplayLike & { rotation?: number })[],
+  primaryDisplayId?: number,
+): string {
+  const extra = displays.map((d) => `${d.rotation ?? 0}:${d.label ?? ''}`).join('\0');
+  return `${process.env.DISPLAY ?? ''}|${primaryDisplayId ?? ''}|${x11LayoutSignature(displays)}|${extra}`;
+}
+
+export function clearX11CaptureDisplayCache(): void {
+  cachedX11CaptureLayout = null;
+}
+
+export async function resolveX11CaptureDisplay(
+  display: string,
+): Promise<{ output: string; scale: number } | null> {
+  let displays: ReturnType<typeof screen.getAllDisplays>;
+  let primaryDisplayId: number | undefined;
+  try {
+    displays = screen.getAllDisplays();
+    primaryDisplayId = screen.getPrimaryDisplay?.()?.id;
+  } catch {
+    return null;
+  }
+  const signature = x11CaptureLayoutKey(displays, primaryDisplayId);
+  if (cachedX11CaptureLayout?.signature !== signature) {
+    cachedX11CaptureLayout = { signature, results: new Map() };
+  }
+  const cache = cachedX11CaptureLayout;
+  const existing = cache.results.get(display);
+  if (existing) return existing;
+  let pending: Promise<{ output: string; scale: number } | null> | undefined;
+  // Distinguish transient RandR read errors (timeout, busy X server) from
+  // definitive unsupported layouts (unmatched/ambiguous/oversized output):
+  // transient read errors must not stay cached so the next frame retries.
+  let transientFailure = false;
+  pending = (async () => {
+    try {
+      const geometry = await resolveX11InputGeometry(displays, display, {
+        primaryDisplayId,
+        readOutputs: async () => {
+          try {
+            return await linuxX11Modes.readOutputs();
+          } catch (error) {
+            transientFailure = true;
+            throw error;
+          }
+        },
+      });
+      return formatX11CaptureDisplay(displays, display, geometry);
+    } catch {
+      return null;
+    } finally {
+      try {
+        const afterDisplays = screen.getAllDisplays();
+        const afterSignature = x11CaptureLayoutKey(
+          afterDisplays,
+          screen.getPrimaryDisplay?.()?.id,
+        );
+        const layoutChanged = afterSignature !== signature;
+        if ((transientFailure || layoutChanged) && pending && cache.results.get(display) === pending) {
+          cache.results.delete(display);
+          if (layoutChanged && cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
+        }
+      } catch {
+        if (pending && cache.results.get(display) === pending) cache.results.delete(display);
+        if (cachedX11CaptureLayout === cache) cachedX11CaptureLayout = null;
+      }
+    }
+  })();
+  cache.results.set(display, pending);
+  return pending;
 }
 
 /** One capture child for the current lease. No sockets, files, or frame history.
@@ -345,7 +448,7 @@ export class NativeDesktopCapture {
       }
       const cold = !this.child;
       if (!this.child) {
-        const x11Display = x11 ? x11CaptureDisplay(display) : null;
+        const x11Display = x11 ? await resolveX11CaptureDisplay(display) : null;
         if (x11 && !x11Display) return null;
         const gnomeOutput = gnome ? await gnomeMonitor(display) : null;
         const output =
@@ -535,6 +638,7 @@ export class NativeDesktopCapture {
   }
 
   stop(): void {
+    clearX11CaptureDisplayCache();
     this.confirmedExclusion = '';
     this.generation++;
     this.windows?.close();

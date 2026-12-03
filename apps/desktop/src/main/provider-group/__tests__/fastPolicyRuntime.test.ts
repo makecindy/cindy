@@ -37,6 +37,7 @@ const state = vi.hoisted(() => ({
   accessDenial: undefined as 'member-cleanup-pending' | 'snapshot-not-loaded' | undefined,
   delegatedAllowed: true,
   modelChanged: undefined as (() => void) | undefined,
+  groupChanged: undefined as ((providerId: string) => void) | undefined,
   shareOwner: 'test',
   shares: [] as ProviderShareOwned[],
   revoked: [] as string[],
@@ -209,7 +210,10 @@ vi.mock('../../maker-host/subscription-fast-policy.js', () => ({
 vi.mock('../store.js', () => ({
   readProviderGroup: () => state.config,
   listProviderGroups: () => (state.config ? { openai: state.config } : {}),
-  onProviderGroupChanged: () => () => {},
+  onProviderGroupChanged: (callback: (providerId: string) => void) => {
+    state.groupChanged = callback;
+    return () => { if (state.groupChanged === callback) state.groupChanged = undefined; };
+  },
 }));
 vi.mock('../../device-link/index.js', () => ({
   getSelfDeviceId: () => state.self,
@@ -507,8 +511,14 @@ describe('durable direct task routing', () => {
     expect(await allocate('history')).toBeNull();
     expect(await locate('history')).toEqual({ deviceId: 'one' });
     state.offline.clear();
+    const removedMember = state.config!.members.find((member) => member.key === 'device:one:openai')!;
     state.config!.members = state.config!.members.filter((member) => member.key !== 'device:one:openai');
-    // Removal changes the new-task pool, not the location of existing history.
+    // 2026-12-04: removing M1 immediately blocks re-allocating existing direct tasks on M1
+    // (failing closed with `history` recovery while keeping locate pinned to M1 so G triggers direct-switch).
+    expect(await allocate('history')).toBeNull();
+    expect(await locate('history')).toEqual({ deviceId: 'one' });
+    // Re-adding M1 restores allocation until the device itself is revoked.
+    state.config!.members.push(removedMember);
     expect(await allocate('history')).toMatchObject({ deviceId: 'one' });
     state.revoked = ['one'];
     expect(await allocate('history')).toBeNull();
@@ -542,11 +552,14 @@ describe('durable direct task routing', () => {
   // Unit, direct-execution §7: real installed O service must fence both the
   // startup's generation and M's account probe. Existing coverage only moved
   // to another physical executor and never raced the probe with reauthorization.
-  it.each(['available', 'no-account', 'replaced', 'revoked'] as const)(
+  it.each(['available', 'removed', 'unconfirmed-removal', 'no-account', 'replaced', 'revoked'] as const)(
     'permits one same-M account handoff only from current executor evidence: %s', async mode => {
       await installDirectHost();
       const first = await allocate('account-recovery');
-      state.accountView = { providerId: 'openai', state: 'bound', account: {
+      state.accountView = mode === 'removed' || mode === 'unconfirmed-removal'
+        ? { providerId: 'openai', state: 'unavailable', routeProviderId: 'openai',
+          ...(mode === 'removed' ? { replacementProviderId: 'openai' } : {}) }
+        : { providerId: 'openai', state: 'bound', account: {
         isDefault: false, number: 2, status: 'limited', paused: false,
         blocked: true, switchAvailable: mode !== 'no-account',
       } };
@@ -571,7 +584,7 @@ describe('durable direct task routing', () => {
       } else {
         expect(result.token).toBeTruthy();
         expect(state.switchToken).toHaveBeenCalledWith(guestPeer, 'account-recovery',
-          expect.any(Set), ...(mode === 'available' ? [true] : []));
+          expect.any(Set), ...(mode === 'available' || mode === 'removed' ? [true] : []));
         expect(await locate('account-recovery')).toEqual({ deviceId: 'one' });
       }
     },
@@ -1896,3 +1909,64 @@ it('purges revoked provider share controllers on startup before Device Link hell
   state.self = null;
   await expect(state.hostHandler!.purgeControllers!((peer) => peer === guestPeer, false)).resolves.toBeUndefined();
 });
+
+// Unit, 2026-12-04 incident (provider-sharing-direct-execution.md): pausing or removing a group
+// member must immediately revoke active G->M direct delegations, reject re-allocation on that
+// member with `history` recovery, and allow `direct-switch` to hand off to an active sibling.
+it.each(['paused', 'removed'] as const)(
+  'immediately revokes live direct delegation and hands off via direct-switch when a member is %s',
+  async (action) => {
+    await installDirectHost();
+    state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+      const members = state.config?.members ?? [];
+      const picked = members.find((m) => m.kind === 'device' && !m.paused && !exclude?.has(m.key));
+      if (!picked || !picked.agentDeviceId) return { kind: 'unavailable' };
+      return { kind: 'member', agentDeviceId: picked.agentDeviceId, providerId: picked.providerId,
+        memberKey: picked.key, sameAccount: true };
+    });
+    const sessionId = `direct-${action}-task`;
+    const allocated = await allocate(sessionId);
+    expect(allocated?.deviceId).toBe('one');
+    expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(true);
+
+    // Pause or remove `one` from the group and notify the host watcher.
+    if (action === 'paused') {
+      state.config = {
+        ...state.config!,
+        members: state.config!.members.map((m) => (m.agentDeviceId === 'one' ? { ...m, paused: true } : m)),
+      };
+    } else {
+      state.config = {
+        ...state.config!,
+        members: state.config!.members.filter((m) => m.agentDeviceId !== 'one'),
+      };
+    }
+    state.groupChanged?.('openai');
+    await vi.waitFor(() => {
+      expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(false);
+    });
+
+    // Re-allocating the historical task on the paused/removed executor must fail with `history`
+    // recovery so G enters historical switch recovery instead of reusing the disabled member.
+    await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
+      op: 'allocate', sessionId, agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
+    })).rejects.toThrow(/SHARED_TASK_RECOVERY_history/);
+
+    // `direct-switch` issues a switch token moving the guest off `one` onto `two`.
+    const switched = await state.hostDeps!.directGuestExecution!.switch(guestPeer, {
+      op: 'direct-switch', sessionId,
+    });
+    expect(typeof switched.token).toBe('string');
+    expect(switched.token).toBeTruthy();
+
+    // When no other active member remains, `direct-switch` returns empty (guest stops cleanly).
+    state.config = {
+      ...state.config!,
+      members: state.config!.members.map((m) => ({ ...m, paused: true })),
+    };
+    const noTarget = await state.hostDeps!.directGuestExecution!.switch(guestPeer, {
+      op: 'direct-switch', sessionId: `${sessionId}-none`,
+    });
+    expect(noTarget.token).toBeUndefined();
+  },
+);

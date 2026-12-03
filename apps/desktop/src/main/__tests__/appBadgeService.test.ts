@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { recognizeLinuxDebDesktopName } from '../linuxDesktopName';
+
 type IpcHandler = (event: unknown, sessionId: unknown, intent?: unknown) => Promise<void> | void;
 
 const registeredHandlers = new Map<string, IpcHandler>();
@@ -14,6 +16,7 @@ const webContentsSend = vi.fn();
 const originalPlatform = process.platform;
 const mainWebContents = {};
 let windowReady = true;
+let windowFocused = false;
 const assertTrustedAppRendererEvent = vi.fn();
 const overlayIcon = {};
 const createWindowsBadgeIcon = vi.fn((count: number) => (count > 0 ? overlayIcon : null));
@@ -85,6 +88,7 @@ async function freshService(platform: NodeJS.Platform = 'darwin') {
       windowReady
         ? ({
             isDestroyed: () => false,
+            isFocused: () => windowFocused,
             webContents: mainWebContents,
             flashFrame,
             setOverlayIcon,
@@ -104,14 +108,15 @@ async function freshService(platform: NodeJS.Platform = 'darwin') {
 
 beforeEach(() => {
   windowReady = true;
+  windowFocused = false;
   badgeDescription = 'Tasks needing attention: {{count}}';
   owner = { dataOwnerId: 'owner-a', generation: 1 };
   createWindowsBadgeIcon.mockClear();
   assertTrustedAppRendererEvent.mockReset();
-  setBadgeCount.mockClear();
-  dockSetBadge.mockClear();
-  flashFrame.mockClear();
-  setOverlayIcon.mockClear();
+  setBadgeCount.mockReset();
+  dockSetBadge.mockReset();
+  flashFrame.mockReset();
+  setOverlayIcon.mockReset();
   warn.mockClear();
   onSessionAttentionMarked.mockClear();
   onSessionAttentionCleared.mockClear();
@@ -119,6 +124,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setPlatform(originalPlatform);
 });
 
@@ -432,6 +438,166 @@ describe('appBadgeService', () => {
     expect(setOverlayIcon).toHaveBeenLastCalledWith(overlayIcon, 'Tasks needing attention: 123');
     await publish({ sender: mainWebContents }, 0);
     expect(setOverlayIcon).toHaveBeenLastCalledWith(null, '');
+  });
+
+  // Production entry: appBadgeService on Linux (mark/clear/projection IPC -> app.setBadgeCount + win.flashFrame).
+  // Basis: Linux taskbar unread badge and urgency flash must align with Windows while degrading safely on unsupported desktops.
+  // Gap: existing tests only exercised win32 and darwin; Linux never called flashFrame or respected windowsHasNewAttention.
+  // Minimal failing input: Linux session receiving attention mark/projection and clearing back to 0.
+  // Tier: unit (Electron app/BrowserWindow mocked in-process).
+  it('Linux sets Unity badge count and flashes taskbar for attention, clearing on zero and focus', async () => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
+    vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
+    const service = await freshService('linux');
+
+    service.markSessionNeedsAttention('s1');
+    expect(setBadgeCount).toHaveBeenLastCalledWith(1);
+    expect(flashFrame).toHaveBeenLastCalledWith(true);
+    expect(dockSetBadge).not.toHaveBeenCalled();
+
+    service.clearSessionAttention('s1');
+    expect(setBadgeCount).toHaveBeenLastCalledWith(0);
+    expect(flashFrame).toHaveBeenLastCalledWith(false);
+  });
+
+  it('Linux follows Windows flash semantics for projection updates and suppresses flash while focused', async () => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
+    vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
+    const service = await freshService('linux');
+    const send = registeredHandlers.get('notification:set-app-attention-count')!;
+    const snapshot = { sessionIds: [], dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+
+    // Unmute restoration updates count without flashing.
+    await send({ sender: mainWebContents }, { ...snapshot, count: 2, windowsHasNewAttention: false });
+    expect(setBadgeCount).toHaveBeenLastCalledWith(2);
+    expect(flashFrame).not.toHaveBeenCalled();
+
+    // Mixed refresh with new attention flashes even when total stays flat or drops.
+    await send({ sender: mainWebContents }, { ...snapshot, count: 2, windowsHasNewAttention: true });
+    await send({ sender: mainWebContents }, { ...snapshot, count: 1, windowsHasNewAttention: true });
+    expect(setBadgeCount).toHaveBeenLastCalledWith(1);
+    expect(flashFrame.mock.calls).toEqual([[true], [true]]);
+
+    // Lower count without new attention updates badge without flashing again.
+    flashFrame.mockClear();
+    await send({ sender: mainWebContents }, { ...snapshot, count: 1, windowsHasNewAttention: false });
+    expect(flashFrame).not.toHaveBeenCalled();
+
+    // Focused Linux window still updates badge count, does not re-raise urgency, and clears flash on focus/zero.
+    windowFocused = true;
+    await send({ sender: mainWebContents }, { ...snapshot, count: 2, windowsHasNewAttention: true });
+    expect(setBadgeCount).toHaveBeenLastCalledWith(2);
+    expect(flashFrame).not.toHaveBeenCalled();
+
+    service.clearLinuxAttentionFlash();
+    expect(flashFrame).toHaveBeenLastCalledWith(false);
+
+    flashFrame.mockClear();
+    await send({ sender: mainWebContents }, { ...snapshot, count: 0 });
+    expect(setBadgeCount).toHaveBeenLastCalledWith(0);
+    expect(flashFrame).toHaveBeenLastCalledWith(false);
+  });
+
+  // GNOME Shell turns window urgency into its own "<app> is ready" banner on top of Cindy's
+  // notification, so GNOME keeps the badge count but never raises the attention flash.
+  it.each(['ubuntu:GNOME', 'GNOME', 'pop:GNOME', 'GNOME-Classic:GNOME'])(
+    'Linux keeps the badge but skips the attention flash on GNOME (%s)',
+    async (desktop) => {
+      vi.stubEnv('XDG_CURRENT_DESKTOP', desktop);
+      vi.stubEnv('XDG_SESSION_DESKTOP', '');
+      const service = await freshService('linux');
+      service.markSessionNeedsAttention('s1');
+      expect(setBadgeCount).toHaveBeenLastCalledWith(1);
+      expect(flashFrame).not.toHaveBeenCalledWith(true);
+    },
+  );
+
+  // PR #14350 review: clearing one of several unread sessions (e.g. read from a remote device)
+  // must not re-flash the taskbar on desktops that allow urgency; it only lowers the count,
+  // and flashing stops once nothing is left. Existing clear cases only cover reaching zero (unit).
+  it.each([
+    ['linux', 'KDE'],
+    ['win32', ''],
+  ] as const)('%s clearing one of several unread sessions does not flash again', async (platform, desktop) => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', desktop);
+    vi.stubEnv('XDG_SESSION_DESKTOP', desktop);
+    const service = await freshService(platform);
+    service.markSessionNeedsAttention('s1');
+    service.markSessionNeedsAttention('s2');
+    expect(flashFrame).toHaveBeenLastCalledWith(true);
+    flashFrame.mockClear();
+
+    service.clearSessionAttention('s1');
+    expect(flashFrame).not.toHaveBeenCalled();
+    expect(service.getAttentionCount()).toBe(1);
+
+    service.clearSessionAttention('s2');
+    expect(flashFrame).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it('Linux degrades safely when setBadgeCount or flashFrame is unsupported or throws', async () => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
+    vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
+    const service = await freshService('linux');
+    setBadgeCount.mockReturnValue(false);
+    service.markSessionNeedsAttention('s1');
+    expect(service.getAttentionCount()).toBe(1);
+    expect(flashFrame).toHaveBeenLastCalledWith(true);
+
+    setBadgeCount.mockImplementation(() => {
+      throw new Error('Unity Launcher D-Bus unavailable');
+    });
+    flashFrame.mockImplementation(() => {
+      throw new Error('flashFrame unsupported');
+    });
+    expect(() => service.markSessionNeedsAttention('s2')).not.toThrow();
+    expect(service.getAttentionCount()).toBe(2);
+    expect(flashFrame).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalled();
+
+    windowReady = false;
+    setBadgeCount.mockReset();
+    expect(() => service.clearAllSessionAttention()).not.toThrow();
+    expect(setBadgeCount).toHaveBeenLastCalledWith(0);
+    expect(service.getAttentionCount()).toBe(0);
+  });
+
+  // Production entry: recognizeLinuxDebDesktopName used at packaged Linux startup for app.setDesktopName.
+  // Basis: Unity LauncherEntry badge counts require matching /usr/share/applications/cindy.desktop (lowercase).
+  // Gap: index.ts previously only set desktopName for user-directory installs, leaving .deb installs as Cindy.desktop.
+  // Minimal failing input: packaged .deb exe at /usr/lib/cindy/Cindy symlinked from /usr/bin/cindy.
+  // Tier: unit.
+  it.each([
+    {
+      label: 'standard .deb package',
+      exe: '/usr/lib/cindy/Cindy',
+      links: { '/usr/lib/cindy/Cindy': '/usr/lib/cindy/Cindy', '/usr/bin/cindy': '/usr/lib/cindy/Cindy' },
+      expected: 'cindy.desktop',
+    },
+    {
+      label: 'dev .deb package',
+      exe: '/usr/lib/cindydev/CindyDev',
+      links: { '/usr/lib/cindydev/CindyDev': '/usr/lib/cindydev/CindyDev', '/usr/bin/cindydev': '/usr/lib/cindydev/CindyDev' },
+      expected: 'cindydev.desktop',
+    },
+    {
+      label: 'mismatched /usr/bin symlink',
+      exe: '/usr/lib/cindy/Cindy',
+      links: { '/usr/lib/cindy/Cindy': '/usr/lib/cindy/Cindy', '/usr/bin/cindy': '/usr/lib/other/Other' },
+      expected: null,
+    },
+    {
+      label: 'non-/usr/lib unpacked build',
+      exe: '/opt/cindy/Cindy',
+      links: { '/opt/cindy/Cindy': '/opt/cindy/Cindy' },
+      expected: null,
+    },
+  ])('recognizes Debian desktop entry name for $label', ({ exe, links, expected }) => {
+    const resolve = (target: string) => {
+      if (target in links) return links[target as keyof typeof links]!;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+    expect(recognizeLinuxDebDesktopName(exe, resolve)).toBe(expected);
   });
 
   it('clear IPC removes a session attention badge', async () => {
