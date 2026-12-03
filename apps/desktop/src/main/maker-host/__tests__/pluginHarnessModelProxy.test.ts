@@ -199,6 +199,33 @@ describe('pluginHarnessModelProxy', () => {
       { hostProviderId: 'my-openai', modelId: 'gpt-5', supportedProtocols: ['anthropic-messages'] },
       deps,
     )).rejects.toThrow(/compatible/i);
+
+    const anthropicCustom: CustomProviderConfig = {
+      id: 'my-anthropic-compat',
+      name: 'My Anthropic Compat',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://compat.example.com/anthropic',
+          wireProtocol: 'anthropic-messages',
+          models: [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet' }],
+        },
+      },
+    };
+    const anthropicRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: 'my-anthropic-compat', modelId: 'claude-sonnet-4-6', supportedProtocols: ['anthropic-messages'] },
+      {
+        ...deps,
+        getCustomProvider: async (id: string) => (id === 'my-anthropic-compat' ? anthropicCustom : null),
+        readCustomProviderKey: () => 'sk-anth-1',
+        readCustomProviderHeaders: () => undefined,
+      },
+    );
+    expect(await anthropicRoute.resolveUpstreamHeaders()).toEqual({
+      'x-api-key': 'sk-anth-1',
+      authorization: 'Bearer sk-anth-1',
+      'anthropic-version': '2023-06-01',
+    });
   });
 
   it('preserves custom provider model namespaces and resolves per-model route / Pi api overrides', async () => {

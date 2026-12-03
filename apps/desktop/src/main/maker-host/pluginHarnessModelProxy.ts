@@ -700,6 +700,7 @@ export async function resolveHostModelProxyRoute(
         if (!apiKey) throw new Error(`Provider ${custom.name} API key is not configured`);
         if (protocol === 'anthropic-messages') {
           headers['x-api-key'] = apiKey;
+          headers.authorization = `Bearer ${apiKey}`;
           if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01';
         } else {
           headers.authorization = `Bearer ${apiKey}`;
