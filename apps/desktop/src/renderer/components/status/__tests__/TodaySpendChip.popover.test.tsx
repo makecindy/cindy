@@ -477,6 +477,26 @@ it('收起且没有告警时只留最近的一段短摘要', () => {
   expect(trigger.textContent).not.toContain('周限');
 });
 
+// Unit regression #15000: a collapsed chip must stay keyboard-reachable. Moving
+// focus into the card on focus leaves Enter/Space with no way to persist the
+// expansion, because the collapsed trigger is the only control that expands it.
+it('收起态键盘聚焦时焦点留在触发器上，点击可展开并记住偏好', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  act(() => trigger.focus());
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+  expect(trigger.textContent).toContain('周限');
+});
+
 // Unit regression #14774: the collapsed summary keeps the quota/balance-first choice
 // even when the same provider also shows an API Key segment.
 it('summarizes the account balance instead of the API Key segment when collapsed', async () => {
@@ -2147,8 +2167,18 @@ describe('TodaySpendChip mixed balance', () => {
     expect(members.textContent).toContain('4%');
   });
 
-  it('keeps the account view when there is no mix to state', () => {
-    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
+  // #15000 同类：收起态也要保留路由级「快过期」提示，不能只剩一个百分比。
+  it('收起态保留路由的快过期提示', () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    mocks.claudeSnapshot = exhausted;
+    render(<TodaySpendChip {...props} mixedBalance={balance} />);
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    expect(within(trigger).getByTestId('task-usage-expiring')).toBeTruthy();
+  });
+
+  it('keeps the account view when there is no mix to state', () => {    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
     const view = render(<TodaySpendChip {...props} />);
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
     view.rerender(<TodaySpendChip {...props} mixedBalance={{ ...balance, left: null }} />);

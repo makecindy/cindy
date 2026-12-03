@@ -548,8 +548,12 @@ export function PluginEngineUsageChip({
     const crit = chipWindows.findIndex((window) => window.level === 'crit');
     return crit >= 0 ? crit : chipWindows.findIndex((window) => window.level === 'warn');
   })();
-  const collapsedSummary =
-    !mixed && alertingWindowIndex >= 0 ? windowSegments[alertingWindowIndex] : chipSegments[0];
+  const collapsedSummary = mixed
+    // 混合余额的「快过期」提示同样要留在收起态里，不能只剩一个百分比。
+    ? (chipSegments.length > 1 ? renderSegmentedLabel(chipSegments) : chipSegments[0])
+    : alertingWindowIndex >= 0
+      ? windowSegments[alertingWindowIndex]
+      : chipSegments[0];
 
   const title = name || t('quotaCard.usageTitle');
   const baseAccount = pluginEngineUsageAccount(usage, {
@@ -685,6 +689,8 @@ export function PluginEngineUsageChip({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (openSourceRef.current !== 'focus') return;
+            // 收起态不搬焦点：焦点留在触发器上，Enter/Space 才能展开并记住偏好。
+            if (collapsed) return;
             const focusTarget = contentRef.current?.querySelector<HTMLElement>('[role=region]');
             focusTarget?.focus({ preventScroll: true });
             focusTakenRef.current = Boolean(focusTarget && document.activeElement === focusTarget);

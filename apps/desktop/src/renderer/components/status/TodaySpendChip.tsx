@@ -2049,8 +2049,11 @@ export function TodaySpendChip({
   }
 
   if (mixed) {
-    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
-    summaryNode = mixedBalanceSegments(mixed, t, windowLabelNowMs)[0] ?? sessionSegment ?? labelNode;
+    const mixedSegments = mixedBalanceSegments(mixed, t, windowLabelNowMs);
+    labelNode = renderSegmentedLabel([...mixedSegments, ...(sessionSegment ? [sessionSegment] : [])]);
+    summaryNode = mixedSegments.length > 1
+      ? renderSegmentedLabel(mixedSegments)
+      : mixedSegments[0] ?? sessionSegment ?? labelNode;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
@@ -2216,6 +2219,9 @@ export function TodaySpendChip({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (quotaPopoverOpenSourceRef.current !== 'focus') return;
+            // 收起态不把焦点搬进卡片：焦点留在触发器上，Enter/Space 才能触发 onClick
+            // 展开并记住偏好 —— 收起态的展开入口只有这一个，焦点进卡后就再也回不来。
+            if (collapsed) return;
             const dashboardButton = quotaPopoverDashboardButtonRef.current;
             const focusTarget =
               dashboardButton ??
